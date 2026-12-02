@@ -62,6 +62,8 @@ Implementations in the first version:
 - **ACP adapter.** Drives any harness that speaks the Agent Client Protocol. It is tested with Claude Code and Codex through their ACP wrappers. The interface must not expose ACP types, so that a harness without ACP can get its own adapter later.
 - **Fake adapter.** Plays back scripted events. It is used in tests and in the conformance kit.
 
+A hosted agent service, for example Claude Managed Agents, runs the agent loop and the agent's tools on its own side. Its plug-in provides a harness and a sandbox that only work together, and the runner starts no sandbox of its own for such a run (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)). It comes after the first version.
+
 The adapter starts the harness in a mode where it asks for permission, so the engine can decide (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)). Each adapter records in its capabilities what its harness reports and supports.
 
 A capability is true only when it works. The engine decides from the capabilities what it does, and it never calls a method to find out. The conformance kit fails an adapter that declares more than it can do.
@@ -93,21 +95,12 @@ interface Sandbox {
 }
 ```
 
-nigel is meant to work with every kind of sandbox. A provider reports what it can do, and the engine uses what is there. No kind is required.
-
-| Kind | Examples | What it brings |
-| --- | --- | --- |
-| A folder on the runner | Local | No isolation. For development. |
-| Container | Docker, Podman, also with gVisor or Kata as the runtime | Isolation. A prepared image works as a snapshot. |
-| MicroVM or unikernel | Firecracker, Unikraft | Its own kernel per sandbox. Starts from a snapshot in milliseconds. Can fork a running sandbox. |
-| Hosted sandbox service | E2B, Daytona, Vercel Sandbox, Unikraft Cloud | No machines to operate. |
-| Cluster | Kubernetes pods | Fits an existing cluster. |
-| Durable machine | One machine per project with one workspace per task | Nothing to start. Weaker separation between tasks. |
+nigel is meant to work with every kind of sandbox: a folder or a git worktree on the runner, a container, a microVM, a hosted sandbox service, a cluster, a durable machine and a hosted agent service. [Where a run executes](runs-and-sandboxes.md#where-a-run-executes) lists the kinds, what each separates and when each arrives. A provider reports what it can do, and the engine uses what is there. No kind is required.
 
 Implementations in the first version:
 
 - **Docker.** One container per run. A continuation can reuse the stopped container, and a prepared image is its snapshot.
-- **Local.** A directory on the runner's machine. It gives no isolation and is for development only.
+- **Local.** A directory on the runner's machine. It gives no isolation and is for development only. It can place a repository as a git worktree, which keeps the files of tasks apart that run at the same time.
 - **Warm pool.** A wrapper around any other provider. It keeps a set number of prepared sandboxes ready and hands one out when a run starts.
 - **One provider with snapshots.** Which one is decided by measuring the time from claim to the first agent turn on our own workload.
 

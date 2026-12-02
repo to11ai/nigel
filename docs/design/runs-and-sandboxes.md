@@ -2,6 +2,38 @@
 
 How a stage is executed, where it runs, what it may reach, and where state is stored.
 
+## Where a run executes
+
+An environment names a sandbox provider, and a runner offers the providers that it has. nigel is meant to work with every kind in this table. A provider reports what it can do, and the engine uses what is there. No kind is required.
+
+| Where | Examples | What it separates | When |
+| --- | --- | --- | --- |
+| A folder on the runner | The `local` provider | Nothing. The agent runs as the runner's user and reads what that user can read. For development. | 0.1 |
+| A git worktree on the runner | A worktree of a repository that the runner keeps | The files and the branch of each task. Not the machine, and not the repository that the worktrees share. | 0.3 |
+| A container | Docker, Podman, also with gVisor or Kata as the runtime | The files, the processes and the network of each run. A prepared image works as a snapshot. | 0.3 |
+| A microVM or unikernel | Firecracker, Unikraft | A kernel of its own for each run. It starts from a snapshot in milliseconds and can fork a running sandbox. | One of these two kinds in 0.3, the rest later |
+| A hosted sandbox service | E2B, Daytona, Vercel Sandbox, Unikraft Cloud | The same, with no machines to operate. | One of these two kinds in 0.3, the rest later |
+| A cluster | Kubernetes pods | What the cluster separates. It fits a cluster that exists. | Later |
+| A durable machine | One machine per project with one workspace per task, for example a worktree | Little. Nothing has to start. | Later |
+| A hosted agent service | Claude Managed Agents | The vendor runs the agent loop and a container for each session. | Later |
+
+0.3 also brings a warm pool, which wraps any provider and keeps prepared sandboxes ready. The one provider with snapshots in 0.3 is chosen by measuring the time from a claim to the first agent turn.
+
+**A worktree separates tasks. It does not isolate them.**
+
+- A worktree gives each task its own files and its own branch. It starts fast, because nothing is cloned.
+- It is no boundary. The agent runs as the same user, with the same network and the same credentials. It can change the repository that all worktrees share: its branches, its configuration and its hooks.
+- A commit is visible in every worktree, also when it was never pushed. A stage that must prove that the work left the sandbox therefore runs on a fresh copy.
+- Use a worktree to run several tasks at once on a machine that you trust. Use a container or a microVM when the agent must not reach the machine.
+- In 0.1 and 0.2 an environment can create a worktree with its own commands, and nothing removes it afterwards. From 0.3 a source can be placed as a worktree, and the runner removes it together with the sandbox.
+
+**A hosted agent service is a harness and a sandbox in one.** With Claude Managed Agents, Anthropic runs the agent loop, and the agent's tools run in a container for each session. Anthropic hosts that container, or it runs on your own machines and connects outwards. nigel treats such a service as one plug-in that provides a harness and a sandbox, and the two only work together.
+
+- The process stays in nigel: the stages, the typed results, the gates and the thread.
+- nigel's tools, such as `ask` and `submit_result`, are custom tools of the session, and the adapter answers them. The service never has to reach nigel.
+- An action stage is a plain command, so it runs with another provider.
+- It needs an account with that vendor. This is a choice of the project. nigel itself needs none.
+
 ## Runs, runners and workspaces
 
 **Runs and leases**
