@@ -13,7 +13,7 @@ nigel is an open-source orchestration engine for AI agents. It turns signals fro
 - [Terms](#terms)
 - [How it works](#how-it-works)
 - [Testing](#testing)
-- [First milestone](#first-milestone)
+- [Milestones](#milestones)
 - [Not decided yet](#not-decided-yet)
 - [Later](#later)
 - [Prior art](#prior-art)
@@ -36,7 +36,7 @@ nigel is meant to run agent work for many kinds of product, for example a softwa
 - One durable, ordered history per task. People can watch it live, replay it, and steer the work through Slack.
 - No duplicate work: one signal starts at most one task in a project, and a crashed run never holds work forever.
 - Steps that need no model cost no tokens.
-- One path that works end to end (see [First milestone](#first-milestone)).
+- One path that works end to end (see [Milestones](#milestones)).
 
 ### Not in the first version
 
@@ -110,6 +110,7 @@ A fourth design, a lead agent that delegates to sub-agents, was dropped early. H
 | Harness | The agent runtime, for example Claude Code or Codex. |
 | Sandbox | The isolated place where a run's commands execute. |
 | Artifact | A result attached to a task: a link, a file, a document. |
+| Skill | A folder of instructions that an agent loads for one kind of work. |
 
 ## How it works
 
@@ -249,6 +250,20 @@ Rules for definitions:
 - `connector: github` names a connector instance. Connector instances are not part of the definition (see [Signals and triage](#signals-and-triage)).
 - Fields that hold a condition or a value (`when`, `url`, `env` values) are plain CEL expressions. There is no text templating. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](#what-an-agent-can-do)).
 
+### Skills
+
+A skill is a folder with a `SKILL.md` file and optional further files. It holds the instructions for one kind of work, for example how to question people about a plan. An agent file lists the skills that the agent gets:
+
+```yaml
+skills: [grilling, tdd@stable]
+```
+
+- A name is looked up in the definition's `skills/` folder first and then in the **skill registry**.
+- The skill registry belongs to the deployment, and all its projects share it. `nigel skill store <name> --dir <folder>` saves a new version. A label such as `stable` points at one version. A reference without a label means the label `latest`.
+- `nigel apply` resolves every reference to one version and stores the skill's files in the definition snapshot. A running task therefore keeps the skills it started with.
+- The runner writes each skill into the folder where the harness looks for skills. The harness adapter names that folder.
+- The registry needs no outside account. Other skill sources can be added later as plug-ins.
+
 ### Signals and triage
 
 **Connector instances.** A connector is set up once per deployment with the CLI or the API. An instance has a name, its credentials (stored as secrets) and its own webhook URL. Several projects can use one instance.
@@ -276,7 +291,7 @@ By default only linked users with at least the commenter role can start a task. 
 
 Messages from people on an open task are handled like this:
 
-- A plain reply in the task's Slack thread from a permitted person answers the open question when exactly one question is open. Otherwise it is a comment.
+- A plain reply in the task's Slack thread from a permitted person answers the open question when exactly one question is open for that person. When several are open, the person answers each one with its Answer button in Slack, or with the question's number in the CLI. Any other reply is a comment.
 - Approvals are given only with the Slack buttons, the CLI or the API. A plain reply never approves.
 - A mention on a finished task starts a new task that links to the old one.
 
@@ -307,7 +322,9 @@ A stage can declare **artifacts** that come from its result, as in `implement` a
 
 **Transitions** are expressions in CEL. They can read `result`, `gates`, `task.labels`, `task.visits` and `task.results.<stage>` (the latest result of an earlier stage). The engine evaluates them in order and takes the first match. Evaluation costs nothing and is recorded in the thread with the values it read. If no transition matches, the task needs a decision. A stage can be entered at most five times per task by default; after that the task needs a decision.
 
-Conditions judged by a model are not part of the first version. They can be added later as an opt-in.
+Conditions judged by a model are not part of the first version. The planned form is a **judge step**. It asks a decision model one typed question about the task, for example "does this change touch the public API?", and hands in the answer with its probability. A transition can require a minimum probability and send the task to a person below it. The model sits behind a plug-in, for example TypeSafe's Jev or an LLM, so the engine depends on no vendor.
+
+Until then a judgement is a stage of its own. An agent stage, or an action stage that calls an outside evaluator, hands in a typed result such as `{ pass, reason }`, and a transition reads it. The judgement is recorded in the thread like any other result.
 
 **Gates** are checked after the stage's result arrives and before the transitions.
 
@@ -427,13 +444,15 @@ Every agent run gets an engine tool server over MCP. Its token is valid for that
 | --- | --- |
 | `get_task` | Returns the task's inputs and a summary of its thread. |
 | `post_update` | Adds a progress note to the thread. |
-| `ask` | Opens a question for a person. The agent then ends its turn. |
+| `ask` | Opens one or more questions for people. Each question can name who is asked. The agent then ends its turn. |
 | `submit_result` | Hands in the stage result. The engine validates it against the schema. |
 | `add_artifact` | Attaches a link or a file to the task. |
 | `create_task` | Creates another task in the same project. It can name tasks it needs. |
 | `read_task` | Reads another task in the same project. It cannot write to it. |
 
-`ask` does not block. The agent ends its turn, the run waits, and the engine starts the next turn with the answer and the name of the person who gave it. This avoids tool calls that hang for hours.
+`ask` does not block. The agent ends its turn and the run waits. The engine starts the next turn when every question of that call is answered or skipped. The next turn gets each answer with the name of the person who gave it. This avoids tool calls that hang for hours.
+
+One call can hold several questions, and each question can name the people who are asked. This is how an agent questions a group, for example in a planning stage. It asks every question that can be answered now, waits for the answers, and asks the next round, until nothing is open. Only a person who was asked can answer a question; a reply from someone else is kept as a comment. A person who was asked, or an owner, can skip a question, and the agent is told so.
 
 `create_task` is limited. An agent can create at most five tasks for one task by default, and a task that an agent created cannot create more. `project.yaml` can change both limits. A created task has its own budget.
 
@@ -490,15 +509,49 @@ The agent's own tools (MCP servers) are listed in its file and passed to the har
 
 - **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move); threads (history from a cursor, live stream); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets.
 - **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish.
-- **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, and work with tasks (list, show, tail, comment, answer, approve, redirect, cancel, move).
+- **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, cancel, move), and store skills.
 
 ## Testing
 
 - The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
 - Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
-- The path in [First milestone](#first-milestone) runs as an automated test with the fakes, and by hand with real harnesses.
+- The acceptance path of each milestone runs as an automated test with the fakes, and by hand with real harnesses.
 
-## First milestone
+## Milestones
+
+nigel is built with nigel. The first release is the smallest engine that can take a task for its own repository from a plan to a pull request. Everything after it is built as nigel tasks.
+
+| Milestone | Who it is for | What it adds |
+| --- | --- | --- |
+| **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, skills from the definition folder |
+| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, questions to several people in a Slack thread, the skill registry |
+| **0.3 Swap and harden** | Anyone who runs nigel for a product | The Docker sandbox, Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
+
+The first version is complete with 0.3.
+
+### 0.1: nigel builds nigel
+
+The definition is the folder `.nigel/` of this repository. Everything runs on one machine and is driven from the command line.
+
+1. `nigel up` starts the control plane, a runner and a database with one command.
+2. `nigel apply .nigel` applies the definition. `nigel task create` starts a task at `plan`, or at `grill` when the person asks for that.
+3. At `grill`, Claude Code asks questions in rounds, and the person answers with `nigel task answer`. The session stays open between rounds. The stage ends with a list of decisions.
+4. At `plan`, the agent hands in a plan. The task waits until the person approves or rejects it. A rejection sends the task back to `plan` with the person's note.
+5. At `implement`, the agent works on the branch `task/<task id>`, pushes it, opens a pull request and hands in `{ pr_url }`. The engine attaches the pull request as an artifact.
+6. The `check` action runs the project's checks on the pushed branch, in a fresh workspace and without a model. On failure the task returns to `implement`, at most three times, and the agent gets the end of the failed output.
+7. On success the task waits for the pull request. In 0.1 the person reports the merge with `nigel task signal`. From 0.2 the GitHub connector does this.
+8. `nigel task tail <id> --from-start` replays the whole history, including each transition and the values it used.
+
+The following checks must also pass:
+
+- **Crash.** Kill `nigel up` during a run and start it again. The lease expires, the run is queued again, and the task either finishes or needs a decision. It never hangs.
+- **Late answer.** Answer a question after the warm period. The work continues in a fresh session, which gets the questions and answers from the thread.
+- **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
+- **No tokens.** The `check` stage starts no harness.
+
+0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the Docker sandbox, a second harness, token budgets, kept sandboxes and the skill registry.
+
+### The first version: acceptance test
 
 This is the acceptance test for the first version. It uses the example definition from [Definition files](#definition-files).
 
@@ -523,16 +576,14 @@ The following checks must also pass:
 
 ## Not decided yet
 
-- Repository layout, package names and build tooling.
-- Libraries: HTTP server, Postgres client, CEL, JSON Schema, Slack and GitHub clients, ACP client.
-- The database schema and the migration tool.
+The plan for milestone 0.1 will settle the repository layout, the libraries, the database schema, the event names, the default numbers, the local start and the CLI commands it needs. These points stay open beyond it:
+
 - The transport of the runner protocol (WebSocket or long-polling) and its exact messages.
-- Exact event type names and payloads, including the normalised payload of each connector event.
-- Exact plug-in signatures.
-- Default numbers: lease length, heartbeat interval, warm period, retention period, the first-claim time for a continuation, the size limit of the text given to a fresh session.
+- The normalised payload of each connector event, and the Slack and GitHub client libraries.
+- Exact plug-in signatures. They are final when the conformance kits ship.
+- Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
 - How secrets are encrypted at rest.
-- How the one-command local start works.
-- The names of CLI commands.
+- The build and packaging for a published release.
 
 ## Later
 
@@ -540,8 +591,8 @@ These are planned after the first version, in no fixed order.
 
 - A web UI with live view and replay, and taking over a sandbox by hand.
 - Scorers, benchmarks, cost in money, and proposals that turn repeated agent work into action steps.
-- Stages that run in parallel, rules written as code, and conditions judged by a model as an opt-in.
-- More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks) and a GitHub App.
+- Stages that run in parallel, rules written as code, and judge steps (see [The process](#the-process)).
+- More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment.
 - Agents that nigel did not start claiming tasks.
 - Several control-plane processes, and several organisations in one deployment.
 
@@ -553,6 +604,7 @@ nigel's design borrows ideas from several projects:
 - [Warp Factories](https://docs.warp.dev/factories/): a product defined as a tree of files.
 - [swamp](https://github.com/swamp-club/swamp): typed step results, conditions as expressions, and gates that the engine enforces.
 - [OpenHands](https://github.com/OpenHands/OpenHands) and the [Agent Client Protocol](https://agentclientprotocol.com): driving different harnesses through one protocol.
+- The ["grill me" skill](https://www.aihero.dev/skills-grill-me) by Matt Pocock: an agent that questions people in rounds until no question is left.
 
 No code from these projects is used.
 
