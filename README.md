@@ -377,6 +377,18 @@ The runner protocol is outbound-only and language-neutral. Appending events is s
 - The core has no repository feature. An environment prepares its workspace with commands. In the example, every run works on a clone of the repository with the branch `task/<task id>` checked out. That is how `check` tests what `implement` pushed.
 - An environment has two lists of commands. `setup` prepares what does not depend on the task, for example cloning and installing dependencies, and the engine may reuse its result. `start` runs at the start of every run, for example to fetch and check out the task's branch.
 
+**Access without the credential.** An agent needs the outside systems it works on. It reads discussions and check results, pushes its work so that the work survives the sandbox, and opens the pull request. It does not need a credential that reaches further than its task or lives longer than its run. nigel keeps the two apart.
+
+- **Content in.** An environment can list `sources`. Each names a connector and what to fetch, for example a repository. The runner fetches it outside the sandbox, keeps a copy for later runs, and places it in the sandbox before `setup`. The first copy needs no token inside the sandbox, and the clone step drops out of every run.
+- **Access during the run.** When a command in the sandbox needs a credential, for example `git push`, it asks a broker on the runner. The broker hands out a short-lived credential that covers only what the task needs, for example one repository. Where the provider allows it, the request goes through a proxy that adds the credential outside the sandbox instead. The long-lived secret never enters the sandbox.
+- **Limits.** The connector applies the limits that the outside system offers, for example a credential for one repository and branch rules that keep the agent's identity off protected branches. These hold even when an agent ignores its instructions.
+- **Publishing by the engine.** A stage that must run without any outside access can `publish` a source instead. After a valid result, the runner hands the changed content to the connector, which publishes it under the task's name and returns a link. This also serves content that has no push of its own.
+- **Secrets** that an environment names are given to its `setup` and `start` commands only. The harness process gets a secret only when the agent file names it.
+
+These parts are the same for every product. Which one a project leans on differs. A software project lets the agent push through the broker. An advertising project would give the agent read access to campaign results through a tool and let the engine publish an approved ad through the connector, because that credential can spend money.
+
+Commands that clone with a token still work, and the example above uses one for brevity. It is the weakest choice: a long-lived token is inside the sandbox. The broker, sources and publishing arrive with 0.3.
+
 **Waiting and continuing.** A kept sandbox saves time and tokens, so the engine reuses one when it can.
 
 1. When an agent asks a question, its turn ends and the run waits. The runner keeps the session and the sandbox alive for a **warm period**. An answer inside that period starts the next turn in the same session.
