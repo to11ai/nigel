@@ -1,0 +1,561 @@
+# nigel
+
+nigel is an open-source orchestration engine for AI agents. It turns signals from outside systems into tasks, moves each task through a process that it enforces, and hands each step to an agent harness such as Claude Code or Codex in a sandbox. People can watch the work and steer it from Slack.
+
+> **Status: design stage.** Nothing described here is built yet. This document is the design for the first version. It will move to `docs/` once there is code to describe.
+
+## Contents
+
+- [Why](#why)
+- [Goals](#goals)
+- [Ground rules](#ground-rules)
+- [Why a control plane](#why-a-control-plane)
+- [Terms](#terms)
+- [How it works](#how-it-works)
+- [Testing](#testing)
+- [First milestone](#first-milestone)
+- [Not decided yet](#not-decided-yet)
+- [Later](#later)
+- [Prior art](#prior-art)
+- [Licence](#licence)
+
+## Why
+
+nigel is meant to run agent work for many kinds of product, for example a software factory. Engines that exist today tend to be tied to one product, tied to one vendor's hosted control plane, or slow to pick up new harnesses and models. Two needs follow from that:
+
+1. Work must be able to enter from anywhere: Slack, Linear, a spec, a failing test, an incoming call.
+2. Every part must be swappable: harness, model, sandbox.
+
+## Goals
+
+### Goals for the first version
+
+- A control plane that turns outside signals into tasks, moves tasks through a declared process, and starts agents for them.
+- A process that the engine enforces. Order, approvals and budgets do not depend on an agent behaving well.
+- Swappable harnesses, sandboxes and connectors, each behind a plug-in interface with two real implementations.
+- One durable, ordered history per task. People can watch it live, replay it, and steer the work through Slack.
+- No duplicate work: one signal starts at most one task in a project, and a crashed run never holds work forever.
+- Steps that need no model cost no tokens.
+- One path that works end to end (see [First milestone](#first-milestone)).
+
+### Not in the first version
+
+- A web UI. The first version has an API, a CLI and Slack.
+- Taking over a sandbox by hand.
+- Scorers, benchmarks and self-improvement.
+- Plug-ins for other automation tools. The deterministic step in the first version runs a command.
+- Cloud sandbox providers (E2B, Daytona, Vercel Sandbox, Kubernetes).
+- Connectors other than GitHub and Slack. Schedules and generic webhooks come next.
+- A GitHub App. The GitHub connector uses a token at first.
+- Rules written as code by product builders. The internal rule interface exists, but only built-in rules use it.
+- Agents that the engine did not start claiming tasks ("bring your own agent").
+- Several organisations in one deployment. One deployment serves one organisation with many projects.
+- More than one control-plane process at a time.
+- Outbound network allow-lists for sandboxes.
+- Budgets in money. The engine keeps no price table. Budgets are in active time and tokens (see [Control at the edges](#control-at-the-edges)).
+- Syncing a definition from a git repository. A definition is applied with the CLI.
+- Real-time voice.
+
+### What nigel must never become
+
+The project has failed, even if it works, when any of these is true.
+
+- The engine contains its own agent loop or calls a model to do agent work.
+- The core knows about repositories, pull requests or code. Those belong in connectors, definitions and artifacts.
+- Running nigel needs an account with a vendor, to11 included.
+- A person cannot find out why something happened from the task history alone.
+
+## Ground rules
+
+- **Language:** plain TypeScript. It runs on Node.js (current LTS) and on Bun, and the core uses no runtime-specific API.
+- **The engine never runs its own agent loop.** It starts a harness in a sandbox with a goal, tools and a budget, and records what happens.
+- **Every signal passes triage before it becomes a task.**
+- **Control lives at the edges:** sandbox, tool access, spend and human approval.
+- **Storage is Postgres.**
+- **Ideas are borrowed from other projects; code is not.**
+
+## Why a control plane
+
+Three designs were considered for what sits at the center.
+
+| Option | What it is | Trade-off |
+| --- | --- | --- |
+| Scripts at the center | Each product is a set of workflow scripts that the engine keeps alive | Most predictable. Least dynamic. Needs a durable workflow runtime, which is the hardest part to build. |
+| A shared board at the center | Everything is a message or task on a shared log; agents pull work | Most dynamic, smallest core. Nothing enforces a process. |
+| **A control plane at the center** | A durable task log, rules that react to events, and runners that start agents | Enforced where rules exist, dynamic elsewhere. Most design up front. |
+
+nigel uses the control plane. It matches both needs from [Why](#why). It also contains a board: every task has a shared thread that agents and people read and write.
+
+A fourth design, a lead agent that delegates to sub-agents, was dropped early. Harnesses already do this inside themselves.
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| Project | One product built on nigel. It has one active definition. |
+| Definition | A folder of YAML and Markdown files that describes a project. |
+| Connector | A plug-in for an outside system. It can receive signals and send notifications. It is set up once per deployment as a named instance. |
+| Signal | Something that happened outside: an issue was labelled, a message was posted. |
+| Triage | The intake step that decides what a signal means. |
+| Task | One unit of work. It keeps its identity from intake to the end. |
+| Thread | The ordered history of one task. It is made of events. |
+| Stage | One step of the process. It is an agent step or an action step. |
+| Agent | A configured agent: harness, model, instructions, tools, secrets, budget. |
+| Action | A step that runs a command and needs no model. |
+| Gate | A point where a stage waits for a person or for an outside event. |
+| Run | One execution of a stage for a task. |
+| Continuation | A run that carries on from an earlier run of the same stage. |
+| Runner | A process that claims runs and executes them. |
+| Environment | Where a run executes: sandbox provider, image, setup commands. |
+| Harness | The agent runtime, for example Claude Code or Codex. |
+| Sandbox | The isolated place where a run's commands execute. |
+| Artifact | A result attached to a task: a link, a file, a document. |
+
+## How it works
+
+### The flow
+
+```
+outside system
+   │ webhook
+   ▼
+connector ──► signal ──► triage ──► task ──► stage ──► run (queued)
+                            │                              │ claimed with a lease
+                            └─ follow-up on an             ▼
+                               existing task           runner ──► sandbox ──► harness
+                                                           │
+   thread (ordered events) ◄───────────────────────────────┘
+        │
+        ├─► process engine: evaluates gates and transitions, enters the next stage
+        ├─► connectors: milestones, questions and approval requests go out
+        └─► API and CLI: live stream and replay
+```
+
+There are two kinds of process:
+
+- **The control plane** receives signals, holds all state, runs the process engine and serves the API.
+- **Runners** connect outbound to the control plane. No inbound port is needed on a runner's machine.
+
+### Definition files
+
+A project is described by files.
+
+```
+project.yaml              name, budget, notifications, the process
+agents/<name>.md          front matter is configuration; the body is the instructions
+signals/<name>.yaml       which signals start work, and where
+environments/<name>.yaml  sandbox provider, image, setup commands
+skills/<name>/SKILL.md    optional skills, copied into the sandbox
+```
+
+Example, shortened:
+
+```yaml
+# project.yaml
+schema: v0
+name: issue-to-pr
+budget: { tokens: 5000000, duration: 6h }    # for one task
+notify:
+  - connector: slack
+    channel: C0123456789
+process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Read the issue. Write a short plan. Ask if anything is unclear. Do not edit code.
+      result:
+        type: object
+        required: [plan, risky]
+        properties:
+          plan: { type: string }
+          risky: { type: boolean }
+      gates:
+        plan_approval:
+          kind: approval
+          when: result.risky
+          who: approver
+          timeout: 72h
+      to:
+        - stage: implement
+          when: "!result.risky || gates.plan_approval.approved"
+        - stage: plan
+          when: gates.plan_approval.rejected
+    implement:
+      agent: builder
+      prompt: Implement the approved plan on the current branch. Push it and open a pull request. Do not merge.
+      result:
+        type: object
+        required: [pr_url]
+        properties:
+          pr_url: { type: string }
+      artifacts:
+        - url: result.pr_url
+      to: check
+    check:
+      action:
+        run: npm test
+        environment: docker-node
+      gates:
+        merged:
+          kind: signal
+          on: { connector: github, event: pull_request.closed }
+          when: result.ok
+          timeout: 14d
+      to:
+        - stage: end
+          when: result.ok && gates.merged.payload.merged
+        - stage: implement
+          when: "!result.ok && task.visits.implement < 3"
+```
+
+```markdown
+<!-- agents/planner.md -->
+---
+harness: { type: claude-code, model: claude-sonnet-5-5, auth: ANTHROPIC_API_KEY }
+environment: docker-node
+budget: { duration: 45m, tokens: 2000000 }   # for one run
+permissions:
+  - { kind: execute, match: "git push --force*", decision: deny }
+---
+You plan changes for the acme/api repository.
+```
+
+```yaml
+# signals/labeled-issue.yaml
+connector: github
+event: issue.labeled
+filter: { repo: [acme/api], label: [agent] }
+start: plan
+```
+
+```yaml
+# environments/docker-node.yaml
+sandbox: docker
+image: node:24
+secrets: [GITHUB_TOKEN]
+setup:
+  - git clone "https://x-access-token:$GITHUB_TOKEN@github.com/acme/api.git" .
+  - git checkout "task/$NIGEL_TASK_ID" 2>/dev/null || git checkout -b "task/$NIGEL_TASK_ID"
+  - npm ci
+```
+
+Rules for definitions:
+
+- The engine publishes a JSON Schema for every file type and rejects unknown keys.
+- `nigel validate` checks a definition without applying it.
+- `nigel apply` validates and then applies the whole definition as one unit. If validation fails, the previous definition stays active.
+- Each applied definition is stored as a snapshot. A task keeps the snapshot it started with, even after a newer one is applied.
+- `connector: github` names a connector instance. Connector instances are not part of the definition (see [Signals and triage](#signals-and-triage)).
+- Fields that hold a condition or a value (`when`, `url`, `env` values) are plain CEL expressions. There is no text templating. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](#what-an-agent-can-do)).
+
+### Signals and triage
+
+**Connector instances.** A connector is set up once per deployment with the CLI or the API. An instance has a name, its credentials (stored as secrets) and its own webhook URL. Several projects can use one instance.
+
+**Signals.** A connector verifies an incoming webhook (signature check) and turns it into a signal with:
+
+- a **delivery ID**, which identifies this one delivery;
+- one or more **correlation keys**, which identify the outside objects it belongs to. Examples: `github:acme/api#12`, `slack:T1/C2/1700000000.1234`. A pull request event carries the pull request's key and the keys of the issues it says it closes;
+- the outside actor, and whether that actor is the connector's own identity;
+- the event type and a normalised payload.
+
+**Triage** runs once for each project that uses the connector instance. For one project it runs these steps in one database transaction:
+
+1. **Drop duplicates.** A delivery ID that this project has seen before is recorded as a duplicate and ignored.
+2. **Find an open task.** If an open task of the project holds any of the signal's keys, the signal is a follow-up on the newest such task, and no new task starts. The task learns the signal's other keys. So a task on issue 12 learns the key of pull request 45 as soon as an event for that pull request arrives. The follow-up is then one of three things:
+   - It answers an open gate that names this connector event (see [The process](#the-process)).
+   - It is a message from a permitted person. The rules below apply.
+   - Otherwise it is recorded in the thread as an outside event.
+3. **Match signal definitions.** The signal is compared with the project's signal files in name order. The first match wins and creates a task at the stage named in `start`. A signal caused by the connector's own identity never starts a task. This stops the engine from reacting to its own pull requests and messages.
+4. **Otherwise ignore.** The signal is recorded with the reason.
+
+One signal therefore starts at most one task in a project. Every signal is stored with its outcome (task created, follow-up, duplicate, ignored) and the reason. That answers "why did nothing start?".
+
+By default only linked users with at least the commenter role can start a task. A signal file can set `allow_external: true`.
+
+Messages from people on an open task are handled like this:
+
+- A plain reply in the task's Slack thread from a permitted person answers the open question when exactly one question is open. Otherwise it is a comment.
+- Approvals are given only with the Slack buttons, the CLI or the API. A plain reply never approves.
+- A mention on a finished task starts a new task that links to the old one.
+
+### Tasks and the thread
+
+Everything that happens to a task is an event in its thread: the signal, each stage, each run, agent messages, tool calls, questions, answers, approvals, comments, artifacts, results, and each transition with the values it used.
+
+- Events in a thread have a strict order. Writes to one task are serialised.
+- Every event carries who caused it. The control plane stamps this; an agent cannot set it.
+- An event also carries a trust level. Text from people outside the project (an issue opened by a stranger, a web page) is marked external, and prompts present it as data, not as instructions.
+- Each harness adapter translates its own output into the engine's event types. The raw transcript is stored next to the thread for full detail.
+- Known secret values are masked on the runner before events leave it.
+
+A task has a state: open, waiting on a person, finished, cancelled, or **needs decision**. A task needs a decision when the engine cannot go on by itself: no transition matched, a run failed for good, a gate expired or a budget ran out. An owner then moves the task to a stage by hand or cancels it.
+
+The process engine reacts to events in thread order. A reaction and its effects are saved in one transaction, so a crash can neither lose a reaction nor apply it twice. Messages to outside systems go through an outbox with retries.
+
+### The process
+
+A stage is one of two kinds:
+
+- **Agent stage.** Starts a harness in a sandbox with the stage prompt, the task's inputs and the agent's instructions. It costs tokens.
+- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any.
+
+Every agent stage declares a **typed result** as a JSON Schema. The agent hands in the result with an engine tool (see [What an agent can do](#what-an-agent-can-do)). The engine validates it. If a turn ends without a result, the engine reminds the agent once and then fails the run.
+
+A stage can declare **artifacts** that come from its result, as in `implement` above. The engine attaches them once the result is valid, so this does not depend on the agent remembering. For each artifact with a URL, the engine asks the project's connectors for a correlation key and adds it to the task.
+
+**Transitions** are expressions in CEL. They can read `result`, `gates`, `task.labels`, `task.visits` and `task.results.<stage>` (the latest result of an earlier stage). The engine evaluates them in order and takes the first match. Evaluation costs nothing and is recorded in the thread with the values it read. If no transition matches, the task needs a decision. A stage can be entered at most five times per task by default; after that the task needs a decision.
+
+Conditions judged by a model are not part of the first version. They can be added later as an opt-in.
+
+**Gates** are checked after the stage's result arrives and before the transitions.
+
+| Kind | What it does |
+| --- | --- |
+| `approval` | Asks a person a yes or no question. Records who decided and when. |
+| `signal` | Waits for a JSON payload. A person can send it through the API or the CLI. A connector event can send it when the gate names one with `on`. |
+
+- A gate has a `timeout` and an optional `when` expression.
+- `who` is the role a person needs to answer. A gate with `on` needs no `who`: the connector has verified the event, and triage has matched it to this task.
+- The first valid answer wins. An answer from someone without the role is refused and recorded.
+- A gate that times out puts the task into needs decision.
+
+In the example, the `merged` gate waits until the pull request is closed. If it was merged, the task finishes. If it was closed without a merge, no transition matches and the task needs a decision.
+
+Stages run one after another in the first version. Running stages in parallel is a later addition. An agent can create further tasks, and a task can declare that it needs other tasks to finish first.
+
+### Runs, runners and workspaces
+
+**Runs and leases**
+
+- Entering a stage queues a run. The run names an environment.
+- A runner announces which sandbox providers it has. It claims the oldest queued run that it can execute.
+- A claim is a **lease** that the runner renews with a heartbeat. If the runner dies, the lease expires. The run is then queued again, up to a maximum number of attempts (two by default). After that the run fails and the task needs a decision.
+- The runner creates the sandbox, runs the setup commands, injects the allowed secrets, starts the harness through its adapter, forwards events, and reports the end state.
+- The runner always enforces the time limit of a run.
+
+The runner protocol is outbound-only and language-neutral. Appending events is safe to retry.
+
+**A sandbox is disposable.** A run must be able to start in a fresh sandbox on any runner, because a runner can die. Work that a later run needs must leave the sandbox: pushed to an outside system such as a git branch, attached as an artifact, or put in the stage result.
+
+- Every run gets these environment variables: `NIGEL_PROJECT`, `NIGEL_TASK_ID`, `NIGEL_STAGE`, `NIGEL_RUN_ID`.
+- A stage or an environment can declare more with `env`. Each value is an expression over the task, for example `PR_URL: task.results.implement.pr_url`.
+- Values are passed as environment variables. They are never pasted into command text.
+- The core has no repository feature. An environment prepares its workspace with setup commands. In the example, every run clones the repository and checks out the branch `task/<task id>`. That is how `check` tests what `implement` pushed.
+
+**Waiting and continuing.** A kept sandbox saves time and tokens, so the engine reuses one when it can.
+
+1. When an agent asks a question, its turn ends and the run waits. The runner keeps the session and the sandbox alive for a **warm period**. An answer inside that period starts the next turn in the same session.
+2. After the warm period, the runner closes the session and stops the sandbox. It keeps the stopped sandbox for a **retention period** and then destroys it. The run ends as paused.
+3. When the answer arrives later, the engine queues a **continuation** that points at the paused run. The runner that holds the stopped sandbox has the first claim for a short time. It starts the sandbox and resumes the harness session, if the adapter can resume.
+4. If that runner does not claim in time, or the sandbox is gone, or the adapter cannot resume, any runner takes the continuation. It starts a fresh sandbox and a new session. The new session gets the stage prompt, the task's inputs, earlier results, the questions, answers and comments from the thread, and the new answer. The engine builds this text without a model.
+
+The same steps apply when a stage is entered again, for example after a failed check. They also apply after a budget is raised. A run that is lost in a crash always continues on the fresh path.
+
+### Plug-in interfaces
+
+Each interface ships with a **conformance test kit**, so anyone who writes a plug-in can check it. The sketches below show the shape; exact signatures are not final.
+
+**Harness adapter**
+
+```ts
+interface HarnessAdapter {
+  capabilities: { resume: boolean; injectMidTurn: boolean; interrupt: boolean;
+                  permissionRequests: boolean; usage: boolean }
+  start(spec: SessionSpec): Session            // goal, instructions, model, tools, sandbox handle
+  resume(sessionId: string, spec: SessionSpec): Session
+}
+interface Session {
+  events: AsyncIterable<HarnessEvent>          // messages, tool calls, usage, permission requests, turn end
+  send(message: string): Promise<void>         // starts the next turn
+  inject?(message: string): Promise<void>      // delivers during a turn
+  interrupt(): Promise<void>
+  decidePermission(requestId: string, decision: "allow" | "deny"): Promise<void>
+  close(): Promise<void>
+}
+```
+
+Implementations in the first version:
+
+- **ACP adapter.** Drives any harness that speaks the Agent Client Protocol. It is tested with Claude Code and Codex through their ACP wrappers. The interface must not expose ACP types, so that a harness without ACP can get its own adapter later.
+- **Fake adapter.** Plays back scripted events. It is used in tests and in the conformance kit.
+
+The adapter starts the harness in a mode where it asks for permission, so the engine can decide (see [Control at the edges](#control-at-the-edges)). Each adapter records in its capabilities what its harness reports and supports.
+
+**Sandbox provider**
+
+```ts
+interface SandboxProvider {
+  capabilities: { stopAndStart: boolean }
+  create(spec: EnvironmentSpec): Promise<Sandbox>
+}
+interface Sandbox {
+  spawn(command: string[], opts: { env: Record<string, string>; cwd?: string }): Process  // stdio streams
+  writeFile(path: string, data: Uint8Array): Promise<void>
+  readFile(path: string): Promise<Uint8Array>
+  stop(): Promise<void>      // keeps the filesystem
+  start(): Promise<void>
+  destroy(): Promise<void>
+}
+```
+
+Implementations in the first version:
+
+- **Docker.** One container per run. A continuation can reuse the stopped container.
+- **Local.** A directory on the runner's machine. It gives no isolation and is for development only.
+
+**Connector**
+
+A connector has two halves, and both are optional:
+
+- **Receive.** Verify a webhook, turn it into signals with their delivery ID and correlation keys, and name the outside actor.
+- **Notify.** Post milestones for a task, post questions and approval requests, and turn replies and button clicks back into signals.
+
+A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know.
+
+Implementations in the first version:
+
+- **GitHub.** It is set up with a token and a webhook secret. It receives issue, issue comment, pull request, review and check events. It notifies with a comment when work starts and when it ends.
+- **Slack.** It is set up with a bot token and a signing secret, from an app manifest that nigel provides. It receives app mentions, thread replies and button clicks. It notifies with one thread per task: started, question, approval request, artifact added, finished. It does not post every tool call.
+
+### What an agent can do
+
+Every agent run gets an engine tool server over MCP. Its token is valid for that run only.
+
+| Tool | What it does |
+| --- | --- |
+| `get_task` | Returns the task's inputs and a summary of its thread. |
+| `post_update` | Adds a progress note to the thread. |
+| `ask` | Opens a question for a person. The agent then ends its turn. |
+| `submit_result` | Hands in the stage result. The engine validates it against the schema. |
+| `add_artifact` | Attaches a link or a file to the task. |
+| `create_task` | Creates another task in the same project. It can name tasks it needs. |
+| `read_task` | Reads another task in the same project. It cannot write to it. |
+
+`ask` does not block. The agent ends its turn, the run waits, and the engine starts the next turn with the answer and the name of the person who gave it. This avoids tool calls that hang for hours.
+
+`create_task` is limited. An agent can create at most five tasks for one task by default, and a task that an agent created cannot create more. `project.yaml` can change both limits. A created task has its own budget.
+
+The agent's own tools (MCP servers) are listed in its file and passed to the harness when the session starts.
+
+### People: watching and steering
+
+**Watching**
+
+- The API streams a task's thread live and serves it from any earlier point.
+- The CLI can tail a thread or replay it from the start.
+- The Slack thread shows milestones and links to the full history.
+
+**Steering**
+
+| Level | In the first version | What the engine does |
+| --- | --- | --- |
+| Comment | Yes | Delivers it at the next safe point: during the turn if the adapter can, otherwise before the next turn. |
+| Answer | Yes | Closes the open question or gate. The first valid answer wins. |
+| Redirect | Yes | Interrupts the current turn and starts a new one with the instruction. |
+| Cancel | Yes | Stops the run and cancels the task. |
+| Take over | No | Later. |
+
+**Roles** are per project: viewer, commenter, approver, owner.
+
+| Role | Can do |
+| --- | --- |
+| Viewer | Read tasks and threads. |
+| Commenter | Also start tasks, comment and answer questions. |
+| Approver | Also answer approval gates and raise a budget. |
+| Owner | Also redirect, cancel, move a task by hand and apply definitions. |
+
+**Identity.** The engine has its own users. A user authenticates to the API with a personal token. A Slack user is linked to an engine user by verified email, and a GitHub user by an explicit link. A message from an unlinked person is recorded as external. It cannot answer or approve.
+
+### Control at the edges
+
+- **Secrets.** Named secrets are stored encrypted in the control plane. An environment and an agent each have an allow-list, and a run gets the secrets on both lists as environment variables in the sandbox. Harness credentials are secrets too. A local runner may use the machine's own harness login instead; this is for development.
+- **Budget.** Budgets are in **active time** and **tokens**.
+  - An agent's `budget` limits one run. The `budget` in `project.yaml` limits the sum of all runs of one task. Time counts only while a run is active, not while a task waits.
+  - The runner always enforces time. Tokens are enforced when the adapter reports usage. If a harness reports no usage, only the time limit applies, and `nigel validate` warns when a token budget is set for it.
+  - There are no money amounts in the first version, because the engine keeps no price table. Usage events record tokens per model, so cost can be worked out later.
+  - When a limit is hit, the engine interrupts the run and the task needs a decision. An approver raises the task's limit or cancels. After a raise, the engine queues a continuation.
+- **Permissions.** When a harness asks "may I do this?", the engine answers from the agent's ordered `permissions` rules. A rule matches on the kind of tool call and a pattern, and decides allow, deny or ask. "Ask" becomes an approval request to a person; if nobody answers within the rule's timeout, the answer is deny. The default is allow, because the sandbox is the boundary. A harness that never asks is controlled by the sandbox only.
+- **Gates.** See [The process](#the-process).
+- **Sandbox.** Isolation is the provider's job.
+
+### Storage
+
+- One Postgres database holds signals, tasks, threads, runs, leases, timers, definitions, connector instances, users and secrets. Other databases are not supported.
+- Raw transcripts and uploaded files go to a blob store behind a small interface. A local directory is the first implementation.
+- nigel must start locally with one command and no manual database setup. An embedded Postgres is acceptable if it passes the same tests.
+
+### API and CLI
+
+- **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move); threads (history from a cursor, live stream); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets.
+- **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish.
+- **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, and work with tasks (list, show, tail, comment, answer, approve, redirect, cancel, move).
+
+## Testing
+
+- The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
+- Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
+- The path in [First milestone](#first-milestone) runs as an automated test with the fakes, and by hand with real harnesses.
+
+## First milestone
+
+This is the acceptance test for the first version. It uses the example definition from [Definition files](#definition-files).
+
+1. A person labels a GitHub issue `agent`. A task starts at `plan`. The configured Slack channel gets a new thread.
+2. A runner with Docker claims the run and starts Claude Code. The agent reads the issue and asks a question.
+3. The question appears in the Slack thread. A teammate replies. The agent gets the answer with the teammate's name and continues.
+4. The agent hands in `{ plan, risky: true }`. Slack shows Approve and Reject buttons. A click by someone who is not an approver is refused and recorded. An approver approves.
+5. The task moves to `implement`. The agent pushes the branch `task/<task id>`, opens a pull request and hands in `{ pr_url }`. The engine attaches the pull request as an artifact and adds its key to the task.
+6. The `check` action runs the tests on the pushed branch, in a fresh sandbox and without a model. On failure the task returns to `implement`, at most three times. On success the task waits for the pull request to be closed.
+7. A person merges the pull request. The GitHub event answers the gate and the task finishes. Slack and the issue get the pull request link.
+8. `nigel task tail <id> --from-start` replays the whole history, including each transition and the values it used.
+
+The following checks must also pass:
+
+- **Swap.** Change the harness to Codex in the agent file and the sandbox to local in the environment file. The same path passes with no other change.
+- **Crash.** Kill the runner during a run. The lease expires, the run is claimed again, and the task either finishes or needs a decision. It never hangs.
+- **Duplicate.** Deliver the same webhook twice. One task exists. A new comment on the same issue lands in the same task.
+- **Own events.** Add a signal file that matches opened pull requests. The pull request that the agent opens does not start a task.
+- **Late answer.** Answer the question after the warm period. The work continues in the kept sandbox when its runner is alive, and in a fresh sandbox when it is not.
+- **Closed without merge.** Close the pull request without merging. The task needs a decision.
+- **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
+
+## Not decided yet
+
+- Repository layout, package names and build tooling.
+- Libraries: HTTP server, Postgres client, CEL, JSON Schema, Slack and GitHub clients, ACP client.
+- The database schema and the migration tool.
+- The transport of the runner protocol (WebSocket or long-polling) and its exact messages.
+- Exact event type names and payloads, including the normalised payload of each connector event.
+- Exact plug-in signatures.
+- Default numbers: lease length, heartbeat interval, warm period, retention period, the first-claim time for a continuation, the size limit of the text given to a fresh session.
+- How secrets are encrypted at rest.
+- How the one-command local start works.
+- The names of CLI commands.
+
+## Later
+
+These are planned after the first version, in no fixed order.
+
+- A web UI with live view and replay, and taking over a sandbox by hand.
+- Scorers, benchmarks, cost in money, and proposals that turn repeated agent work into action steps.
+- Stages that run in parallel, rules written as code, and conditions judged by a model as an opt-in.
+- More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks) and a GitHub App.
+- Agents that nigel did not start claiming tasks.
+- Several control-plane processes, and several organisations in one deployment.
+
+## Prior art
+
+nigel's design borrows ideas from several projects:
+
+- [Vercel's board](https://github.com/vercel/board): claims that expire, waits with a timeout, and conformance kits for plug-ins.
+- [Warp Factories](https://docs.warp.dev/factories/): a product defined as a tree of files.
+- [swamp](https://github.com/swamp-club/swamp): typed step results, conditions as expressions, and gates that the engine enforces.
+- [OpenHands](https://github.com/OpenHands/OpenHands) and the [Agent Client Protocol](https://agentclientprotocol.com): driving different harnesses through one protocol.
+
+No code from these projects is used.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).
