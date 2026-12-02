@@ -277,7 +277,22 @@ skills: [grilling, tdd@stable]
 - `nigel apply` resolves every reference to one version and stores the skill's files in the definition snapshot. A running task therefore keeps the skills it started with.
 - A stage can add skills to those of its agent with its own `skills` list. One agent can then do several kinds of work, for example write a spec in one stage and review code in another.
 - The runner writes each skill into the folder where the harness looks for skills. The harness adapter names that folder.
+- The runner names the file of every skill in the prompt. The agent therefore reads the skills of its stage even when the harness would not load them by itself.
+- A skill that was written for a chat works unchanged. The agent is told that "the user" means the people on the task, and that the stage prompt wins where it disagrees with a skill.
 - The registry needs no outside account. Other skill sources can be added later as plug-ins.
+
+**Where instructions go.** An agent learns what it needs from four places. The example is a product that writes content.
+
+| What the agent must know | Where it goes | Example |
+| --- | --- | --- |
+| Who it is and how it always behaves | The body of the agent file. The harness gets it as the system prompt, or in front of the first message when the harness has no such setting. | "You write for acme. Use plain words. Make no claim without a source." |
+| How to do one kind of work | A skill, listed in the agent file or on a stage. Several agents and projects can share it, and a task keeps the version it started with. | `brand-voice`: the style guide, the word lists, good and bad examples |
+| What to do in this step | The stage prompt | "Write the launch post from the approved outline." |
+| The facts of this piece of work | The task and the results of earlier stages | The brief, the outline |
+
+Material that is large or changes often, such as product documents, is fetched by the environment's commands or read through the agent's own tools.
+
+A prompt asks; it does not enforce. What must hold is checked by a later stage: a reviewing agent with its own skill hands in findings, and a transition or a gate blocks on them (see [The process](#the-process)).
 
 ### Signals and triage
 
