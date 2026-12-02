@@ -112,7 +112,7 @@ start:                      # runs at the start of every run
 Rules for definitions:
 
 - The engine publishes a JSON Schema for every file type and rejects unknown keys.
-- `nigel validate` checks a definition without applying it.
+- `nigel validate` checks a definition without applying it. It also checks the names that expressions read, such as `result.risky` and `gates.plan_approval`, against the stages, gates and result schemas of the definition (see [The process](tasks-and-process.md#the-process)).
 - `nigel apply` validates and then applies the whole definition as one unit. If validation fails, the previous definition stays active.
 - Each applied definition is stored as a snapshot. A task keeps the snapshot it started with, even after a newer one is applied.
 - `connector: github` names a connector instance. Connector instances are not part of the definition (see [Signals and triage](tasks-and-process.md#signals-and-triage)).

@@ -47,6 +47,8 @@ A task has a state: open, blocked by other tasks, waiting on a person, finished,
 
 A task can name other tasks of its project that it needs. Until they are finished, the task is blocked: it starts no run, and it shows which tasks it waits for and their state. Needs are set when the task is created, so no cycle can form.
 
+From 0.2 a project declares the inputs of its tasks as a JSON Schema, for example a channel and an audience. A signal file fills them from its event with expressions. A person fills them on the command line or through the API. The engine refuses a task whose inputs do not match. Inputs are set when the task is created and never change, so every stage sees the same values. Expressions read them as `task.inputs.<name>`. In 0.1 a task has a title, a body and labels.
+
 The process engine reacts to events in thread order. A reaction and its effects are saved in one transaction, so a crash can neither lose a reaction nor apply it twice. Messages to outside systems go through an outbox with retries.
 
 ## The process
@@ -54,13 +56,17 @@ The process engine reacts to events in thread order. A reaction and its effects 
 A stage is one of two kinds:
 
 - **Agent stage.** Starts a harness in a sandbox with the stage prompt, the task's inputs and the agent's instructions. It costs tokens.
-- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any. The exit code 75 means that the command could not run, for example because a service that it needs is down. The engine then runs the command once more. When it cannot run a second time, the run fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
+- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any.
+  - An action stage can declare a JSON Schema for that JSON with `result`, as an agent stage does. The engine checks what a successful command printed against the schema. When it does not match, the run fails and the task needs a decision. The output of a failed command is not checked, because a failed command often prints nothing.
+  - The exit code 75 means that the command could not run, for example because a service that it needs is down. The engine then runs the command once more. When it cannot run a second time, the run fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
 
 Every agent stage declares a **typed result** as a JSON Schema. The agent hands in the result with an engine tool (see [What an agent can do](#what-an-agent-can-do)). The engine validates it. If a turn ends without a result, the engine reminds the agent once and then fails the run.
 
 A stage can declare **artifacts** that come from its result, as in `implement` above. The engine attaches them once the result is valid, so this does not depend on the agent remembering. An artifact is a link (`url`) or a document (`document`, the text itself), for example a spec or a plan. For each artifact with a URL, the engine asks the project's connectors for a correlation key and adds it to the task.
 
 **Transitions** are expressions in CEL. They can read `result`, `gates`, `task.labels`, `task.visits` and `task.results.<stage>` (the latest result of an earlier stage). The engine evaluates them in order and takes the first match. Evaluation costs nothing and is recorded in the thread with the values it read. If no transition matches, the task needs a decision. A stage can be entered at most five times per task by default; after that the task needs a decision.
+
+**Names are checked before a task runs.** `nigel validate` compares every name that an expression reads with the definition: a stage, a gate, and a field of `result` or of `task.results.<stage>`. A name that nothing declares is an error that names the file and the path. A misspelled field is therefore found when the definition is checked, not hours into a task. For this reason an action stage declares every field that an expression reads from its output. A part of a result that allows additional properties is not checked.
 
 Conditions judged by a model are not part of the first version. The planned form is a **judge step**. It asks a decision model one typed question about the task, for example "does this change touch the public API?", and hands in the answer with its probability. A transition can require a minimum probability and send the task to a person below it. The model sits behind a plug-in, for example TypeSafe's Jev or an LLM, so the engine depends on no vendor.
 
@@ -77,6 +83,8 @@ Until then a judgement is a stage of its own. An agent stage, or an action stage
 - `who` is the role a person needs to answer. A gate with `on` needs no `who`: the connector has verified the event, and triage has matched it to this task.
 - The first valid answer wins. An answer from someone without the role is refused and recorded.
 - A gate that times out puts the task into needs decision.
+
+From 0.2 a `signal` gate can declare a JSON Schema for its payload. The engine then refuses a payload that does not match, and a board shows the choices to the person. An approval answers yes or no. Such a gate carries a value, for example one of `ship`, `fix` and `abandon`, and a transition reads it.
 
 In the example of [Definition files](definitions.md#definition-files), the `merged` gate waits until the pull request is closed. If it was merged, the task finishes. If it was closed without a merge, no transition matches and the task needs a decision.
 

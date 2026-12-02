@@ -74,7 +74,7 @@ type EventType =
 // why a task needs a decision
 type DecisionReason =
   | 'no_transition' | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'
-  | `run_failed:${string}`   // the run's own reason: no_result, setup_failed, setup_timeout, harness_silent, could_not_run, runner_lost, budget_time, timeout, …
+  | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, could_not_run, runner_lost, budget_time, timeout, …
 ```
 
 An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false.

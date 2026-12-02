@@ -13,6 +13,7 @@ A harness, a sandbox, a connector and a board do different things, so each kind 
 - its name and version, and the nigel versions it works with;
 - what it provides: one or more of harness, sandbox, connector and board, each with a name and its capabilities;
 - a schema for its settings, with the secrets marked;
+- upgrade steps for its settings. When the schema changes, each step turns the settings that were stored under an older version into the next one. Steps only go forward;
 - for each part, the process that runs it: the control plane or the runner. A connector can have a part in both, because the runner fetches sources and hands out credentials.
 
 **How a plug-in runs.**
