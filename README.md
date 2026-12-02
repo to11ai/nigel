@@ -452,6 +452,10 @@ Implementations in the first version:
 
 The adapter starts the harness in a mode where it asks for permission, so the engine can decide (see [Control at the edges](#control-at-the-edges)). Each adapter records in its capabilities what its harness reports and supports.
 
+A capability is true only when it works. The engine decides from the capabilities what it does, and it never calls a method to find out. The conformance kit fails an adapter that declares more than it can do.
+
+**What ACP gives today.** Steering during a turn is not part of the protocol. It is an extension that the Claude Code wrapper implements; an agent without it gets a comment at the start of its next turn. A redirect is a cancel followed by a new turn in the same session. A permission request is a call that waits on the live connection, so it ends when the runner is gone. Whether Claude Code and Codex need adapters for their native interfaces is decided in 0.3, from measurement.
+
 **Sandbox provider**
 
 ```ts
@@ -500,7 +504,7 @@ Implementations in the first version:
 A connector has two halves, and both are optional:
 
 - **Receive.** Verify a webhook, turn it into signals with their delivery ID and correlation keys, and name the outside actor.
-- **Notify.** Post milestones for a task, post questions and approval requests, and turn replies and button clicks back into signals.
+- **Notify.** Post milestones for a task, post questions and approval requests, and turn replies and button clicks back into signals. Milestones come from one typed stream that the API also serves, so a connector stays thin.
 
 A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know.
 
@@ -580,7 +584,7 @@ When several people act at once, the engine puts every action into the task's th
   - The runner always enforces time. Tokens are enforced when the adapter reports usage. If a harness reports no usage, only the time limit applies, and `nigel validate` warns when a token budget is set for it.
   - There are no money amounts in the first version, because the engine keeps no price table. Usage events record tokens per model, so cost can be worked out later.
   - When a limit is hit, the engine interrupts the run and the task needs a decision. An approver raises the task's limit or cancels. After a raise, the engine queues a continuation.
-- **Permissions.** When a harness asks "may I do this?", the engine answers from the agent's ordered `permissions` rules. A rule matches on the kind of tool call and a pattern, and decides allow, deny or ask. "Ask" becomes an approval request to a person; if nobody answers within the rule's timeout, the answer is deny. The default is allow, because the sandbox is the boundary. A harness that never asks is controlled by the sandbox only.
+- **Permissions.** When a harness asks "may I do this?", the engine answers from the agent's ordered `permissions` rules. A rule matches on the kind of tool call and a pattern, and decides allow, deny or ask. "Ask" becomes an approval request to a person; if nobody answers within the rule's timeout, the answer is deny. When the runner is lost while a request is open, the request closes as expired, and the person is told. The default is allow, because the sandbox is the boundary. A harness that never asks is controlled by the sandbox only.
 - **Gates.** See [The process](#the-process).
 - **Sandbox.** Isolation is the provider's job.
 
@@ -596,6 +600,8 @@ When several people act at once, the engine puts every action into the task's th
 - **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move), and store skills.
 - **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
+- **Reading a thread.** A client reads from a position, in pages of a fixed maximum size, and follows the live stream from the last position it saw. It skips an event type that it does not know and still moves its position, so an older client works with a newer server.
+- **Writes are safe to repeat (from 0.2).** Every write carries a command id. The engine stores the reply under that id in the same transaction as the change, and a repeated command gets the stored reply. A connector derives the id from the outside event, so a webhook or a click that arrives twice changes nothing.
 
 ## Implementation
 
@@ -710,6 +716,7 @@ nigel task cancel <id>
 
 - The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
 - Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
+- An adapter for a real harness is also tested with recorded sessions. The frames that the harness sent are replayed through the adapter, without a model.
 - The acceptance path of each milestone runs as an automated test with the fakes, and by hand with real harnesses.
 
 ## Milestones
@@ -719,9 +726,9 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 | Milestone | Who it is for | What it adds |
 | --- | --- | --- |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, skills from the definition folder |
-| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, the skill registry |
-| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
-| **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens), scorers and judge steps, benchmarks that replay recorded tasks against a changed definition |
+| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, writes that are safe to repeat, the skill registry |
+| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, a measured decision on native adapters for Claude Code and Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
+| **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens), scorers and judge steps, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models |
 | **0.5 Console** | Everyone who watches the work | A web UI: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
 
 The first version is complete with 0.3. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release. The repository holds no plans: a plan belongs to its issue.
@@ -800,6 +807,7 @@ The choices for milestone 0.1 are in [Implementation](#implementation). These po
 - The normalised payload of each connector event, and the Slack and GitHub client libraries.
 - Exact plug-in signatures. They are final when the conformance kits ship.
 - Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
+- Whether the warm period depends on the adapter: short when the harness can resume a session by itself, long when it cannot.
 - How secrets are encrypted at rest.
 - The build and packaging for a published release.
 
@@ -824,6 +832,7 @@ nigel's design borrows ideas from several projects:
 - [OpenHands](https://github.com/OpenHands/OpenHands) and the [Agent Client Protocol](https://agentclientprotocol.com): driving different harnesses through one protocol.
 - The ["grill me" skill](https://www.aihero.dev/skills-grill-me) by Matt Pocock: an agent that questions people in rounds until no question is left.
 - [OpenComputer](https://github.com/diggerhq/opencomputer): credentials that stay outside the sandbox, warm spares, a message that joins a running turn, and a brake for everyone on the task.
+- [T3 Code](https://github.com/pingdotgg/t3code): adapter tests that replay recorded sessions, stored replies for repeated commands, and capability records that say only what works.
 
 No code from these projects is used.
 
