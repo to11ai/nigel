@@ -4,6 +4,7 @@ These rules apply to people and to agents.
 
 ## Read first
 
+- [README.md](README.md) says what nigel is, why it exists, what it must be best at and what it must never become.
 - The design is in [docs/design](docs/design/). Read [Overview](docs/design/overview.md) and the document for the part you change before you change code. [Implementation](docs/design/implementation.md) has the layout, the libraries, the states and events, and the default numbers.
 - [docs/roadmap.md](docs/roadmap.md) says what each milestone builds.
 - Work is tracked in GitHub issues. One issue is one pull request.
@@ -11,7 +12,9 @@ These rules apply to people and to agents.
 ## Documents
 
 - The repository holds design documents. They describe what exists, or what the current milestone builds.
-- `README.md` stays short: what nigel is, its status, and where to read more. Design text goes into `docs/design/`, one document per topic. Milestones go into `docs/roadmap.md`.
+- `README.md` is for a reader who decides whether nigel fits. It lets that reader understand the project without opening another document. It holds what nigel is, its status, what can be built with it, why it exists, what it must be best at and must never become, how it works in short with one example of a process, the milestones in one table, and where to read more. Do not shorten it and do not move these parts out.
+- `docs/design/` is for a reader who is about to read or change the design. Definition syntax, interfaces, states and numbers go there, one document per topic, and not into `README.md`. Milestones go into `docs/roadmap.md`.
+- A piece of text has one home. "Why", "What nigel must be best at" and "What nigel must never become" are in `README.md` only, and `docs/design/overview.md` links to them. Do not copy text from one document into another; link to it.
 - The repository holds no plans, proposals or decision logs. A plan belongs to its issue. The reason for a choice goes into a short "Why" next to what it explains.
 - A change that alters behaviour described in the design updates the design in the same pull request.
 

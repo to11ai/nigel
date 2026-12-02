@@ -1,13 +1,8 @@
 # Overview
 
-Why nigel exists, what it must do, and the terms it uses.
+What the first version must do, the ground rules, why nigel is a control plane, the terms and the flow.
 
-## Why
-
-nigel is meant to run agent work for many kinds of product, for example a software factory. Engines that exist today tend to be tied to one product, tied to one vendor's hosted control plane, or slow to pick up new harnesses and models. Two needs follow from that:
-
-1. Work must be able to enter from anywhere: Slack, Linear, a spec, a failing test, an incoming call.
-2. Every part must be swappable: harness, model, sandbox.
+The [README](../../README.md) says what nigel is, why it exists, what it must be best at and what it must never become. Those parts are written down there only.
 
 ## Goals
 
@@ -21,23 +16,13 @@ nigel is meant to run agent work for many kinds of product, for example a softwa
 - Steps that need no model cost no tokens.
 - One path that works end to end (see [Milestones](../roadmap.md#milestones)).
 
-### What nigel must be best at
-
-- **Proof.** Every transition is recorded with the values it read and with who approved. Anyone can check why a task is where it is.
-- **Speed.** A run starts from a kept sandbox, a warm spare or a snapshot whenever it can.
-- **Choice.** Any harness, any model, any kind of sandbox and any connector, each behind an interface with a conformance kit.
-- **Watching and steering.** People see the work live where they already talk, and they can steer it in the middle of a turn.
-- **Measurement.** Cycle time, rework, active time and tokens come from the thread, exact and without extra instrumentation. Recorded tasks can be replayed against a changed definition.
-- **Context and governance.** What an agent was told is typed and recorded. Rules that people would check by hand are gates.
-- **Openness.** Self-hosted, Postgres only, and no fee per agent or per run.
-
 ### Not in the first version
 
 - A web UI. The first version has an API, a CLI and Slack.
 - Taking over a sandbox by hand.
 - Scorers, benchmarks and self-improvement.
 - Plug-ins for other automation tools. The deterministic step in the first version runs a command.
-- Sandbox providers beyond local, Docker, the warm pool and one provider with snapshots. Hosted services (E2B, Daytona, Vercel Sandbox, Unikraft Cloud) and Kubernetes follow.
+- Sandbox providers beyond local, Docker, the warm pool and one provider with snapshots. Hosted services (E2B, Daytona, Vercel Sandbox, Unikraft Cloud) and Kubernetes follow, and so does a hosted agent service such as Claude Managed Agents (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)).
 - Connectors other than GitHub and Slack. Schedules and generic webhooks come next.
 - A GitHub App. The GitHub connector uses a token at first.
 - Rules written as code by product builders. The internal rule interface exists, but only built-in rules use it.
@@ -48,15 +33,6 @@ nigel is meant to run agent work for many kinds of product, for example a softwa
 - Budgets in money. The engine keeps no price table. Budgets are in active time and tokens (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 - Syncing a definition from a git repository. A definition is applied with the CLI.
 - Real-time voice.
-
-### What nigel must never become
-
-The project has failed, even if it works, when any of these is true.
-
-- The engine contains its own agent loop or calls a model to do agent work.
-- The core knows about repositories, pull requests or code. Those belong in connectors, definitions and artifacts.
-- Running nigel needs an account with a vendor, to11 included.
-- A person cannot find out why something happened from the task history alone.
 
 ## Ground rules
 
@@ -77,7 +53,7 @@ Three designs were considered for what sits at the center.
 | A shared board at the center | Everything is a message or task on a shared log; agents pull work | Most dynamic, smallest core. Nothing enforces a process. |
 | **A control plane at the center** | A durable task log, rules that react to events, and runners that start agents | Enforced where rules exist, dynamic elsewhere. Most design up front. |
 
-nigel uses the control plane. It matches both needs from [Why](#why). It also contains a board: every task has a shared thread that agents and people read and write (see [Boards](people-and-boards.md#boards)).
+nigel uses the control plane. It matches both needs from [Why](../../README.md#why). It also contains a board: every task has a shared thread that agents and people read and write (see [Boards](people-and-boards.md#boards)).
 
 A fourth design, a lead agent that delegates to sub-agents, was dropped early. Harnesses already do this inside themselves.
 
@@ -86,6 +62,7 @@ A fourth design, a lead agent that delegates to sub-agents, was dropped early. H
 | Term | Meaning |
 | --- | --- |
 | Project | One product built on nigel. It has one active definition. |
+| Factory | The plain word for a project: work comes in, moves through stages and leaves as a finished result. The README uses it. The design documents say project. |
 | Definition | A folder of YAML and Markdown files that describes a project. |
 | Connector | A plug-in for an outside system. It can receive signals and act as a board. It is set up once per deployment as a named instance. |
 | Board | A place where people see tasks, read along, answer, approve and steer. nigel has its own; Slack and others are plug-ins. |

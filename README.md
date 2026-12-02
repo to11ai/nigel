@@ -4,12 +4,42 @@ nigel is an open-source orchestration engine for AI agents. It turns signals fro
 
 > **Status: design stage.** Nothing described here is built yet. The design for the first version is in [docs/design](docs/design/), and the plan is in [docs/roadmap.md](docs/roadmap.md).
 
+## What you can build with it
+
+A project on nigel is a factory. Work comes in, moves through stages and leaves as a finished result. An agent does a stage, or a plain command does, and a person approves where the process says so.
+
+- **A software factory** takes an issue to a merged pull request. It is the first one, because nigel is built with nigel. Milestone 0.1 builds it.
+- **A content factory** would take a brief to a published post. One agent writes the outline, a second writes the post, a third reviews it against the style guide, and a person approves it. This one is an example. No milestone builds it.
+
+The core of nigel does not know what a repository or a post is. The stages, the agents and their instructions are files of the project. The same engine can therefore run both factories, and any other work that several agents share.
+
 ## Why
 
 nigel is meant to run agent work for many kinds of product, for example a software factory. Engines that exist today tend to be tied to one product, tied to one vendor's hosted control plane, or slow to pick up new harnesses and models. Two needs follow from that:
 
 1. Work must be able to enter from anywhere: Slack, Linear, a spec, a failing test, an incoming call.
 2. Every part must be swappable: harness, model, sandbox.
+
+## What nigel must be best at
+
+- **Proof.** Every transition is recorded with the values it read and with who approved. Anyone can check why a task is where it is.
+- **Speed.** A run starts from a kept sandbox, a warm spare or a snapshot whenever it can.
+- **Choice.** Any harness, any model, any kind of sandbox and any connector, each behind an interface with a conformance kit. A run can execute in a folder or a git worktree on your machine, in a container, in a microVM, in a hosted sandbox, or with a hosted agent service such as Claude Managed Agents (see [Where a run executes](docs/design/runs-and-sandboxes.md#where-a-run-executes)). The first version covers the folder, the worktree, the container and either a microVM or a hosted sandbox. The other kinds, the hosted agent service among them, come later.
+- **Watching and steering.** People see the work live where they already talk, and they can steer it in the middle of a turn.
+- **Measurement.** Cycle time, rework, active time and tokens come from the thread, exact and without extra instrumentation. Recorded tasks can be replayed against a changed definition.
+- **Context and governance.** What an agent was told is typed and recorded. Rules that people would check by hand are gates.
+- **Openness.** Self-hosted, Postgres only, and no fee per agent or per run.
+
+## What nigel must never become
+
+The project has failed, even if it works, when any of these is true.
+
+- The engine contains its own agent loop or calls a model to do agent work.
+- The core knows about repositories, pull requests or code. Those belong in connectors, definitions and artifacts.
+- Running nigel needs an account with a vendor, to11 included.
+- A person cannot find out why something happened from the task history alone.
+
+The goals of the first version, and what it leaves out, are in [Overview](docs/design/overview.md#goals).
 
 ## How it works, in short
 
@@ -20,7 +50,22 @@ nigel is meant to run agent work for many kinds of product, for example a softwa
 5. Everything that happens is an event in the task's **thread**. People read it on a **board**, answer questions, approve and steer.
 6. The engine checks the result of each stage and decides what comes next. Order, approvals and budgets do not depend on an agent behaving well.
 
-[Overview](docs/design/overview.md) has the goals, the ground rules, the terms and the full picture.
+[Overview](docs/design/overview.md) defines each term and shows the full flow.
+
+## A process, as an example
+
+A project declares its process in files. This example takes a labelled issue to a merged pull request.
+
+| Stage | Done by | What the engine does |
+| --- | --- | --- |
+| `plan` | An agent | Reads the typed result of the stage. A risky plan waits for an approver, and a rejected plan goes back to the agent. |
+| `implement` | An agent | Starts this stage only when the plan has passed. The agent pushes a branch and opens a pull request. |
+| `check` | A command, without a model | Sends the task back to `implement` when the tests fail, at most three times. After that the task waits for the merge. |
+| The merge | A person | Ends the task when the pull request is merged. |
+
+When no rule fits, for example after the third failed check, the task waits for a decision from a person.
+
+The files of this example are in [Definitions and skills](docs/design/definitions.md#definition-files).
 
 ## Milestones
 
@@ -38,7 +83,7 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 
 | Document | What it holds |
 | --- | --- |
-| [Overview](docs/design/overview.md) | Why, goals, ground rules, terms, the flow |
+| [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow |
 | [Definitions and skills](docs/design/definitions.md) | The files that describe a project, and how an agent gets its instructions |
 | [Tasks and the process](docs/design/tasks-and-process.md) | Signals, tasks and threads, stages and gates, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |
