@@ -51,7 +51,7 @@ Rules for working on nigel, for people and for agents, are in [AGENTS.md](AGENTS
 
 ## Influences
 
-nigel is highly influenced by [Vercel's board](https://github.com/vercel/board), [Warp Factories](https://docs.warp.dev/factories/), [swamp](https://github.com/swamp-club/swamp), [OpenHands](https://github.com/OpenHands/OpenHands), the [Agent Client Protocol](https://agentclientprotocol.com), [OpenComputer](https://github.com/diggerhq/opencomputer), [beads](https://github.com/gastownhall/beads), [Gas City](https://github.com/gastownhall/gascity), [T3 Code](https://github.com/pingdotgg/t3code) and the ["grill me" skill](https://www.aihero.dev/skills-grill-me) by Matt Pocock. No code from these projects is used.
+nigel is highly influenced by [Vercel's board](https://github.com/vercel/board), [Warp Factories](https://docs.warp.dev/factories/), [swamp](https://github.com/swamp-club/swamp), [OpenHands](https://github.com/OpenHands/OpenHands), the [Agent Client Protocol](https://agentclientprotocol.com), [OpenComputer](https://github.com/diggerhq/opencomputer), [beads](https://github.com/gastownhall/beads), [Gas City](https://github.com/gastownhall/gascity) and [T3 Code](https://github.com/pingdotgg/t3code). No code from these projects is used.
 
 ## Licence
 
