@@ -1,6 +1,37 @@
 # Plug-ins
 
-The parts of nigel that can be exchanged, and the interface of each.
+The parts of nigel that can be exchanged, how they are described, and the interface of each.
+
+## One frame for every plug-in
+
+A harness, a sandbox, a connector and a board do different things, so each kind keeps an interface of its own. What they share is how a plug-in is named, described, configured and checked. That shared part is one frame.
+
+**Why.** Projects with plug-ins from outside authors all ended up with such a frame: a name, a version, the kinds provided, a schema for settings, and the host version that fits. None of them merged the behaviour of different kinds into one interface. The parts that were costly to change later were names, an interface once others used it, and trust defaults. A package split, a registry and signing were added later without harm.
+
+**The manifest.** Every plug-in has one manifest. It declares:
+
+- its name and version, and the nigel versions it works with;
+- what it provides: one or more of harness, sandbox, connector and board, each with a name and its capabilities;
+- a schema for its settings, with the secrets marked;
+- for each part, the process that runs it: the control plane or the runner. A connector can have a part in both, because the runner fetches sources and hands out credentials.
+
+**How a plug-in runs.**
+
+| Kind | Form | Why |
+| --- | --- | --- |
+| Harness | Data only, when the harness speaks the Agent Client Protocol: a command, its flags and its capabilities. Code is the way out for a harness that needs more. | The protocol is the boundary, and the harness is a process of its own already. |
+| Sandbox, connector, board | A TypeScript package in the process that hosts it. | It is the simplest form to write and to type. A plug-in in the process has no isolation, so a deployment installs only what it trusts. |
+
+A form for plug-ins in other languages, as a separate executable that is tested from outside, is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)).
+
+**Rules that hold from the first version.**
+
+- A definition refers to a plug-in by its name: `harness: { type: claude-code }`, `sandbox: local`, `connector: github`. The name of a published plug-in never changes.
+- The plug-ins that ship with nigel use the same interface as any other. There is no second, internal way.
+- No type of an outside protocol or library appears in an interface.
+- A capability is true only when it works, and the conformance kit tries every capability that a plug-in declares.
+
+**When.** In 0.1 and 0.2 every plug-in is built in, and only the naming rule matters. The manifest, the loading of plug-ins from packages and one command that runs the conformance kit for whatever a plug-in provides come in 0.3, together with the kits. A registry and signing come after that.
 
 ## Plug-in interfaces
 

@@ -8,7 +8,7 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 | --- | --- | --- |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, approvals bound to the result they were given for, tasks that wait for other tasks, skills from the definition folder |
 | **0.2 Teams** | A team in Slack and GitHub | The board interface with its conformance kit, the Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, buttons bound to one approval request, writes that are safe to repeat, deliveries deduplicated on their signed content, a link to the thread in the first message of a task, the skill registry |
-| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, a measured decision on native adapters for Claude Code and Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, usage events that count only once, permission requests to people, stored secrets, a cleanup step after a task ends, a retry after an outage of the model provider, conformance kits, a nightly test of each harness against the real thing |
+| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, a measured decision on native adapters for Claude Code and Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, usage events that count only once, permission requests to people, stored secrets, the plug-in manifest and plug-ins loaded from packages, a cleanup step after a task ends, a retry after an outage of the model provider, conformance kits, a nightly test of each harness against the real thing |
 | **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens) per stage, per model and per version of a definition, scorers and judge steps, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models, harness tests against a second model |
 | **0.5 Console** | Everyone who watches the work | A web UI on nigel's own board: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
 
@@ -87,6 +87,7 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 
 - The transport of the runner protocol (WebSocket or long-polling) and its exact messages.
 - The normalised payload of each connector event, and the Slack and GitHub client libraries.
+- Whether a plug-in can also be a separate executable in any language, tested from outside by one command. Sandbox providers are the first candidate.
 - Whether nigel serves Vercel Board's protocol on top of its own threads. A short test comes before the connectors of 0.2 are built: one task mirrored end to end, an approval tied to a nigel user, and sync with Slack without Vercel services. If it holds, that sync can take the place of connectors that nigel would write itself.
 - Exact plug-in signatures. They are final when the conformance kits ship.
 - Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
@@ -105,6 +106,6 @@ These are planned after the milestones above, in no fixed order.
 - Time: a gate that waits until a set time, tasks that start on a schedule, and a mode for tasks that run with nobody there, in which an agent records its open questions in its result instead of asking.
 - A check with a third outcome, "could not tell", that runs again under a limit of its own.
 - In nigel's own definition: artifacts that name what they were made from, and an action stage that checks coverage, for example that every requirement has an issue.
-- More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment.
+- More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment. A registry for plug-ins, and signing.
 - Agents that nigel did not start claiming tasks.
 - Several control-plane processes, and several organisations in one deployment.
