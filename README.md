@@ -684,12 +684,12 @@ nigel task cancel <id>
 
 ## Milestones
 
-nigel is built with nigel. The first release is the smallest engine that can take a task for its own repository from a plan to a pull request. Everything after it is built as nigel tasks.
+nigel is built with nigel. The first release is the smallest engine that can take work on its own repository from an idea to a merged pull request. Everything after it is built as nigel tasks.
 
 | Milestone | Who it is for | What it adds |
 | --- | --- | --- |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, skills from the definition folder |
-| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, questions to several people in a Slack thread, the skill registry |
+| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, redirect), questions put to several people, the skill registry |
 | **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
 | **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens), scorers and judge steps, benchmarks that replay recorded tasks against a changed definition |
 | **0.5 Console** | Everyone who watches the work | A web UI: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
@@ -698,25 +698,44 @@ The first version is complete with 0.3. Work is tracked in [GitHub issues](https
 
 ### 0.1: nigel builds nigel
 
-The definition is the folder `.nigel/` of this repository. Everything runs on one machine and is driven from the command line.
+The definition is the folder `.nigel/` of this repository. Everything runs on one machine and is driven from the command line. `nigel up` starts the control plane, a runner and a database with one command, and `nigel apply .nigel` applies the definition.
 
-1. `nigel up` starts the control plane, a runner and a database with one command.
-2. `nigel apply .nigel` applies the definition. `nigel task create` starts a task at `plan`, or at `grill` when the person asks for that.
-3. At `grill`, Claude Code asks questions in rounds, and the person answers with `nigel task answer`. The session stays open between rounds. The stage ends with a list of decisions.
-4. At `plan`, the agent hands in a plan. The task waits until the person approves or rejects it. A rejection sends the task back to `plan` with the person's note.
-5. At `implement`, the agent works on the branch `task/<task id>`, pushes it, opens a pull request and hands in `{ pr_url }`. The engine attaches the pull request as an artifact.
-6. The `check` action runs the project's checks on the pushed branch, in a fresh workspace and without a model. On failure the task returns to `implement`, at most three times, and the agent gets the end of the failed output.
-7. On success the task waits for the pull request. In 0.1 the person reports the merge with `nigel task signal`. From 0.2 the GitHub connector does this.
-8. `nigel task tail <id> --from-start` replays the whole history, including each transition and the values it used.
+The stages below are files in `.nigel/`. The engine's code names none of them, and another product declares other stages.
+
+**A feature** is an idea that is not specified yet. Its task starts with `nigel task create --start grill` and ends when its issues exist.
+
+1. At `grill`, Claude Code asks questions in rounds, and the person answers with `nigel task answer`. The session stays open between rounds. The stage ends with a list of decisions.
+2. At `spec`, the agent writes the spec and hands it in. The engine attaches it to the task as a document.
+3. At `spec_review`, a second agent that cannot change files reviews the spec. It hands in findings, each with a severity. A critical or high finding sends the task back to `spec`. Otherwise the task waits until the person approves or rejects the spec.
+4. At `issues`, the agent splits the approved spec into issues, one per pull request, and creates them. Each issue is then started as its own task.
+5. A last action opens a pull request when the earlier stages changed the glossary.
+
+**An issue** is the spec for one pull request. Its task starts at `triage`, the default.
+
+1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant.
+2. At `plan`, the agent hands in a plan: the steps with their files, the tests and the risks.
+3. At `plan_review`, the reviewing agent checks the plan against the code. A critical or high finding sends the task back to `plan`. Otherwise the task waits until the person approves or rejects the plan.
+4. At `implement`, the agent works on the branch `task/<task id>`, pushes it and hands in the commit. Every later stage works on exactly this commit.
+5. The `check` action runs the project's checks in a fresh workspace and without a model. On failure the task returns to `implement`, and the agent gets the end of the failed output.
+6. At `review`, the reviewing agent reviews the change. A `security` review follows when triage marked the change as security-relevant. A critical or high finding sends the task back to `implement`.
+7. At `conformance`, the reviewing agent compares the commit with the approved plan, step by step. A deviation that it cannot justify waits for the person.
+8. The `pull_request` action opens the pull request, and the engine attaches it as an artifact. The task then waits for the merge. In 0.1 the person reports the merge with `nigel task signal`. From 0.2 the GitHub connector does this.
+9. At `outcome`, the agent compares what the task asked for with what was merged.
+
+A task returns to `implement` at most three times. After that, and whenever no transition matches, the task needs a decision from the person. `nigel task tail <id> --from-start` replays the whole history, including each transition and the values it used.
+
+The stages `grill`, `spec` and `plan` use three skills from [mattpocock/skills](https://github.com/mattpocock/skills), unchanged: `grilling`, `to-spec` and `domain-modeling`. The last one keeps the project's glossary up to date. Each review stage has a rules file that says what to check, what blocks, what only warns and what must not be flagged.
 
 The following checks must also pass:
 
+- **Findings.** A spec or a plan with a critical or high finding never reaches the person.
+- **One commit.** The check, the reviews and the pull request use the commit that the agent handed in. A commit that was not pushed fails the run.
 - **Crash.** Kill `nigel up` during a run and start it again. The lease expires, the run is queued again, and the task either finishes or needs a decision. It never hangs.
 - **Late answer.** Answer a question after the warm period. The work continues in a fresh session, which gets the questions and answers from the thread.
 - **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
-- **No tokens.** The `check` stage starts no harness.
+- **No tokens.** The action stages start no harness.
 
-0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the Docker sandbox, a second harness, token budgets, kept sandboxes and the skill registry.
+0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the redirect steering level, the Docker sandbox, a second harness, token budgets, kept sandboxes and the skill registry.
 
 ### The first version: acceptance test
 
