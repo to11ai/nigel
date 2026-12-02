@@ -39,13 +39,23 @@ nigel is meant to run agent work for many kinds of product, for example a softwa
 - Steps that need no model cost no tokens.
 - One path that works end to end (see [Milestones](#milestones)).
 
+### What nigel must be best at
+
+- **Proof.** Every transition is recorded with the values it read and with who approved. Anyone can check why a task is where it is.
+- **Speed.** A run starts from a kept sandbox, a warm spare or a snapshot whenever it can.
+- **Choice.** Any harness, any model, any kind of sandbox and any connector, each behind an interface with a conformance kit.
+- **Watching and steering.** People see the work live where they already talk, and they can steer it in the middle of a turn.
+- **Measurement.** Cycle time, rework, active time and tokens come from the thread, exact and without extra instrumentation. Recorded tasks can be replayed against a changed definition.
+- **Context and governance.** What an agent was told is typed and recorded. Rules that people would check by hand are gates.
+- **Openness.** Self-hosted, Postgres only, and no fee per agent or per run.
+
 ### Not in the first version
 
 - A web UI. The first version has an API, a CLI and Slack.
 - Taking over a sandbox by hand.
 - Scorers, benchmarks and self-improvement.
 - Plug-ins for other automation tools. The deterministic step in the first version runs a command.
-- Cloud sandbox providers (E2B, Daytona, Vercel Sandbox, Kubernetes).
+- Sandbox providers beyond local, Docker, the warm pool and one provider with snapshots. Hosted services (E2B, Daytona, Vercel Sandbox, Unikraft Cloud) and Kubernetes follow.
 - Connectors other than GitHub and Slack. Schedules and generic webhooks come next.
 - A GitHub App. The GitHub connector uses a token at first.
 - Rules written as code by product builders. The internal rule interface exists, but only built-in rules use it.
@@ -107,7 +117,7 @@ A fourth design, a lead agent that delegates to sub-agents, was dropped early. H
 | Run | One execution of a stage for a task. |
 | Continuation | A run that carries on from an earlier run of the same stage. |
 | Runner | A process that claims runs and executes them. |
-| Environment | Where a run executes: sandbox provider, image, setup commands. |
+| Environment | Where a run executes: sandbox provider, image, setup and start commands. |
 | Harness | The agent runtime, for example Claude Code or Codex. |
 | Sandbox | The isolated place where a run's commands execute. |
 | Artifact | A result attached to a task: a link, a file, a document. |
@@ -146,7 +156,7 @@ A project is described by files.
 project.yaml              name, budget, notifications, the process
 agents/<name>.md          front matter is configuration; the body is the instructions
 signals/<name>.yaml       which signals start work, and where
-environments/<name>.yaml  sandbox provider, image, setup commands
+environments/<name>.yaml  sandbox provider, image, setup and start commands
 skills/<name>/SKILL.md    optional skills, copied into the sandbox
 ```
 
@@ -236,8 +246,11 @@ start: plan
 sandbox: docker
 image: node:24
 secrets: [GITHUB_TOKEN]
-setup:
+setup:                      # prepares what does not depend on the task; the result may be reused
   - git clone "https://x-access-token:$GITHUB_TOKEN@github.com/acme/api.git" .
+  - npm ci
+start:                      # runs at the start of every run
+  - git fetch origin
   - git checkout "task/$NIGEL_TASK_ID" 2>/dev/null || git checkout -b "task/$NIGEL_TASK_ID"
   - npm ci
 ```
@@ -262,6 +275,7 @@ skills: [grilling, tdd@stable]
 - A name is looked up in the definition's `skills/` folder first and then in the **skill registry**.
 - The skill registry belongs to the deployment, and all its projects share it. `nigel skill store <name> --dir <folder>` saves a new version. A label such as `stable` points at one version. A reference without a label means the label `latest`.
 - `nigel apply` resolves every reference to one version and stores the skill's files in the definition snapshot. A running task therefore keeps the skills it started with.
+- A stage can add skills to those of its agent with its own `skills` list. One agent can then do several kinds of work, for example write a spec in one stage and review code in another.
 - The runner writes each skill into the folder where the harness looks for skills. The harness adapter names that folder.
 - The registry needs no outside account. Other skill sources can be added later as plug-ins.
 
@@ -319,7 +333,7 @@ A stage is one of two kinds:
 
 Every agent stage declares a **typed result** as a JSON Schema. The agent hands in the result with an engine tool (see [What an agent can do](#what-an-agent-can-do)). The engine validates it. If a turn ends without a result, the engine reminds the agent once and then fails the run.
 
-A stage can declare **artifacts** that come from its result, as in `implement` above. The engine attaches them once the result is valid, so this does not depend on the agent remembering. For each artifact with a URL, the engine asks the project's connectors for a correlation key and adds it to the task.
+A stage can declare **artifacts** that come from its result, as in `implement` above. The engine attaches them once the result is valid, so this does not depend on the agent remembering. An artifact is a link (`url`) or a document (`document`, the text itself), for example a spec or a plan. For each artifact with a URL, the engine asks the project's connectors for a correlation key and adds it to the task.
 
 **Transitions** are expressions in CEL. They can read `result`, `gates`, `task.labels`, `task.visits` and `task.results.<stage>` (the latest result of an earlier stage). The engine evaluates them in order and takes the first match. Evaluation costs nothing and is recorded in the thread with the values it read. If no transition matches, the task needs a decision. A stage can be entered at most five times per task by default; after that the task needs a decision.
 
@@ -350,7 +364,7 @@ Stages run one after another in the first version. Running stages in parallel is
 - Entering a stage queues a run. The run names an environment.
 - A runner announces which sandbox providers it has. It claims the oldest queued run that it can execute.
 - A claim is a **lease** that the runner renews with a heartbeat. If the runner dies, the lease expires. The run is then queued again, up to a maximum number of attempts (two by default). After that the run fails and the task needs a decision.
-- The runner creates the sandbox, runs the setup commands, injects the allowed secrets, starts the harness through its adapter, forwards events, and reports the end state.
+- The runner creates the sandbox, runs the setup and start commands, injects the allowed secrets, starts the harness through its adapter, forwards events, and reports the end state.
 - The runner always enforces the time limit of a run.
 
 The runner protocol is outbound-only and language-neutral. Appending events is safe to retry.
@@ -360,7 +374,8 @@ The runner protocol is outbound-only and language-neutral. Appending events is s
 - Every run gets these environment variables: `NIGEL_PROJECT`, `NIGEL_TASK_ID`, `NIGEL_STAGE`, `NIGEL_RUN_ID`.
 - A stage or an environment can declare more with `env`. Each value is an expression over the task, for example `PR_URL: task.results.implement.pr_url`.
 - Values are passed as environment variables. They are never pasted into command text.
-- The core has no repository feature. An environment prepares its workspace with setup commands. In the example, every run clones the repository and checks out the branch `task/<task id>`. That is how `check` tests what `implement` pushed.
+- The core has no repository feature. An environment prepares its workspace with commands. In the example, every run works on a clone of the repository with the branch `task/<task id>` checked out. That is how `check` tests what `implement` pushed.
+- An environment has two lists of commands. `setup` prepares what does not depend on the task, for example cloning and installing dependencies, and the engine may reuse its result. `start` runs at the start of every run, for example to fetch and check out the task's branch.
 
 **Waiting and continuing.** A kept sandbox saves time and tokens, so the engine reuses one when it can.
 
@@ -370,6 +385,15 @@ The runner protocol is outbound-only and language-neutral. Appending events is s
 4. If that runner does not claim in time, or the sandbox is gone, or the adapter cannot resume, any runner takes the continuation. It starts a fresh sandbox and a new session. The new session gets the stage prompt, the task's inputs, earlier results, the questions, answers and comments from the thread, and the new answer. The engine builds this text without a model.
 
 The same steps apply when a stage is entered again, for example after a failed check. They also apply after a budget is raised. A run that is lost in a crash always continues on the fresh path.
+
+**Starting fast.** A fresh sandbox that runs every command is the slowest way to start a run. It is also the one that always works, so it stays the reference: a run that starts any other way must reach the same result. The engine uses a faster way when the provider offers one, in this order:
+
+1. **The kept sandbox** of the same task, as described above.
+2. **A warm spare.** A sandbox that was prepared before any run needed it, with `setup` done and, when the adapter allows it, the harness already started.
+3. **A snapshot.** `setup` ran once, the provider saved the result, and each run starts from the saved state. Some providers can also **fork** a running sandbox, memory included.
+4. **A fresh sandbox**, then `setup`.
+
+`start` runs in every case. A warm spare or a snapshot belongs to one environment of one definition snapshot, and it is rebuilt when it is older than the environment's `refresh` period. The thread records which way a run started and how long the start took.
 
 ### Plug-in interfaces
 
@@ -405,23 +429,44 @@ The adapter starts the harness in a mode where it asks for permission, so the en
 
 ```ts
 interface SandboxProvider {
-  capabilities: { stopAndStart: boolean }
-  create(spec: EnvironmentSpec): Promise<Sandbox>
+  capabilities: {
+    suspend: boolean      // stop a sandbox and start it again with its files
+    snapshot: boolean     // save a prepared sandbox and create new ones from it
+    fork: boolean         // copy a running sandbox, memory included
+    persistent: boolean   // a sandbox can outlive its run and be attached again
+  }
+  create(spec: EnvironmentSpec, from?: SnapshotRef): Promise<Sandbox>
+  attach?(id: string): Promise<Sandbox>
 }
 interface Sandbox {
   spawn(command: string[], opts: { env: Record<string, string>; cwd?: string }): Process  // stdio streams
   writeFile(path: string, data: Uint8Array): Promise<void>
   readFile(path: string): Promise<Uint8Array>
-  stop(): Promise<void>      // keeps the filesystem
-  start(): Promise<void>
+  suspend?(): Promise<void>
+  resume?(): Promise<void>
+  snapshot?(): Promise<SnapshotRef>
+  fork?(): Promise<Sandbox>
   destroy(): Promise<void>
 }
 ```
 
+nigel is meant to work with every kind of sandbox. A provider reports what it can do, and the engine uses what is there. No kind is required.
+
+| Kind | Examples | What it brings |
+| --- | --- | --- |
+| A folder on the runner | Local | No isolation. For development. |
+| Container | Docker, Podman, also with gVisor or Kata as the runtime | Isolation. A prepared image works as a snapshot. |
+| MicroVM or unikernel | Firecracker, Unikraft | Its own kernel per sandbox. Starts from a snapshot in milliseconds. Can fork a running sandbox. |
+| Hosted sandbox service | E2B, Daytona, Vercel Sandbox, Unikraft Cloud | No machines to operate. |
+| Cluster | Kubernetes pods | Fits an existing cluster. |
+| Durable machine | One machine per project with one workspace per task | Nothing to start. Weaker separation between tasks. |
+
 Implementations in the first version:
 
-- **Docker.** One container per run. A continuation can reuse the stopped container.
+- **Docker.** One container per run. A continuation can reuse the stopped container, and a prepared image is its snapshot.
 - **Local.** A directory on the runner's machine. It gives no isolation and is for development only.
+- **Warm pool.** A wrapper around any other provider. It keeps a set number of prepared sandboxes ready and hands one out when a run starts.
+- **One provider with snapshots.** Which one is decided by measuring the time from claim to the first agent turn on our own workload.
 
 **Connector**
 
@@ -633,7 +678,9 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 | --- | --- | --- |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, skills from the definition folder |
 | **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, questions to several people in a Slack thread, the skill registry |
-| **0.3 Swap and harden** | Anyone who runs nigel for a product | The Docker sandbox, Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
+| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
+| **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens), scorers and judge steps, benchmarks that replay recorded tasks against a changed definition |
+| **0.5 Console** | Everyone who watches the work | A web UI: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
 
 The first version is complete with 0.3. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release. The repository holds no plans: a plan belongs to its issue.
 
@@ -695,10 +742,10 @@ The choices for milestone 0.1 are in [Implementation](#implementation). These po
 
 ## Later
 
-These are planned after the first version, in no fixed order.
+These are planned after the milestones above, in no fixed order.
 
-- A web UI with live view and replay, and taking over a sandbox by hand.
-- Scorers, benchmarks, cost in money, and proposals that turn repeated agent work into action steps.
+- Taking over a sandbox by hand.
+- Cost in money, and proposals that turn repeated agent work into action steps.
 - Stages that run in parallel, rules written as code, and judge steps (see [The process](#the-process)).
 - More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment.
 - Agents that nigel did not start claiming tasks.
