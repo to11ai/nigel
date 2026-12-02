@@ -1,0 +1,110 @@
+# Roadmap
+
+## Milestones
+
+nigel is built with nigel. The first release is the smallest engine that can take work on its own repository from an idea to a merged pull request. Everything after it is built as nigel tasks.
+
+| Milestone | Who it is for | What it adds |
+| --- | --- | --- |
+| **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, approvals bound to the result they were given for, tasks that wait for other tasks, skills from the definition folder |
+| **0.2 Teams** | A team in Slack and GitHub | The board interface with its conformance kit, the Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, buttons bound to one approval request, writes that are safe to repeat, deliveries deduplicated on their signed content, a link to the thread in the first message of a task, the skill registry |
+| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, a measured decision on native adapters for Claude Code and Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, usage events that count only once, permission requests to people, stored secrets, a cleanup step after a task ends, a retry after an outage of the model provider, conformance kits, a nightly test of each harness against the real thing |
+| **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens) per stage, per model and per version of a definition, scorers and judge steps, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models, harness tests against a second model |
+| **0.5 Console** | Everyone who watches the work | A web UI on nigel's own board: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
+
+The first version is complete with 0.3. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release. The repository holds no plans: a plan belongs to its issue.
+
+## 0.1: nigel builds nigel
+
+The definition is the folder `.nigel/` of this repository. Everything runs on one machine and is driven from the command line. `nigel up` starts the control plane, a runner and a database with one command, and `nigel apply .nigel` applies the definition.
+
+The stages below are files in `.nigel/`. The engine's code names none of them, and another product declares other stages.
+
+**A feature** is an idea that is not specified yet. Its task starts with `nigel task create --start grill` and ends when its issues exist.
+
+1. At `grill`, Claude Code asks questions in rounds, and the person answers with `nigel task answer`. The session stays open between rounds. The stage ends with a list of decisions.
+2. At `spec`, the agent writes the spec and hands it in. The engine attaches it to the task as a document.
+3. At `spec_review`, a second agent that cannot change files reviews the spec. It hands in findings, each with a severity. A critical or high finding sends the task back to `spec`. Otherwise the task waits until the person approves or rejects the spec.
+4. At `issues`, the agent splits the approved spec into issues, one per pull request, and creates them. Each issue is then started as its own task. A task for an issue that depends on others is created with `--needs` and starts when they are finished. In 0.1 a person starts these tasks. From 0.2 a label on the issue starts its task.
+5. A last action opens a pull request when the earlier stages changed the glossary.
+
+**An issue** is the spec for one pull request. Its task starts at `triage`, the default.
+
+1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant.
+2. At `plan`, the agent hands in a plan: the steps with their files, the tests and the risks.
+3. At `plan_review`, the reviewing agent checks the plan against the code. A critical or high finding sends the task back to `plan`. Otherwise the task waits until the person approves or rejects the plan.
+4. At `implement`, the agent works on the branch `task/<task id>`, pushes it and hands in the commit. Every later stage works on exactly this commit. When nothing has to change, or the agent cannot go on, it says so, and the task needs a decision.
+5. The `check` action runs the project's checks in a fresh workspace and without a model. On failure the task returns to `implement`, and the agent gets the end of the failed output.
+6. At `review`, the reviewing agent reviews the change. A `security` review follows when triage marked the change as security-relevant. A critical or high finding sends the task back to `implement`.
+7. At `conformance`, the reviewing agent compares the commit with the approved plan, step by step. A deviation that it cannot justify waits for the person.
+8. The `pull_request` action opens the pull request, and the engine attaches it as an artifact. The task then waits for the merge. In 0.1 the person reports the merge with `nigel task signal`. From 0.2 the GitHub connector does this.
+9. At `outcome`, the agent compares what the task asked for with what was merged.
+
+While an agent works, `nigel task comment` reaches it during the turn, and `nigel task redirect` interrupts it and gives it a new instruction in the same session.
+
+A task returns to `implement` at most three times. After that, and whenever no transition matches, the task needs a decision from the person. `nigel task tail <id> --from-start` replays the whole history, including each transition and the values it used.
+
+The stages `grill`, `spec` and `plan` use three skills from [mattpocock/skills](https://github.com/mattpocock/skills), unchanged: `grilling`, `to-spec` and `domain-modeling`. The last one keeps the project's glossary up to date. Each review stage has a rules file that says what to check, what blocks, what only warns and what must not be flagged.
+
+The following checks must also pass:
+
+- **Findings.** A spec or a plan with a critical or high finding never reaches the person.
+- **One commit.** The check, the reviews and the pull request use the commit that the agent handed in. A commit that was not pushed fails the run.
+- **Fence.** The agents use a GitHub account of their own. The repository lets a change reach `main` only through a pull request with one approval, and an account cannot approve its own pull request. A merge is therefore always the act of a person, also when an agent ignores its instructions.
+- **Crash.** Kill `nigel up` during a run and start it again. The lease expires, the run is queued again, and the task either finishes or needs a decision. It never hangs.
+- **Late answer.** Answer a question after the warm period. The work continues in a fresh session, which gets the questions and answers from the thread.
+- **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
+- **No tokens.** The action stages start no harness.
+
+0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the stop level, typed replies that count as answers, the Docker sandbox, a second harness, token budgets, kept sandboxes and the skill registry.
+
+## The first version: acceptance test
+
+This is the acceptance test for the first version. It uses the example definition from [Definition files](design/definitions.md#definition-files).
+
+1. A person labels a GitHub issue `agent`. A task starts at `plan`. The configured Slack channel gets a new thread.
+2. A runner with Docker claims the run and starts Claude Code. The agent reads the issue and asks a question.
+3. The question appears in the Slack thread. A teammate replies. The agent gets the answer with the teammate's name and continues.
+4. The agent hands in `{ plan, risky: true }`. Slack shows Approve and Reject buttons. A click by someone who is not an approver is refused and recorded. An approver approves.
+5. The task moves to `implement`. The agent pushes the branch `task/<task id>`, opens a pull request and hands in `{ pr_url }`. The engine attaches the pull request as an artifact and adds its key to the task.
+6. The `check` action runs the tests on the pushed branch, in a fresh sandbox and without a model. On failure the task returns to `implement`, at most three times. On success the task waits for the pull request to be closed.
+7. A person merges the pull request. The GitHub event answers the gate and the task finishes. Slack and the issue get the pull request link.
+8. `nigel task tail <id> --from-start` replays the whole history, including each transition and the values it used.
+
+The following checks must also pass:
+
+- **Swap.** Change the harness to Codex in the agent file and the sandbox to local in the environment file. The same path passes with no other change.
+- **Crash.** Kill the runner during a run. The lease expires, the run is claimed again, and the task either finishes or needs a decision. It never hangs.
+- **Duplicate.** Deliver the same webhook twice. One task exists. A new comment on the same issue lands in the same task.
+- **Own events.** Add a signal file that matches opened pull requests. The pull request that the agent opens does not start a task.
+- **Late answer.** Answer the question after the warm period. The work continues in the kept sandbox when its runner is alive, and in a fresh sandbox when it is not.
+- **Closed without merge.** Close the pull request without merging. The task needs a decision.
+- **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
+
+## Not decided yet
+
+The choices for milestone 0.1 are in [Implementation](design/implementation.md). These points are still open:
+
+- The transport of the runner protocol (WebSocket or long-polling) and its exact messages.
+- The normalised payload of each connector event, and the Slack and GitHub client libraries.
+- Whether nigel serves Vercel Board's protocol on top of its own threads. A short test comes before the connectors of 0.2 are built: one task mirrored end to end, an approval tied to a nigel user, and sync with Slack without Vercel services. If it holds, that sync can take the place of connectors that nigel would write itself.
+- Exact plug-in signatures. They are final when the conformance kits ship.
+- Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
+- Whether the warm period depends on the adapter: short when the harness can resume a session by itself, long when it cannot.
+- How secrets are encrypted at rest.
+- The build and packaging for a published release.
+
+## Later
+
+These are planned after the milestones above, in no fixed order.
+
+- Taking over a sandbox by hand.
+- Cost in money, and proposals that turn repeated agent work into action steps.
+- Stages that run in parallel, rules written as code, and judge steps (see [The process](design/tasks-and-process.md#the-process)).
+- Tasks that start other tasks and wait for them: a limit on how many, a rule for what one failed task means for the rest, and a gate that closes when they are finished.
+- Time: a gate that waits until a set time, tasks that start on a schedule, and a mode for tasks that run with nobody there, in which an agent records its open questions in its result instead of asking.
+- A check with a third outcome, "could not tell", that runs again under a limit of its own.
+- In nigel's own definition: artifacts that name what they were made from, and an action stage that checks coverage, for example that every requirement has an issue.
+- More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment.
+- Agents that nigel did not start claiming tasks.
+- Several control-plane processes, and several organisations in one deployment.

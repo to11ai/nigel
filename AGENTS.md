@@ -4,12 +4,14 @@ These rules apply to people and to agents.
 
 ## Read first
 
-- The design is [README.md](README.md). Read "How it works" before you change code. "Implementation" has the layout, the libraries, the states and events, and the default numbers.
+- The design is in [docs/design](docs/design/). Read [Overview](docs/design/overview.md) and the document for the part you change before you change code. [Implementation](docs/design/implementation.md) has the layout, the libraries, the states and events, and the default numbers.
+- [docs/roadmap.md](docs/roadmap.md) says what each milestone builds.
 - Work is tracked in GitHub issues. One issue is one pull request.
 
 ## Documents
 
 - The repository holds design documents. They describe what exists, or what the current milestone builds.
+- `README.md` stays short: what nigel is, its status, and where to read more. Design text goes into `docs/design/`, one document per topic. Milestones go into `docs/roadmap.md`.
 - The repository holds no plans, proposals or decision logs. A plan belongs to its issue. The reason for a choice goes into a short "Why" next to what it explains.
 - A change that alters behaviour described in the design updates the design in the same pull request.
 
@@ -24,7 +26,7 @@ These rules apply to people and to agents.
 - An event's `actor` is set by the control plane. It is never taken from agent input.
 - `src/engine` and `src/runs` take time from an injected `Clock`. They never call `Date.now()` or `new Date()` without arguments.
 - No type of an outside protocol or library appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
-- A default number changes in the README table and in the code together.
+- A default number changes in the table of `docs/design/implementation.md` and in the code together.
 
 ## Tests
 

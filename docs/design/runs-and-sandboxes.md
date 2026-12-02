@@ -1,0 +1,72 @@
+# Runs and sandboxes
+
+How a stage is executed, where it runs, what it may reach, and where state is stored.
+
+## Runs, runners and workspaces
+
+**Runs and leases**
+
+- Entering a stage queues a run. The run names an environment.
+- A runner announces which sandbox providers it has. It claims the oldest queued run that it can execute.
+- A claim is a **lease** that the runner renews with a heartbeat. If the runner dies, the lease expires. The run is then queued again, up to a maximum number of attempts (two by default). After that the run fails and the task needs a decision.
+- The runner creates the sandbox, runs the setup and start commands, injects the allowed secrets, starts the harness through its adapter, forwards events, and reports the end state.
+- The runner always enforces the time limit of a run.
+- A claimed run cannot wait for ever on work that never starts. A setup or start command has a timeout, and a harness that sends nothing after its first message fails the run.
+
+The runner protocol is outbound-only and language-neutral. Appending events is safe to retry.
+
+**A sandbox is disposable.** A run must be able to start in a fresh sandbox on any runner, because a runner can die. Work that a later run needs must leave the sandbox: pushed to an outside system such as a git branch, attached as an artifact, or put in the stage result.
+
+- Every run gets these environment variables: `NIGEL_PROJECT`, `NIGEL_TASK_ID`, `NIGEL_STAGE`, `NIGEL_RUN_ID`.
+- A stage or an environment can declare more with `env`. Each value is an expression over the task, for example `PR_URL: task.results.implement.pr_url`.
+- Values are passed as environment variables. They are never pasted into command text.
+- The core has no repository feature. An environment prepares its workspace with commands. In the example of [Definition files](definitions.md#definition-files), every run works on a clone of the repository with the branch `task/<task id>` checked out. That is how `check` tests what `implement` pushed.
+- An environment has two lists of commands. `setup` prepares what does not depend on the task, for example cloning and installing dependencies, and the engine may reuse its result. `start` runs at the start of every run, for example to fetch and check out the task's branch.
+
+**Access without the credential.** An agent needs the outside systems it works on. It reads discussions and check results, pushes its work so that the work survives the sandbox, and opens the pull request. It does not need a credential that reaches further than its task or lives longer than its run. nigel keeps the two apart.
+
+- **Content in.** An environment can list `sources`. Each names a connector and what to fetch, for example a repository. The runner fetches it outside the sandbox, keeps a copy for later runs, and places it in the sandbox before `setup`. The first copy needs no token inside the sandbox, and the clone step drops out of every run.
+- **Access during the run.** When a command in the sandbox needs a credential, for example `git push`, it asks a broker on the runner. The broker hands out a short-lived credential that covers only what the task needs, for example one repository. Where the provider allows it, the request goes through a proxy that adds the credential outside the sandbox instead. The long-lived secret never enters the sandbox.
+- **Limits.** The connector applies the limits that the outside system offers, for example a credential for one repository and branch rules that keep the agent's identity off protected branches. These hold even when an agent ignores its instructions.
+- **Publishing by the engine.** A stage that must run without any outside access can `publish` a source instead. After a valid result, the runner hands the changed content to the connector, which publishes it under the task's name and returns a link. This also serves content that has no push of its own.
+- **Secrets** that an environment names are given to its `setup` and `start` commands only. The harness process gets a secret only when the agent file names it.
+
+These parts are the same for every product. Which one a project leans on differs. A software project lets the agent push through the broker. An advertising project would give the agent read access to campaign results through a tool and let the engine publish an approved ad through the connector, because that credential can spend money.
+
+Commands that clone with a token still work, and that example uses one for brevity. It is the weakest choice: a long-lived token is inside the sandbox. The broker, sources and publishing arrive with 0.3.
+
+**Waiting and continuing.** A kept sandbox saves time and tokens, so the engine reuses one when it can.
+
+1. When an agent asks a question, its turn ends and the run waits. The runner keeps the session and the sandbox alive for a **warm period**. An answer inside that period starts the next turn in the same session.
+2. After the warm period, the runner closes the session and stops the sandbox. It keeps the stopped sandbox for a **retention period** and then destroys it. The run ends as paused.
+3. When the answer arrives later, the engine queues a **continuation** that points at the paused run. The runner that holds the stopped sandbox has the first claim for a short time. It starts the sandbox and resumes the harness session, if the adapter can resume.
+4. If that runner does not claim in time, or the sandbox is gone, or the adapter cannot resume, any runner takes the continuation. It starts a fresh sandbox and a new session. The new session gets the stage prompt, the task's inputs, earlier results, the questions, answers and comments from the thread, and the new answer. The engine builds this text without a model.
+
+The same steps apply when a stage is entered again, for example after a failed check. They also apply after a budget is raised. A run that is lost in a crash always continues on the fresh path.
+
+**Starting fast.** A fresh sandbox that runs every command is the slowest way to start a run. It is also the one that always works, so it stays the reference: a run that starts any other way must reach the same result. The engine uses a faster way when the provider offers one, in this order:
+
+1. **The kept sandbox** of the same task, as described above.
+2. **A warm spare.** A sandbox that was prepared before any run needed it, with `setup` done and, when the adapter allows it, the harness already started.
+3. **A snapshot.** `setup` ran once, the provider saved the result, and each run starts from the saved state. Some providers can also **fork** a running sandbox, memory included.
+4. **A fresh sandbox**, then `setup`.
+
+`start` runs in every case. A warm spare or a snapshot belongs to one environment of one definition snapshot, and it is rebuilt when it is older than the environment's `refresh` period. The thread records which way a run started and how long the start took.
+
+## Control at the edges
+
+- **Secrets.** Named secrets are stored encrypted in the control plane. An environment and an agent each have an allow-list, and a run gets the secrets on both lists as environment variables in the sandbox. Harness credentials are secrets too. A local runner may use the machine's own harness login instead; this is for development.
+- **Budget.** Budgets are in **active time** and **tokens**.
+  - An agent's `budget` limits one run. The `budget` in `project.yaml` limits the sum of all runs of one task. Time counts only while a run is active, not while a task waits.
+  - The runner always enforces time. Tokens are enforced when the adapter reports usage. If a harness reports no usage, only the time limit applies, and `nigel validate` warns when a token budget is set for it.
+  - There are no money amounts in the first version, because the engine keeps no price table. Usage events record tokens per model, so cost can be worked out later.
+  - When a limit is hit, the engine interrupts the run and the task needs a decision. An approver raises the task's limit or cancels. After a raise, the engine queues a continuation.
+- **Permissions.** When a harness asks "may I do this?", the engine answers from the agent's ordered `permissions` rules. A rule matches on the kind of tool call and a pattern, and decides allow, deny or ask. "Ask" becomes an approval request to a person; if nobody answers within the rule's timeout, the answer is deny. When the runner is lost while a request is open, the request closes as expired, and the person is told. The default is allow, because the sandbox is the boundary. A harness that never asks is controlled by the sandbox only.
+- **Gates.** See [The process](tasks-and-process.md#the-process).
+- **Sandbox.** Isolation is the provider's job.
+
+## Storage
+
+- One Postgres database holds signals, tasks, threads, runs, leases, timers, definitions, connector instances, users and secrets. Other databases are not supported.
+- Raw transcripts and uploaded files go to a blob store behind a small interface. A local directory is the first implementation.
+- nigel must start locally with one command and no manual database setup. An embedded Postgres is acceptable if it passes the same tests.
