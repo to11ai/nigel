@@ -438,7 +438,7 @@ interface HarnessAdapter {
 interface Session {
   events: AsyncIterable<HarnessEvent>          // messages, tool calls, usage, permission requests, turn end
   send(message: string): Promise<void>         // starts the next turn
-  inject?(message: string): Promise<void>      // delivers during a turn
+  inject?(message: string): Promise<"injected" | "not_running">   // delivers into the running turn
   interrupt(): Promise<void>
   decidePermission(requestId: string, decision: "allow" | "deny"): Promise<void>
   close(): Promise<void>
@@ -525,7 +525,9 @@ Every agent run gets an engine tool server over MCP. Its token is valid for that
 
 `ask` does not block. The agent ends its turn and the run waits. The engine starts the next turn when every question of that call is answered or skipped. The next turn gets each answer with the name of the person who gave it. This avoids tool calls that hang for hours.
 
-One call can hold several questions, and each question can name the people who are asked. This is how an agent questions a group, for example in a planning stage. It asks every question that can be answered now, waits for the answers, and asks the next round, until nothing is open. Only a person who was asked can answer a question; a reply from someone else is kept as a comment. A person who was asked, or an owner, can skip a question, and the agent is told so.
+One call can hold several questions, and each question can name the people who are asked. This is how an agent questions a group, for example in a planning stage. It asks every question that can be answered now, waits for the answers, and asks the next round, until nothing is open. A person who was asked, or an owner, can answer or skip a question, and the agent is told who did. A reply from someone else is kept as a comment. So is an answer that arrives after the question closed, and its sender is told who answered first.
+
+People answer in words. From 0.2, a message in the task's thread from a person who may answer also ends the wait. The agent gets the message at once, together with the questions that are still open. It then hands in its result, asks again, or ends its turn. A new `ask` call replaces the open questions: they close as answered in the thread and point at the message. When the agent only ends its turn, the questions stay open. This costs one model call per message. An approval gate never closes this way; only an approver's explicit approval or rejection closes it.
 
 `create_task` is limited. An agent can create at most five tasks for one task by default, and a task that an agent created cannot create more. `project.yaml` can change both limits. A created task has its own budget.
 
@@ -541,24 +543,34 @@ The agent's own tools (MCP servers) are listed in its file and passed to the har
 
 **Steering**
 
-| Level | In the first version | What the engine does |
-| --- | --- | --- |
-| Comment | Yes | Delivers it at the next safe point: during the turn if the adapter can, otherwise before the next turn. |
-| Answer | Yes | Closes the open question or gate. The first valid answer wins. |
-| Redirect | Yes | Interrupts the current turn and starts a new one with the instruction. |
-| Cancel | Yes | Stops the run and cancels the task. |
-| Take over | No | Later. |
+| Level | From | Who | What the engine does |
+| --- | --- | --- | --- |
+| Comment | 0.1 | Commenter | Delivers it to the running agent: during the turn when the adapter can, otherwise at the start of the next turn. The sender is told which. |
+| Answer | 0.1 | The people asked, or an owner | Closes the open question. |
+| Approve or reject | 0.1 | Approver | Closes an approval gate. Typed text never does. |
+| Redirect | 0.1 | Owner | Interrupts the current turn and starts a new one in the same session with the instruction. |
+| Cancel | 0.1 | Owner | Stops the run and cancels the task. |
+| Stop | 0.2 | Commenter | Interrupts the run. The task then needs a decision, and the thread names who stopped it. Everyone on the task can use this brake. |
+| Take over | Later | | |
+
+When several people act at once, the engine puts every action into the task's thread in the order it arrives, with the name of the person.
+
+- The first valid answer to a question or a gate wins. A later one is refused and recorded, and its sender is told who answered. A late answer to a question is also kept as a comment, so the agent still reads it.
+- Comments reach the agent in the order of the thread.
+- A comment never closes an approval gate.
 
 **Roles** are per project: viewer, commenter, approver, owner.
 
 | Role | Can do |
 | --- | --- |
 | Viewer | Read tasks and threads. |
-| Commenter | Also start tasks, comment and answer questions. |
+| Commenter | Also start tasks, comment, answer questions and stop a run. |
 | Approver | Also answer approval gates and raise a budget. |
-| Owner | Also redirect, cancel, move a task by hand and apply definitions. |
+| Owner | Also answer any question, redirect, cancel, move a task by hand and apply definitions. |
 
 **Identity.** The engine has its own users. A user authenticates to the API with a personal token. A Slack user is linked to an engine user by verified email, and a GitHub user by an explicit link. A message from an unlinked person is recorded as external. It cannot answer or approve.
+
+**People without access.** A person who lacks the role for an action is told so in a private note. From 0.2, when such a person mentions nigel in a task's thread, the owners are asked once and can let the person in with one click. The message that was held is then delivered.
 
 ### Control at the edges
 
@@ -582,7 +594,8 @@ The agent's own tools (MCP servers) are listed in its file and passed to the har
 
 - **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move); threads (history from a cursor, live stream); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets.
 - **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish.
-- **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, cancel, move), and store skills.
+- **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move), and store skills.
+- **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
 
 ## Implementation
 
@@ -643,9 +656,9 @@ type EventType =
   | 'stage.entered' | 'transition.evaluated'
   | 'run.queued' | 'run.started' | 'run.lease_expired' | 'run.ended'
   | 'setup.output' | 'action.output' | 'agent.message' | 'tool.call' | 'usage'
-  | 'permission.decided' | 'skill.skipped'
+  | 'permission.decided' | 'skill.skipped' | 'steering.delivered'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
-  | 'comment.added' | 'result.submitted' | 'result.rejected' | 'artifact.added'
+  | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added'
   | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired'
 
 // why a task needs a decision
@@ -665,6 +678,7 @@ An expression that fails to evaluate puts the task into `needs_decision`. It is 
 | Attempts of a run before it fails | 2 |
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min |
+| Wait for a turn to end after an interrupt | 15 s |
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
 | Text given to a fresh session | 60,000 characters |
@@ -684,6 +698,7 @@ nigel task tail <id> [--from-start] [--follow]
 nigel task answer <id> <number> <text>
 nigel task skip <id> <number>
 nigel task comment <id> <text>
+nigel task redirect <id> <text>
 nigel task approve <id> <gate> [--note <text>]
 nigel task reject <id> <gate> [--note <text>]
 nigel task signal <id> <gate> --payload <json>
@@ -703,8 +718,8 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 
 | Milestone | Who it is for | What it adds |
 | --- | --- | --- |
-| **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, skills from the definition folder |
-| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, redirect), questions put to several people, the skill registry |
+| **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, skills from the definition folder |
+| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, the skill registry |
 | **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
 | **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens), scorers and judge steps, benchmarks that replay recorded tasks against a changed definition |
 | **0.5 Console** | Everyone who watches the work | A web UI: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
@@ -737,6 +752,8 @@ The stages below are files in `.nigel/`. The engine's code names none of them, a
 8. The `pull_request` action opens the pull request, and the engine attaches it as an artifact. The task then waits for the merge. In 0.1 the person reports the merge with `nigel task signal`. From 0.2 the GitHub connector does this.
 9. At `outcome`, the agent compares what the task asked for with what was merged.
 
+While an agent works, `nigel task comment` reaches it during the turn, and `nigel task redirect` interrupts it and gives it a new instruction in the same session.
+
 A task returns to `implement` at most three times. After that, and whenever no transition matches, the task needs a decision from the person. `nigel task tail <id> --from-start` replays the whole history, including each transition and the values it used.
 
 The stages `grill`, `spec` and `plan` use three skills from [mattpocock/skills](https://github.com/mattpocock/skills), unchanged: `grilling`, `to-spec` and `domain-modeling`. The last one keeps the project's glossary up to date. Each review stage has a rules file that says what to check, what blocks, what only warns and what must not be flagged.
@@ -750,7 +767,7 @@ The following checks must also pass:
 - **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
 - **No tokens.** The action stages start no harness.
 
-0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the redirect steering level, the Docker sandbox, a second harness, token budgets, kept sandboxes and the skill registry.
+0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the stop level, typed replies that count as answers, the Docker sandbox, a second harness, token budgets, kept sandboxes and the skill registry.
 
 ### The first version: acceptance test
 
@@ -806,6 +823,7 @@ nigel's design borrows ideas from several projects:
 - [swamp](https://github.com/swamp-club/swamp): typed step results, conditions as expressions, and gates that the engine enforces.
 - [OpenHands](https://github.com/OpenHands/OpenHands) and the [Agent Client Protocol](https://agentclientprotocol.com): driving different harnesses through one protocol.
 - The ["grill me" skill](https://www.aihero.dev/skills-grill-me) by Matt Pocock: an agent that questions people in rounds until no question is left.
+- [OpenComputer](https://github.com/diggerhq/opencomputer): credentials that stay outside the sandbox, warm spares, a message that joins a running turn, and a brake for everyone on the task.
 
 No code from these projects is used.
 
