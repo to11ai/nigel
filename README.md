@@ -335,7 +335,9 @@ Everything that happens to a task is an event in its thread: the signal, each st
 - Each harness adapter translates its own output into the engine's event types. The raw transcript is stored next to the thread for full detail.
 - Known secret values are masked on the runner before events leave it.
 
-A task has a state: open, waiting on a person, finished, cancelled, or **needs decision**. A task needs a decision when the engine cannot go on by itself: no transition matched, a run failed for good, a gate expired or a budget ran out. An owner then moves the task to a stage by hand or cancels it.
+A task has a state: open, blocked by other tasks, waiting on a person, finished, cancelled, or **needs decision**. A task needs a decision when the engine cannot go on by itself: no transition matched, a run failed for good, a gate expired, a budget ran out, or a task that it needs was cancelled. An owner then moves the task to a stage by hand or cancels it.
+
+A task can name other tasks of its project that it needs. Until they are finished, the task is blocked: it starts no run, and it shows which tasks it waits for and their state. Needs are set when the task is created, so no cycle can form.
 
 The process engine reacts to events in thread order. A reaction and its effects are saved in one transaction, so a crash can neither lose a reaction nor apply it twice. Messages to outside systems go through an outbox with retries.
 
@@ -344,7 +346,7 @@ The process engine reacts to events in thread order. A reaction and its effects 
 A stage is one of two kinds:
 
 - **Agent stage.** Starts a harness in a sandbox with the stage prompt, the task's inputs and the agent's instructions. It costs tokens.
-- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any.
+- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any. The exit code 75 means that the command could not run, for example because a service that it needs is down. The run then fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
 
 Every agent stage declares a **typed result** as a JSON Schema. The agent hands in the result with an engine tool (see [What an agent can do](#what-an-agent-can-do)). The engine validates it. If a turn ends without a result, the engine reminds the agent once and then fails the run.
 
@@ -381,6 +383,7 @@ Stages run one after another in the first version. Running stages in parallel is
 - A claim is a **lease** that the runner renews with a heartbeat. If the runner dies, the lease expires. The run is then queued again, up to a maximum number of attempts (two by default). After that the run fails and the task needs a decision.
 - The runner creates the sandbox, runs the setup and start commands, injects the allowed secrets, starts the harness through its adapter, forwards events, and reports the end state.
 - The runner always enforces the time limit of a run.
+- A claimed run cannot wait for ever on work that never starts. A setup or start command has a timeout, and a harness that sends nothing after its first message fails the run.
 
 The runner protocol is outbound-only and language-neutral. Appending events is safe to retry.
 
@@ -524,6 +527,7 @@ Every agent run gets an engine tool server over MCP. Its token is valid for that
 | `ask` | Opens one or more questions for people. Each question can name who is asked. The agent then ends its turn. |
 | `submit_result` | Hands in the stage result. The engine validates it against the schema. |
 | `add_artifact` | Attaches a link or a file to the task. |
+| `add_follow_up` | Records work that the agent noticed and will not do in this task, with a title and the reason. It does not change the task. People see the follow-ups on the task and turn them into tasks. |
 | `create_task` | Creates another task in the same project. It can name tasks it needs. |
 | `read_task` | Reads another task in the same project. It cannot write to it. |
 
@@ -649,7 +653,7 @@ nigel installs and runs without the Claude Code adapter. No library that calls a
 ### States and events
 
 ```ts
-type TaskState = 'open' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
+type TaskState = 'open' | 'blocked' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
 type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
 type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired'
 type QuestionState = 'open' | 'answered' | 'skipped'
@@ -658,19 +662,19 @@ type QuestionState = 'open' | 'answered' | 'skipped'
 interface Actor { kind: 'user' | 'agent' | 'engine' | 'runner'; id: string; name?: string }
 
 type EventType =
-  | 'task.created' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
+  | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'transition.evaluated'
   | 'run.queued' | 'run.started' | 'run.lease_expired' | 'run.ended'
   | 'setup.output' | 'action.output' | 'agent.message' | 'tool.call' | 'usage'
   | 'permission.decided' | 'skill.skipped' | 'steering.delivered'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
-  | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added'
+  | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
   | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired'
 
 // why a task needs a decision
 type DecisionReason =
-  | 'no_transition' | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time'
-  | `run_failed:${string}`   // the run's own reason: no_result, setup_failed, runner_lost, budget_time, timeout, …
+  | 'no_transition' | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'
+  | `run_failed:${string}`   // the run's own reason: no_result, setup_failed, setup_timeout, harness_silent, could_not_run, runner_lost, budget_time, timeout, …
 ```
 
 An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false.
@@ -685,6 +689,9 @@ An expression that fails to evaluate puts the task into `needs_decision`. It is 
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min |
 | Wait for a turn to end after an interrupt | 15 s |
+| Wait for the first event of a harness | 5 min |
+| Timeout of a setup or start command | 30 min |
+| Follow-ups of one task | 50 |
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
 | Text given to a fresh session | 60,000 characters |
@@ -697,7 +704,7 @@ An expression that fails to evaluate puts the task into `needs_decision`. It is 
 nigel up [--data <dir>] [--port <number>]
 nigel validate <dir>
 nigel apply <dir>
-nigel task create --project <name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>]
+nigel task create --project <name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]...
 nigel task list [--project <name>] [--state <state>]
 nigel task show <id>
 nigel task tail <id> [--from-start] [--follow]
@@ -744,7 +751,7 @@ The stages below are files in `.nigel/`. The engine's code names none of them, a
 1. At `grill`, Claude Code asks questions in rounds, and the person answers with `nigel task answer`. The session stays open between rounds. The stage ends with a list of decisions.
 2. At `spec`, the agent writes the spec and hands it in. The engine attaches it to the task as a document.
 3. At `spec_review`, a second agent that cannot change files reviews the spec. It hands in findings, each with a severity. A critical or high finding sends the task back to `spec`. Otherwise the task waits until the person approves or rejects the spec.
-4. At `issues`, the agent splits the approved spec into issues, one per pull request, and creates them. Each issue is then started as its own task.
+4. At `issues`, the agent splits the approved spec into issues, one per pull request, and creates them. Each issue is then started as its own task. A task for an issue that depends on others is created with `--needs` and starts when they are finished.
 5. A last action opens a pull request when the earlier stages changed the glossary.
 
 **An issue** is the spec for one pull request. Its task starts at `triage`, the default.
@@ -832,6 +839,7 @@ nigel's design borrows ideas from several projects:
 - [OpenHands](https://github.com/OpenHands/OpenHands) and the [Agent Client Protocol](https://agentclientprotocol.com): driving different harnesses through one protocol.
 - The ["grill me" skill](https://www.aihero.dev/skills-grill-me) by Matt Pocock: an agent that questions people in rounds until no question is left.
 - [OpenComputer](https://github.com/diggerhq/opencomputer): credentials that stay outside the sandbox, warm spares, a message that joins a running turn, and a brake for everyone on the task.
+- [beads](https://github.com/gastownhall/beads) and Gas City, which is built on it: tasks that say what blocks them, a cheap way for an agent to record work it found, a check that can say it could not run, and a limit on how long a claimed run may stay silent.
 - [T3 Code](https://github.com/pingdotgg/t3code): adapter tests that replay recorded sessions, stored replies for repeated commands, and capability records that say only what works.
 
 No code from these projects is used.
