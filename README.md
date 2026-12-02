@@ -12,6 +12,7 @@ nigel is an open-source orchestration engine for AI agents. It turns signals fro
 - [Why a control plane](#why-a-control-plane)
 - [Terms](#terms)
 - [How it works](#how-it-works)
+- [Implementation](#implementation)
 - [Testing](#testing)
 - [Milestones](#milestones)
 - [Not decided yet](#not-decided-yet)
@@ -511,6 +512,113 @@ The agent's own tools (MCP servers) are listed in its file and passed to the har
 - **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, cancel, move), and store skills.
 
+## Implementation
+
+This section records the choices for milestone 0.1. A choice changes here first and then in the code. Rules for writing code are in [AGENTS.md](AGENTS.md).
+
+### Layout
+
+Node.js 24 or later runs the TypeScript source directly, and so does Bun. Bun is the package manager. nigel is one package for now; it is split into packages when the plug-in kits are published.
+
+```
+schemas/v0/         published JSON Schemas for the definition files
+src/definition/     reading, parsing and checking a definition; expressions
+src/store/          database connection, migrations, definition snapshots, tasks and threads
+src/engine/         creating tasks, the process engine, gates, questions, the text for a fresh session
+src/runs/           the runner API and leases
+src/harness/        the harness adapter interface, the fake, the ACP adapter
+src/sandbox/        the sandbox provider interface, the fake, the local provider
+src/runner/         the runner: agent runs, action runs, permissions, the tool server
+src/api/            the HTTP API and its client
+src/cli/            the command line
+src/local/          the one-command local start
+.nigel/             nigel's own definition
+test/               tests, fixtures and guards
+```
+
+The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows nothing about repositories, pull requests or code.
+
+### Libraries
+
+| For | Library |
+| --- | --- |
+| Postgres client | `postgres` |
+| Local database for `nigel up` and for tests | `embedded-postgres`, a real Postgres server |
+| JSON Schema | `ajv` |
+| YAML | `yaml` |
+| CEL expressions | `@marcbachmann/cel-js` |
+| HTTP server | `hono` |
+| Engine tools for agents | `@modelcontextprotocol/sdk` |
+| ACP client | `@agentclientprotocol/sdk` |
+| Claude Code over ACP | `@agentclientprotocol/claude-agent-acp`, an optional dependency |
+| Tests, lint and format | `vitest`, Biome |
+
+nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
+
+### States and events
+
+```ts
+type TaskState = 'open' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
+type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
+type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired'
+type QuestionState = 'open' | 'answered' | 'skipped'
+
+// who caused an event
+interface Actor { kind: 'user' | 'agent' | 'engine' | 'runner'; id: string; name?: string }
+
+type EventType =
+  | 'task.created' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
+  | 'stage.entered' | 'transition.evaluated'
+  | 'run.queued' | 'run.started' | 'run.lease_expired' | 'run.ended'
+  | 'setup.output' | 'action.output' | 'agent.message' | 'tool.call' | 'usage'
+  | 'permission.decided' | 'skill.skipped'
+  | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
+  | 'comment.added' | 'result.submitted' | 'result.rejected' | 'artifact.added'
+  | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired'
+
+// why a task needs a decision
+type DecisionReason =
+  | 'no_transition' | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time'
+  | `run_failed:${string}`   // the run's own reason: no_result, setup_failed, runner_lost, budget_time, timeout, …
+```
+
+An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false.
+
+### Default numbers
+
+| What | Default |
+| --- | --- |
+| Lease of a run | 60 s |
+| Heartbeat of a runner | 15 s |
+| Attempts of a run before it fails | 2 |
+| Entries of one stage per task | 5 |
+| Warm period after a question | 10 min |
+| Timeout of a gate that declares none | 7 d |
+| Timeout of an action | 30 min |
+| Text given to a fresh session | 60,000 characters |
+| One output event | 16 KB |
+| Output of one run | 1 MB, then cut |
+
+### Commands in 0.1
+
+```
+nigel up [--data <dir>] [--port <number>]
+nigel validate <dir>
+nigel apply <dir>
+nigel task create --project <name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>]
+nigel task list [--project <name>] [--state <state>]
+nigel task show <id>
+nigel task tail <id> [--from-start] [--follow]
+nigel task answer <id> <number> <text>
+nigel task skip <id> <number>
+nigel task comment <id> <text>
+nigel task approve <id> <gate> [--note <text>]
+nigel task reject <id> <gate> [--note <text>]
+nigel task signal <id> <gate> --payload <json>
+nigel task move <id> <stage> [--comment <text>]
+nigel task cancel <id>
+```
+
 ## Testing
 
 - The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
@@ -527,7 +635,7 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 | **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, questions to several people in a Slack thread, the skill registry |
 | **0.3 Swap and harden** | Anyone who runs nigel for a product | The Docker sandbox, Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
 
-The first version is complete with 0.3.
+The first version is complete with 0.3. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release. The repository holds no plans: a plan belongs to its issue.
 
 ### 0.1: nigel builds nigel
 
@@ -576,7 +684,7 @@ The following checks must also pass:
 
 ## Not decided yet
 
-The plan for milestone 0.1 will settle the repository layout, the libraries, the database schema, the event names, the default numbers, the local start and the CLI commands it needs. These points stay open beyond it:
+The choices for milestone 0.1 are in [Implementation](#implementation). These points are still open:
 
 - The transport of the runner protocol (WebSocket or long-polling) and its exact messages.
 - The normalised payload of each connector event, and the Slack and GitHub client libraries.
