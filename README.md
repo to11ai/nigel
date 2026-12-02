@@ -95,7 +95,7 @@ Three designs were considered for what sits at the center.
 | A shared board at the center | Everything is a message or task on a shared log; agents pull work | Most dynamic, smallest core. Nothing enforces a process. |
 | **A control plane at the center** | A durable task log, rules that react to events, and runners that start agents | Enforced where rules exist, dynamic elsewhere. Most design up front. |
 
-nigel uses the control plane. It matches both needs from [Why](#why). It also contains a board: every task has a shared thread that agents and people read and write.
+nigel uses the control plane. It matches both needs from [Why](#why). It also contains a board: every task has a shared thread that agents and people read and write (see [Boards](#boards)).
 
 A fourth design, a lead agent that delegates to sub-agents, was dropped early. Harnesses already do this inside themselves.
 
@@ -105,7 +105,8 @@ A fourth design, a lead agent that delegates to sub-agents, was dropped early. H
 | --- | --- |
 | Project | One product built on nigel. It has one active definition. |
 | Definition | A folder of YAML and Markdown files that describes a project. |
-| Connector | A plug-in for an outside system. It can receive signals and send notifications. It is set up once per deployment as a named instance. |
+| Connector | A plug-in for an outside system. It can receive signals and act as a board. It is set up once per deployment as a named instance. |
+| Board | A place where people see tasks, read along, answer, approve and steer. nigel has its own; Slack and others are plug-ins. |
 | Signal | Something that happened outside: an issue was labelled, a message was posted. |
 | Triage | The intake step that decides what a signal means. |
 | Task | One unit of work. It keeps its identity from intake to the end. |
@@ -153,7 +154,7 @@ There are two kinds of process:
 A project is described by files.
 
 ```
-project.yaml              name, budget, notifications, the process
+project.yaml              name, budget, boards, the process
 agents/<name>.md          front matter is configuration; the body is the instructions
 signals/<name>.yaml       which signals start work, and where
 environments/<name>.yaml  sandbox provider, image, setup and start commands
@@ -167,7 +168,7 @@ Example, shortened:
 schema: v0
 name: issue-to-pr
 budget: { tokens: 5000000, duration: 6h }    # for one task
-notify:
+boards:                                      # where people see the tasks, besides nigel's own board
   - connector: slack
     channel: C0123456789
 process:
@@ -507,14 +508,29 @@ Implementations in the first version:
 A connector has two halves, and both are optional:
 
 - **Receive.** Verify a webhook, turn it into signals with their delivery ID and correlation keys, and name the outside actor.
-- **Notify.** Post milestones for a task, post questions and approval requests, and turn replies and button clicks back into signals. Milestones come from one typed stream that the API also serves, so a connector stays thin.
+- **Board.** Be a board for tasks (see [Boards](#boards)): show milestones, questions and approval requests, and turn what people do there back into signals. Milestones come from one typed stream that the API also serves, so a board stays thin.
 
 A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know.
 
+**Board**
+
+```ts
+interface Board {
+  capabilities: { buttons: boolean; privateNotes: boolean; verifiedIdentity: boolean; files: boolean }
+  open(task: TaskRef): Promise<BoardThread>                  // the place for this task
+  post(thread: BoardThread, item: Milestone | Question | ApprovalRequest | Artifact): Promise<BoardMessage>
+  update(message: BoardMessage, state: ItemState): Promise<void>   // for example "answered by alice"
+  tell?(person: PersonRef, thread: BoardThread, text: string): Promise<void>   // a private note
+}
+```
+
+What people do on a board comes back as signals: a comment, an answer, a decision, a stop or a redirect. Each carries the person's identity on that board, and the engine maps it to a user and a role.
+
 Implementations in the first version:
 
-- **GitHub.** It is set up with a token and a webhook secret. It receives issue, issue comment, pull request, review and check events. It notifies with a comment when work starts and when it ends.
-- **Slack.** It is set up with a bot token and a signing secret, from an app manifest that nigel provides. It receives app mentions, thread replies and button clicks. It notifies with one thread per task: started, question, approval request, artifact added, finished. It does not post every tool call.
+- **nigel's own board.** The API and the CLI. It needs no outside account.
+- **GitHub.** It is set up with a token and a webhook secret. It receives issue, issue comment, pull request, review and check events. As a board it is small: a comment when work starts and when it ends.
+- **Slack.** It is set up with a bot token and a signing secret, from an app manifest that nigel provides. It receives app mentions, thread replies and button clicks. As a board it has one thread per task: started, question, approval request, artifact added, finished. It does not show every tool call.
 
 ### What an agent can do
 
@@ -541,13 +557,26 @@ People answer in words. From 0.2, a message in the task's thread from a person w
 
 The agent's own tools (MCP servers) are listed in its file and passed to the harness when the session starts.
 
+### Boards
+
+A **board** is a place where people see tasks, read along, answer, approve and steer. The thread is the record. A board shows the thread and feeds into it, and it never replaces it: the engine writes the thread in one transaction with the state of the process, and the thread is the proof of why a task moved.
+
+- **nigel has its own board.** It needs no outside account. Until 0.5 it is the API and the CLI; the console of 0.5 is a web page on top of it.
+- **Other boards are plug-ins.** A Slack thread, a GitHub issue or a Vercel Board can show the same task. A project can use several boards at once, and a task has the same state on each.
+- **One interface.** Every board implements the interface in [Plug-in interfaces](#plug-in-interfaces) and passes its conformance kit.
+- **The rules live in the engine.** Who may answer, that the first answer wins, and that typed text never approves are decided in one place. A board only translates, so the rules are the same on every board.
+- **A board says what it can do:** buttons, private notes, verified identity, files. The engine uses what is there. A board that cannot verify who acted cannot carry an approval.
+- **nigel's own board is not a chat product.** It shows tasks, their threads and what waits on whom. It has no free channels, no reactions and no file sharing. A team that wants a chat app uses Slack, and a team that wants a general message board that it hosts itself uses Vercel Board.
+
+**One protocol for boards (to be tested before 0.2).** Vercel Board has an open protocol with a conformance kit. nigel could serve that protocol on top of its own threads: a task is a thread, an event for people is a message, and a state is a label. Vercel Board's command line, its viewer and its sync with Slack, GitHub and Linear would then work against nigel directly, with no second store. The protocol has not reached 1.0, so nigel tests this first (see [Not decided yet](#not-decided-yet)).
+
 ### People: watching and steering
 
 **Watching**
 
 - The API streams a task's thread live and serves it from any earlier point.
 - The CLI can tail a thread or replay it from the start.
-- The Slack thread shows milestones and links to the full history.
+- A board such as a Slack thread shows milestones and links to the full history.
 
 **Steering**
 
@@ -733,10 +762,10 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 | Milestone | Who it is for | What it adds |
 | --- | --- | --- |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, skills from the definition folder |
-| **0.2 Teams** | A team in Slack and GitHub | The Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, writes that are safe to repeat, the skill registry |
+| **0.2 Teams** | A team in Slack and GitHub | The board interface with its conformance kit, the Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, writes that are safe to repeat, the skill registry |
 | **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, a measured decision on native adapters for Claude Code and Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
 | **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens), scorers and judge steps, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models |
-| **0.5 Console** | Everyone who watches the work | A web UI: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
+| **0.5 Console** | Everyone who watches the work | A web UI on nigel's own board: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
 
 The first version is complete with 0.3. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release. The repository holds no plans: a plan belongs to its issue.
 
@@ -812,6 +841,7 @@ The choices for milestone 0.1 are in [Implementation](#implementation). These po
 
 - The transport of the runner protocol (WebSocket or long-polling) and its exact messages.
 - The normalised payload of each connector event, and the Slack and GitHub client libraries.
+- Whether nigel serves Vercel Board's protocol on top of its own threads. A short test comes before the connectors of 0.2 are built: one task mirrored end to end, an approval tied to a nigel user, and sync with Slack without Vercel services. If it holds, that sync can take the place of connectors that nigel would write itself.
 - Exact plug-in signatures. They are final when the conformance kits ship.
 - Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
 - Whether the warm period depends on the adapter: short when the harness can resume a session by itself, long when it cannot.
@@ -833,7 +863,7 @@ These are planned after the milestones above, in no fixed order.
 
 nigel's design borrows ideas from several projects:
 
-- [Vercel's board](https://github.com/vercel/board): claims that expire, waits with a timeout, and conformance kits for plug-ins.
+- [Vercel's board](https://github.com/vercel/board): claims that expire, waits with a timeout, conformance kits for plug-ins, and a board as a surface of its own with an open protocol.
 - [Warp Factories](https://docs.warp.dev/factories/): a product defined as a tree of files.
 - [swamp](https://github.com/swamp-club/swamp): typed step results, conditions as expressions, and gates that the engine enforces.
 - [OpenHands](https://github.com/OpenHands/OpenHands) and the [Agent Client Protocol](https://agentclientprotocol.com): driving different harnesses through one protocol.
