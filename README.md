@@ -308,7 +308,7 @@ A prompt asks; it does not enforce. What must hold is checked by a later stage: 
 
 **Triage** runs once for each project that uses the connector instance. For one project it runs these steps in one database transaction:
 
-1. **Drop duplicates.** A delivery ID that this project has seen before is recorded as a duplicate and ignored.
+1. **Drop duplicates.** A delivery ID that this project has seen before is recorded as a duplicate and ignored. The connector derives the ID from the signed content of the delivery, not from a header that the signature does not cover.
 2. **Find an open task.** If an open task of the project holds any of the signal's keys, the signal is a follow-up on the newest such task, and no new task starts. The task learns the signal's other keys. So a task on issue 12 learns the key of pull request 45 as soon as an event for that pull request arrives. The follow-up is then one of three things:
    - It answers an open gate that names this connector event (see [The process](#the-process)).
    - It is a message from a permitted person. The rules below apply.
@@ -332,7 +332,7 @@ Everything that happens to a task is an event in its thread: the signal, each st
 
 - Events in a thread have a strict order. Writes to one task are serialised.
 - Every event carries who caused it. The control plane stamps this; an agent cannot set it.
-- An event also carries a trust level. Text from people outside the project (an issue opened by a stranger, a web page) is marked external, and prompts present it as data, not as instructions.
+- An event also carries a trust level. Text from people outside the project (an issue opened by a stranger, a web page) is marked external, and prompts present it as data, not as instructions. The marks around such text cannot be closed from inside it.
 - Each harness adapter translates its own output into the engine's event types. The raw transcript is stored next to the thread for full detail.
 - Known secret values are masked on the runner before events leave it.
 
@@ -347,7 +347,7 @@ The process engine reacts to events in thread order. A reaction and its effects 
 A stage is one of two kinds:
 
 - **Agent stage.** Starts a harness in a sandbox with the stage prompt, the task's inputs and the agent's instructions. It costs tokens.
-- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any. The exit code 75 means that the command could not run, for example because a service that it needs is down. The run then fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
+- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any. The exit code 75 means that the command could not run, for example because a service that it needs is down. The engine then runs the command once more. When it cannot run a second time, the run fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
 
 Every agent stage declares a **typed result** as a JSON Schema. The agent hands in the result with an engine tool (see [What an agent can do](#what-an-agent-can-do)). The engine validates it. If a turn ends without a result, the engine reminds the agent once and then fails the run.
 
@@ -363,7 +363,7 @@ Until then a judgement is a stage of its own. An agent stage, or an action stage
 
 | Kind | What it does |
 | --- | --- |
-| `approval` | Asks a person a yes or no question. Records who decided and when. |
+| `approval` | Asks a person a yes or no question. Records who decided, when, and for which result: the stage, the visit and a digest of the result. A decision that was meant for an earlier result is refused as stale. |
 | `signal` | Waits for a JSON payload. A person can send it through the API or the CLI. A connector event can send it when the gate names one with `on`. |
 
 - A gate has a `timeout` and an optional `when` expression.
@@ -693,7 +693,7 @@ interface Actor { kind: 'user' | 'agent' | 'engine' | 'runner'; id: string; name
 type EventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'transition.evaluated'
-  | 'run.queued' | 'run.started' | 'run.lease_expired' | 'run.ended'
+  | 'run.queued' | 'run.started' | 'run.lease_expired' | 'run.retried' | 'run.ended'
   | 'setup.output' | 'action.output' | 'agent.message' | 'tool.call' | 'usage'
   | 'permission.decided' | 'skill.skipped' | 'steering.delivered'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
@@ -761,10 +761,10 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 
 | Milestone | Who it is for | What it adds |
 | --- | --- | --- |
-| **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, skills from the definition folder |
-| **0.2 Teams** | A team in Slack and GitHub | The board interface with its conformance kit, the Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, writes that are safe to repeat, the skill registry |
-| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, a measured decision on native adapters for Claude Code and Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, permission requests to people, stored secrets, conformance kits |
-| **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens), scorers and judge steps, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models |
+| **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process, runs with leases, the local sandbox, Claude Code through ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, approvals bound to the result they were given for, tasks that wait for other tasks, skills from the definition folder |
+| **0.2 Teams** | A team in Slack and GitHub | The board interface with its conformance kit, the Slack and GitHub connectors, signals and triage, users and roles, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, buttons bound to one approval request, writes that are safe to repeat, deliveries deduplicated on their signed content, a link to the thread in the first message of a task, the skill registry |
+| **0.3 Speed and isolation** | Anyone who runs nigel for a product | The Docker sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, credentials kept out of the sandbox, Codex, a measured decision on native adapters for Claude Code and Codex, runners on other machines, kept sandboxes and resumed sessions, token budgets, usage events that count only once, permission requests to people, stored secrets, a cleanup step after a task ends, a retry after an outage of the model provider, conformance kits, a nightly test of each harness against the real thing |
+| **0.4 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens) per stage, per model and per version of a definition, scorers and judge steps, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models, harness tests against a second model |
 | **0.5 Console** | Everyone who watches the work | A web UI on nigel's own board: what waits on you, live view and replay, where each task is in its process, and why each transition happened |
 
 The first version is complete with 0.3. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release. The repository holds no plans: a plan belongs to its issue.
@@ -780,7 +780,7 @@ The stages below are files in `.nigel/`. The engine's code names none of them, a
 1. At `grill`, Claude Code asks questions in rounds, and the person answers with `nigel task answer`. The session stays open between rounds. The stage ends with a list of decisions.
 2. At `spec`, the agent writes the spec and hands it in. The engine attaches it to the task as a document.
 3. At `spec_review`, a second agent that cannot change files reviews the spec. It hands in findings, each with a severity. A critical or high finding sends the task back to `spec`. Otherwise the task waits until the person approves or rejects the spec.
-4. At `issues`, the agent splits the approved spec into issues, one per pull request, and creates them. Each issue is then started as its own task. A task for an issue that depends on others is created with `--needs` and starts when they are finished.
+4. At `issues`, the agent splits the approved spec into issues, one per pull request, and creates them. Each issue is then started as its own task. A task for an issue that depends on others is created with `--needs` and starts when they are finished. In 0.1 a person starts these tasks. From 0.2 a label on the issue starts its task.
 5. A last action opens a pull request when the earlier stages changed the glossary.
 
 **An issue** is the spec for one pull request. Its task starts at `triage`, the default.
@@ -788,7 +788,7 @@ The stages below are files in `.nigel/`. The engine's code names none of them, a
 1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant.
 2. At `plan`, the agent hands in a plan: the steps with their files, the tests and the risks.
 3. At `plan_review`, the reviewing agent checks the plan against the code. A critical or high finding sends the task back to `plan`. Otherwise the task waits until the person approves or rejects the plan.
-4. At `implement`, the agent works on the branch `task/<task id>`, pushes it and hands in the commit. Every later stage works on exactly this commit.
+4. At `implement`, the agent works on the branch `task/<task id>`, pushes it and hands in the commit. Every later stage works on exactly this commit. When nothing has to change, or the agent cannot go on, it says so, and the task needs a decision.
 5. The `check` action runs the project's checks in a fresh workspace and without a model. On failure the task returns to `implement`, and the agent gets the end of the failed output.
 6. At `review`, the reviewing agent reviews the change. A `security` review follows when triage marked the change as security-relevant. A critical or high finding sends the task back to `implement`.
 7. At `conformance`, the reviewing agent compares the commit with the approved plan, step by step. A deviation that it cannot justify waits for the person.
@@ -805,6 +805,7 @@ The following checks must also pass:
 
 - **Findings.** A spec or a plan with a critical or high finding never reaches the person.
 - **One commit.** The check, the reviews and the pull request use the commit that the agent handed in. A commit that was not pushed fails the run.
+- **Fence.** The agents use a GitHub account of their own. The repository lets a change reach `main` only through a pull request with one approval, and an account cannot approve its own pull request. A merge is therefore always the act of a person, also when an agent ignores its instructions.
 - **Crash.** Kill `nigel up` during a run and start it again. The lease expires, the run is queued again, and the task either finishes or needs a decision. It never hangs.
 - **Late answer.** Answer a question after the warm period. The work continues in a fresh session, which gets the questions and answers from the thread.
 - **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
@@ -855,6 +856,10 @@ These are planned after the milestones above, in no fixed order.
 - Taking over a sandbox by hand.
 - Cost in money, and proposals that turn repeated agent work into action steps.
 - Stages that run in parallel, rules written as code, and judge steps (see [The process](#the-process)).
+- Tasks that start other tasks and wait for them: a limit on how many, a rule for what one failed task means for the rest, and a gate that closes when they are finished.
+- Time: a gate that waits until a set time, tasks that start on a schedule, and a mode for tasks that run with nobody there, in which an agent records its open questions in its result instead of asking.
+- A check with a third outcome, "could not tell", that runs again under a limit of its own.
+- In nigel's own definition: artifacts that name what they were made from, and an action stage that checks coverage, for example that every requirement has an issue.
 - More plug-ins: cloud sandboxes, more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment.
 - Agents that nigel did not start claiming tasks.
 - Several control-plane processes, and several organisations in one deployment.
