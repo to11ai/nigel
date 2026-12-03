@@ -276,31 +276,36 @@ A sub-process stays in the task that runs it: one thread, one budget, one identi
 From 0.4. By default every agent stage has a session of its own, and it goes on in that session when it is entered again. The session gets the results of earlier stages and the thread. It gets nothing of what those stages read and tried along the way. An agent stage can name a `session`. Stages that name the same one share it, one session for each task.
 
 ```yaml
-triage:
-  agent: planner
-  session: planning
-  prompt: Classify the task. Reproduce the fault if it is one.
-  result: { ... }
-  to: plan
 plan:
-  agent: planner
-  session: planning
+  agent: builder
+  session: work
+  permissions:                  # of this stage: the agent may edit, this stage may not
+    - { kind: edit, match: "*", decision: deny }
   prompt: Write a plan for the task. Do not edit code.
   result: { ... }
   to: plan_review
+implement:
+  agent: builder
+  session: work
+  prompt: Build the approved plan.
+  result: { ... }
+  to: check
 ```
 
 - When a task enters a stage whose session exists, the run goes on in it. The agent gets the stage prompt as its next turn, with what happened since the last turn of the session: the results of the stages that ran in between, the decisions at gates and the comments. The engine builds this text without a model.
 - A session carries what the agent knows. It decides nothing. Each stage is still a run of its own, with the budget of one run and with its own prompt, skills, typed result, gates and transitions. The engine decides when the stage is entered.
-- The stages of one session use the same agent, and so the same harness, model, permissions and environment. `nigel validate` refuses a session whose stages name different agents. Two agents never share a session: where one agent plans without the right to edit and another builds, the builder starts a session of its own and reads the plan as a result.
+- The stages of one session use the same agent, and so the same harness, model and environment. `nigel validate` refuses a session whose stages name different agents, and two agents never share a session.
+- A stage of a session can have fewer rights than its agent. It lists `permissions` rules of its own, as `plan` does above (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)). One agent then plans without the right to edit and builds in the same session.
 - A member of a group and a stage with `for_each` cannot name a session, because their runs happen at the same time.
 - A session name belongs to one process. A sub-process shares no session with the stages around it.
 - A route that leaves a stage out breaks nothing. The first stage of the session that a task enters starts it, and each later one goes on from the last one that ran.
 - A session can be lost, for example when its runner is gone or the adapter cannot resume (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). The run then starts a new session with the text that every fresh session gets. A stage must therefore reach its result without the earlier turns, and work that a later stage needs still leaves the sandbox.
 
-**Why.** Stages that one agent does one after another are often one piece of work, such as looking into a task and planning it. As separate sessions, the agent reads the same files each time, and it works from a summary of what it found before. This is the reason for a [check inside a stage](#loops-parallel-stages-and-sub-processes), applied across stages.
+**Why.** Stages that one agent does one after another are often one piece of work, such as planning a change and building it. As separate sessions, the agent reads the same files each time, and it works from a summary of what it found before. This is the reason for a [check inside a stage](#loops-parallel-stages-and-sub-processes), applied across stages.
 
 **When not to share.** Every turn of a shared session carries all that came before, and the agent keeps the views that it formed. A stage that judges the work of another stage, such as a review, therefore keeps a session of its own. A reviewer in the author's session has the author's blind spots.
+
+An approval binds what the person was shown (see [What an approval binds](#what-an-approval-binds)). An agent that goes on in the same session knows more than that: what it read, and what it thought and did not write down. Where a stage builds what a person approved in the session that wrote it, a stage with a session of its own therefore compares the work with the approved text.
 
 ## What an agent can do
 
