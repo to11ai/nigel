@@ -104,6 +104,13 @@ The proxy, sources and publishing arrive with 0.3. Until then an environment clo
 
 The same steps apply when a stage is entered again, for example after a failed check. They also apply after a budget is raised. A run that is lost in a crash always continues on the fresh path.
 
+**A session that stages share** (from 0.3). Stages can name one session (see [Stages that share a session](tasks-and-process.md#stages-that-share-a-session)). The steps above carry it from one stage to the next.
+
+- When a run of such a stage ends with a result, the runner keeps its session and its sandbox as it does for a run that waits.
+- When the task enters the next stage of the session, the engine queues a continuation that points at the latest run of the session. The runner that holds the session has the first claim. It sends the turn in the session when the session is still alive, and it resumes the session when it was closed. Otherwise step 4 applies.
+- The runner writes the skills of the new stage into the sandbox before the turn.
+- The thread records whether a run went on in an earlier session or started a new one.
+
 **When the model provider cannot answer** (from 0.3). A harness adapter reports why the work stopped. Two reasons are not faults of the run, and the engine keeps them apart from a failure.
 
 - **The provider is unreachable or overloaded.** The runner sends the turn again after a pause that grows, five times at most by default. The session and the sandbox stay as they are.

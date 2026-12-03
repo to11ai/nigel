@@ -127,7 +127,7 @@ From 0.2 a `signal` gate can declare a JSON Schema for its payload. The engine t
 
 In the example of [Definition files](definitions.md#definition-files), the `merged` gate waits until the pull request is closed. If it was merged, the task finishes. If it was closed without a merge, no transition matches and the task needs a decision.
 
-In 0.1 a stage is one run, and stages follow one another. Later milestones let one stage hold more (see [Loops, parallel stages and sub-processes](#loops-parallel-stages-and-sub-processes)). An agent can create further tasks, and a task can declare that it needs other tasks to finish first.
+In 0.1 a stage is one run, and stages follow one another. Later milestones let one stage hold more (see [Loops, parallel stages and sub-processes](#loops-parallel-stages-and-sub-processes)) and let several stages share one session (see [Stages that share a session](#stages-that-share-a-session)). An agent can create further tasks, and a task can declare that it needs other tasks to finish first.
 
 ## Loops, parallel stages and sub-processes
 
@@ -205,6 +205,37 @@ quality:
 - A sub-process can run another one, three levels deep at most. `nigel validate` refuses a process that runs itself.
 
 A sub-process stays in the task that runs it: one thread, one budget, one identity. It is also the unit that a [pack](definitions.md#packs) shares between projects.
+
+## Stages that share a session
+
+From 0.3. By default every agent stage has a session of its own, and it goes on in that session when it is entered again. The session gets the results of earlier stages and the thread. It gets nothing of what those stages read and tried along the way. An agent stage can name a `session`. Stages that name the same one share it, one session for each task.
+
+```yaml
+triage:
+  agent: planner
+  session: planning
+  prompt: Classify the task. Reproduce the fault if it is one.
+  result: { ... }
+  to: plan
+plan:
+  agent: planner
+  session: planning
+  prompt: Write a plan for the task. Do not edit code.
+  result: { ... }
+  to: plan_review
+```
+
+- When a task enters a stage whose session exists, the run goes on in it. The agent gets the stage prompt as its next turn, with what happened since the last turn of the session: the results of the stages that ran in between, the decisions at gates and the comments. The engine builds this text without a model.
+- A session carries what the agent knows. It decides nothing. Each stage is still a run of its own, with the budget of one run and with its own prompt, skills, typed result, gates and transitions. The engine decides when the stage is entered.
+- The stages of one session use the same agent, and so the same harness, model, permissions and environment. `nigel validate` refuses a session whose stages name different agents. Two agents never share a session: where one agent plans without the right to edit and another builds, the builder starts a session of its own and reads the plan as a result.
+- A member of a group and a stage with `for_each` cannot name a session, because their runs happen at the same time.
+- A session name belongs to one process. A sub-process shares no session with the stages around it.
+- A route that leaves a stage out breaks nothing. The first stage of the session that a task enters starts it, and each later one goes on from the last one that ran.
+- A session can be lost, for example when its runner is gone or the adapter cannot resume (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). The run then starts a new session with the text that every fresh session gets. A stage must therefore reach its result without the earlier turns, and work that a later stage needs still leaves the sandbox.
+
+**Why.** Stages that one agent does one after another are often one piece of work, such as looking into a task and planning it. As separate sessions, the agent reads the same files each time, and it works from a summary of what it found before. This is the reason for a [check inside a stage](#loops-parallel-stages-and-sub-processes), applied across stages.
+
+**When not to share.** Every turn of a shared session carries all that came before, and the agent keeps the views that it formed. A stage that judges the work of another stage, such as a review, therefore keeps a session of its own. A reviewer in the author's session has the author's blind spots.
 
 ## What an agent can do
 

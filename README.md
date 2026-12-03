@@ -88,7 +88,7 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 | --- | --- |
 | [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow, how the engine coordinates the work |
 | [Definitions and skills](docs/design/definitions.md) | The files that describe a project, how an agent gets its instructions, and packs that projects share |
-| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, stages and gates, loops, parallel stages and sub-processes, the tools of an agent |
+| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, stages and gates, loops, parallel stages and sub-processes, stages that share a session, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |
 | [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles |
 | [Plug-ins](docs/design/plug-ins.md) | How plug-ins are described, and the interface of each kind |
