@@ -159,6 +159,7 @@ The rules below hold from 0.2, each for the providers that can keep it. A provid
 - Not covered: settings that an administrator of the machine manages for the harness. They apply. Not covered: what the commands of the agent load, such as the git configuration and the hooks of the workspace.
 - A process of a run gets an environment that is written out: `PATH`, a `HOME` that the runner creates for the attempt, `LANG`, `TERM`, `TMPDIR`, the variables of the run, what the definition declares, and the secrets that the file which starts the process names. It never gets the environment of the runner, and its `HOME` is not the home of the person.
 - A file in the workspace is never an instruction by itself. An agent reads `AGENTS.md` when its instructions tell it to, as it reads any other file.
+- A prompt is text and nothing else. A harness can treat parts of a prompt as orders to itself: a sign in front of a path makes it read that file, and a line that starts like one of its commands runs that command, both without the model. The adapter switches this off, or it passes the text so that the harness does not act on it. This matters most for outside text inside a prompt. The memory that a harness keeps by itself between sessions is off.
 - In 0.1 the model credential is a token that the person creates for nigel and stores as the secret that `auth` names. A run takes nothing else from the person. With the `local` provider this keeps mistakes away and is no boundary: a command can still read the person's files by their full path.
 
 **No sandbox holds the credential of a model provider.** A harness sends its model requests to a **relay**, and the relay holds the credential.
@@ -174,7 +175,7 @@ The rules below hold from 0.2, each for the providers that can keep it. A provid
 - The relay keeps no request and no answer. Its log holds the run, the model, the sizes, the usage and the outcome of a request, and never its content.
 - The relay is a process of its own kind. `nigel up` starts one with everything else. A larger deployment runs several next to the control plane, and they share nothing but the database. Runners connect outbound to it, as to the control plane, and hold no model credential. Every run needs the relay: when it restarts, the answers that were open are cut, and each harness sends its request again.
 - Inside, every command in the sandbox can use the address of the relay. It can spend the budget of the run on requests of its own. The relay records them, and the policy limits what they can ask. In the split placement no command can reach the address.
-- A harness that works only with the login of a person cannot use the relay. That is for development. Whether Codex can use the relay is not known yet.
+- A harness that works only with the login of a person cannot use the relay. Such a login lives in the configuration folder of that person, so the empty folder of an attempt cannot hold it either. That is for development. Whether Codex can use the relay is not known yet.
 
 **Outbound traffic is denied by default.** A sandbox reaches nothing outside unless its environment allows it.
 
@@ -213,6 +214,8 @@ What the list does not stop: an agent can send data to every place that an allow
 - What the split does not change: the model still reads outside text, and it can still use every tool that the run gives it, the engine tools among them.
 - What the split costs: a second sandbox, one more step for every tool call, and a harness that works with the runner's tools and not with its own. What depends on its own tools changes or goes: sub-agents, commands that run in the background, skills that run scripts, the web tools of the harness. How much worse an agent then works is not measured.
 - A harness sandbox serves one session and is destroyed with it. One that was never used fits any run, so it can be kept warm.
+- An interrupt stops the harness. The runner also ends the command that still runs in the work sandbox, because the harness no longer does.
+- The runner decides a permission rule where it carries the call out. A harness reports no kind for a tool that the runner serves, so the runner names the kind of each tool that it serves.
 - With the `local` provider both placements are processes on one machine, and neither is a boundary.
 - A hosted agent service whose tools run on your own machines is the split. One that also runs the tools is neither placement: the vendor carries out the calls, and nigel's permission rules are answers that the vendor asks for.
 
