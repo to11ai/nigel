@@ -126,6 +126,7 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 - Whether a harness that started before its run can be given the variables of the run (see [Runs, runners and workspaces](design/runs-and-sandboxes.md#runs-runners-and-workspaces)). Claude Code has a variable that names a file, and it reads that file before every command. For Codex, the shell that runs its commands can read such a file when it starts. Both were read and not tried, with or without the ACP wrappers.
 - The default limits of a container for memory, processor time and processes, and the part of a machine that a runner keeps for itself.
 - How the hashes of stream events are chained once stream events leave the lock of the task. In 0.1 every event names the event before it in the thread (see [What the thread proves](design/tasks-and-process.md#what-the-thread-proves)).
+- Whether a thread can be exported with its hashes and checked without the database, and whether the hash of the last event of a finished task is written to a place outside nigel, for example into the last message on a board. Without the second, nothing shows that someone with the owner role of the database rewrote a whole chain (see [What the thread proves](design/tasks-and-process.md#what-the-thread-proves)).
 - What the limits of a project in 0.3 count, and what happens to a signal that passes one.
 - Whether a hosted sandbox service can carry the traffic of a sandbox to the runner's proxy over the connection that the runner opened. It was read and not tried.
 - Whether the formats of model providers that the relay speaks are a kind of plug-in.
@@ -144,7 +145,8 @@ These are planned after the milestones above, in no fixed order.
 - Taking over a sandbox by hand.
 - A private form on a board for storing a secret, so that nobody types a value into a thread.
 - Proposals that turn repeated agent work into action steps.
-- Rules written as code, and judge steps (see [The process](design/tasks-and-process.md#the-process)).
+- Rules written as code by product builders (see [Not in the first version](design/overview.md#not-in-the-first-version)).
+- Single sign-on. Until then a user authenticates with a personal token (see [People: watching and steering](design/people-and-boards.md#people-watching-and-steering)).
 - Tasks that start other tasks and wait for them: a limit on how many, a rule for what one failed task means for the rest, and a gate that closes when they are finished.
 - Time: a gate that waits until a set time, and a mode for tasks that run with nobody there, in which an agent records its open questions in its result instead of asking.
 - A check with a third outcome, "could not tell", that runs again under a limit of its own.
