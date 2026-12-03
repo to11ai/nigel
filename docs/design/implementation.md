@@ -202,6 +202,7 @@ nigel task erase <id> <cursor> --reason <text>
 - The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
 - Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
 - An adapter for a real harness is also tested with recorded sessions. The frames that the harness sent are replayed through the adapter, without a model.
+- A change of the version of the protocol library, of a wrapper or of a harness runs the tests under `test/live` for that harness before it is merged (see [AGENTS.md](../../AGENTS.md#tests)). **Why.** A recorded session replays what the older version sent. It cannot show that a new version starts in another mode, loads another file or asks about fewer calls.
 - The acceptance path of each milestone runs as an automated test with the fakes, and by hand with real harnesses.
 - Every end-to-end test folds the process events of its tasks and compares the outcome with the tables of tasks, runs, gates and questions (see [The event contract](tasks-and-process.md#the-event-contract)).
 - A test starts two fresh databases and creates a task in each. The two ids differ.
