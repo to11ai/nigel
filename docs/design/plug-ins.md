@@ -14,7 +14,7 @@ A harness, a sandbox, a connector and a board do different things, so each kind 
 - what it provides: one or more of harness, sandbox, connector and board, each with a name and its capabilities;
 - a schema for its settings, with the secrets marked;
 - upgrade steps for its settings. When the schema changes, each step turns the settings that were stored under an older version into the next one. Steps only go forward;
-- for each part, the process that runs it: the control plane or the runner. A connector can have a part in both, because the runner fetches sources and hands out credentials.
+- for each part, the process that runs it: the control plane or the runner. A connector can have a part in both: the control plane makes the credential for an attempt, and the runner fetches sources and applies the connector's rules in the proxy. A long-lived credential never reaches a runner.
 
 **How a plug-in runs.**
 
@@ -43,7 +43,8 @@ Each interface ships with a **conformance test kit**, so anyone who writes a plu
 ```ts
 interface HarnessAdapter {
   capabilities: { resume: boolean; injectMidTurn: boolean; interrupt: boolean;
-                  permissionRequests: boolean; usage: boolean }
+                  permissionRequests: boolean; usage: boolean;
+                  isolatedSettings: boolean; modelRoute: boolean; clientTools: boolean }
   start(spec: SessionSpec): Session            // goal, instructions, model, tools, sandbox handle
   resume(sessionId: string, spec: SessionSpec): Session
 }
@@ -64,9 +65,17 @@ Implementations in the first version:
 
 A hosted agent service, for example Claude Managed Agents, runs the agent loop and the agent's tools on its own side. Its plug-in provides a harness and a sandbox that only work together, and the runner starts no sandbox of its own for such a run (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)). It is planned as the third harness, after Claude Code and Codex.
 
-The adapter starts the harness in a mode where it asks for permission, so the engine can decide (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)). Each adapter records in its capabilities what its harness reports and supports.
+The adapter starts the harness in a mode where it asks for permission, so the engine can decide (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)). The adapter also starts the harness with no settings but those of its spec: none of the user that it runs as, and none from the workspace. A run then depends neither on the machine that it runs on nor on what an earlier stage left in the workspace (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)). Each adapter records in its capabilities what its harness reports and supports.
 
 A capability is true only when it works. The engine decides from the capabilities what it does, and it never calls a method to find out. The conformance kit fails an adapter that declares more than it can do.
+
+Three capabilities say what a harness can be trusted with (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)):
+
+- `isolatedSettings`: the harness starts with nothing but its spec. `nigel validate` names each agent whose harness cannot.
+- `modelRoute`: the harness sends its model requests to the address and with the token that the adapter gives it, and it holds no other credential.
+- `clientTools`: the harness works with its own tools for files and commands switched off, and with tools that the runner serves. Such a harness can run split.
+
+The kit plants what must not work and fails the adapter when it does. For `isolatedSettings` it puts a settings file that allows everything, a hook, an instruction file and a list of tools into the home folder and into the workspace. For `modelRoute` it puts a provider key into the environment and lets a command print everything that it can read. For `clientTools` a scripted model calls every built-in tool of the harness, and nothing may run where the harness runs.
 
 **What ACP gives today.** Steering during a turn is not part of the protocol. It is an extension that the Claude Code wrapper implements; an agent without it gets a comment at the start of its next turn. A redirect is a cancel followed by a new turn in the same session. A permission request is a call that waits on the live connection, so it ends when the runner is gone. Whether Claude Code and Codex need adapters for their native interfaces is decided in 0.3, from measurement.
 
@@ -79,6 +88,9 @@ interface SandboxProvider {
     snapshot: boolean     // save a prepared sandbox and create new ones from it
     fork: boolean         // copy a running sandbox, memory included
     persistent: boolean   // a sandbox can outlive its run and be attached again
+    boundary: boolean     // a run cannot reach the runner's machine or another run
+    egressHosts: boolean  // the network of a sandbox can be closed to all but listed hosts
+    egressProxy: boolean  // the traffic of a sandbox can be sent through the runner's proxy
   }
   create(spec: EnvironmentSpec, from?: SnapshotRef): Promise<Sandbox>
   attach?(id: string): Promise<Sandbox>
@@ -106,10 +118,12 @@ Implementations in the first version:
 
 **Connector**
 
-A connector has two halves, and both are optional:
+A connector has three parts, and each is optional:
 
-- **Receive.** Verify a webhook, turn it into signals with their delivery ID and correlation keys, and name the outside actor.
+- **Receive.** Take in what happened outside, by webhook or by polling (see [Signals and triage](tasks-and-process.md#signals-and-triage)). Verify a webhook, turn each change into signals with their delivery ID and correlation keys, and name the outside actor.
 - **Board.** Be a board for tasks (see [Boards](people-and-boards.md#boards)): show milestones, questions and approval requests, and turn what people do there back into signals. Milestones come from one typed stream that the API also serves, so a board stays thin.
+
+- **Access** (from 0.3). Make a credential for one attempt and withdraw it, name the requests that the proxy allows on its host, offer tools that write for an agent, such as opening a pull request, fetch a source, and publish content under the name of a task (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).
 
 A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know.
 
@@ -117,7 +131,8 @@ A connector also answers one question for the engine: "which correlation key bel
 
 ```ts
 interface Board {
-  capabilities: { buttons: boolean; privateNotes: boolean; verifiedIdentity: boolean; files: boolean }
+  capabilities: { buttons: boolean; privateNotes: boolean; verifiedIdentity: boolean; files: boolean;
+                  subjectChars: number }                     // how much text of a subject it can show
   open(task: TaskRef): Promise<BoardThread>                  // the place for this task
   post(thread: BoardThread, item: Milestone | Question | ApprovalRequest | Artifact): Promise<BoardMessage>
   update(message: BoardMessage, state: ItemState): Promise<void>   // for example "answered by alice"
@@ -130,5 +145,6 @@ What people do on a board comes back as signals: a comment, an answer, a decisio
 Implementations in the first version:
 
 - **nigel's own board.** The API and the CLI. It needs no outside account.
-- **GitHub.** It is set up with a token and a webhook secret. It receives issue, issue comment, pull request, review and check events. As a board it is small: a comment when work starts and when it ends.
-- **Slack.** It is set up with a bot token and a signing secret, from an app manifest that nigel provides. It receives app mentions, thread replies and button clicks. As a board it has one thread per task: started, question, approval request, artifact added, finished. It does not show every tool call.
+- **GitHub.** It is set up with a token, and with a webhook secret when it receives by webhook. From 0.3 it can be set up as a GitHub App instead, which the proxy needs for credentials that live an hour and cover one repository. It receives issue, issue comment, pull request, review and check events, by webhook or by polling. As a board it is small: a comment when work starts and when it ends.
+- **Slack.** It is set up with a bot token and a signing secret, from an app manifest that nigel provides. It receives app mentions, thread replies and button clicks, by webhook or over an outbound connection that it holds to Slack. As a board it has one thread per task: started, question, approval request, artifact added, finished. It does not show every tool call.
+- **Schedule.** It is built in and needs no outside system. It creates signals at the times that signal files name.

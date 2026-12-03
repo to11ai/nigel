@@ -47,7 +47,7 @@ When several people act at once, the engine puts every action into the task's th
 | --- | --- |
 | Viewer | Read tasks and threads. |
 | Commenter | Also start tasks, comment, answer questions and stop a run. |
-| Approver | Also answer approval gates and raise a budget. |
+| Approver | Also answer approval gates and permission requests, and raise a budget. |
 | Owner | Also answer any question, redirect, cancel, move a task by hand and apply definitions. |
 
 **Identity.** The engine has its own users. A user authenticates to the API with a personal token. A Slack user is linked to an engine user by verified email, and a GitHub user by an explicit link. A message from an unlinked person is recorded as external. It cannot answer or approve.

@@ -49,7 +49,7 @@ The engine is the coordinator. It decides what happens next, and each agent is a
 1. A **connector** receives something from outside, for example a labelled issue, and turns it into a **signal**.
 2. **Triage** decides whether the signal starts a **task** or belongs to a task that exists.
 3. The task moves through a **process** that the project declares in files: stages, typed results, conditions and gates.
-4. Each stage is a **run**. A **runner** claims it, starts a **sandbox** and drives a **harness** in it. A stage can also be a plain command, which costs no tokens.
+4. Each stage is a **run**. A **runner** claims it, starts a **sandbox** and drives a **harness** that works in it. A stage can also be a plain command, which costs no tokens.
 5. Everything that happens is an event in the task's **thread**. People read it on a **board**, answer questions, approve and steer.
 6. The engine checks the result of each stage and decides what comes next. Order, approvals and budgets do not depend on an agent behaving well.
 
@@ -87,8 +87,8 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 | Document | What it holds |
 | --- | --- |
 | [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow, how the engine coordinates the work |
-| [Definitions and skills](docs/design/definitions.md) | The files that describe a project, and how an agent gets its instructions |
-| [Tasks and the process](docs/design/tasks-and-process.md) | Signals, tasks and threads, stages and gates, the tools of an agent |
+| [Definitions and skills](docs/design/definitions.md) | The files that describe a project, how an agent gets its instructions, and packs that projects share |
+| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, stages and gates, loops, parallel stages and sub-processes, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |
 | [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles |
 | [Plug-ins](docs/design/plug-ins.md) | How plug-ins are described, and the interface of each kind |

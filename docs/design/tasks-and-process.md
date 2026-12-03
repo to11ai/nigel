@@ -13,6 +13,29 @@ How work enters, what a task and its thread are, how the engine moves a task, an
 - the outside actor, and whether that actor is the connector's own identity;
 - the event type and a normalised payload.
 
+**Two ways to receive** (from 0.2). A connector instance receives by webhook or by polling.
+
+- With a webhook, the outside system calls the control plane. The control plane needs an address that the outside system can reach.
+- With polling, the connector asks the outside system at an interval, 30 seconds by default, what has changed since it last asked. It opens no inbound port, so nigel works on a laptop and behind a firewall.
+- Both ways give the same signals. The delivery ID of a polled change comes from the object and the change. A change that is seen twice, or by both ways, is therefore one signal.
+- An instance can use both: the webhook for speed, and a slow poll that finds a change whose webhook was lost.
+- The Slack connector can hold an outbound connection to Slack instead of receiving webhooks.
+
+**Schedules** (from 0.2). The built-in connector `schedule` needs no outside system. A signal file names the times:
+
+```yaml
+# signals/weekly-report.yaml
+connector: schedule
+cron: "0 6 * * 1"
+timezone: Europe/Berlin
+start: collect
+```
+
+- At each of the times the engine creates one signal, and triage starts a task from it as from any other signal. The actor of the signal is the engine.
+- The delivery ID is the name of the signal file and the planned time. One planned time therefore starts at most one task, also after a restart.
+- When the control plane was down at a planned time, the signal is created when it is up again, and only for the latest time that was missed.
+- The times are timers in Postgres. No outside scheduler is needed.
+
 **Triage** runs once for each project that uses the connector instance. For one project it runs these steps in one database transaction:
 
 1. **Drop duplicates.** A delivery ID that this project has seen before is recorded as a duplicate and ignored. The connector derives the ID from the signed content of the delivery, not from a header that the signature does not cover.
@@ -58,7 +81,8 @@ A stage is one of two kinds:
 - **Agent stage.** Starts a harness in a sandbox with the stage prompt, the task's inputs and the agent's instructions. It costs tokens.
 - **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any.
   - An action stage can declare a JSON Schema for that JSON with `result`, as an agent stage does. The engine checks what a successful command printed against the schema. When it does not match, the run fails and the task needs a decision. The output of a failed command is not checked, because a failed command often prints nothing.
-  - The exit code 75 means that the command could not run, for example because a service that it needs is down. The engine then runs the command once more. When it cannot run a second time, the run fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
+  - The exit code 75 means that the command could not run and changed nothing, for example because a service that it needs is down. The engine then runs the command once more, whatever the action declares. When it cannot run a second time, the run fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
+  - An action stage can declare `retry: safe`. It says that running the command twice does no harm, as for a test run. The engine needs to know this when a runner is lost in the middle of the command (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
 Every agent stage declares a **typed result** as a JSON Schema. The agent hands in the result with an engine tool (see [What an agent can do](#what-an-agent-can-do)). The engine validates it. If a turn ends without a result, the engine reminds the agent once and then fails the run.
 
@@ -76,7 +100,7 @@ Until then a judgement is a stage of its own. An agent stage, or an action stage
 
 | Kind | What it does |
 | --- | --- |
-| `approval` | Asks a person a yes or no question. Records who decided, when, and for which result: the stage, the visit and a digest of the result. A decision that was meant for an earlier result is refused as stale. |
+| `approval` | Asks a person a yes or no question about a subject. Records who decided, in which role, when, and for which content (see [What an approval binds](#what-an-approval-binds)). |
 | `signal` | Waits for a JSON payload. A person can send it through the API or the CLI. A connector event can send it when the gate names one with `on`. |
 
 - A gate has a `timeout` and an optional `when` expression.
@@ -84,19 +108,111 @@ Until then a judgement is a stage of its own. An agent stage, or an action stage
 - The first valid answer wins. An answer from someone without the role is refused and recorded.
 - A gate that times out puts the task into needs decision.
 
+### What an approval binds
+
+An approval is worth as much as the link between the click and the content.
+
+- **The subject.** A gate has a subject: what the person is asked to approve. It is the result of the stage, unless the gate names something else with `subject`. A gate that follows the review of a spec, for example, sets `subject: task.results.spec`, because the spec is approved and not the review. A `subject` names a whole result of a stage or one field of it. It is no free expression, so a gate cannot show less than it names.
+- **What a person sees.** The engine gives every board the subject as it is, field by field. What an agent wrote about it is shown apart, as the agent's words. A board shows a character that cannot be seen as a mark, and it never turns text of the subject into a link with another text.
+- A board says how much text it can show. When the subject is longer, the board shows the beginning, says that it is cut and how long the whole is, and links to the whole on nigel's own board. It offers no way to approve there. An approval is given where the whole subject is shown.
+- **The digest.** When the gate opens, the engine writes the subject, the task, the stage, the entry and the name of the gate as one JSON object in the canonical form of RFC 8785 and takes the SHA-256 of its bytes. The gate stores the whole digest, and the thread records it. A result that holds a number which JSON does not carry exactly in every language is refused when it is handed in.
+- **A decision carries the digest.** The command line prints it in the command, and a button holds it. The engine compares it under the task's lock, and it checks the role of the person in the same transaction. A decision without the digest, with a shortened one or with another one is refused and recorded. A decision that was made for an earlier result can therefore never approve a later one. The digest ties a decision to one opening of a gate and to its content. It does not prove that the person read the content.
+- **The record.** A decision is recorded with the person, the role that allowed the answer, the board it came through, whether that board showed the whole subject, the time and the digest. A role that is taken away later does not undo a decision.
+- **Used once.** A decision closes this gate for this entry of the stage, and nothing else. A move or a cancel closes the open gates of the entry, and a decision that arrives later is refused and recorded.
+- A `signal` gate that a person answers is bound in the same way. A gate that a connector event answers carries no digest.
+- **An agent cannot decide.** The engine tools of a run hold no tool for it, and a decision needs the token of a user. This holds where the agent cannot reach a user's token (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
+- **A subject binds only what it contains.** A result that points at something outside names it by an identifier that cannot change, for example a commit and not a branch, and a later stage compares the two.
+
 From 0.2 a `signal` gate can declare a JSON Schema for its payload. The engine then refuses a payload that does not match, and a board shows the choices to the person. An approval answers yes or no. Such a gate carries a value, for example one of `ship`, `fix` and `abandon`, and a transition reads it.
 
 In the example of [Definition files](definitions.md#definition-files), the `merged` gate waits until the pull request is closed. If it was merged, the task finishes. If it was closed without a merge, no transition matches and the task needs a decision.
 
-Stages run one after another in the first version. Running stages in parallel is a later addition. An agent can create further tasks, and a task can declare that it needs other tasks to finish first.
+In 0.1 a stage is one run, and stages follow one another. Later milestones let one stage hold more (see [Loops, parallel stages and sub-processes](#loops-parallel-stages-and-sub-processes)). An agent can create further tasks, and a task can declare that it needs other tasks to finish first.
+
+## Loops, parallel stages and sub-processes
+
+Four forms let one stage hold more than one run or more than one step. Each is declared in the definition, so the engine still decides what runs and when.
+
+**A check inside a stage** (from 0.2). An agent stage can declare a `check`: a command that the runner runs in the agent's sandbox each time the agent hands in a valid result.
+
+```yaml
+implement:
+  agent: builder
+  prompt: Implement the approved plan on the current branch. Push it.
+  check:
+    run: npm test
+    rounds: 3
+```
+
+- When the command succeeds, the run ends.
+- When it fails, the agent gets the end of the output as its next turn, in the same session, and hands in a result again. This happens at most `rounds` times, three by default.
+- The result carries `check: { ok, exit_code, rounds }`, and a transition can read `result.check.ok`.
+- The command costs no tokens. A round costs one more turn, in a session and a sandbox that exist already.
+
+**Why.** Writing, testing and fixing are one piece of work. As two stages, every failed test starts a new run of the agent stage, with a new sandbox and often a new session.
+
+The command runs in a workspace that the agent controls. It saves rounds, and it proves nothing. A process that must prove a result also runs an action stage on a fresh copy (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). A stage that runs with a hosted agent service cannot declare a check, because the runner has no sandbox for it.
+
+**Stages that run at the same time** (from 0.3). A stage can be a group of members:
+
+```yaml
+reviews:
+  parallel:
+    code:     { agent: reviewer, prompt: Review the change., result: { ... } }
+    security: { agent: security-reviewer, prompt: Review the change for security., result: { ... } }
+  to:
+    - stage: implement
+      when: result.code.blocking || result.security.blocking
+    - stage: pull_request
+```
+
+- A member is an agent stage or an action stage. Each member has its own run, its own sandbox and its own result.
+- The group ends when every member has ended. That is the join. Its result holds the result of each member under the member's name.
+- Gates and transitions belong to the group. A member has none.
+- When the run of a member fails, the other members finish, and the task then needs a decision.
+- Members that change the same outside object, for example one branch, get in each other's way. A group fits members that only read, such as two reviews, or members that write to places of their own.
+
+**One run for each item** (from 0.3). A stage with `for_each` runs once for each item of a list:
+
+```yaml
+sections:
+  for_each: task.results.outline.sections
+  max_parallel: 4
+  agent: writer
+  prompt: Write the section that you are given.
+  result: { ... }
+```
+
+- The engine evaluates the list when the task enters the stage. It starts one run for each item, at most `max_parallel` at the same time.
+- An agent reads its item with `get_task`. An `env` value can read it as `item`.
+- The stage ends when every run has ended. Its result is the list of the runs' results, in the order of the items.
+- A list can hold at most 20 items by default. With more, the task needs a decision.
+
+A group and a stage with `for_each` are for parts of one piece of work that share one thread, one budget and one approval. Work with a life of its own, such as one issue for each pull request, is a task of its own (see [What an agent can do](#what-an-agent-can-do)).
+
+**A process inside a process** (from 0.3). A definition can hold further processes in `processes/<name>.yaml`. Such a file declares its inputs as a JSON Schema and its stages, like the process in `project.yaml`. A stage runs it:
+
+```yaml
+quality:
+  process: review
+  with: { commit: task.results.implement.commit }
+  to: pull_request
+```
+
+- The task goes through the stages of the sub-process in the same thread. Their names carry the name of the calling stage in front: `quality.review`.
+- Inside, an expression reads `inputs` and the results of the sub-process's own stages. It does not read the stages around it. A sub-process therefore works in every process that gives it its inputs.
+- When the sub-process reaches `end`, the result of the calling stage holds the latest result of each of its stages by name. The gates and transitions of the calling stage follow.
+- A sub-process can run another one, three levels deep at most. `nigel validate` refuses a process that runs itself.
+
+A sub-process stays in the task that runs it: one thread, one budget, one identity. It is also the unit that a [pack](definitions.md#packs) shares between projects.
 
 ## What an agent can do
 
-Every agent run gets an engine tool server over MCP. Its token is valid for that run only.
+Every agent run gets an engine tool server over MCP. Its token is valid for one attempt of that run.
 
 | Tool | What it does |
 | --- | --- |
-| `get_task` | Returns the task's inputs and a summary of its thread. |
+| `get_task` | Returns the task's inputs and a summary of its thread. In a stage with `for_each` it also returns the item of this run. |
 | `post_update` | Adds a progress note to the thread. |
 | `ask` | Opens one or more questions for people. Each question can name who is asked. The agent then ends its turn. |
 | `submit_result` | Hands in the stage result. The engine validates it against the schema. |
@@ -113,4 +229,4 @@ People answer in words. From 0.2, a message in the task's thread from a person w
 
 `create_task` is limited. An agent can create at most five tasks for one task by default, and a task that an agent created cannot create more. `project.yaml` can change both limits. A created task has its own budget.
 
-The agent's own tools (MCP servers) are listed in its file and passed to the harness when the session starts.
+The agent's own tools (MCP servers) are listed in its file and passed to the harness when the session starts. From 0.3 a connector can offer tools to an agent as well, for example to open a pull request. Such a tool runs outside the sandbox and holds the credential (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).

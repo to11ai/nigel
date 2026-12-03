@@ -5,7 +5,7 @@ This document records the choices for milestone 0.1. A choice changes here first
 ## API and CLI
 
 - **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move); threads (history from a cursor, live stream); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets.
-- **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish.
+- **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish, release. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move), and store skills.
 - **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
 - **Reading a thread.** A client reads from a position, in pages of a fixed maximum size, and follows the live stream from the last position it saw. It skips an event type that it does not know and still moves its position, so an older client works with a newer server.
@@ -50,6 +50,14 @@ The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows
 
 nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
 
+## Starting a harness in 0.1
+
+The rule is in [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach). These are the choices for 0.1:
+
+- The variables of a process are `PATH`, a `HOME` that the runner creates for the attempt, `LANG`, `TERM`, `TMPDIR`, the variables of the run, what the definition declares, and the secrets that the file which starts the process names.
+- The model credential is a token that the person creates for nigel and stores as the secret that `auth` names.
+- The relay and the proxy come with 0.3.
+
 ## States and events
 
 ```ts
@@ -64,7 +72,7 @@ interface Actor { kind: 'user' | 'agent' | 'engine' | 'runner'; id: string; name
 type EventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'transition.evaluated'
-  | 'run.queued' | 'run.started' | 'run.lease_expired' | 'run.retried' | 'run.ended'
+  | 'run.queued' | 'run.started' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended'
   | 'setup.output' | 'action.output' | 'agent.message' | 'tool.call' | 'usage'
   | 'permission.decided' | 'skill.skipped' | 'steering.delivered'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
@@ -74,7 +82,7 @@ type EventType =
 // why a task needs a decision
 type DecisionReason =
   | 'no_transition' | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'
-  | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, could_not_run, runner_lost, budget_time, timeout, …
+  | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, could_not_run, runner_lost, outcome_unknown, budget_time, timeout, …
 ```
 
 An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false.
@@ -85,7 +93,10 @@ An expression that fails to evaluate puts the task into `needs_decision`. It is 
 | --- | --- |
 | Lease of a run | 60 s |
 | Heartbeat of a runner | 15 s |
-| Attempts of a run before it fails | 2 |
+| Lost attempts after which a run fails | 2 |
+| Times a run can be given back | 5 |
+| A check of the engine counts as late after | two intervals |
+| Times in a row that a late check moves a deadline | 3 |
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min |
 | Wait for a turn to end after an interrupt | 15 s |
@@ -112,10 +123,12 @@ nigel task answer <id> <number> <text>
 nigel task skip <id> <number>
 nigel task comment <id> <text>
 nigel task redirect <id> <text>
-nigel task approve <id> <gate> [--note <text>]
-nigel task reject <id> <gate> [--note <text>]
+nigel task approve <id> <gate> --digest <digest> [--note <text>]
+nigel task reject <id> <gate> --digest <digest> [--note <text>]
 nigel task signal <id> <gate> --payload <json>
 nigel task move <id> <stage> [--comment <text>]
+nigel task retry <id>
+nigel task result <id> <stage> --json <result>
 nigel task cancel <id>
 ```
 

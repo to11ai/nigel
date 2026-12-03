@@ -24,10 +24,12 @@ These rules apply to people and to agents.
 - Only erasable TypeScript syntax: no `enum`, no `namespace`, no parameter properties.
 - `src/` uses `node:` built-ins that Bun also implements. No `Bun.*` API in `src/`.
 - The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It must not mention git, GitHub, repositories or pull requests. A guard test enforces this.
-- The engine never calls a model. `package.json` must not depend on a model SDK. A guard test enforces this.
+- The engine never writes a request to a model. The relay forwards requests that a harness wrote. No code in `src/` builds the body of a model request, and `package.json` depends on no model SDK. Guard tests enforce both.
 - Every change to a task happens inside `withTask` and appends at least one event.
 - An event's `actor` is set by the control plane. It is never taken from agent input.
-- `src/engine` and `src/runs` take time from an injected `Clock`. They never call `Date.now()` or `new Date()` without arguments.
+- A write for a run names its attempt. It checks, in the transaction that writes and under the lock of the task, that the attempt is the current one. The task is locked first, then the run.
+- A process that a run starts gets a written-out environment. Nothing passes on the environment of the runner.
+- `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.
 - No type of an outside protocol or library appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
 - A default number changes in the table of `docs/design/implementation.md` and in the code together.
 

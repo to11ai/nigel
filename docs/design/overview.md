@@ -9,7 +9,7 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 ### Goals for the first version
 
 - A control plane that turns outside signals into tasks, moves tasks through a declared process, and starts agents for them.
-- A process that the engine enforces. Order, approvals and budgets do not depend on an agent behaving well.
+- A process that the engine enforces. Where the sandbox isolates, order, approvals and budgets do not depend on an agent behaving well (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 - Swappable harnesses, sandboxes and connectors, each behind a plug-in interface with two real implementations.
 - One durable, ordered history per task. People can watch it live, replay it, and steer the work through Slack.
 - No duplicate work: one signal starts at most one task in a project, and a crashed run never holds work forever.
@@ -23,14 +23,11 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 - Scorers, benchmarks and self-improvement.
 - Plug-ins for other automation tools. The deterministic step in the first version runs a command.
 - Sandbox providers beyond local, Docker, the warm pool and one provider with snapshots. Hosted services (E2B, Daytona, Vercel Sandbox, Unikraft Cloud) and Kubernetes follow, and so does a hosted agent service such as Claude Managed Agents (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)).
-- Connectors other than GitHub and Slack. Schedules and generic webhooks come next.
-- A GitHub App. The GitHub connector uses a token at first.
+- Connectors for outside systems other than GitHub and Slack. Generic webhooks come next.
 - Rules written as code by product builders. The internal rule interface exists, but only built-in rules use it.
 - Agents that the engine did not start claiming tasks ("bring your own agent").
 - Several organisations in one deployment. One deployment serves one organisation with many projects.
 - More than one control-plane process at a time.
-- Outbound network allow-lists for sandboxes.
-- Budgets in money. The engine keeps no price table. Budgets are in active time and tokens (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 - Syncing a definition from a git repository. A definition is applied with the CLI.
 - Real-time voice.
 
@@ -75,14 +72,21 @@ A fourth design, a lead agent that delegates to sub-agents, was dropped early. H
 | Agent | A configured agent: harness, model, instructions, tools, secrets, budget. |
 | Action | A step that runs a command and needs no model. |
 | Gate | A point where a stage waits for a person or for an outside event. |
+| Entry | One time that a task enters a stage. Expressions read the count as `task.visits.<stage>`. |
 | Run | One execution of a stage for a task. |
-| Continuation | A run that carries on from an earlier run of the same stage. |
+| Attempt | One claim of a run by a runner. A run that loses its runner gets a new attempt. |
+| Lease | The time for which an attempt holds its run. The runner renews it with a heartbeat. |
+| Placement | Where the harness of a run executes: inside the sandbox of the work, or split from it. |
+| Continuation | A run that carries on from an earlier run of the same stage, or of a stage that shares its session. |
 | Runner | A process that claims runs and executes them. |
 | Environment | Where a run executes: sandbox provider, image, setup and start commands. |
 | Harness | The agent runtime, for example Claude Code or Codex. |
 | Sandbox | The isolated place where a run's commands execute. |
+| Relay | The process that forwards the model requests of a harness and holds the model credential. |
+| Proxy | The process on a runner that all outbound traffic of a sandbox passes. It refuses hosts that are not allowed, and it adds credentials outside the sandbox. |
 | Artifact | A result attached to a task: a link, a file, a document. |
 | Skill | A folder of instructions that an agent loads for one kind of work. |
+| Pack | A folder of processes, agents and skills that several projects share. |
 
 ## The flow
 
@@ -102,10 +106,11 @@ connector ──► signal ──► triage ──► task ──► stage ─�
         └─► API and CLI: live stream and replay
 ```
 
-There are two kinds of process:
+There are three kinds of process:
 
 - **The control plane** receives signals, holds all state, runs the process engine and serves the API.
 - **Runners** connect outbound to the control plane. No inbound port is needed on a runner's machine.
+- **The relay** (from 0.3) forwards model requests and holds the credentials of model providers. Runners connect outbound to it, as to the control plane.
 
 ## The engine coordinates the work
 

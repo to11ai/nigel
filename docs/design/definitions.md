@@ -1,17 +1,18 @@
 # Definitions and skills
 
-The files that describe a project, and how an agent gets its instructions.
+The files that describe a project, how an agent gets its instructions, and how projects share parts as packs.
 
 ## Definition files
 
 A project is described by files.
 
 ```
-project.yaml              name, budget, boards, the process
+project.yaml              name, budget, boards, packs, the process
 agents/<name>.md          front matter is configuration; the body is the instructions
 signals/<name>.yaml       which signals start work, and where
 environments/<name>.yaml  sandbox provider, image, setup and start commands
 skills/<name>/SKILL.md    optional skills, copied into the sandbox
+processes/<name>.yaml     optional further processes that a stage can run (from 0.3)
 ```
 
 Example, shortened:
@@ -99,14 +100,15 @@ start: plan
 # environments/docker-node.yaml
 sandbox: docker
 image: node:24
-secrets: [GITHUB_TOKEN]
+sources:                    # from 0.3: the runner fetches it outside the sandbox
+  - { connector: github, repository: acme/api }
+network:                    # from 0.3; a name stands for itself only
+  setup: [registry.npmjs.org]
+  run: [github.com, api.github.com]   # ended by the proxy: git for acme/api and the branch of the task, and reading through the API
 setup:                      # prepares what does not depend on the task; the result may be reused
-  - git clone "https://x-access-token:$GITHUB_TOKEN@github.com/acme/api.git" .
   - npm ci
 start:                      # runs at the start of every run
-  - git fetch origin
   - git checkout "task/$NIGEL_TASK_ID" 2>/dev/null || git checkout -b "task/$NIGEL_TASK_ID"
-  - npm ci
 ```
 
 Rules for definitions:
@@ -116,7 +118,7 @@ Rules for definitions:
 - `nigel apply` validates and then applies the whole definition as one unit. If validation fails, the previous definition stays active.
 - Each applied definition is stored as a snapshot. A task keeps the snapshot it started with, even after a newer one is applied.
 - `connector: github` names a connector instance. Connector instances are not part of the definition (see [Signals and triage](tasks-and-process.md#signals-and-triage)).
-- Fields that hold a condition or a value (`when`, `url`, `env` values) are plain CEL expressions. There is no text templating. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
+- Fields that hold a condition or a value (`when`, `url`, `env` values, and from 0.3 `for_each` and the values of `with`) are plain CEL expressions. There is no text templating. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
 
 ## Skills
 
@@ -147,3 +149,33 @@ skills: [grilling, tdd@stable]
 Material that is large or changes often, such as product documents, is fetched by the environment's commands or read through the agent's own tools.
 
 A prompt asks; it does not enforce. What must hold is checked by a later stage: a reviewing agent with its own skill hands in findings, and a transition or a gate blocks on them (see [The process](tasks-and-process.md#the-process)).
+
+## Packs
+
+From 0.3. A **pack** is a folder of definition parts that several projects share: processes, agents and skills. A team describes once how an issue becomes a pull request, as a pack, and each project adds its own stages around it.
+
+```yaml
+# project.yaml
+packs: [sdlc@2.1.0]
+process:
+  start: build
+  stages:
+    build:
+      process: sdlc/issue-to-pr
+      with: { issue: task.inputs.issue }
+      to: announce
+    announce:
+      agent: writer
+      prompt: Write the release note for the merged change.
+      result: { type: object, required: [note], properties: { note: { type: string } } }
+      to: end
+```
+
+- A pack has a `pack.yaml` with its name, its version and the nigel versions it works with, and the folders `processes/`, `agents/` and `skills/`. A process of a pack is run as a sub-process (see [Loops, parallel stages and sub-processes](tasks-and-process.md#loops-parallel-stages-and-sub-processes)).
+- The parts of a pack carry its name in front: `sdlc/issue-to-pr`, `sdlc/builder`. Inside a pack, a part names its neighbours without it.
+- Environments and signal files stay in the project, because they name the project's own repositories, images and channels. An agent or an action of a pack names an environment by a plain name, and the project has an environment of that name. `nigel validate` names each one that is missing.
+- Packs live in the registry of the deployment, next to the skills. `nigel pack store <dir>` saves a version. A reference names a version or a label.
+- `nigel apply` resolves every reference to one version and stores the pack's files in the definition snapshot, as it does for skills. It lists the files of each pack that differ from the active definition. A running task keeps the packs it started with.
+- A project does not change a part of a pack. It uses the part as it is, or it writes its own.
+- A pack holds commands and instructions. Adding one runs its author's commands on your runners. A deployment therefore adds only packs that it trusts, and reads what changed before it applies a new version.
+- A pack is definition content, and a [plug-in](plug-ins.md) is code. Other sources of packs can be added later as plug-ins, as for skills.
