@@ -108,6 +108,7 @@ The following checks must also pass:
 - **Duplicate.** Deliver the same webhook twice. One task exists. A new comment on the same issue lands in the same task.
 - **Own events.** Add a signal file that matches opened pull requests. The pull request that the agent opens does not start a task.
 - **Boundary.** A command inside a run prints every variable and every file that it can read, and it calls a host that is not on the list. It finds no credential that lives longer than the attempt and no token of a user. The call is refused, and the thread names the host.
+- **Own approval.** A command inside a run tries to approve the open gate of its own task, through the API and through the command line, with everything that it can read. Every try is refused, and the gate stays open.
 - **Late answer.** Answer the question after the warm period. The work continues in a fresh sandbox and a fresh session, which gets the questions and answers from the thread.
 - **Closed without merge.** Close the pull request without merging. The task needs a decision.
 - **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
