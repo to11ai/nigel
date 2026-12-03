@@ -32,7 +32,7 @@ A form for plug-ins in other languages, as a separate executable that is tested 
 - No type of an outside protocol or library appears in an interface.
 - A capability is true only when it works, and the conformance kit tries every capability that a plug-in declares.
 
-**When.** In 0.1 and 0.2 every plug-in is built in, and only the naming rule matters. The manifest, the loading of plug-ins from packages and one command that runs the conformance kit for whatever a plug-in provides come in 0.3, together with the kits. A registry and signing come after that.
+**When.** Until 0.4 every plug-in is built in, and only the naming rule matters. The conformance kits for harnesses and sandboxes come in 0.2, and the kit for boards comes in 0.3. The manifest, the loading of plug-ins from packages and one command that runs the conformance kit for whatever a plug-in provides come in 0.4. A registry and signing come after that.
 
 ## Plug-in interfaces
 
@@ -77,7 +77,7 @@ Three capabilities say what a harness can be trusted with (see [What an agent ca
 
 The kit plants what must not work and fails the adapter when it does. For `isolatedSettings` it puts a settings file that allows everything, a hook, an instruction file and a list of tools into the home folder and into the workspace. For `modelRoute` it puts a provider key into the environment and lets a command print everything that it can read. For `clientTools` a scripted model calls every built-in tool of the harness, and nothing may run where the harness runs.
 
-**What ACP gives today.** Steering during a turn is not part of the protocol. It is an extension that the Claude Code wrapper implements; an agent without it gets a comment at the start of its next turn. A redirect is a cancel followed by a new turn in the same session. A permission request is a call that waits on the live connection, so it ends when the runner is gone. Whether Claude Code and Codex need adapters for their native interfaces is decided in 0.3, from measurement.
+**What ACP gives today.** Steering during a turn is not part of the protocol. It is an extension that the Claude Code wrapper implements; an agent without it gets a comment at the start of its next turn. A redirect is a cancel followed by a new turn in the same session. A permission request is a call that waits on the live connection, so it ends when the runner is gone. Whether Claude Code and Codex need adapters for their native interfaces is decided in 0.4, from measurement.
 
 **Sandbox provider**
 
@@ -111,8 +111,11 @@ nigel is meant to work with every kind of sandbox: a folder or a git worktree on
 
 Implementations in the first version:
 
-- **Docker.** One container per run. A continuation can reuse the stopped container, and a prepared image is its snapshot.
-- **Local.** A directory on the runner's machine. It gives no isolation and is for development only. It can place a repository as a git worktree, which keeps the files of tasks apart that run at the same time.
+- **Docker** (from 0.2). One container per run. By default a container gets no added privileges, runs as a user that is not root, sees no folder of the runner's machine and cannot reach the container runtime. From 0.4 a continuation can reuse the stopped container, and a prepared image is its snapshot.
+- **Local.** A directory on the runner's machine. It gives no isolation and is for development only. From 0.4 it can place a repository as a git worktree, which keeps the files of tasks apart that run at the same time.
+
+Implementations that 0.4 adds:
+
 - **Warm pool.** A wrapper around any other provider. It keeps a set number of prepared sandboxes ready and hands one out when a run starts.
 - **One provider with snapshots.** Which one is decided by measuring the time from claim to the first agent turn on our own workload.
 
@@ -123,9 +126,9 @@ A connector has three parts, and each is optional:
 - **Receive.** Take in what happened outside, by webhook or by polling (see [Signals and triage](tasks-and-process.md#signals-and-triage)). Verify a webhook, turn each change into signals with their delivery ID and correlation keys, and name the outside actor.
 - **Board.** Be a board for tasks (see [Boards](people-and-boards.md#boards)): show milestones, questions and approval requests, and turn what people do there back into signals. Milestones come from one typed stream that the API also serves, so a board stays thin.
 
-- **Access** (from 0.3). Make a credential for one attempt and withdraw it, name the requests that the proxy allows on its host, offer tools that write for an agent, such as opening a pull request, fetch a source, and publish content under the name of a task (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).
+- **Access** (from 0.2). Make a credential for one attempt and withdraw it, name the requests that the proxy allows on its host, offer tools that write for an agent, such as opening a pull request, fetch a source, and publish content under the name of a task (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).
 
-A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know.
+A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know. It answers from the URL alone and calls no outside system, because the engine asks while it holds the lock of a task (see [Ground rules](overview.md#ground-rules)).
 
 **Board**
 
@@ -144,7 +147,7 @@ What people do on a board comes back as signals: a comment, an answer, a decisio
 
 Implementations in the first version:
 
-- **nigel's own board.** The API and the CLI. It needs no outside account.
-- **GitHub.** It is set up with a token, and with a webhook secret when it receives by webhook. From 0.3 it can be set up as a GitHub App instead, which the proxy needs for credentials that live an hour and cover one repository. It receives issue, issue comment, pull request, review and check events, by webhook or by polling. As a board it is small: a comment when work starts and when it ends.
+- **nigel's own board.** The API and the CLI, and from 0.3 a read-only web page for one thread. It needs no outside account.
+- **GitHub.** From 0.2 it is set up as a GitHub App, which the proxy needs for credentials that live an hour and cover one repository. From 0.3 it also receives and is a board. It can then be set up with a token instead, and with a webhook secret when it receives by webhook. It receives issue, issue comment, pull request, review and check events, by webhook or by polling. As a board it is small: a comment when work starts and when it ends.
 - **Slack.** It is set up with a bot token and a signing secret, from an app manifest that nigel provides. It receives app mentions, thread replies and button clicks, by webhook or over an outbound connection that it holds to Slack. As a board it has one thread per task: started, question, approval request, artifact added, finished. It does not show every tool call.
 - **Schedule.** It is built in and needs no outside system. It creates signals at the times that signal files name.

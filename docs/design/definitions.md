@@ -7,12 +7,12 @@ The files that describe a project, how an agent gets its instructions, and how p
 A project is described by files.
 
 ```
-project.yaml              name, budget, boards, packs, the process
+project.yaml              name, budget, retention, boards, packs, the process
 agents/<name>.md          front matter is configuration; the body is the instructions
 signals/<name>.yaml       which signals start work, and where
 environments/<name>.yaml  sandbox provider, image, setup and start commands
 skills/<name>/SKILL.md    optional skills, copied into the sandbox
-processes/<name>.yaml     optional further processes that a stage can run (from 0.3)
+processes/<name>.yaml     optional further processes that a stage can run (from 0.4)
 ```
 
 Example, shortened:
@@ -22,6 +22,7 @@ Example, shortened:
 schema: v0
 name: issue-to-pr
 budget: { tokens: 5000000, duration: 6h }    # for one task
+retention: { stream: 90d }                   # how long the output of a finished task is kept
 boards:                                      # where people see the tasks, besides nigel's own board
   - connector: slack
     channel: C0123456789
@@ -33,19 +34,17 @@ process:
       prompt: Read the issue. Write a short plan. Ask if anything is unclear. Do not edit code.
       result:
         type: object
-        required: [plan, risky]
+        required: [plan]
         properties:
           plan: { type: string }
-          risky: { type: boolean }
       gates:
-        plan_approval:
+        plan_approval:                         # no `when`: a person approves every plan
           kind: approval
-          when: result.risky
           who: approver
           timeout: 72h
       to:
         - stage: implement
-          when: "!result.risky || gates.plan_approval.approved"
+          when: gates.plan_approval.approved
         - stage: plan
           when: gates.plan_approval.rejected
     implement:
@@ -100,9 +99,9 @@ start: plan
 # environments/docker-node.yaml
 sandbox: docker
 image: node:24
-sources:                    # from 0.3: the runner fetches it outside the sandbox
+sources:                    # from 0.2: the runner fetches it outside the sandbox
   - { connector: github, repository: acme/api }
-network:                    # from 0.3; a name stands for itself only
+network:                    # from 0.2; a name stands for itself only
   setup: [registry.npmjs.org]
   run: [github.com, api.github.com]   # ended by the proxy: git for acme/api and the branch of the task, and reading through the API
 setup:                      # prepares what does not depend on the task; the result may be reused
@@ -114,11 +113,15 @@ start:                      # runs at the start of every run
 Rules for definitions:
 
 - The engine publishes a JSON Schema for every file type and rejects unknown keys.
-- `nigel validate` checks a definition without applying it. It also checks the names that expressions read, such as `result.risky` and `gates.plan_approval`, against the stages, gates and result schemas of the definition (see [The process](tasks-and-process.md#the-process)).
+- `nigel validate` checks a definition without applying it. It also checks the names that expressions read, such as `result.pr_url` and `gates.plan_approval`, against the stages, gates and result schemas of the definition. It warns when a person is asked only on the word of the agent that is judged (see [The process](tasks-and-process.md#the-process)).
 - `nigel apply` validates and then applies the whole definition as one unit. If validation fails, the previous definition stays active.
 - Each applied definition is stored as a snapshot. A task keeps the snapshot it started with, even after a newer one is applied.
 - `connector: github` names a connector instance. Connector instances are not part of the definition (see [Signals and triage](tasks-and-process.md#signals-and-triage)).
-- Fields that hold a condition or a value (`when`, `url`, `env` values, and from 0.3 `for_each` and the values of `with`) are plain CEL expressions. There is no text templating. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
+- `name` in `project.yaml` is the label of the project. The project has an id of its own, and the name can change (see [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)).
+- `retention.stream` in `project.yaml` says how long the stream events and the raw transcripts of a finished task are kept. Without it they are kept. Process events are always kept (see [The event contract](tasks-and-process.md#the-event-contract)).
+- A definition folder may hold a symbolic link only when its target lies inside the repository that holds the folder, or inside the folder when no repository holds it. `nigel validate` refuses any other link. The command line names that root. The core is given a folder and knows no repository. **Why.** A link is one line in a change, and a link to a place outside would copy what lies there into the definition snapshot and into every sandbox that gets the skill.
+- A definition has limits on the number and the size of its files (see [Default numbers](implementation.md#default-numbers)). `nigel validate` refuses a definition that passes one.
+- Fields that hold a condition or a value (`when`, `url`, `env` values, and from 0.4 `for_each` and the values of `with`) are plain CEL expressions. There is no text templating. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
 
 ## Skills
 
@@ -152,7 +155,7 @@ A prompt asks; it does not enforce. What must hold is checked by a later stage: 
 
 ## Packs
 
-From 0.3. A **pack** is a folder of definition parts that several projects share: processes, agents and skills. A team describes once how an issue becomes a pull request, as a pack, and each project adds its own stages around it.
+From 0.4. A **pack** is a folder of definition parts that several projects share: processes, agents and skills. A team describes once how an issue becomes a pull request, as a pack, and each project adds its own stages around it.
 
 ```yaml
 # project.yaml

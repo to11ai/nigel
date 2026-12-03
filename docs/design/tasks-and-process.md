@@ -13,7 +13,7 @@ How work enters, what a task and its thread are, how the engine moves a task, an
 - the outside actor, and whether that actor is the connector's own identity;
 - the event type and a normalised payload.
 
-**Two ways to receive** (from 0.2). A connector instance receives by webhook or by polling.
+**Two ways to receive** (from 0.3). A connector instance receives by webhook or by polling.
 
 - With a webhook, the outside system calls the control plane. The control plane needs an address that the outside system can reach.
 - With polling, the connector asks the outside system at an interval, 30 seconds by default, what has changed since it last asked. It opens no inbound port, so nigel works on a laptop and behind a firewall.
@@ -21,7 +21,7 @@ How work enters, what a task and its thread are, how the engine moves a task, an
 - An instance can use both: the webhook for speed, and a slow poll that finds a change whose webhook was lost.
 - The Slack connector can hold an outbound connection to Slack instead of receiving webhooks.
 
-**Schedules** (from 0.2). The built-in connector `schedule` needs no outside system. A signal file names the times:
+**Schedules** (from 0.3). The built-in connector `schedule` needs no outside system. A signal file names the times:
 
 ```yaml
 # signals/weekly-report.yaml
@@ -62,25 +62,79 @@ Everything that happens to a task is an event in its thread: the signal, each st
 
 - Events in a thread have a strict order. Writes to one task are serialised.
 - Every event carries who caused it. The control plane stamps this; an agent cannot set it.
-- An event also carries a trust level. Text from people outside the project (an issue opened by a stranger, a web page) is marked external, and prompts present it as data, not as instructions. The marks around such text cannot be closed from inside it.
+- An event also carries a trust level. The control plane sets it from who wrote the text (see [Trust levels](#trust-levels)).
 - Each harness adapter translates its own output into the engine's event types. The raw transcript is stored next to the thread for full detail.
-- Known secret values are masked on the runner before events leave it.
+- Known secret values are masked on the runner before anything leaves it (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
+- [The event contract](#the-event-contract) says what an event holds. [What the thread proves](#what-the-thread-proves) says how a later change to the thread shows.
+
+**Identifiers.** A task has an id that is unique everywhere and sorts by time. A run has an id of the same kind. A task also has a short number within its project, for people: `api#42` is task 42 of the project `api`. The command line and the API take either.
+
+- Everything that leaves the engine uses the unique id: the branch `task/<id>`, the variables of a run, links, and the thread of the task on a board.
+- A project has an id of its own. Its name is a label that can change, and nothing that is stored refers to a project by its name.
+- The form of the ids is in [Implementation](implementation.md#identifiers).
+
+**Why.** An id from a counter repeats after a wiped data folder or a restore, and it is already a branch name on the outside. A new task with the old id would then work on the branch of another task.
 
 A task has a state: open, blocked by other tasks, waiting on a person, finished, cancelled, or **needs decision**. A task needs a decision when the engine cannot go on by itself: no transition matched, a run failed for good, a gate expired, a budget ran out, or a task that it needs was cancelled. An owner then moves the task to a stage by hand or cancels it.
 
 A task can name other tasks of its project that it needs. Until they are finished, the task is blocked: it starts no run, and it shows which tasks it waits for and their state. Needs are set when the task is created, so no cycle can form.
 
-From 0.2 a project declares the inputs of its tasks as a JSON Schema, for example a channel and an audience. A signal file fills them from its event with expressions. A person fills them on the command line or through the API. The engine refuses a task whose inputs do not match. Inputs are set when the task is created and never change, so every stage sees the same values. Expressions read them as `task.inputs.<name>`. In 0.1 a task has a title, a body and labels.
+From 0.3 a project declares the inputs of its tasks as a JSON Schema, for example a channel and an audience. A signal file fills them from its event with expressions. A person fills them on the command line or through the API. The engine refuses a task whose inputs do not match. Inputs are set when the task is created and never change, so every stage sees the same values. Expressions read them as `task.inputs.<name>`. In 0.1 a task has a title, a body and labels.
 
 The process engine reacts to events in thread order. A reaction and its effects are saved in one transaction, so a crash can neither lose a reaction nor apply it twice. Messages to outside systems go through an outbox with retries.
+
+### The event contract
+
+Clients, boards and later milestones read what 0.1 writes. What an event holds is therefore decided before the first code.
+
+- **Two classes.** Every event type has a class, and the class is stored with the event.
+  - A **process event** moves or explains the task: a stage, a transition, a gate, a question, an answer, a comment, a result, a decision.
+  - A **stream event** is what a run puts out: output, agent messages, tool calls, usage.
+  - In 0.1 both live in one table. A later milestone can move stream events out of the lock of the task and into storage of their own, and no client changes.
+- **A cursor.** A client reads a thread from a cursor that the engine gave it. The client keeps the cursor and sends it back. It never interprets one and never makes one. Positions grow, and they are not gapless. A cursor is valid within one task only.
+- **A version and a schema.** Every event type has a version, and the engine publishes a JSON Schema for the payload of each type in each version. A payload that changes gets a new version.
+- **Large content is stored once.** A document, a prompt or a long result is stored once under its digest. An event refers to it by the digest and the size.
+- **What a run was given.** When a run is claimed, the engine records a `run.spec` event. It holds the prompt, the instructions and each skill by digest, the harness and the model, and the names of the variables and of the secrets. It never holds the value of a secret. What an agent was told can then be read later, also when the code that builds a prompt has changed.
+- **The thread gives the state again.** The engine works with tables for tasks, runs, gates and questions, and it writes them in one transaction with the thread. Folding the process events of a task gives its state again, apart from the deadline of a lease, which a heartbeat moves without an event. The event that ends an attempt carries its active time and its usage, so the fold needs no stream event. A test keeps this true.
+- **How long events are kept.** Process events are kept. A project sets how long the stream events and the raw transcripts of a finished task are kept (see [Definition files](definitions.md#definition-files)). After that time the engine deletes the transcript and puts a removal mark in the place of each payload (see [What the thread proves](#what-the-thread-proves)).
+
+**Why two classes.** Almost all events of a task are output that never moves it. While output shares the lock, the positions and the storage of the process events, it cannot be moved or deleted later without a change for every client that kept a position.
+
+### Trust levels
+
+Every text in the thread has one of three trust levels. The control plane sets the level from who wrote the text. The writer never sets it.
+
+| Level | Who wrote the text |
+| --- | --- |
+| `person` | An authenticated member of the project typed it. |
+| `agent` | A model wrote it. This covers updates, results, artifacts, follow-ups and the body of a task that an agent created. |
+| `external` | Anyone and anything else: an author outside the project, the output of a command, the result of a tool, content from the web. |
+
+- The lowest level, `external`, is the default. A text gets a higher level only when the control plane knows who wrote it.
+- The level follows the writer of the text, not the person who caused the event. An issue that a member labels is still the text of the person who wrote it, so a signal names the author of each text that it carries.
+- Text that passed through a model is never `person` text, also when the model quotes a person.
+- A prompt wraps every text below `person`, for example the body of a task that came from outside, an earlier result, an update and the output of a command. The prompt presents such text as data, not as instructions, and the marks around it cannot be closed from inside it.
+- The marks lower the chance that injected text succeeds. They are no boundary, because a model can still follow what it reads. The boundary is what a run can reach (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).
+
+### What the thread proves
+
+The thread is the record of why a task moved. A later change to it must show.
+
+- **A chain.** Each event stores a hash of its payload and the hash of the event before it in the thread. Its own hash covers both, together with who caused the event, its type and its time.
+- **No update and no delete.** The database role of the control plane can add an event. It can neither update nor delete one. The only change that it can ask for is the removal of a payload.
+- **A payload can be removed.** A payload can be replaced by a mark that says that it was removed, when, by whom and why. This serves a person's right to erasure, and it serves a secret that leaked into the thread. The event keeps the hash of the payload that it had, so the chain stays whole. An owner removes a payload, and the removal is an event of its own. Large content that the payload referred to is deleted when no other event refers to it.
+- **`nigel task verify <id>` checks a thread.** It works out every hash again and names the first event that does not fit.
+- **What this proves.** A change to an event after it was written shows. So does an event that was taken out or put in between. A removed payload shows as removed.
+- **What it does not prove.** It does not protect from someone who rewrites the whole chain with the owner role of the database. It does not say that an event was true when it was written. With the `local` provider a run can reach the database of a local nigel (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 
 ## The process
 
 A stage is one of two kinds:
 
 - **Agent stage.** Starts a harness in a sandbox with the stage prompt, the task's inputs and the agent's instructions. It costs tokens.
-- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON that the command prints as its last line, if any.
-  - An action stage can declare a JSON Schema for that JSON with `result`, as an agent stage does. The engine checks what a successful command printed against the schema. When it does not match, the run fails and the task needs a decision. The output of a failed command is not checked, because a failed command often prints nothing.
+- **Action stage.** Runs a command in a sandbox. It costs no tokens. The result is `{ ok, exit_code }`, plus the JSON object that the command writes to the file that `NIGEL_RESULT_FILE` names, if any.
+  - The runner makes that file for each attempt and reads it when the command has ended. `ok` and `exit_code` come from the runner, and the file cannot set them. The output of the command is never read as a result. **Why.** The code that a command runs, such as a test, prints to the same output, and a line of it could become the result. The verdict of an action is still only as good as its command and its workspace: code that the command runs can write to the file as well.
+  - An action stage can declare a JSON Schema for that JSON with `result`, as an agent stage does. The engine checks what a successful command wrote against the schema. When it does not match, the run fails and the task needs a decision. The file of a failed command is not checked, because a failed command often writes nothing.
   - The exit code 75 means that the command could not run and changed nothing, for example because a service that it needs is down. The engine then runs the command once more, whatever the action declares. When it cannot run a second time, the run fails and the task needs a decision. This keeps a check that could not run apart from a check that failed, and it uses up no return to an earlier stage.
   - An action stage can declare `retry: safe`. It says that running the command twice does no harm, as for a test run. The engine needs to know this when a runner is lost in the middle of the command (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
@@ -90,7 +144,17 @@ A stage can declare **artifacts** that come from its result, as in `implement` a
 
 **Transitions** are expressions in CEL. They can read `result`, `gates`, `task.labels`, `task.visits` and `task.results.<stage>` (the latest result of an earlier stage). The engine evaluates them in order and takes the first match. Evaluation costs nothing and is recorded in the thread with the values it read. If no transition matches, the task needs a decision. A stage can be entered at most five times per task by default; after that the task needs a decision.
 
-**Names are checked before a task runs.** `nigel validate` compares every name that an expression reads with the definition: a stage, a gate, and a field of `result` or of `task.results.<stage>`. A name that nothing declares is an error that names the file and the path. A misspelled field is therefore found when the definition is checked, not hours into a task. For this reason an action stage declares every field that an expression reads from its output. A part of a result that allows additional properties is not checked.
+**Names are checked before a task runs.** `nigel validate` compares every name that an expression reads with the definition: a stage, a gate, and a field of `result` or of `task.results.<stage>`. A name that nothing declares is an error that names the file and the path. A misspelled field is therefore found when the definition is checked, not hours into a task. For this reason an action stage declares every field that an expression reads from its result. A part of a result that allows additional properties is not checked.
+
+**Results and expressions have limits.** An agent chooses its result, and expressions then read it inside the control plane.
+
+- A result has a size limit, 256 KB by default. A larger one is refused when it is handed in, and the agent is told.
+- `nigel validate` limits the size and the depth of an expression.
+- An expression walks through a list of at most 1,000 items by default.
+- Pattern matching on text that an agent chose is bounded. `matches` reads a text of at most 1,000 characters by default, and `nigel validate` refuses a pattern that holds a repetition inside a repetition or a back-reference.
+- An expression that passes a limit fails, and the task needs a decision. It is never read as false.
+
+**Why.** A long text on a pattern that tries many ways keeps the control plane busy for minutes, and no task moves in that time.
 
 Conditions judged by a model are not part of the first version. The planned form is a **judge step**. It asks a decision model one typed question about the task, for example "does this change touch the public API?", and hands in the answer with its probability. A transition can require a minimum probability and send the task to a person below it. The model sits behind a plug-in, for example TypeSafe's Jev or an LLM, so the engine depends on no vendor.
 
@@ -107,6 +171,7 @@ Until then a judgement is a stage of its own. An agent stage, or an action stage
 - `who` is the role a person needs to answer. A gate with `on` needs no `who`: the connector has verified the event, and triage has matched it to this task.
 - The first valid answer wins. An answer from someone without the role is refused and recorded.
 - A gate that times out puts the task into needs decision.
+- A condition that decides whether a person is asked must not rest only on what the judged agent reported. `nigel validate` warns when the `when` of a gate, or a transition that leaves the stage without the decision of its gate, reads only the result of the same agent stage. Such a condition can read a fact that an action stage worked out, for example the files that a change touched. Otherwise the gate has no condition. **Why.** An agent that was misled hands in the value that keeps the person away, and the thread then shows a clean step that nobody saw.
 
 ### What an approval binds
 
@@ -123,7 +188,7 @@ An approval is worth as much as the link between the click and the content.
 - **An agent cannot decide.** The engine tools of a run hold no tool for it, and a decision needs the token of a user. This holds where the agent cannot reach a user's token (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 - **A subject binds only what it contains.** A result that points at something outside names it by an identifier that cannot change, for example a commit and not a branch, and a later stage compares the two.
 
-From 0.2 a `signal` gate can declare a JSON Schema for its payload. The engine then refuses a payload that does not match, and a board shows the choices to the person. An approval answers yes or no. Such a gate carries a value, for example one of `ship`, `fix` and `abandon`, and a transition reads it.
+From 0.3 a `signal` gate can declare a JSON Schema for its payload. The engine then refuses a payload that does not match, and a board shows the choices to the person. An approval answers yes or no. Such a gate carries a value, for example one of `ship`, `fix` and `abandon`, and a transition reads it.
 
 In the example of [Definition files](definitions.md#definition-files), the `merged` gate waits until the pull request is closed. If it was merged, the task finishes. If it was closed without a merge, no transition matches and the task needs a decision.
 
@@ -153,7 +218,7 @@ implement:
 
 The command runs in a workspace that the agent controls. It saves rounds, and it proves nothing. A process that must prove a result also runs an action stage on a fresh copy (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). A stage that runs with a hosted agent service cannot declare a check, because the runner has no sandbox for it.
 
-**Stages that run at the same time** (from 0.3). A stage can be a group of members:
+**Stages that run at the same time** (from 0.4). A stage can be a group of members:
 
 ```yaml
 reviews:
@@ -172,7 +237,7 @@ reviews:
 - When the run of a member fails, the other members finish, and the task then needs a decision.
 - Members that change the same outside object, for example one branch, get in each other's way. A group fits members that only read, such as two reviews, or members that write to places of their own.
 
-**One run for each item** (from 0.3). A stage with `for_each` runs once for each item of a list:
+**One run for each item** (from 0.4). A stage with `for_each` runs once for each item of a list:
 
 ```yaml
 sections:
@@ -190,7 +255,7 @@ sections:
 
 A group and a stage with `for_each` are for parts of one piece of work that share one thread, one budget and one approval. Work with a life of its own, such as one issue for each pull request, is a task of its own (see [What an agent can do](#what-an-agent-can-do)).
 
-**A process inside a process** (from 0.3). A definition can hold further processes in `processes/<name>.yaml`. Such a file declares its inputs as a JSON Schema and its stages, like the process in `project.yaml`. A stage runs it:
+**A process inside a process** (from 0.4). A definition can hold further processes in `processes/<name>.yaml`. Such a file declares its inputs as a JSON Schema and its stages, like the process in `project.yaml`. A stage runs it:
 
 ```yaml
 quality:
@@ -208,7 +273,7 @@ A sub-process stays in the task that runs it: one thread, one budget, one identi
 
 ## Stages that share a session
 
-From 0.3. By default every agent stage has a session of its own, and it goes on in that session when it is entered again. The session gets the results of earlier stages and the thread. It gets nothing of what those stages read and tried along the way. An agent stage can name a `session`. Stages that name the same one share it, one session for each task.
+From 0.4. By default every agent stage has a session of its own, and it goes on in that session when it is entered again. The session gets the results of earlier stages and the thread. It gets nothing of what those stages read and tried along the way. An agent stage can name a `session`. Stages that name the same one share it, one session for each task.
 
 ```yaml
 triage:
@@ -256,8 +321,8 @@ Every agent run gets an engine tool server over MCP. Its token is valid for one 
 
 One call can hold several questions, and each question can name the people who are asked. This is how an agent questions a group, for example in a planning stage. It asks every question that can be answered now, waits for the answers, and asks the next round, until nothing is open. A person who was asked, or an owner, can answer or skip a question, and the agent is told who did. A reply from someone else is kept as a comment. So is an answer that arrives after the question closed, and its sender is told who answered first.
 
-People answer in words. From 0.2, a message in the task's thread from a person who may answer also ends the wait. The agent gets the message at once, together with the questions that are still open. It then hands in its result, asks again, or ends its turn. A new `ask` call replaces the open questions: they close as answered in the thread and point at the message. When the agent only ends its turn, the questions stay open. This costs one model call per message. An approval gate never closes this way; only an approver's explicit approval or rejection closes it.
+People answer in words. From 0.3, a message in the task's thread from a person who may answer also ends the wait. The agent gets the message at once, together with the questions that are still open. It then hands in its result, asks again, or ends its turn. A new `ask` call replaces the open questions: they close as answered in the thread and point at the message. When the agent only ends its turn, the questions stay open. This costs one model call per message. An approval gate never closes this way; only an approver's explicit approval or rejection closes it.
 
 `create_task` is limited. An agent can create at most five tasks for one task by default, and a task that an agent created cannot create more. `project.yaml` can change both limits. A created task has its own budget.
 
-The agent's own tools (MCP servers) are listed in its file and passed to the harness when the session starts. From 0.3 a connector can offer tools to an agent as well, for example to open a pull request. Such a tool runs outside the sandbox and holds the credential (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).
+The agent's own tools (MCP servers) are listed in its file and passed to the harness when the session starts. From 0.2 a connector can offer tools to an agent as well, for example to open a pull request. Such a tool runs outside the sandbox and holds the credential (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).

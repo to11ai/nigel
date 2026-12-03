@@ -2,7 +2,7 @@
 
 What the first version must do, the ground rules, why nigel is a control plane, the terms, the flow and how the engine coordinates the work.
 
-The [README](../../README.md) says what nigel is, why it exists, what it must be best at and what it must never become. Those parts are written down there only.
+The [README](../../README.md) says what nigel is, why it exists, what it must be best at, what it must also do well and what it must never become. Those parts are written down there only.
 
 ## Goals
 
@@ -18,11 +18,12 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 
 ### Not in the first version
 
-- A web UI. The first version has an API, a CLI and Slack.
+- A web UI that does more than show one thread. The first version has an API, a CLI, Slack and a read-only web page for one thread.
 - Taking over a sandbox by hand.
 - Scorers, benchmarks and self-improvement.
 - Plug-ins for other automation tools. The deterministic step in the first version runs a command.
-- Sandbox providers beyond local, Docker, the warm pool and one provider with snapshots. Hosted services (E2B, Daytona, Vercel Sandbox, Unikraft Cloud) and Kubernetes follow, and so does a hosted agent service such as Claude Managed Agents (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)).
+- Sandbox providers beyond local and Docker. The warm pool and one provider with snapshots come with 0.4. Hosted services (E2B, Daytona, Vercel Sandbox, Unikraft Cloud) and Kubernetes follow, and so does a hosted agent service such as Claude Managed Agents (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)).
+- What 0.4 adds for speed and scale: kept sandboxes, worktrees, stages that share a session, stages that run at the same time, processes inside a process, packs, and plug-ins from packages (see [Milestones](../roadmap.md#milestones)).
 - Connectors for outside systems other than GitHub and Slack. Generic webhooks come next.
 - Rules written as code by product builders. The internal rule interface exists, but only built-in rules use it.
 - Agents that the engine did not start claiming tasks ("bring your own agent").
@@ -38,7 +39,13 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 - **Every signal passes triage before it becomes a task.**
 - **Control lives at the edges:** sandbox, tool access, spend and human approval.
 - **Storage is Postgres.** There is no message broker.
+- **One transaction.** A change to a task, its events and every intention that follows from it commit in one transaction. An intention is what the engine means to do next, such as a run to queue, a gate to open or a message to send.
+- **Background work is claimed.** Every background action is a row that a worker claims. The worker checks under the lock of the task that the action is still wanted, and the action can run twice without harm.
+- **Outside Postgres, at least once.** Everything outside Postgres happens at least once and carries an idempotency key.
+- **Nothing waits under the lock of a task.** While the lock of a task is held, the engine reads and writes the database and computes. No other input or output happens: no call to an outside system, no file, no plug-in that can wait.
 - **Ideas are borrowed from other projects; code is not.**
+
+**Why the four rules on transactions and locks.** They decide how every later feature is written. A crash between two steps then loses nothing and repeats nothing that does harm, and one call that hangs cannot stop every task.
 
 ## Why a control plane
 
@@ -58,16 +65,16 @@ A fourth design, a lead agent that delegates to sub-agents, was dropped early. H
 
 | Term | Meaning |
 | --- | --- |
-| Project | One product built on nigel. It has one active definition. |
+| Project | One product built on nigel. It has one active definition, an id that never changes and a name that can change. |
 | Factory | The plain word for a project: work comes in, moves through stages and leaves as a finished result. The README uses it. The design documents say project. |
 | Definition | A folder of YAML and Markdown files that describes a project. |
 | Connector | A plug-in for an outside system. It can receive signals and act as a board. It is set up once per deployment as a named instance. |
 | Board | A place where people see tasks, read along, answer, approve and steer. nigel has its own; Slack and others are plug-ins. |
 | Signal | Something that happened outside: an issue was labelled, a message was posted. |
 | Triage | The intake step that decides what a signal means. |
-| Task | One unit of work. It keeps its identity from intake to the end. |
+| Task | One unit of work. It keeps its identity from intake to the end, and its id is unique everywhere. |
 | Thread | The ordered history of one task. It is made of events. |
-| Event | One thing that happened to a task. It is recorded in the thread with who caused it. |
+| Event | One thing that happened to a task. It is recorded in the thread with who caused it, as a process event or a stream event (see [The event contract](tasks-and-process.md#the-event-contract)). |
 | Stage | One step of the process. It is an agent step or an action step. |
 | Agent | A configured agent: harness, model, instructions, tools, secrets, budget. |
 | Action | A step that runs a command and needs no model. |
@@ -110,7 +117,7 @@ There are three kinds of process:
 
 - **The control plane** receives signals, holds all state, runs the process engine and serves the API.
 - **Runners** connect outbound to the control plane. No inbound port is needed on a runner's machine.
-- **The relay** (from 0.3) forwards model requests and holds the credentials of model providers. Runners connect outbound to it, as to the control plane.
+- **The relay** (from 0.2) forwards model requests and holds the credentials of model providers. Runners connect outbound to it, as to the control plane.
 
 ## The engine coordinates the work
 

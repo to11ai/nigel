@@ -15,7 +15,9 @@ The core of nigel does not know what a repository or a post is. The stages, the 
 
 ## Why
 
-nigel is meant to run agent work for many kinds of product, for example a software factory. Engines that exist today tend to be tied to one product, tied to one vendor's hosted control plane, or slow to pick up new harnesses and models. Three needs follow from that:
+nigel is meant to run agent work for many kinds of product, for example a software factory. Most engines that exist today do one of two things, and often both. They let a model decide what happens next, so the order of the work depends on the model. Or they run the agent as the user who started them, with that user's credentials, so the agent can do whatever that user can do. A team that has a process to defend cannot hand its work to either as it is.
+
+nigel is built for such a team. The engine enforces the process that the team declares, and an agent reaches only what its run was given. Such a team also has its own kind of work, its own tools and its own places where work begins. Three needs follow from that:
 
 1. Work must be able to enter from anywhere: Slack, Linear, a spec, a failing test, an incoming call.
 2. The engine must fit any kind of work. A project declares its own process, agents and instructions in files, and the engine has no process of its own.
@@ -23,13 +25,22 @@ nigel is meant to run agent work for many kinds of product, for example a softwa
 
 ## What nigel must be best at
 
-- **Proof.** Every transition is recorded with the values it read and with who approved. Anyone can check why a task is where it is.
+- **Proof.** The engine enforces the order of the work. Every transition is recorded with the values it read, so anyone can check why a task is where it is.
+- **Approvals that hold.** Rules that people would check by hand are gates. A named person in a role approves exact content, and the record says who approved and what.
+- **Containment.** An agent reaches no long-lived credential and no network that was not allowed (see [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach)).
+- **Watching and steering.** Several people, each within a role, see the work live where they already talk, and they can steer it in the middle of a turn.
+- **Openness.** Self-hosted, Postgres only, and no fee per agent or per run. Users and roles are part of the open core.
+
+## What nigel must also do well
+
+Other engines do these well today. nigel must do them well too, and it does not have to lead in them.
+
+- **Choice.** Any harness, any model, any kind of sandbox and any connector, each behind an interface with a conformance kit.
 - **Speed.** A run starts from a kept sandbox, a warm spare or a snapshot whenever it can.
-- **Choice.** Any harness, any model, any kind of sandbox and any connector, each behind an interface with a conformance kit. A run can execute in a folder or a git worktree on your machine, in a container, in a microVM, in a hosted sandbox, or with a hosted agent service such as Claude Managed Agents (see [Where a run executes](docs/design/runs-and-sandboxes.md#where-a-run-executes)). The first version covers the folder, the worktree, the container and either a microVM or a hosted sandbox. The other kinds, the hosted agent service among them, come later.
-- **Watching and steering.** People see the work live where they already talk, and they can steer it in the middle of a turn.
-- **Measurement.** Cycle time, rework, active time and tokens come from the thread, exact and without extra instrumentation. Recorded tasks can be replayed against a changed definition.
-- **Context and governance.** What an agent was told is typed and recorded. Rules that people would check by hand are gates.
-- **Openness.** Self-hosted, Postgres only, and no fee per agent or per run.
+- **Measurement.** Cycle time, rework, active time and tokens come from the thread, exact and without extra instrumentation, and recorded tasks can be replayed against a changed definition.
+- **Context.** What an agent was told is typed and recorded.
+
+A run can execute in a folder or a git worktree on your machine, in a container, in a microVM, in a hosted sandbox, or with a hosted agent service such as Claude Managed Agents (see [Where a run executes](docs/design/runs-and-sandboxes.md#where-a-run-executes)). The first version covers the folder and the container. The worktree and either a microVM or a hosted sandbox come with 0.4. The other kinds, the hosted agent service among them, come later.
 
 ## What nigel must never become
 
@@ -61,7 +72,7 @@ A project declares its process in files. This example takes a labelled issue to 
 
 | Stage | Done by | What the engine does |
 | --- | --- | --- |
-| `plan` | An agent | Reads the typed result of the stage. A risky plan waits for an approver, and a rejected plan goes back to the agent. |
+| `plan` | An agent | Reads the typed result of the stage. Every plan waits for an approver, and a rejected plan goes back to the agent. |
 | `implement` | An agent | Starts this stage only when the plan has passed. The agent pushes a branch and opens a pull request. |
 | `check` | A command, without a model | Sends the task back to `implement` when the tests fail, at most three times. After that the task waits for the merge. |
 | The merge | A person | Ends the task when the pull request is merged. |
@@ -72,13 +83,14 @@ The files of this example are in [Definitions and skills](docs/design/definition
 
 ## Milestones
 
-| Milestone | Who it is for |
+| Milestone | Who it is for, or what it proves |
 | --- | --- |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line |
-| **0.2 Teams** | A team in Slack and GitHub |
-| **0.3 Speed and isolation** | Anyone who runs nigel for a product |
-| **0.4 Measure** | Teams that tune their agents |
-| **0.5 Console** | Everyone who watches the work |
+| **0.2 The boundary** | An agent that misbehaves cannot approve, cannot reach a long-lived credential and cannot send data where it likes |
+| **0.3 Teams** | A team in Slack and GitHub |
+| **0.4 Speed and scale** | Runs start fast, and more than one of everything works |
+| **0.5 Measure** | Teams that tune their agents |
+| **0.6 Console** | Everyone who watches the work |
 
 The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what each milestone adds. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release.
 
@@ -88,11 +100,11 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 | --- | --- |
 | [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow, how the engine coordinates the work |
 | [Definitions and skills](docs/design/definitions.md) | The files that describe a project, how an agent gets its instructions, and packs that projects share |
-| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, stages and gates, loops, parallel stages and sub-processes, stages that share a session, the tools of an agent |
+| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, stages and gates, loops, parallel stages and sub-processes, stages that share a session, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |
 | [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles |
 | [Plug-ins](docs/design/plug-ins.md) | How plug-ins are described, and the interface of each kind |
-| [Implementation](docs/design/implementation.md) | Layout, libraries, states and events, default numbers, commands |
+| [Implementation](docs/design/implementation.md) | Layout, libraries, the local database, the form of the ids, states and events, default numbers, commands |
 | [Roadmap](docs/roadmap.md) | Milestones, 0.1 in detail, what is not decided, what comes later |
 
 Rules for working on nigel, for people and for agents, are in [AGENTS.md](AGENTS.md).

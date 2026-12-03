@@ -4,17 +4,17 @@ These rules apply to people and to agents.
 
 ## Read first
 
-- [README.md](README.md) says what nigel is, why it exists, what it must be best at and what it must never become.
-- The design is in [docs/design](docs/design/). Read [Overview](docs/design/overview.md) and the document for the part you change before you change code. [Implementation](docs/design/implementation.md) has the layout, the libraries, the states and events, and the default numbers.
+- [README.md](README.md) says what nigel is, why it exists, what it must be best at, what it must also do well and what it must never become.
+- The design is in [docs/design](docs/design/). Read [Overview](docs/design/overview.md) and the document for the part you change before you change code. [Implementation](docs/design/implementation.md) has the layout, the libraries, the form of the ids, the states and events, and the default numbers.
 - [docs/roadmap.md](docs/roadmap.md) says what each milestone builds.
 - Work is tracked in GitHub issues. One issue is one pull request.
 
 ## Documents
 
 - The repository holds design documents. They describe what exists, or what the current milestone builds.
-- `README.md` is for a reader who decides whether nigel fits. It lets that reader understand the project without opening another document. It holds what nigel is, its status, what can be built with it, why it exists, what it must be best at and must never become, how it works in short with one example of a process, the milestones in one table, and where to read more. Do not shorten it and do not move these parts out.
+- `README.md` is for a reader who decides whether nigel fits. It lets that reader understand the project without opening another document. It holds what nigel is, its status, what can be built with it, why it exists, what it must be best at, must also do well and must never become, how it works in short with one example of a process, the milestones in one table, and where to read more. Do not shorten it and do not move these parts out.
 - `docs/design/` is for a reader who is about to read or change the design. Definition syntax, interfaces, states and numbers go there, one document per topic, and not into `README.md`. Milestones go into `docs/roadmap.md`.
-- A piece of text has one home. "Why", "What nigel must be best at" and "What nigel must never become" are in `README.md` only, and `docs/design/overview.md` links to them. Do not copy text from one document into another; link to it.
+- A piece of text has one home. "Why", "What nigel must be best at", "What nigel must also do well" and "What nigel must never become" are in `README.md` only, and `docs/design/overview.md` links to them. Do not copy text from one document into another; link to it.
 - The repository holds no plans, proposals or decision logs. A plan belongs to its issue. The reason for a choice goes into a short "Why" next to what it explains.
 - A change that alters behaviour described in the design updates the design in the same pull request.
 
@@ -26,7 +26,16 @@ These rules apply to people and to agents.
 - The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It must not mention git, GitHub, repositories or pull requests. A guard test enforces this.
 - The engine never writes a request to a model. The relay forwards requests that a harness wrote. No code in `src/` builds the body of a model request, and `package.json` depends on no model SDK. Guard tests enforce both.
 - Every change to a task happens inside `withTask` and appends at least one event.
+- A change to a task, its events and every intention that follows from it commit in one transaction. An intention is a run to queue, a gate to open, a timer or a message to an outside system. No code acts first and records afterwards.
+- Every background action is a row that a worker claims. Before it acts, the worker checks under the lock of the task that the action is still wanted. Every such action can run twice without harm.
+- Everything outside Postgres happens at least once. A call to an outside system carries an idempotency key.
+- No input or output happens while the lock of a task is held. Inside `withTask`, code reads and writes the database and computes. It calls no outside system, reads no file and calls no plug-in function that can wait.
+- No code updates or deletes an event. A payload is removed only through the one database function for it.
+- Every event type has a class, a version and a payload schema in `schemas/events`. A payload that changes gets a new version.
 - An event's `actor` is set by the control plane. It is never taken from agent input.
+- An event's trust level is set by the control plane from who wrote the text. It is never taken from the writer, and the default is `external`.
+- The control plane makes the id of a project, a task and a run, in the form that `docs/design/implementation.md` gives. No id comes from a counter of the database.
+- Nothing leaves the runner without the one step that makes text safe to store and masks secrets.
 - A write for a run names its attempt. It checks, in the transaction that writes and under the lock of the task, that the attempt is the current one. The task is locked first, then the run.
 - A process that a run starts gets a written-out environment. Nothing passes on the environment of the runner.
 - `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.

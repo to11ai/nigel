@@ -9,15 +9,15 @@ An environment names a sandbox provider, and a runner offers the providers that 
 | Where | Examples | What it separates | When |
 | --- | --- | --- | --- |
 | A folder on the runner | The `local` provider | Nothing. The agent runs as the runner's user and reads what that user can read. For development. | 0.1 |
-| A git worktree on the runner | A worktree of a repository that the runner keeps | The files and the branch of each task. Not the machine, and not the repository that the worktrees share. | 0.3 |
-| A container | Docker, Podman, also with gVisor or Kata as the runtime | The files, the processes and the network of each run. A prepared image works as a snapshot. | 0.3 |
-| A microVM or unikernel | Firecracker, Unikraft | A kernel of its own for each run. It starts from a snapshot in milliseconds and can fork a running sandbox. | One of these two kinds in 0.3, the rest later |
-| A hosted sandbox service | E2B, Daytona, Vercel Sandbox, Unikraft Cloud | The same, with no machines to operate. | One of these two kinds in 0.3, the rest later |
+| A git worktree on the runner | A worktree of a repository that the runner keeps | The files and the branch of each task. Not the machine, and not the repository that the worktrees share. | 0.4 |
+| A container | Docker, Podman, also with gVisor or Kata as the runtime | The files, the processes and the network of each run. A prepared image works as a snapshot. | 0.2 |
+| A microVM or unikernel | Firecracker, Unikraft | A kernel of its own for each run. It starts from a snapshot in milliseconds and can fork a running sandbox. | One of these two kinds in 0.4, the rest later |
+| A hosted sandbox service | E2B, Daytona, Vercel Sandbox, Unikraft Cloud | The same, with no machines to operate. | One of these two kinds in 0.4, the rest later |
 | A cluster | Kubernetes pods | What the cluster separates. It fits a cluster that exists. | Later |
 | A durable machine | One machine per project with one workspace per task, for example a worktree | Little. Nothing has to start. | Later |
 | A hosted agent service | Claude Managed Agents | The vendor runs the agent loop and a container for each session. | Later, as the third harness |
 
-0.3 also brings a warm pool, which wraps any provider and keeps prepared sandboxes ready. The one provider with snapshots in 0.3 is chosen by measuring the time from a claim to the first agent turn.
+0.4 also brings a warm pool, which wraps any provider and keeps prepared sandboxes ready. The one provider with snapshots in 0.4 is chosen by measuring the time from a claim to the first agent turn.
 
 **A worktree separates tasks. It does not isolate them.**
 
@@ -25,7 +25,7 @@ An environment names a sandbox provider, and a runner offers the providers that 
 - It is no boundary. The agent runs as the same user, with the same network and the same credentials. It can change the repository that all worktrees share: its branches, its configuration and its hooks.
 - A commit is visible in every worktree, also when it was never pushed. A stage that must prove that the work left the sandbox therefore runs on a fresh copy.
 - Use a worktree to run several tasks at once on a machine that you trust. Use a container or a microVM when the agent must not reach the machine.
-- In 0.1 and 0.2 an environment can create a worktree with its own commands, and nothing removes it afterwards. From 0.3 a source can be placed as a worktree, and the runner removes it together with the sandbox.
+- Until 0.4 an environment can create a worktree with its own commands, and nothing removes it afterwards. From 0.4 a source can be placed as a worktree, and the runner removes it together with the sandbox.
 
 **A hosted agent service is a harness and a sandbox in one.** With Claude Managed Agents, Anthropic runs the agent loop, and the agent's tools run in a container for each session. nigel treats such a service as one plug-in that provides a harness and a sandbox.
 
@@ -56,9 +56,9 @@ The runner protocol is outbound-only and language-neutral. Appending events is s
 - **Only the engine ends an attempt for time.** A lease has a deadline. One statement of the engine ends an attempt whose deadline has passed. Until that statement has run, the holder can still renew and write, so a late heartbeat from a healthy runner is welcome. No second runner can hold a run before the first attempt has ended. A runner renews the leases of all its attempts with one heartbeat.
 - **One clock.** The database sets every deadline and judges it. No runner's clock and no clock of a control-plane process decides whether a lease holds. Several control-plane processes need this. It is not all that they need, and they are not supported yet (see [Overview](overview.md#goals)).
 - **A run acts only while its task wants it.** A task wants a run while the task is open and stands at the stage and the entry that the run was queued for. A move, a cancel and a change to needs decision end the current attempt in the same transaction, so every later write of that attempt is refused. The runner learns it with its next heartbeat and destroys the run. The run of the new stage is queued when the old attempt is known to be over: its runner has confirmed, or its lease has run out. A run that its task no longer wants is never queued again.
-- **A runner that cannot renew stops by itself** (from 0.3, when runners run on other machines). The runner keeps a deadline of its own: the time at which it sent its last heartbeat that was answered, plus the lease, minus ten seconds. It measures with a clock that also counts the time the machine slept. The engine never ends an attempt before the full lease has passed on the database's clock, so the two clocks only have to run at the same speed. At its deadline the runner freezes the processes of the run, or stops the sandbox when the provider cannot freeze. It lets them go on when the engine confirms the lease, and it destroys them when the engine says that the lease is gone. It looks at its deadline again before each step that acts outside.
-- **Credentials end with the attempt** (from 0.3, with the proxy). A credential that the control plane makes for a run belongs to one attempt and lives no longer than it must. When the attempt ends, the control plane withdraws what can be withdrawn. The proxy and the path to the relay carry the deadline of the attempt and refuse every request after it, also when the runner itself has stopped. A stale runner then also fails at the outside system.
-- **A runner has a credential of its own** (from 0.3) that an owner issues. The control plane takes the identity of a runner from that credential and never from what the runner says.
+- **A runner that cannot renew stops by itself** (from 0.2, when runners run on other machines). The runner keeps a deadline of its own: the time at which it sent its last heartbeat that was answered, plus the lease, minus ten seconds. It measures with a clock that also counts the time the machine slept. The engine never ends an attempt before the full lease has passed on the database's clock, so the two clocks only have to run at the same speed. At its deadline the runner freezes the processes of the run, or stops the sandbox when the provider cannot freeze. It lets them go on when the engine confirms the lease, and it destroys them when the engine says that the lease is gone. It looks at its deadline again before each step that acts outside.
+- **Credentials end with the attempt** (from 0.2, with the proxy). A credential that the control plane makes for a run belongs to one attempt and lives no longer than it must. When the attempt ends, the control plane withdraws what can be withdrawn. The proxy and the path to the relay carry the deadline of the attempt and refuse every request after it, also when the runner itself has stopped. A stale runner then also fails at the outside system.
+- **A runner has a credential of its own** (from 0.2) that an owner issues. The control plane takes the identity of a runner from that credential and never from what the runner says.
 
 **When a lease is lost.** The engine ends no attempt for a deadline that passed while it could not take heartbeats. It keeps the time of its last check in the database. When a check comes more than two intervals late, every deadline that passed in the gap moves to one lease period from now. A lease gets this at most three times in a row without a heartbeat, so a control plane that keeps restarting cannot keep a dead run for ever. The thread records why an attempt ended.
 
@@ -72,13 +72,28 @@ The runner protocol is outbound-only and language-neutral. Appending events is s
 
 **A sandbox is disposable.** A run must be able to start in a fresh sandbox on any runner, because a runner can die. Work that a later run needs must leave the sandbox: pushed to an outside system such as a git branch, attached as an artifact, or put in the stage result.
 
-- Every run gets these environment variables: `NIGEL_PROJECT`, `NIGEL_TASK_ID`, `NIGEL_STAGE`, `NIGEL_RUN_ID`, `NIGEL_ATTEMPT` and `NIGEL_IDEMPOTENCY_KEY`.
+- Every run gets these environment variables: `NIGEL_PROJECT`, `NIGEL_TASK_ID`, `NIGEL_STAGE`, `NIGEL_RUN_ID`, `NIGEL_ATTEMPT` and `NIGEL_IDEMPOTENCY_KEY`. `NIGEL_PROJECT`, `NIGEL_TASK_ID` and `NIGEL_RUN_ID` hold unique ids, never a name or a short number (see [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)). The command of an action stage also gets `NIGEL_RESULT_FILE` (see [The process](tasks-and-process.md#the-process)).
 - The idempotency key is a random value that the engine makes when a task enters a stage. Every attempt and every continuation of that entry gets the same key. A run for one item of a list, and a member of a group, gets the key of the entry with its own part added. A key cannot be worked out from the names of the task and the stage.
 - A command or an agent passes the key on where the outside system accepts one. That system then does the work once, for as long as it keeps the key. Most systems have no such key. There the command first looks for what it would create, by a mark that it left, such as the branch of the task.
 - A stage or an environment can declare more with `env`. Each value is an expression over the task, for example `PR_URL: task.results.implement.pr_url`.
 - Values are passed as environment variables. They are never pasted into command text.
 - The core has no repository feature. An environment prepares its workspace with commands. In the example of [Definition files](definitions.md#definition-files), every run works on a clone of the repository with the branch `task/<task id>` checked out. That is how `check` tests what `implement` pushed.
 - An environment has two lists of commands. `setup` prepares what does not depend on the task, for example cloning and installing dependencies, and the engine may reuse its result. `start` runs at the start of every run, for example to fetch and check out the task's branch.
+
+**What leaves the runner.** Output, messages and tool calls pass one step on the runner before they are sent.
+
+- **Safe to store.** The runner reads output as text. A character that is split across two reads is joined first. Bytes that are no valid text are replaced, a zero byte among them, and an event is never cut inside a character. A command that prints binary data can therefore neither fail a run nor stall its events.
+- **One masking step.** It covers everything that leaves the runner: output, agent messages, tool calls with their arguments, updates, questions, results, artifacts and the raw transcript. It replaces the values of the secrets that the run was given. It keeps the end of each read until the next one arrives, so a secret that is split across two reads or across a cut is masked too.
+- **Masking catches accidents.** It does not stop an agent that wants to leak a value, because a value can be written in another form. What protects a secret is that the process never gets it (see [What an agent can reach](#what-an-agent-can-reach)).
+- **The cap keeps both ends.** The output of a run has a cap (see [Default numbers](implementation.md#default-numbers)). Above it the runner keeps the beginning and the end, and one event between them says how much was left out. It sends the beginning as it arrives and the end when the process has ended. **Why.** The end of a failed test log names the failure, and a cap that keeps only the beginning cuts it off.
+
+**A stage that judges work takes no instructions from that work.** A review judges what another stage made. When its run starts inside that work, the work chooses what the reviewer follows: an instruction file, a rules file, a script that the stage calls. The author of the work would then write the rules of its own review.
+
+- The environment of such a stage starts from the **base**: what `setup` prepared, before anything of the task is in the sandbox. Its `start` commands leave the base as it is.
+- The work under review comes in as something to read. `start` places it in a folder of its own next to the base, or as the difference to the base. An `env` value names the work by an identifier that cannot change (see [What an approval binds](tasks-and-process.md#what-an-approval-binds)).
+- What the stage follows comes from the definition snapshot and from the base: the instructions and the skills of its agent, a rules file, the command of an action and the scripts that the command calls.
+- A stage that must run the work, such as a test run, cannot keep the rule in full, because the tests are part of the work. Its command still comes from the definition snapshot, and its result says no more than that this command ended well.
+- The engine does not know what the work is. To the core these are an environment, its commands and its variables. For a project that works on a repository, the base is the default branch and the work is the commit of the task.
 
 **Access without the credential.** An agent needs the outside systems it works on. It reads discussions and check results, pushes its work so that the work survives the sandbox, and opens the pull request. It does not need a credential that reaches further than its task or lives longer than its run. nigel keeps the two apart.
 
@@ -93,7 +108,7 @@ The runner protocol is outbound-only and language-neutral. Appending events is s
 
 These parts are the same for every product. Which one a project leans on differs. A software project publishes its branch through the engine, or it lets the agent push through the proxy when the agent must see what the push did. An advertising project would give the agent read access to campaign results through a tool and let the engine publish an approved ad through the connector, because that credential can spend money.
 
-The proxy, sources and publishing arrive with 0.3. Until then an environment clones with a token in a `setup` command. That is the weakest choice: a long-lived token is inside the sandbox.
+The proxy, sources and publishing arrive with 0.2. Until then an environment clones with a token in a `setup` command. That is the weakest choice: a long-lived token is inside the sandbox.
 
 **Waiting and continuing.** A kept sandbox saves time and tokens, so the engine reuses one when it can.
 
@@ -102,16 +117,18 @@ The proxy, sources and publishing arrive with 0.3. Until then an environment clo
 3. When the answer arrives later, the engine queues a **continuation** that points at the paused run. The runner that holds the stopped sandbox has the first claim for a short time. It starts the sandbox and resumes the harness session, if the adapter can resume.
 4. If that runner does not claim in time, or the sandbox is gone, or the adapter cannot resume, any runner takes the continuation. It starts a fresh sandbox and a new session. The new session gets the stage prompt, the task's inputs, earlier results, the questions, answers and comments from the thread, and the new answer. The engine builds this text without a model.
 
+A stopped sandbox is kept from 0.4. Until then the runner destroys the sandbox after the warm period, and a continuation always takes step 4.
+
 The same steps apply when a stage is entered again, for example after a failed check. They also apply after a budget is raised. A run that is lost in a crash always continues on the fresh path.
 
-**A session that stages share** (from 0.3). Stages can name one session (see [Stages that share a session](tasks-and-process.md#stages-that-share-a-session)). The steps above carry it from one stage to the next.
+**A session that stages share** (from 0.4). Stages can name one session (see [Stages that share a session](tasks-and-process.md#stages-that-share-a-session)). The steps above carry it from one stage to the next.
 
 - When a run of such a stage ends with a result, the runner keeps its session and its sandbox as it does for a run that waits.
 - When the task enters the next stage of the session, the engine queues a continuation that points at the latest run of the session. The runner that holds the session has the first claim. It sends the turn in the session when the session is still alive, and it resumes the session when it was closed. Otherwise step 4 applies.
 - The runner writes the skills of the new stage into the sandbox before the turn.
 - The thread records whether a run went on in an earlier session or started a new one.
 
-**When the model provider cannot answer** (from 0.3). A harness adapter reports why the work stopped. Two reasons are not faults of the run, and the engine keeps them apart from a failure.
+**When the model provider cannot answer** (from 0.4). A harness adapter reports why the work stopped. Two reasons are not faults of the run, and the engine keeps them apart from a failure.
 
 - **The provider is unreachable or overloaded.** The runner sends the turn again after a pause that grows, five times at most by default. The session and the sandbox stay as they are.
 - **The quota of the account is used up.** The run waits. When the provider names the time at which the quota is free again, the engine waits until that time. Otherwise it tries again after a pause that grows, for six hours at most by default. After that the task needs a decision.
@@ -133,7 +150,7 @@ The same steps apply when a stage is entered again, for example after a failed c
 
 An agent reads text that nobody checked: an issue, a web page, the output of a tool. Such text can carry instructions. The design does not count on an agent to refuse them. It keeps what has value out of the agent's reach.
 
-The rules below hold from 0.3, each for the providers that can keep it. A provider says what it can: `boundary`, `egressHosts` (it can close the network of a sandbox to all but listed hosts) and `egressProxy` (it can send the traffic of a sandbox through the runner's proxy). The first rule also holds in 0.1. The `local` provider and a worktree are no boundary (see the last entry under [Control at the edges](#control-at-the-edges)).
+The rules below hold from 0.2, each for the providers that can keep it. A provider says what it can: `boundary`, `egressHosts` (it can close the network of a sandbox to all but listed hosts) and `egressProxy` (it can send the traffic of a sandbox through the runner's proxy). The first rule also holds in 0.1. The `local` provider and a worktree are no boundary (see the last entry under [Control at the edges](#control-at-the-edges)).
 
 **A session takes everything from its spec.** Instructions, skills, tools, the model, the permission mode and the environment come from the definition snapshot and from nowhere else.
 
@@ -201,16 +218,16 @@ What the list does not stop: an agent can send data to every place that an allow
 
 ## Control at the edges
 
-- **Secrets.** Named secrets are stored encrypted in the control plane. A secret reaches a process only when the file that starts the process names it: an environment for its `setup` commands, an agent for its harness, an action stage for its command. Harness credentials are secrets too. From 0.3 they stay with the relay and never enter a sandbox (see [What an agent can reach](#what-an-agent-can-reach)). A local runner may use the machine's own harness login instead; this is for development.
-- **Budget.** Budgets are in **active time** and **tokens**, and from 0.3 also in **money**.
+- **Secrets.** Named secrets are stored encrypted in the control plane. A secret reaches a process only when the file that starts the process names it: an environment for its `setup` commands, an agent for its harness, an action stage for its command. Harness credentials are secrets too. From 0.2 they stay with the relay and never enter a sandbox (see [What an agent can reach](#what-an-agent-can-reach)). A local runner may use the machine's own harness login instead; this is for development.
+- **Budget.** Budgets are in **active time**, and from 0.2 also in **tokens** and in **money**.
   - An agent's `budget` limits one run. The `budget` in `project.yaml` limits the sum of all runs of one task. Time counts only while a run is active, not while a task waits.
-  - The runner always enforces time. Tokens are enforced when the adapter reports usage. If a harness reports no usage, only the time limit applies, and `nigel validate` warns when a token budget is set for it. From 0.3 the relay counts the tokens of every model request itself, so a budget holds for every harness that uses the relay.
-  - **Money** (from 0.3). A budget can hold an amount in US dollars, for example `usd: 20`. The engine works out the cost of a run from its usage events and a **price table**: a file of the deployment that holds the price of input, output and cached tokens for each model, each with the date from which it holds. nigel ships a table to start with, and the operator keeps it current. The engine never fetches prices, so this needs no account with a vendor.
+  - The runner always enforces time. Tokens are enforced when the adapter reports usage. If a harness reports no usage, only the time limit applies, and `nigel validate` warns when a token budget is set for it. From 0.2 the relay counts the tokens of every model request itself, so a budget holds for every harness that uses the relay.
+  - **Money** (from 0.2). A budget can hold an amount in US dollars, for example `usd: 20`. The engine works out the cost of a run from its usage events and a **price table**: a file of the deployment that holds the price of input, output and cached tokens for each model, each with the date from which it holds. nigel ships a table to start with, and the operator keeps it current. The engine never fetches prices, so this needs no account with a vendor.
   - When a harness that does not use the relay reports the cost of its session itself, the engine uses that amount. A usage event records the amount and which of the two ways gave it. The amount is fixed when the event is written, so a later change of the table does not change the history. Usage events record tokens per model from 0.1, so the cost of earlier runs can be worked out as well.
   - Unknown cost is not zero. When a run under a budget in money uses a model that has no price, the engine interrupts the run and the task needs a decision.
   - When a limit is hit, the engine interrupts the run and the task needs a decision. An approver raises the task's limit or cancels. After a raise, the engine queues a continuation.
 - **Permissions.** When a tool call needs a decision, the engine answers from the agent's ordered `permissions` rules. A rule matches on the kind of tool call and a pattern, and decides allow, deny or ask. "Ask" becomes an approval request to a person; if nobody answers within the rule's timeout, the answer is deny. When the runner is lost while a request is open, the request closes as expired, and the person is told. The default is allow, because the sandbox is the boundary.
-  - **A request is bound to its call** (from 0.3). The request shows the exact call: the tool and its arguments. The answer carries a SHA-256 digest of that call. It lets this one call through, once, and it is recorded with the person and the role, as for a gate (see [What an approval binds](tasks-and-process.md#what-an-approval-binds)). A call with other arguments asks again.
+  - **A request is bound to its call** (from 0.2). The request shows the exact call: the tool and its arguments. The answer carries a SHA-256 digest of that call. It lets this one call through, once, and it is recorded with the person and the role, as for a gate (see [What an approval binds](tasks-and-process.md#what-an-approval-binds)). A call with other arguments asks again.
   - **What a rule is worth depends on where the harness runs.** In the split placement the runner carries out every call. It compares the digest before it lets a call through, and a rule is enforced. Inside, the harness asks and obeys, and a harness that never asks is controlled by the sandbox only.
   - A rule that matches the text of a command catches mistakes. It is no boundary, because one command can be written in many ways.
 - **Gates.** See [The process](tasks-and-process.md#the-process).
@@ -220,4 +237,6 @@ What the list does not stop: an agent can send data to every place that an allow
 
 - One Postgres database holds signals, tasks, threads, runs, leases, timers, definitions, connector instances, users and secrets. Other databases are not supported.
 - Raw transcripts and uploaded files go to a blob store behind a small interface. A local directory is the first implementation.
-- nigel must start locally with one command and no manual database setup. An embedded Postgres is acceptable if it passes the same tests.
+- The control plane works with a database role that can add an event and can neither update nor delete one (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
+- A project sets how long stream events and raw transcripts are kept. Process events are kept (see [The event contract](tasks-and-process.md#the-event-contract)).
+- nigel must start locally with one command and no manual database setup. An embedded Postgres is acceptable if it passes the same tests. `nigel up` creates a random password for it on the first start (see [The database in 0.1](implementation.md#the-database-in-01)).

@@ -4,9 +4,9 @@ Where people see tasks, and how they answer, approve and steer.
 
 ## Boards
 
-A **board** is a place where people see tasks, read along, answer, approve and steer. The thread is the record. A board shows the thread and feeds into it, and it never replaces it: the engine writes the thread in one transaction with the state of the process, and the thread is the proof of why a task moved.
+A **board** is a place where people see tasks, read along, answer, approve and steer. The thread is the record. A board shows the thread and feeds into it, and it never replaces it: the engine writes the thread in one transaction with the state of the process, and the thread is the proof of why a task moved (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
 
-- **nigel has its own board.** It needs no outside account. Until 0.5 it is the API and the CLI; the console of 0.5 is a web page on top of it.
+- **nigel has its own board.** It needs no outside account. Until 0.6 it is the API and the CLI. From 0.3 it also has a web page that shows one thread and changes nothing. The console of 0.6 is a web UI on top of it.
 - **Other boards are plug-ins.** A Slack thread, a GitHub issue or a Vercel Board can show the same task. A project can use several boards at once, and a task has the same state on each.
 - **One interface.** Every board implements the interface in [Plug-in interfaces](plug-ins.md#plug-in-interfaces) and passes its conformance kit.
 - **The rules live in the engine.** Who may answer, that the first answer wins, and that typed text never approves are decided in one place. A board only translates, so the rules are the same on every board.
@@ -34,7 +34,7 @@ nigel does not serve the protocol of another board, and it does not keep its thr
 | Approve or reject | 0.1 | Approver | Closes an approval gate. Typed text never does. |
 | Redirect | 0.1 | Owner | Interrupts the current turn and starts a new one in the same session with the instruction. |
 | Cancel | 0.1 | Owner | Stops the run and cancels the task. |
-| Stop | 0.2 | Commenter | Interrupts the run. The task then needs a decision, and the thread names who stopped it. Everyone on the task can use this brake. |
+| Stop | 0.3 | Commenter | Interrupts the run. The task then needs a decision, and the thread names who stopped it. Everyone on the task can use this brake. |
 | Take over | Later | | |
 
 When several people act at once, the engine puts every action into the task's thread in the order it arrives, with the name of the person.
@@ -50,8 +50,8 @@ When several people act at once, the engine puts every action into the task's th
 | Viewer | Read tasks and threads. |
 | Commenter | Also start tasks, comment, answer questions and stop a run. |
 | Approver | Also answer approval gates and permission requests, and raise a budget. |
-| Owner | Also answer any question, redirect, cancel, move a task by hand and apply definitions. |
+| Owner | Also answer any question, redirect, cancel, move a task by hand, remove the payload of an event and apply definitions. |
 
-**Identity.** The engine has its own users. A user authenticates to the API with a personal token. A Slack user is linked to an engine user by verified email, and a GitHub user by an explicit link. A message from an unlinked person is recorded as external. It cannot answer or approve.
+**Identity.** The engine has its own users. A user authenticates to the API with a personal token. A Slack user is linked to an engine user by verified email, and a GitHub user by an explicit link. A message from an unlinked person is recorded as external (see [Trust levels](tasks-and-process.md#trust-levels)). It cannot answer or approve.
 
-**People without access.** A person who lacks the role for an action is told so in a private note. From 0.2, when such a person mentions nigel in a task's thread, the owners are asked once and can let the person in with one click. The message that was held is then delivered.
+**People without access.** A person who lacks the role for an action is told so in a private note. From 0.3, when such a person mentions nigel in a task's thread, the owners are asked once and can let the person in with one click. The message that was held is then delivered.
