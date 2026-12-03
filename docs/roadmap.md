@@ -121,7 +121,8 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 - Exact plug-in signatures. They are final when the conformance kits ship.
 - Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
 - Whether the warm period depends on the adapter: short when the harness can resume a session by itself, long when it cannot.
-- How secrets are encrypted at rest.
+- Whether a harness that started before its run can be given the variables of the run (see [Runs, runners and workspaces](design/runs-and-sandboxes.md#runs-runners-and-workspaces)). Claude Code has a variable that names a file, and it reads that file before every command. For Codex, the shell that runs its commands can read such a file when it starts. Both were read and not tried, with or without the ACP wrappers.
+- The default limits of a container for memory, processor time and processes, and the part of a machine that a runner keeps for itself.
 - How the hashes of stream events are chained once stream events leave the lock of the task. In 0.1 every event names the event before it in the thread (see [What the thread proves](design/tasks-and-process.md#what-the-thread-proves)).
 - What the limits of a project in 0.3 count, and what happens to a signal that passes one.
 - Whether a hosted sandbox service can carry the traffic of a sandbox to the runner's proxy over the connection that the runner opened. It was read and not tried.
@@ -139,6 +140,7 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 These are planned after the milestones above, in no fixed order.
 
 - Taking over a sandbox by hand.
+- A private form on a board for storing a secret, so that nobody types a value into a thread.
 - Proposals that turn repeated agent work into action steps.
 - Rules written as code, and judge steps (see [The process](design/tasks-and-process.md#the-process)).
 - Tasks that start other tasks and wait for them: a limit on how many, a rule for what one failed task means for the rest, and a gate that closes when they are finished.

@@ -111,13 +111,21 @@ nigel is meant to work with every kind of sandbox: a folder or a git worktree on
 
 Implementations in the first version:
 
-- **Docker** (from 0.2). One container per run. By default a container gets no added privileges, runs as a user that is not root, sees no folder of the runner's machine and cannot reach the container runtime. From 0.4 a continuation can reuse the stopped container, and a prepared image is its snapshot.
+- **Docker** (from 0.2). One container per run. By default a container gets no added privileges, runs as a user that is not root, sees no folder of the runner's machine and cannot reach the container runtime. It has a limit for memory, for processor time and for the number of its processes. From 0.4 a continuation can reuse the stopped container, and a prepared image is its snapshot.
+  - The runner keeps a part of the machine for itself and claims no more runs than the rest can hold. **Why.** A run that takes all the memory of the machine would stop the runner, and the leases of every other run on that runner would end with it.
 - **Local.** A directory on the runner's machine. It gives no isolation and is for development only. From 0.4 it can place a repository as a git worktree, which keeps the files of tasks apart that run at the same time.
 
 Implementations that 0.4 adds:
 
-- **Warm pool.** A wrapper around any other provider. It keeps a set number of prepared sandboxes ready and hands one out when a run starts.
+- **Warm pool.** A wrapper around any other provider. It keeps a set number of prepared sandboxes ready and hands one out when a run starts. Its rules are in [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces).
 - **One provider with snapshots.** Which one is decided by measuring the time from claim to the first agent turn on our own workload.
+
+**What the kit for sandboxes tries.** As for a harness, the kit plants what must not work and fails the provider when it does.
+
+- For `boundary`, a command inside a sandbox tries to read a file of the runner's machine, to reach the container runtime, to see a process outside the sandbox and to reach a second sandbox. It tries to reach a port that is open on the runner's machine, on the loopback address and on the address under which the sandbox sees that machine. It also tries to use up the memory and the processes of the machine, and the runner must still renew its leases.
+- For `egressHosts` and `egressProxy`, the command calls a host that is not on the list, an address without a name, a listed name that points to a private address, and the address where a cloud hands credentials to its machines. It also asks a resolver outside for a name. Each must fail.
+- For `egressProxy`, two sandboxes run at the same time. A request from the first never gets a credential of the second, whatever the request carries.
+- The kit runs every check once more in a sandbox without the boundary, and the planted thing must then work: a check that cannot fail shows nothing.
 
 **Connector**
 
