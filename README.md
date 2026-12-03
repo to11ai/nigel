@@ -15,10 +15,11 @@ The core of nigel does not know what a repository or a post is. The stages, the 
 
 ## Why
 
-nigel is meant to run agent work for many kinds of product, for example a software factory. Engines that exist today tend to be tied to one product, tied to one vendor's hosted control plane, or slow to pick up new harnesses and models. Two needs follow from that:
+nigel is meant to run agent work for many kinds of product, for example a software factory. Engines that exist today tend to be tied to one product, tied to one vendor's hosted control plane, or slow to pick up new harnesses and models. Three needs follow from that:
 
 1. Work must be able to enter from anywhere: Slack, Linear, a spec, a failing test, an incoming call.
-2. Every part must be swappable: harness, model, sandbox.
+2. The engine must fit any kind of work. A project declares its own process, agents and instructions in files, and the engine has no process of its own.
+3. Every part must be swappable: harness, model, sandbox, connector and board.
 
 ## What nigel must be best at
 
@@ -43,6 +44,8 @@ The goals of the first version, and what it leaves out, are in [Overview](docs/d
 
 ## How it works, in short
 
+The engine is the coordinator. It decides what happens next, and each agent is a worker that does one stage.
+
 1. A **connector** receives something from outside, for example a labelled issue, and turns it into a **signal**.
 2. **Triage** decides whether the signal starts a **task** or belongs to a task that exists.
 3. The task moves through a **process** that the project declares in files: stages, typed results, conditions and gates.
@@ -50,7 +53,7 @@ The goals of the first version, and what it leaves out, are in [Overview](docs/d
 5. Everything that happens is an event in the task's **thread**. People read it on a **board**, answer questions, approve and steer.
 6. The engine checks the result of each stage and decides what comes next. Order, approvals and budgets do not depend on an agent behaving well.
 
-[Overview](docs/design/overview.md) defines each term and shows the full flow.
+[Overview](docs/design/overview.md) defines each term, shows the full flow and says how [the engine coordinates the work](docs/design/overview.md#the-engine-coordinates-the-work).
 
 ## A process, as an example
 
@@ -83,7 +86,7 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 
 | Document | What it holds |
 | --- | --- |
-| [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow |
+| [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow, how the engine coordinates the work |
 | [Definitions and skills](docs/design/definitions.md) | The files that describe a project, and how an agent gets its instructions |
 | [Tasks and the process](docs/design/tasks-and-process.md) | Signals, tasks and threads, stages and gates, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |

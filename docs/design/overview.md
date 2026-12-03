@@ -1,6 +1,6 @@
 # Overview
 
-What the first version must do, the ground rules, why nigel is a control plane, the terms and the flow.
+What the first version must do, the ground rules, why nigel is a control plane, the terms, the flow and how the engine coordinates the work.
 
 The [README](../../README.md) says what nigel is, why it exists, what it must be best at and what it must never become. Those parts are written down there only.
 
@@ -40,7 +40,7 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 - **The engine never runs its own agent loop.** It starts a harness in a sandbox with a goal, tools and a budget, and records what happens.
 - **Every signal passes triage before it becomes a task.**
 - **Control lives at the edges:** sandbox, tool access, spend and human approval.
-- **Storage is Postgres.**
+- **Storage is Postgres.** There is no message broker.
 - **Ideas are borrowed from other projects; code is not.**
 
 ## Why a control plane
@@ -53,7 +53,7 @@ Three designs were considered for what sits at the center.
 | A shared board at the center | Everything is a message or task on a shared log; agents pull work | Most dynamic, smallest core. Nothing enforces a process. |
 | **A control plane at the center** | A durable task log, rules that react to events, and runners that start agents | Enforced where rules exist, dynamic elsewhere. Most design up front. |
 
-nigel uses the control plane. It matches both needs from [Why](../../README.md#why). It also contains a board: every task has a shared thread that agents and people read and write (see [Boards](people-and-boards.md#boards)).
+nigel uses the control plane. It matches the three needs from [Why](../../README.md#why). It also contains a board: every task has a shared thread that agents and people read and write (see [Boards](people-and-boards.md#boards)).
 
 A fourth design, a lead agent that delegates to sub-agents, was dropped early. Harnesses already do this inside themselves.
 
@@ -70,6 +70,7 @@ A fourth design, a lead agent that delegates to sub-agents, was dropped early. H
 | Triage | The intake step that decides what a signal means. |
 | Task | One unit of work. It keeps its identity from intake to the end. |
 | Thread | The ordered history of one task. It is made of events. |
+| Event | One thing that happened to a task. It is recorded in the thread with who caused it. |
 | Stage | One step of the process. It is an agent step or an action step. |
 | Agent | A configured agent: harness, model, instructions, tools, secrets, budget. |
 | Action | A step that runs a command and needs no model. |
@@ -105,3 +106,19 @@ There are two kinds of process:
 
 - **The control plane** receives signals, holds all state, runs the process engine and serves the API.
 - **Runners** connect outbound to the control plane. No inbound port is needed on a runner's machine.
+
+## The engine coordinates the work
+
+nigel is an orchestrator. One coordinator decides what happens next, and the agents are workers.
+
+- **The engine is the only coordinator.** It decides which stage a task enters, when a run is queued and when a task waits for a person. It decides from the declared process and from the typed result of each stage (see [The process](tasks-and-process.md#the-process)).
+- **The coordinator is not a model.** The engine never calls one. Coordination is therefore predictable, and it costs no tokens.
+- **An agent is a worker.** It does one stage and hands in a result. It never starts another agent. It can create another task within a limit, and the engine runs that task through the process like any other (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
+- **Agents do not talk to each other.** What one agent needs from another comes from the results of earlier stages and from the thread.
+
+**Why.** Order, approvals and budgets must not depend on an agent behaving well. A harness can still delegate to sub-agents inside one stage. That happens inside the harness, and the engine sees one run.
+
+**Events are how the engine works inside.** Something that happens outside becomes a signal, every step of a task is recorded as an event in its thread, and the engine reacts to the thread in order (see [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)). The parts do not react to each other, so this is not what "event-driven" usually means.
+
+- Runners claim queued runs with a lease (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). No run is assigned to a runner.
+- Time comes from the engine. It notices that a lease or a gate has run out, and it records that as an event.
