@@ -1,0 +1,39 @@
+{
+  "name": "nigel",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "nigel": "bin/nigel.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "vitest run",
+    "check": "bun run typecheck && bun run lint && bun run test",
+    "nigel": "node bin/nigel.mjs"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.1",
+    "@hono/node-server": "2.1.11",
+    "@marcbachmann/cel-js": "8.0.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ajv": "8.20.0",
+    "embedded-postgres": "19.0.0-beta.20",
+    "hono": "4.13.23",
+    "postgres": "4.2.0",
+    "yaml": "2.9.1"
+  },
+  "optionalDependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.114.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
