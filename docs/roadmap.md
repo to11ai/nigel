@@ -98,7 +98,6 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 - The transport of the runner protocol (WebSocket or long-polling) and its exact messages.
 - The normalised payload of each connector event, and the Slack and GitHub client libraries.
 - Whether a plug-in can also be a separate executable in any language, tested from outside by one command. Sandbox providers are the first candidate.
-- Whether nigel serves Vercel Board's protocol on top of its own threads. A short test comes before the connectors of 0.2 are built: one task mirrored end to end, an approval tied to a nigel user, and sync with Slack without Vercel services. If it holds, that sync can take the place of connectors that nigel would write itself.
 - Exact plug-in signatures. They are final when the conformance kits ship.
 - Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
 - Whether the warm period depends on the adapter: short when the harness can resume a session by itself, long when it cannot.
@@ -124,4 +123,5 @@ These are planned after the milestones above, in no fixed order.
 - A hosted agent service as the third harness: Claude Managed Agents, first in the mode in which Anthropic hosts the container, then in the mode in which the tools run in a sandbox of your own (see [Where a run executes](design/runs-and-sandboxes.md#where-a-run-executes)).
 - More plug-ins: more sandbox providers (hosted services, microVMs, Kubernetes), more connectors (Linear, generic webhooks), and skill sources outside the deployment. A registry for plug-ins, and signing.
 - Agents that nigel did not start claiming tasks.
+- A board plug-in that mirrors task threads into Vercel Board. Whether nigel also serves that board's protocol is looked at again when the protocol is stable.
 - Several control-plane processes, and several organisations in one deployment.

@@ -13,7 +13,9 @@ A **board** is a place where people see tasks, read along, answer, approve and s
 - **A board says what it can do:** buttons, private notes, verified identity, files. The engine uses what is there. A board that cannot verify who acted cannot carry an approval.
 - **nigel's own board is not a chat product.** It shows tasks, their threads and what waits on whom. It has no free channels, no reactions and no file sharing. A team that wants a chat app uses Slack, and a team that wants a general message board that it hosts itself uses Vercel Board.
 
-**One protocol for boards (to be tested before 0.2).** Vercel Board has an open protocol with a conformance kit. nigel could serve that protocol on top of its own threads: a task is a thread, an event for people is a message, and a state is a label. Vercel Board's command line, its viewer and its sync with Slack, GitHub and Linear would then work against nigel directly, with no second store. The protocol has not reached 1.0, so nigel tests this first (see [Not decided yet](../roadmap.md#not-decided-yet)).
+**No channels, and no other board underneath.** A project holds its task threads, and a project names where they appear outside. nigel has no channels of its own. Free conversation happens in the chat tool that a team already uses, and a mention there becomes a signal.
+
+nigel does not serve the protocol of another board, and it does not keep its threads in one. Vercel Board, whose idea of a board nigel follows, is the example. Its protocol is young and still changes often, it has a task model of its own, and it has no place for a decision that is bound to a person, a role and the content. The first outside board is Slack, through nigel's own connector, because the buttons, the role rules and the private notes that nigel needs there have to be nigel's. A plug-in for Vercel Board can come later (see [Later](../roadmap.md#later)). It would mirror task threads into such a board and bring replies back as comments. It would declare no buttons and no verified identity, so it could show an approval request and never carry the approval.
 
 ## People: watching and steering
 
