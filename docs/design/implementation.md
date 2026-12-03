@@ -125,7 +125,7 @@ nigel task comment <id> <text>
 nigel task redirect <id> <text>
 nigel task approve <id> <gate> --digest <digest> [--note <text>]
 nigel task reject <id> <gate> --digest <digest> [--note <text>]
-nigel task signal <id> <gate> --payload <json>
+nigel task signal <id> <gate> --digest <digest> --payload <json>
 nigel task move <id> <stage> [--comment <text>]
 nigel task retry <id>
 nigel task result <id> <stage> --json <result>
