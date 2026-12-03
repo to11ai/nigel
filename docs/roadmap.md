@@ -30,15 +30,18 @@ The stages below are files in `.nigel/`. The engine's code names none of them, a
 
 **An issue** is the spec for one pull request. Its task starts at `triage`, the default.
 
-1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant.
+1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant. It also says whether the task is small: the request shows its whole effect, as with a changed wording or a changed default. A small task goes on to `implement` without a plan.
 2. At `plan`, the agent hands in a plan: the steps with their files, the tests and the risks.
 3. At `plan_review`, the reviewing agent checks the plan against the code. A critical or high finding sends the task back to `plan`. Otherwise the task waits until the person approves or rejects the plan.
 4. At `implement`, the agent works on the branch `task/<task id>`, pushes it and hands in the commit. Every later stage works on exactly this commit. When nothing has to change, or the agent cannot go on, it says so, and the task needs a decision.
 5. The `check` action runs the project's checks in a fresh workspace and without a model. On failure the task returns to `implement`, and the agent gets the end of the failed output.
-6. At `review`, the reviewing agent reviews the change. A `security` review follows when triage marked the change as security-relevant. A critical or high finding sends the task back to `implement`.
-7. At `conformance`, the reviewing agent compares the commit with the approved plan, step by step. A deviation that it cannot justify waits for the person.
-8. The `pull_request` action opens the pull request, and the engine attaches it as an artifact. The task then waits for the merge. In 0.1 the person reports the merge with `nigel task signal`. From 0.2 the GitHub connector does this.
-9. At `outcome`, the agent compares what the task asked for with what was merged.
+6. The `measure` action reads the commit in a fresh workspace and without a model: which files it changed and how many lines. A rules file names the paths and the number of lines that a small change may have, and the paths that are security-sensitive. A commit that touches a security-sensitive path is never small. When the commit is not small and the task has no plan, the task waits for the person. The person is shown what `measure` found, and approves or rejects that the task goes on without a plan. After a rejection the task goes back to `plan`.
+7. At `review`, the reviewing agent reviews the change. The review is left out when triage called the task small and `measure` found the commit small. A `security` review follows when triage marked the change as security-relevant or `measure` found a security-sensitive path. A critical or high finding sends the task back to `implement`.
+8. At `conformance`, the reviewing agent compares the commit with the approved plan, step by step. A deviation that it cannot justify waits for the person. A task that has no plan leaves this stage out.
+9. The `pull_request` action opens the pull request, and the engine attaches it as an artifact. The task then waits for the merge. In 0.1 the person reports the merge with `nigel task signal`. From 0.2 the GitHub connector does this.
+10. At `outcome`, the agent compares what the task asked for with what was merged.
+
+**Why.** A plan with its approval and a review cost time and tokens on every task. A small change needs neither, because the person who merges sees its whole effect in the pull request. The agent's word alone does not leave out the review: triage judges the request before any code exists, the `measure` command judges the commit, and both must say small. The plan is left out on triage's word, because no code exists yet that a command could measure. `measure` makes up for that: a commit that is not small goes on without a plan only when the person says so. The security review depends on the commit for the same reason. Triage can only guess what a change will touch.
 
 While an agent works, `nigel task comment` reaches it during the turn, and `nigel task redirect` interrupts it and gives it a new instruction in the same session.
 
@@ -49,7 +52,9 @@ The stages `grill`, `spec` and `plan` use three skills from [mattpocock/skills](
 The following checks must also pass:
 
 - **Findings.** A spec or a plan with a critical or high finding never reaches the person.
-- **One commit.** The check, the reviews and the pull request use the commit that the agent handed in. A commit that was not pushed fails the run.
+- **Small.** A task that triage called small reaches `implement` without a plan. When its commit is larger than the rules file allows, the task waits for the person. After an approval the review runs all the same. After a rejection the task goes back to `plan`.
+- **Security by the commit.** A commit that touches a security-sensitive path gets the `security` review, also when triage did not expect it.
+- **One commit.** The check, the measurement, the reviews and the pull request use the commit that the agent handed in. A commit that was not pushed fails the run.
 - **Fence.** The agents use a GitHub account of their own. The repository lets a change reach `main` only through a pull request with one approval, and an account cannot approve its own pull request. A merge is therefore always the act of a person, also when an agent ignores its instructions.
 - **Crash.** Kill `nigel up` during a run and start it again. The lease expires, the run is queued again, and the task either finishes or needs a decision. It never hangs.
 - **Late answer.** Answer a question after the warm period. The work continues in a fresh session, which gets the questions and answers from the thread.
