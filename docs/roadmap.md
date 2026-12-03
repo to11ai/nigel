@@ -94,7 +94,7 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 - Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
 - Whether the warm period depends on the adapter: short when the harness can resume a session by itself, long when it cannot.
 - How secrets are encrypted at rest.
-- Whether the hosted agent service moves into 0.3. It does when a product without a repository, such as a content factory, is the next one that is built on nigel. A one-day test comes first: one stage of the example definition runs through Claude Managed Agents, with `ask` and `submit_result` as custom tools. The test also shows how long a waiting session is kept and whether a comment reaches the agent during a turn.
+- Whether the hosted agent service moves into 0.3. It does when a product without a repository, such as a content factory, is the next one that is built on nigel. A first test passed: the `plan` stage of the example definition ran through Claude Managed Agents with nigel's tools as custom tools. A question, a comment during the turn, an interrupt with a new instruction, a refused tool call and an attach from a second process all worked. Not yet known: how long a waiting session is kept, and how the mode with tools on your own machines behaves.
 - Whether tasks share anything after they end, and in what form. One candidate is a typed record: a stage writes a named, versioned record with a schema, and a later task reads it with an expression.
 - The build and packaging for a published release.
 
