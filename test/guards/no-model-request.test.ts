@@ -5,7 +5,7 @@ import { expect, test } from 'vitest'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const forbidden =
-  /api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com|\/v1\/messages|\/chat\/completions/
+  /api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com|\/v1\/messages|\/v1\/responses|\/chat\/completions/i
 
 // A folder that does not exist yet has no files.
 async function filesUnder(folder: string): Promise<string[]> {
