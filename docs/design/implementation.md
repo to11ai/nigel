@@ -29,6 +29,7 @@ src/api/            the HTTP API and its client
 src/cli/            the command line
 src/local/          the one-command local start
 .nigel/             nigel's own definition
+scripts/            commands that the action stages of nigel's own definition run
 test/               tests, fixtures and guards
 ```
 
