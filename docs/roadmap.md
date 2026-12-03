@@ -94,6 +94,7 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 - Default numbers for kept sandboxes: the retention period and the first-claim time for a continuation.
 - Whether the warm period depends on the adapter: short when the harness can resume a session by itself, long when it cannot.
 - How secrets are encrypted at rest.
+- Whether the hosted agent service moves into 0.3. It does when a product without a repository, such as a content factory, is the next one that is built on nigel. A one-day test comes first: one stage of the example definition runs through Claude Managed Agents, with `ask` and `submit_result` as custom tools. The test also shows how long a waiting session is kept and whether a comment reaches the agent during a turn.
 - Whether tasks share anything after they end, and in what form. One candidate is a typed record: a stage writes a named, versioned record with a schema, and a later task reads it with an expression.
 - The build and packaging for a published release.
 
@@ -108,6 +109,7 @@ These are planned after the milestones above, in no fixed order.
 - Time: a gate that waits until a set time, tasks that start on a schedule, and a mode for tasks that run with nobody there, in which an agent records its open questions in its result instead of asking.
 - A check with a third outcome, "could not tell", that runs again under a limit of its own.
 - In nigel's own definition: artifacts that name what they were made from, and an action stage that checks coverage, for example that every requirement has an issue.
-- More plug-ins: more sandbox providers (hosted services, microVMs, Kubernetes), a hosted agent service as a harness and a sandbox in one (Claude Managed Agents), more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment. A registry for plug-ins, and signing.
+- A hosted agent service as the third harness: Claude Managed Agents, first in the mode in which Anthropic hosts the container, then in the mode in which the tools run in a sandbox of your own (see [Where a run executes](design/runs-and-sandboxes.md#where-a-run-executes)).
+- More plug-ins: more sandbox providers (hosted services, microVMs, Kubernetes), more connectors (Linear, schedules, generic webhooks), a GitHub App, and skill sources outside the deployment. A registry for plug-ins, and signing.
 - Agents that nigel did not start claiming tasks.
 - Several control-plane processes, and several organisations in one deployment.

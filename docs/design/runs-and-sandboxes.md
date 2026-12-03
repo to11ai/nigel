@@ -15,7 +15,7 @@ An environment names a sandbox provider, and a runner offers the providers that 
 | A hosted sandbox service | E2B, Daytona, Vercel Sandbox, Unikraft Cloud | The same, with no machines to operate. | One of these two kinds in 0.3, the rest later |
 | A cluster | Kubernetes pods | What the cluster separates. It fits a cluster that exists. | Later |
 | A durable machine | One machine per project with one workspace per task, for example a worktree | Little. Nothing has to start. | Later |
-| A hosted agent service | Claude Managed Agents | The vendor runs the agent loop and a container for each session. | Later |
+| A hosted agent service | Claude Managed Agents | The vendor runs the agent loop and a container for each session. | Later, as the third harness |
 
 0.3 also brings a warm pool, which wraps any provider and keeps prepared sandboxes ready. The one provider with snapshots in 0.3 is chosen by measuring the time from a claim to the first agent turn.
 
@@ -27,12 +27,15 @@ An environment names a sandbox provider, and a runner offers the providers that 
 - Use a worktree to run several tasks at once on a machine that you trust. Use a container or a microVM when the agent must not reach the machine.
 - In 0.1 and 0.2 an environment can create a worktree with its own commands, and nothing removes it afterwards. From 0.3 a source can be placed as a worktree, and the runner removes it together with the sandbox.
 
-**A hosted agent service is a harness and a sandbox in one.** With Claude Managed Agents, Anthropic runs the agent loop, and the agent's tools run in a container for each session. Anthropic hosts that container, or it runs on your own machines and connects outwards. nigel treats such a service as one plug-in that provides a harness and a sandbox, and the two only work together.
+**A hosted agent service is a harness and a sandbox in one.** With Claude Managed Agents, Anthropic runs the agent loop, and the agent's tools run in a container for each session. nigel treats such a service as one plug-in that provides a harness and a sandbox.
 
-- The process stays in nigel: the stages, the typed results, the gates and the thread.
-- nigel's tools, such as `ask` and `submit_result`, are custom tools of the session, and the adapter answers them. The service never has to reach nigel.
-- An action stage is a plain command, so it runs with another provider.
-- It needs an account with that vendor. This is a choice of the project. nigel itself needs none.
+- **Two modes.** In the first, Anthropic hosts the container, and the harness and the sandbox only work together. In the second, the tools run on your own machines and connect outwards. The service is then only a harness, and it works with any sandbox provider. The first mode is built first.
+- **What stays in nigel.** The whole process: the stages, the typed results, the gates and the thread. nigel's tools, such as `ask` and `submit_result`, are custom tools of the session, and the adapter answers them. A redirect uses the interrupt of the service. When the service asks whether a tool call may run, nigel's permission rules answer. The service never has to reach nigel.
+- **What does not apply to such a stage.** The service prepares the workspace and holds credentials in its own way. So `setup` and `start`, snapshots, the warm pool and the broker are not used. The model is Claude. An action stage is a plain command, so it runs with another provider.
+- **What it brings.** The stage needs no runner with sandboxes. A session that waits for a person stays at the service. When a runner is lost, the agent goes on, and another runner attaches to the session.
+- **What it costs.** It needs an account with that vendor, and the history of a session is stored there. This is a choice of the project. nigel itself needs none. The service has loops of its own for quality, for several agents, for memory and for schedules. A project leaves them off, so that the process has one owner.
+
+A hosted agent service fits work that has no repository and no toolchain to prepare, such as writing content or answering a call. A deployment for such work is the control plane and its database. For software, a harness in a sandbox of your own stays the better choice.
 
 ## Runs, runners and workspaces
 
