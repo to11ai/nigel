@@ -70,6 +70,7 @@ The following checks must also pass:
 - **Cut off.** Kill `nigel up` while an action runs that does not declare `retry: safe`. After the start the action is not run a second time, and the task needs a decision that says that the outcome is unknown.
 - **Stale approval.** Approve a plan with the digest of the plan before it. The engine refuses the decision and records it.
 - **Own settings.** Put a settings file that allows everything, a command hook and an instruction file into the home folder and into the workspace, and export a key in the shell profile. The session takes up none of them, and `gh auth status` inside a run finds no login.
+- **Mode not confirmed.** The fake harness reports another permission mode than the spec names, once after the start and once after a resume. No prompt is sent, and the run counts as one that could not run.
 - **Late answer.** Answer a question after the warm period. The work continues in a fresh session, which gets the questions and answers from the thread.
 - **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
 - **No tokens.** The action stages start no harness.
