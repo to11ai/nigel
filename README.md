@@ -35,7 +35,7 @@ nigel is built for such a team. The engine enforces the process that the team de
 
 Other engines do these well today. nigel must do them well too, and it does not have to lead in them.
 
-- **Choice.** Any harness, any model, any kind of sandbox and any connector, each behind an interface with a conformance kit.
+- **Choice.** Any harness, any model that the harness can use, any kind of sandbox and any connector. Each kind of plug-in is behind an interface with a conformance kit.
 - **Speed.** A run starts from a kept sandbox, a warm spare or a snapshot whenever it can.
 - **Measurement.** Cycle time, rework, active time and tokens come from the thread, exact and without extra instrumentation, and recorded tasks can be replayed against a changed definition.
 - **Context.** What an agent was told is typed and recorded.

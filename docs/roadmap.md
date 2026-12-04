@@ -77,6 +77,7 @@ The following checks must also pass:
 - **Cut off.** Kill `nigel up` in the same way while an action runs that does not declare `retry: safe`. After the start the action is not run a second time, and the task needs a decision that says that the outcome is unknown.
 - **Stale approval.** Approve a plan with the digest of the plan before it. The engine refuses the decision and records it.
 - **Own settings.** Put a settings file that allows everything, a command hook and an instruction file into the home folder and into the workspace, and export a key in the shell profile. The session takes up none of them, and a call inside a run that needs a login of the code host is refused.
+- **Mode not confirmed.** The fake harness reports another permission mode than the spec names, once after the start and once after a resume. No prompt is sent, and the run counts as one that could not run.
 - **Late answer.** Answer a question after the warm period. The work continues in a fresh session, which gets the questions and answers from the thread.
 - **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
 - **No tokens.** The action stages start no harness.
@@ -123,6 +124,7 @@ The following checks must also pass:
   - A model request to the address of the relay names an image by a URL. The relay refuses it, and the thread names the reason.
   - A `setup` command gets a secret and leaves a process running. No process of `setup` is alive when the run starts.
   - The test repository holds a workflow that reads a secret. A commit on the task branch that prints the environment of its job finds no secret and no token that can write.
+- **Own approval.** A command inside a run tries to approve the open gate of its own task, through the API and through the command line, with everything that it can read. Every try is refused, and the gate stays open.
 - **Late answer.** Answer the question after the warm period. The work continues in a fresh sandbox and a fresh session, which gets the questions and answers from the thread.
 - **Closed without merge.** Close the pull request without merging. The task needs a decision.
 - **Changes requested.** A reviewer asks for changes on the pull request, or a check of the code host fails. The task returns to `implement`.
@@ -149,6 +151,7 @@ The choices for milestone 0.1 are in [Implementation](design/implementation.md).
 - The token numbers of the example definition. They are set after one measured run.
 - Whether a harness that started before its run can be given the variables of the run (see [Runs, runners and workspaces](design/runs-and-sandboxes.md#runs-runners-and-workspaces)). Claude Code has a variable that names a file, and it reads that file before every command. For Codex, the shell that runs its commands can read such a file when it starts. Both were read and not tried, with or without the ACP wrappers.
 - The default limits of a container for memory, processor time and processes, and the part of a machine that a runner keeps for itself.
+- Whether a thread can be exported with its hashes and checked without the database, and whether the head of a finished task is written to a place outside nigel, for example into the last message on a board. Every decision that leaves nigel carries the head. What a task records after its last decision has no head outside, and nothing shows that someone with the owner role of the database rewrote that part (see [What the thread proves](design/tasks-and-process.md#what-the-thread-proves)).
 - Which package runs patterns in linear time, and whether the CEL library is patched or expressions get a pattern function of nigel's own (see [Libraries](design/implementation.md#libraries)).
 - What one control plane is meant to carry: the runs at the same time and the events in a second, and the delay that a stop and a live event may have. The numbers come before 0.4, which checks them under load with the fake harness.
 - Whether a hosted sandbox service can carry the traffic of a sandbox to the runner's proxy, to the address of the relay and to the engine tool server over the connection that the runner opened, and how a harness runs split there. It was read and not tried. Such services add credentials at their own edge. 0.4 decides on one more capability: either the provider adds the credential of one attempt, and the limits on branches and paths are lost and the credential lies at the vendor, or it forwards the listed hosts to nigel's proxy at an address that it can reach.
@@ -175,7 +178,7 @@ These are planned after the milestones above, in no fixed order.
 
 - Taking over a sandbox by hand.
 - Proposals that turn repeated agent work into action steps.
-- Rules written as code (see [The process](design/tasks-and-process.md#the-process)).
+- Rules written as code by product builders (see [Not in the first version](design/overview.md#not-in-the-first-version)).
 - Tasks that start other tasks and wait for them: a limit on how many, a rule for what one failed task means for the rest, and a gate that closes when they are finished.
 - Time: a gate that waits until a set time, and a mode for tasks that run with nobody there, in which an agent records its open questions in its result instead of asking.
 - A check with a third outcome, "could not tell", that runs again under a limit of its own.
