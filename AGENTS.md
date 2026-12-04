@@ -30,15 +30,16 @@ These rules apply to people and to agents.
 - Every background action is a row that a worker claims. Before it acts, the worker checks under the lock of the task that the action is still wanted. Every such action can run twice without harm.
 - Everything outside Postgres happens at least once. A call to an outside system carries an idempotency key.
 - No input or output happens while the lock of a task is held. Inside `withTask`, code reads and writes the database and computes. It calls no outside system, reads no file and calls no plug-in function that can wait.
-- No code updates or deletes an event. A payload is removed only through the one database function for it.
+- No code updates or deletes an event. A payload is removed, and the stream events of a task that has ended are deleted, only through the two database functions for it.
 - Every event type has a class, a version and a payload schema in `schemas/events`. A payload that changes gets a new version.
 - An event's `actor` is set by the control plane. It is never taken from agent input.
 - An event's trust level is set by the control plane from who wrote the text. It is never taken from the writer, and the default is `external`.
 - The control plane makes the id of a project, a task and a run, in the form that `docs/design/implementation.md` gives. No id comes from a counter of the database.
 - Nothing leaves the runner without the one step that makes text safe to store and masks secrets.
 - A write for a run names its attempt. It checks, in the transaction that writes and under the lock of the task, that the attempt is the current one. The task is locked first, then the run.
+- A transaction that needs the locks of several tasks takes them in the order of their ids. Unblocking a task is a change under the lock of that task alone, done by a claimed row.
 - A process that a run starts gets a written-out environment. Nothing passes on the environment of the runner.
-- `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.
+- `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken, with `clock_timestamp()` and never with `now()`. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.
 - No type of an outside protocol or library appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
 - A default number changes in the table of `docs/design/implementation.md` and in the code together.
 

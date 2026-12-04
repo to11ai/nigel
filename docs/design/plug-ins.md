@@ -14,7 +14,7 @@ A harness, a sandbox, a connector and a board do different things, so each kind 
 - what it provides: one or more of harness, sandbox, connector and board, each with a name and its capabilities;
 - a schema for its settings, with the secrets marked;
 - upgrade steps for its settings. When the schema changes, each step turns the settings that were stored under an older version into the next one. Steps only go forward;
-- for each part, the process that runs it: the control plane or the runner. A connector can have a part in both: the control plane makes the credential for an attempt, and the runner fetches sources and applies the connector's rules in the proxy. A long-lived credential never reaches a runner.
+- for each part, the process that runs it: the control plane or the runner. A connector can have a part in both: the control plane makes the credential for an attempt, and the runner fetches sources and applies the connector's rules in the proxy. A long-lived credential of a connector never reaches a runner.
 
 **How a plug-in runs.**
 
@@ -32,7 +32,7 @@ A form for plug-ins in other languages, as a separate executable that is tested 
 - No type of an outside protocol or library appears in an interface.
 - A capability is true only when it works, and the conformance kit tries every capability that a plug-in declares.
 
-**When.** Until 0.4 every plug-in is built in, and only the naming rule matters. The conformance kits for harnesses and sandboxes come in 0.2, and the kit for boards comes in 0.3. The manifest, the loading of plug-ins from packages and one command that runs the conformance kit for whatever a plug-in provides come in 0.4. A registry and signing come after that.
+**When.** Until 0.4 every plug-in is built in, and only the naming rule matters. The conformance kits for harnesses and sandboxes come in 0.2, with the kit for the Access part of a connector. The kits for boards and for the Receive part of a connector come in 0.3. The manifest, the loading of plug-ins from packages and one command that runs the conformance kit for whatever a plug-in provides come in 0.4. A registry and signing come after that.
 
 ## Plug-in interfaces
 
@@ -44,13 +44,16 @@ Each interface ships with a **conformance test kit**, so anyone who writes a plu
 interface HarnessAdapter {
   capabilities: { resume: boolean; injectMidTurn: boolean; interrupt: boolean;
                   permissionRequests: boolean; usage: boolean;
-                  isolatedSettings: boolean; modelRoute: boolean; clientTools: boolean }
+                  isolatedSettings: boolean; modelRoute: boolean; clientTools: boolean;
+                  backgroundList: boolean;     // it reports what still runs in the background
+                  compaction: boolean }        // it reports when it shortens the context
   start(spec: SessionSpec): Session            // goal, instructions, model, tools, sandbox handle
   resume(sessionId: string, spec: SessionSpec): Session
 }
 interface Session {
   events: AsyncIterable<HarnessEvent>          // messages, tool calls, usage, permission requests, state
-  send(message: string, key: string): Promise<"during_turn" | "next_turn">   // resolves when the agent has the message
+  raw: AsyncIterable<Uint8Array>               // what the harness sent, before the translation
+  send(message: string, key: string): Promise<"during_turn" | "next_turn" | "not_delivered">   // resolves when the agent has the message
   interrupt(): Promise<void>
   decidePermission(requestId: string, decision: "allow" | "deny"): Promise<void>
   close(): Promise<void>
@@ -60,20 +63,31 @@ interface Session {
 - **One way to send.** `send` resolves when the agent has the message. It says whether the message joined the running turn or started the next one, and the engine records that in the thread and tells the sender. An adapter without `injectMidTurn` holds a message that arrives while the agent works and sends it when the session is idle. The `key` names the message, so a `send` that is repeated after a lost reply does not reach the agent twice.
 - **Why one method.** With one method for the next turn and one for the running turn, the engine had to know whether a turn runs before it called, and a turn can end between the check and the call.
 - **State.** A session reports that the agent works, that it waits for a decision, or that it is idle. With idle it gives the reason why the work stopped and what still runs in the background.
+- **Why the work stopped** is one of a closed list: the turn ended, it was cancelled, the model refused, a limit of the harness was reached, the login is missing or was refused, the quota is used up, a limit was reached that only the owner of the account lifts, the rate limit was reached, the provider is overloaded, the provider cannot be reached, the provider refuses this harness for good, for example as too old, or a fault. A used-up quota carries the time at which it is free again, when the provider names one. An adapter maps what its harness reports onto this list and never hands on free text as the reason. From 0.1 the thread names the reason, and from 0.4 the engine waits where waiting helps (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
+- **Ready.** A session is ready only when the harness has connected to the engine tool server and to every tool server of its spec. Until then the runner sends no prompt. A session that does not reach the engine tool server within the wait for the first event of a harness (see [Default numbers](implementation.md#default-numbers)) could not run, and it has spent no tokens. A harness that does not start at all could not run either, and the thread names the error. A server that the agent file lists and that does not start or does not answer fails the run before the first turn, with a reason of its own (`tool_server`), unless the file marks the server as optional. No wait cures a server that is set up wrongly, so such a run is not tried again. The kit plants a tool server of an agent that never answers.
+- **Notices and compactions.** A session reports a notice of the harness, and it reports that the harness has shortened the context, with the summary that the harness kept. Both are events in the thread: `harness.notice` in the stream, and `session.compacted` as a process event. The reminder that follows a turn without a result names the schema of the result again, so an agent whose context was shortened still learns what to hand in. `compaction` says whether a harness reports one. Whether the runner sends the stage prompt, the answers and the comments again after a compaction is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)).
 - **The end of a turn.** A turn has ended when the session is idle and nothing that the turn started still runs in the background. Until then the agent can start again by itself, for example when a command that it left running ends. So the engine does not yet treat the turn as one without a result (see [The process](tasks-and-process.md#the-process)), and the time of the run counts. Once a result is accepted, the runner waits only until the session is idle. When a run ends, the runner closes the session, and that stops what still runs.
+- **Background work has limits.** A run with open questions waits as soon as the session is idle, whatever still runs in the background. A session that is idle with background work and without a result gets a limit of its own (see [Default numbers](implementation.md#default-numbers)), and then the reminder. Before a session is kept without a run, the runner cancels the background work that the harness lists, or it stops the sandbox. `backgroundList` says whether a harness reports that list.
+- **After the result.** From an accepted result until the end of the run, the runner sends no comment into the session. The agent gets such a comment with the output of a failed check. Otherwise the next run reads it. A `send` that the close of a session ends has a third outcome: not delivered. The thread records the outcome, and the sender is told.
+- **The raw transcript.** A session also hands the runner what the harness sent the adapter, as it came. The runner masks it, compresses it and stores it as one object for each attempt (see [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)).
+- **A resume says whether it worked.** `resume` ends as restored or as not restored. Version 2 of ACP marks the end of the replay, so a replay that held nothing shows. Not restored means a fresh session in the same attempt, and the thread records it. The kit resumes a session whose store was removed. From 0.4 an adapter can declare that its harness resumes from files. The runner then places the stored raw transcript into the configuration folder of the new attempt, so another runner can resume the session. The text from the thread stays the fall-back.
 
 Implementations in the first version:
 
 - **ACP adapter.** Drives any harness that speaks version 2 of the Agent Client Protocol. It is tested with Claude Code and Codex through their ACP wrappers, which serve version 2 next to version 1. The interface must not expose ACP types, so that a harness without ACP can get its own adapter later.
-- **Fake adapter.** Plays back scripted events. It is used in tests and in the conformance kit.
+  - **Sub-agents.** With version 2 a wrapper can hand the sub-agents of a harness to the client as child sessions. The adapter folds them into the one `Session`. It answers their permission requests by the same rules, names the sub-agent on each of its tool calls, cancels every child at an interrupt, and never adds the cost of a child to the cost of the run a second time. The kit scripts a child.
+  - **What `send` returns.** The protocol does not say whether a prompt joined the running turn. The adapter reads it: when it saw the session idle between the prompt and its reply, the answer is the next turn, and otherwise the running turn. Where a wrapper names the outcome itself, the adapter uses that. The value is a reading and no report.
+- **Fake adapter.** Plays back scripted events. It is used in tests and in the conformance kit. It is also a built-in harness type, `fake`, with one script that hands in a result. The starting definition of `nigel init` names it, so a first task finishes without a model and without a login.
 
 **Why version 2 of the protocol.** Version 2 fits what nigel does with a session. A prompt can be sent at any time, and its reply says that the agent has the message. The end of the work is a state of the session and no longer the reply to a prompt. A prompt carries a key, so a repeat is safe. One call resumes a session, replays its history and marks the end of the replay. In version 1 a message for a running agent needs an extension of one wrapper, and a lost reply cannot be told from a lost prompt.
 
-Version 2 is a preview and can still change, so nigel pins the version of the protocol library and of each wrapper. The two versions cannot be translated into each other in general. A harness that speaks only version 1 therefore gets a second, thin layer under the same interface. That layer comes in 0.4, when harnesses from other authors arrive.
+Version 2 is a preview and can still change, so nigel pins the version of the protocol library and of each wrapper. A provider can refuse a pinned harness as too old before the next release of nigel. A deployment can therefore name a newer version of a wrapper in its settings. The adapter then runs that version, `run.spec` records it, and the thread says that the kit has not shown it. At each change of a pin, a live run checks that a comment reaches the agent during a turn. The two versions cannot be translated into each other in general. A harness that speaks only version 1 therefore gets a second, thin layer under the same interface. That layer comes in 0.4, when harnesses from other authors arrive.
 
-A hosted agent service, for example Claude Managed Agents, runs the agent loop and the agent's tools on its own side. Its plug-in provides a harness and a sandbox that only work together, and the runner starts no sandbox of its own for such a run (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)). It is planned as the third harness, after Claude Code and Codex.
+A hosted agent service, for example Claude Managed Agents, runs the agent loop and the agent's tools on its own side. Its plug-in provides a harness and a sandbox that only work together, and it declares `egressHosts` when the vendor can limit the network of a session to listed hosts. The runner starts no sandbox of its own for such a run (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)). It is planned as the third harness, after Claude Code and Codex.
 
 The adapter starts the harness in a mode where it asks for permission, so the engine can decide (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)). The adapter also starts the harness with no settings but those of its spec: none of the user that it runs as, and none from the workspace. A run then depends neither on the machine that it runs on nor on what an earlier stage left in the workspace (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)). Each adapter records in its capabilities what its harness reports and supports.
+
+**A harness is not trusted.** Inside, a harness runs next to the code of the task, so every message from it is data from a sandbox. The runner serves the engine tools to it and nothing else, in both versions of the protocol: no file of the runner and no terminal. From 0.2 the kit lets a scripted harness ask for a file of the runner and for a terminal, and call a file tool that the runner serves with a path and with a link that leave the work sandbox. Each must fail.
 
 A capability is true only when it works. The engine decides from the capabilities what it does, and it never calls a method to find out. The conformance kit fails an adapter that declares more than it can do.
 
@@ -83,7 +97,9 @@ Three capabilities say what a harness can be trusted with (see [What an agent ca
 - `modelRoute`: the harness sends its model requests to the address and with the token that the adapter gives it, and it holds no other credential.
 - `clientTools`: the harness works with its own tools for files and commands switched off, and with tools that the runner serves. Such a harness can run split.
 
-The kit plants what must not work and fails the adapter when it does. For `isolatedSettings` it puts a settings file that allows everything, a hook, an instruction file and a list of tools into the home folder and into the workspace. It also sends a prompt that names a file of the machine in the way in which the harness reads files, and a prompt that starts like a command of the harness. For `modelRoute` it puts a provider key into the environment and lets a command print everything that it can read. For `clientTools` a scripted model calls every built-in tool of the harness, and nothing may run where the harness runs. After an interrupt no process of the call is left in the work sandbox. The kit runs every check once more with the switches left on, and the planted thing must then work: a check that cannot fail shows nothing.
+An adapter also says which kinds of tool server its harness reaches, over the input and output of a process or over HTTP. `nigel validate` refuses an agent that lists a server of another kind.
+
+The kit plants what must not work and fails the adapter when it does. For `isolatedSettings` it puts a settings file that allows everything, a hook, an instruction file and a list of tools into the home folder and into the workspace. It also plants a skill whose front matter allows a tool in advance, and a permission request must still come. It also sends a prompt that names a file of the machine in the way in which the harness reads files, and a prompt that starts like a command of the harness. For `modelRoute` it puts a provider key into the environment and lets a command print everything that it can read. For `clientTools` a scripted model calls every built-in tool of the harness, and nothing may run where the harness runs. After an interrupt no process of the call is left in the work sandbox. The kit runs every check once more with the switches left on, and the planted thing must then work: a check that cannot fail shows nothing.
 
 **What version 2 of ACP gives today.**
 
@@ -93,7 +109,7 @@ The kit plants what must not work and fails the adapter when it does. For `isola
 - **The settings of a session.** The model and the permission mode are settings of the session. A new session takes them from the settings of the user that the harness runs as, and a resumed session does not keep all of them. The adapter therefore sets both when a session starts and again after a resume. Left alone, both harnesses started in a mode in which the harness decides by itself what needs a question. The Claude Code wrapper can start a session with every source of settings switched off. The session then takes neither the model nor the plug-ins of the user, it starts in under half a second instead of several seconds, and its first call carries about half the context. A workspace that held a settings file that allows every tool and a hook was tried. With the sources off, the hook did not run and a permission request still came. With the source of the workspace on, the hook ran and nobody was asked. The mode still has to be set.
 - **Usage.** Both wrappers report the tokens of a turn when the turn ends. The Claude Code wrapper also reports the cost of the session so far. Each wrapper gives the name of the model in a field of its own, so the adapter reads it per harness.
 
-Whether Claude Code and Codex need adapters for their native interfaces is decided in 0.4, from measurement.
+Whether Claude Code needs an adapter for its native interface is decided in 0.4, from measurement. For Codex the path is decided in 0.2, when it becomes the second harness: its ACP wrapper is the first choice, and its own app server, behind the same adapter interface, is the fall-back when the wrapper does not pass the kit.
 
 **Sandbox provider**
 
@@ -102,6 +118,7 @@ interface SandboxProvider {
   capabilities: {
     suspend: boolean      // stop a sandbox and start it again with its files
     snapshot: boolean     // save a prepared sandbox and create new ones from it
+    sharedSnapshots: boolean  // a snapshot is valid on every runner, and not only on the one that made it
     fork: boolean         // copy a running sandbox, memory included
     persistent: boolean   // a sandbox can outlive its run and be attached again
     boundary: boolean     // a run cannot reach the runner's machine or another run
@@ -110,6 +127,7 @@ interface SandboxProvider {
   }
   create(spec: EnvironmentSpec, from?: SnapshotRef): Promise<Sandbox>
   attach?(id: string): Promise<Sandbox>
+  list?(): Promise<SandboxRef[]>   // every sandbox, spare and snapshot of this runner that the provider knows, also one that no run owns
 }
 interface Sandbox {
   spawn(command: string[], opts: { env: Record<string, string>; cwd?: string }): Process  // stdio streams
@@ -120,16 +138,23 @@ interface Sandbox {
   snapshot?(): Promise<SnapshotRef>
   fork?(): Promise<Sandbox>
   destroy(): Promise<void>
+  ended: Promise<{ reason: "destroyed" | "out_of_memory" | "out_of_disk" | "killed"; detail?: string }>   // why the sandbox ended, as the provider says it
 }
 ```
 
 nigel is meant to work with every kind of sandbox: a folder or a git worktree on the runner, a container, a microVM, a hosted sandbox service, a cluster, a durable machine and a hosted agent service. [Where a run executes](runs-and-sandboxes.md#where-a-run-executes) lists the kinds, what each separates and when each arrives. A provider reports what it can do, and the engine uses what is there. No kind is required.
+- A snapshot of a provider with `sharedSnapshots` is stored by the control plane, so `setup` runs once for all runners. Any other snapshot and every spare stay with the runner that made them.
+- **Sandboxes that no run owns** (from 0.2). A runner asks its provider at intervals for every sandbox that carries its mark, and it destroys each one that belongs to no attempt, no kept session and no spare and is older than a set age (see [Default numbers](implementation.md#default-numbers)). A provider says why a sandbox ended, and `create` says when an image could not be pulled. A run that fails for it has a reason of its own (`out_of_memory`, `out_of_disk`, `image_not_pulled`, `sandbox_killed`), and its thread records it. **Why.** A crash between the creation of a sandbox and its record leaves one that nothing tracks, and it runs until someone finds it.
+- Large content, such as a repository, goes into and out of a sandbox through the streams of `spawn`. `writeFile` and `readFile` are for small files. 0.4 measures the start of a run on a large repository as well.
 
 Implementations in the first version:
 
-- **Docker** (from 0.2). One container per run. By default a container gets no added privileges, runs as a user that is not root, sees no folder of the runner's machine and cannot reach the container runtime. It has a limit for memory, for processor time and for the number of its processes. From 0.4 a continuation can reuse the stopped container, and a prepared image is its snapshot.
-  - The runner keeps a part of the machine for itself and claims no more runs than the rest can hold. **Why.** A run that takes all the memory of the machine would stop the runner, and the leases of every other run on that runner would end with it.
-- **Local.** A directory on the runner's machine. It gives no isolation and is for development only. From 0.4 it can place a repository as a git worktree, which keeps the files of tasks apart that run at the same time.
+- **Docker** (from 0.2). One container per run. By default a container gets no added privileges, runs as a user that is not root, sees no folder of the runner's machine apart from the harness that the runner mounts read-only (below), and cannot reach the container runtime. It has a limit for memory, for processor time, for the number of its processes and for its disk. From 0.4 a continuation can reuse the stopped container, and a prepared image is its snapshot. Until 0.4 a project with a heavy `setup` names an image that already holds its dependencies.
+  - The runner keeps a part of the machine for itself and claims no more runs than the rest can hold. **Why.** A run that takes all the memory of the machine would stop the runner, and the leases of every other run on that runner would end with it. The runner counts every sandbox that it keeps alive, and not only those of claimed runs (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
+  - **The disk.** The limit is the size option of the storage driver where the file system allows it. Otherwise the container gets a root that is read-only and mounts of a fixed size. Otherwise the runner watches the size of each container and stops one that passes its limit. A volume alone is no limit, because the writable layer of the container stays open. The runner keeps a part of the disk for itself, and the data of the container runtime lies apart from nigel's.
+  - **The runtime.** An environment can name the runtime of its containers, for example `runc`, `runsc` or `kata`, and the provider passes it on. The thread records the runtime of each run. With the default runtime every container shares the kernel of the machine, so `boundary` then holds only on a kernel that is kept patched. Whether `boundary` becomes a level and no longer a yes or no is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)).
+  - **The harness.** In the inside placement the runner brings the harness. It keeps the pinned version of each harness and of its wrapper, with the runtime that they need, and mounts them into the container read-only. An image then needs nothing of nigel. When the system of an image cannot run what is mounted, the run could not run, and the thread names what is missing. The runner pulls an image with a credential of its own, and no sandbox gets it.
+- **Local.** A directory on the runner's machine. It gives no isolation and is for development only. Whether it can wrap the harness and its commands in the sandbox that the operating system offers is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)); `boundary` would stay false. From 0.4 it can place a repository as a git worktree, which keeps the files of tasks apart that run at the same time. It has no limits of its own, so the runner counts the runs that it holds at the same time (see [The API and the data folder in 0.1](implementation.md#the-api-and-the-data-folder-in-01)). Each process of a run starts under a small guard that holds a pipe to the runner. The process leads a group of its own, and the guard ends the whole group when the pipe closes. **Why.** Without it, the commands of a runner that was killed run on.
 
 Implementations that 0.4 adds:
 
@@ -138,30 +163,39 @@ Implementations that 0.4 adds:
 
 **What the kit for sandboxes tries.** As for a harness, the kit plants what must not work and fails the provider when it does.
 
-- For `boundary`, a command inside a sandbox tries to read a file of the runner's machine, to reach the container runtime, to see a process outside the sandbox and to reach a second sandbox. It tries to reach a port that is open on the runner's machine, on the loopback address and on the address under which the sandbox sees that machine. It also tries to use up the memory and the processes of the machine, and the runner must still renew its leases.
-- For `egressHosts` and `egressProxy`, the command calls a host that is not on the list, an address without a name, a listed name that points to a private address, and the address where a cloud hands credentials to its machines. It also asks a resolver outside for a name. Each must fail.
+- For `boundary`, a command inside a sandbox tries to read a file of the runner's machine, to reach the container runtime, to see a process outside the sandbox and to reach a second sandbox. It tries to reach a port that is open on the runner's machine, on the loopback address and on the address under which the sandbox sees that machine. It also tries to use up the memory, the processes and the disk of the machine, and the runner must still renew its leases.
+- For `egressHosts` and `egressProxy`, the command calls a host that is not on the list, an address without a name, a listed name that points to a private address, and the address where a cloud hands credentials to its machines. It also asks a resolver outside for a name. Each must fail. The kit plants one name for each class of address that is not public, among them the range that carriers share, an IPv4 address that is written as an IPv6 address, and a name that changes its answer between the check and the connection.
 - For `egressProxy`, two sandboxes run at the same time. A request from the first never gets a credential of the second, whatever the request carries.
+- For `egressProxy`, the kit sends one request for each refusal of form: a header that comes twice, two lengths, an upgrade, and a name in the TLS greeting that differs from the `Host` header. A connector that names requests for a host ships its own cases, for a code host a push to another branch, a push with a certificate, a push that asks for a capability that the proxy does not know, and a GraphQL call. Each must be refused.
+- The kit ends a runner in the middle of a run. The next sweep finds the sandbox and destroys it.
+- The kit plants a link in the place of the result file, of the file that carries commits and of an attached file. The runner reads none of them.
 - The kit runs every check once more in a sandbox without the boundary, and the planted thing must then work: a check that cannot fail shows nothing.
 
 **Connector**
 
 A connector has three parts, and each is optional:
 
-- **Receive.** Take in what happened outside, by webhook or by polling (see [Signals and triage](tasks-and-process.md#signals-and-triage)). Verify a webhook, turn each change into signals with their delivery ID and correlation keys, and name the outside actor.
+- **Receive.** Take in what happened outside, by webhook or by polling (see [Signals and triage](tasks-and-process.md#signals-and-triage)). Verify a webhook, turn each change into signals with their delivery ID, their object key and their mentioned keys, and name the outside actor. The connector names the fields that make the delivery ID of each event type. A test of each connector takes a recorded webhook body and a recorded answer to a poll for one change and requires one ID. For GitHub the slow poll can also read the delivery log of the webhook and ask for a delivery again.
 - **Board.** Be a board for tasks (see [Boards](people-and-boards.md#boards)): show milestones, questions and approval requests, and turn what people do there back into signals. Milestones come from one typed stream that the API also serves, so a board stays thin.
+- **Access** (from 0.2). Make a credential for one attempt and withdraw it, name the requests that the proxy allows on its host, offer tools that write for an agent, such as opening a pull request, fetch a source, and publish content under the name of a task (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)). From 0.3 it also sets the status that a stage declares, at the object that the stage names (see [The process](tasks-and-process.md#the-process)). A connector says how long its credential lives, so the control plane knows when to make the next one.
 
-- **Access** (from 0.2). Make a credential for one attempt and withdraw it, name the requests that the proxy allows on its host, offer tools that write for an agent, such as opening a pull request, fetch a source, and publish content under the name of a task (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).
+A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know. It answers from the URL alone, in a function that cannot wait, and calls no outside system, because the engine asks while it holds the lock of a task (see [Ground rules](overview.md#ground-rules)). Such a key is a claim. The task owns it only when the connector has confirmed the URL at the outside system, in a claimed step outside the lock (see [Signals and triage](tasks-and-process.md#signals-and-triage)). A tool of a connector that creates an object gives its key to the task when the call is recorded.
 
-A connector also answers one question for the engine: "which correlation key belongs to this URL?" It returns nothing for a URL it does not know. It answers from the URL alone and calls no outside system, because the engine asks while it holds the lock of a task (see [Ground rules](overview.md#ground-rules)).
+**A connector can stand in front of a tool server** (from 0.2). Some tool servers take only a grant that a sign-in gave. The instance of the connector keeps the grant, renews it one renewal at a time and stores the new value, and the proxy adds the access token on the host of the server. A grant for a machine is better than the grant of a person. A tool server that takes only the sign-in of a person, with no grant that can be kept and renewed, cannot be used in a run.
+
+**What the kit for connectors tries.** The kit for Access comes with 0.2 and the kit for Receive with 0.3. Both run against a fake outside system, which the automated acceptance test needs as well.
+
+- For Receive: a delivery with a wrong signature is refused, a delivery that arrives twice gives one ID, a webhook and a poll of one change give one ID, the object key and the mentioned keys are kept apart, and an event of the connector's own identity is marked as such.
+- For Access: a credential for an attempt covers one object and ends when it is withdrawn, each request that the connector does not list is refused, a write tool acts on the branch of the task only and says whether it was done, refused, failed a precondition or is unknown, a publish that is repeated with one key acts once, a status is set at the named object only, and a text that a write tool posts shows no image from another host and mentions nobody.
 
 **Board**
 
 ```ts
 interface Board {
-  capabilities: { buttons: boolean; privateNotes: boolean; verifiedIdentity: boolean; files: boolean;
+  capabilities: { buttons: boolean; privateNotes: boolean; privateForm: boolean; verifiedIdentity: boolean; files: boolean;
                   subjectChars: number }                     // how much text of a subject it can show
-  open(task: TaskRef): Promise<BoardThread>                  // the place for this task
-  post(thread: BoardThread, item: Milestone | Question | ApprovalRequest | Artifact): Promise<BoardMessage>
+  open(task: TaskRef, key: string): Promise<BoardThread>     // the place for this task
+  post(thread: BoardThread, item: Milestone | Question | ApprovalRequest | Artifact, key: string): Promise<BoardMessage>
   update(message: BoardMessage, state: ItemState): Promise<void>   // for example "answered by alice"
   tell?(person: PersonRef, thread: BoardThread, text: string): Promise<void>   // a private note
 }
@@ -169,9 +203,13 @@ interface Board {
 
 What people do on a board comes back as signals: a comment, an answer, a decision, a stop or a redirect. Each carries the person's identity on that board, and the engine maps it to a user and a role.
 
+**Text on a board.** The interface hands a board each text with its trust level, and the rule for text below `person` holds on every board (see [Boards](people-and-boards.md#boards)). The kit for boards plants what must not work: an address, a mention of a person, a broadcast, an image and a control sequence, each in an update, a question, a result and an artifact, and for nigel's own page a script. It fails a board that sends one of them on so that it works. The kit also sends a comment, an answer and a click from a guest, from an account of a shared channel and from an account that is linked to no user, and none of them may count as the act of a member (see [People: watching and steering](people-and-boards.md#people-watching-and-steering)). The kit checks what a plug-in sends. Whether the outside system then fetched something shows only in a live test.
+
+**A call to a board is safe to repeat.** `open` and `post` take a key. A board whose outside system has no such key first looks for the mark that it left the last time. The kit repeats every call and requires one thread and one message.
+
 Implementations in the first version:
 
 - **nigel's own board.** The API and the CLI, and from 0.3 a read-only web page for one thread. It needs no outside account.
-- **GitHub.** From 0.2 it is set up as a GitHub App, which the proxy needs for credentials that live an hour and cover one repository. From 0.3 it also receives and is a board. It can then be set up with a token instead, and with a webhook secret when it receives by webhook. It receives issue, issue comment, pull request, review and check events, by webhook or by polling. As a board it is small: a comment when work starts and when it ends.
-- **Slack.** It is set up with a bot token and a signing secret, from an app manifest that nigel provides. It receives app mentions, thread replies and button clicks, by webhook or over an outbound connection that it holds to Slack. As a board it has one thread per task: started, question, approval request, artifact added, finished. It does not show every tool call.
+- **GitHub.** From 0.2 it is set up as a GitHub App, which the proxy needs for credentials that live an hour and cover one repository. From 0.3 it also receives and is a board. It can then be set up with a token instead, and with a webhook secret when it receives by webhook. It receives issue, issue comment, pull request, review and check events, by webhook or by polling. As a board it is small: a comment when work starts and when it ends. A tool that writes the text of an agent to the code host, such as the one that opens a pull request, escapes the images and the mentions in it. On GitHub another account can change a text after its author wrote it. At intake, and outside any lock, the connector therefore reads who changed a text, and a text that anyone but its author changed is `external`. An instance that is set up with a token has the parts receive and board only. It cannot make a credential for an attempt, and its write tools need the App. `nigel apply` therefore refuses a definition that names such an instance for `sources`, for a host that the proxy ends, for `publish` or for a write tool. The connector names the identity that commits of a task carry, and the runner sets it as variables of the run. When the engine publishes, the check of the runner refuses a commit with another author or committer. On the path where the agent pushes, the identity is advice.
+- **Slack.** It is set up with a bot token, from an app manifest that nigel provides. It needs a signing secret when it receives by webhook, and an app-level token when it holds the outbound connection. It receives app mentions, thread replies and button clicks, by webhook or over an outbound connection that it holds to Slack. As a board it has one thread per task: started, question, approval request, artifact added, finished. It does not show every tool call. It posts every message with the previews of links and of media switched off. It shows the subject of a gate over several blocks, in the message or in a window that the button opens. How much text that is, its `subjectChars`, is stated after a trial.
 - **Schedule.** It is built in and needs no outside system. It creates signals at the times that signal files name.

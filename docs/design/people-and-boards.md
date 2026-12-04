@@ -11,6 +11,14 @@ A **board** is a place where people see tasks, read along, answer, approve and s
 - **One interface.** Every board implements the interface in [Plug-in interfaces](plug-ins.md#plug-in-interfaces) and passes its conformance kit.
 - **The rules live in the engine.** Who may answer, that the first answer wins, and that typed text never approves are decided in one place. A board only translates, so the rules are the same on every board.
 - **A board says what it can do:** buttons, private notes, verified identity, files. The engine uses what is there. A board that cannot verify who acted cannot carry an approval.
+- **Text that no person wrote leaves as text.** A board and a tool of a connector carry text out of nigel. One rule holds for every text below `person` (see [Trust levels](tasks-and-process.md#trust-levels)), on every board and in every such tool:
+  - The board gets each text with its trust level and shows whose words it is.
+  - Nothing is fetched for it. The board is told to make no preview of a link or of an image.
+  - It names nobody: no mention of a person or of a group, and no broadcast.
+  - It holds no image and no link with a text of its own. An address is a link only when a connector of the project knows it, and it then shows as the address.
+  - A control character shows as a mark.
+  - **Why.** A chat tool fetches an address as soon as a message is posted, and nobody has to click. An agent that follows hostile text could put what it read into such an address, and the proxy would see no request. The cost is that a link which an agent wrote loses its text.
+- **nigel's own board runs nothing that an agent wrote.** The command line shows a control character as a mark (see [API and CLI](implementation.md#api-and-cli)). The web page shows text below `person` as text, or through a renderer that emits no script and loads nothing from another place. A file that an agent attached is served as a download and never as a page, with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`. The page holds a credential that can read and cannot decide. A reader signs in through the identity provider of the deployment where one is set up, and otherwise gives a token that can only read.
 - **nigel's own board is not a chat product.** It shows tasks, their threads and what waits on whom. It has no free channels, no reactions and no file sharing. A team that wants a chat app uses Slack, and a team that wants a general message board that it hosts itself uses Vercel Board.
 
 **No channels, and no other board underneath.** A project holds its task threads, and a project names where they appear outside. nigel has no channels of its own. Free conversation happens in the chat tool that a team already uses, and a mention there becomes a signal.
@@ -39,9 +47,18 @@ nigel does not serve the protocol of another board, and it does not keep its thr
 
 When several people act at once, the engine puts every action into the task's thread in the order it arrives, with the name of the person.
 
-- The first valid answer to a question or a gate wins. A later one is refused and recorded, and its sender is told who answered. A late answer to a question is also kept as a comment, so the agent still reads it.
+- The first valid answer to a question or a gate wins, and a gate that asks for several approvals closes at the one that completes them (see [The process](tasks-and-process.md#the-process)). A later one is refused and recorded, and its sender is told who answered. A late answer to a question is also kept as a comment, so the agent still reads it.
 - Comments reach the agent in the order of the thread.
 - A comment never closes an approval gate.
+
+**A hold on new work** (from 0.3). An owner can hold a project, and an operator can hold the deployment. While a hold stands, no run is queued or claimed. Signals are still stored and triaged, and the thread of each waiting task says that a hold is the reason. An owner lifts the hold of a project, and an operator that of the deployment: `nigel project hold <name>` and `nigel project release <name>`, and `nigel hold` and `nigel release` for the deployment.
+
+- The engine sets a hold by itself in two cases. A signal file is held when its tasks failed several times in a row. The new tasks of an environment wait when its first runs failed several times in a row in `setup` or as runs that could not run (see [Default numbers](implementation.md#default-numbers)). The owners are told, and nothing falls back to another environment in silence. An owner lifts such a hold, and so does the next apply of the definition.
+- **Why.** A signal file that matches too much, or an environment that is broken, otherwise starts a task for every signal until someone notices.
+
+**Who is told** (from 0.3). A board tells the people who can decide when a task needs a decision, with the reason. It tells the people who were asked before a question or a gate ends, the approvers when a budget reaches a set share, and the operators when a connector instance has received nothing for a set time. A board with private notes uses them for this.
+
+**What waits on you** (from 0.3). The API and the command line give a person everything that waits on that person, across projects: a question that the person was asked, a gate and a permission request that the role of the person can answer, and a task that needs a decision. The Slack connector shows the same list in the home of its app. The console of 0.6 is built on this list.
 
 **Roles** are per project: viewer, commenter, approver, owner.
 
@@ -52,6 +69,29 @@ When several people act at once, the engine puts every action into the task's th
 | Approver | Also answer approval gates and permission requests, and raise a budget. |
 | Owner | Also answer any question, redirect, cancel, move a task by hand, remove the payload of an event and apply definitions. |
 
+**The operator** (from 0.2). One role stands above the projects: the operator of the deployment. The operator manages the users, the projects, the connector instances, the runner credentials that serve several projects, and the keys. The operator names the first owner of a project. With `nigel up` the person who starts it is the operator and holds every role.
+
+- A connector instance and a runner credential each list the projects that may use them. An instance also lists, for each project, the outside objects that the project may name, such as its repositories. The connector checks that list, so the core names no repository.
+- `nigel apply` refuses a definition that names an instance or an object that its project may not use. A claim outside the list of a runner credential finds no run.
+- A name in the skill registry belongs to the project that stored it first (see [Skills](definitions.md#skills)).
+- **Why.** All projects share the connector instances, the runners, the registry and the users. With no role above the project, an owner of one project could point a definition at the repository of another.
+
+**The record of the deployment** (from 0.2). What happens outside a task is recorded as well: a user, a role, a token, a runner credential, a connector instance, a secret by its name, a hold, a label of the registry and an applied definition. Each change appends an event to a log of the deployment, in the transaction of the change and with the person who made it. The log has the form of a thread, with the same chain and the same database role (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
+
 **Identity.** The engine has its own users. A user authenticates to the API with a personal token. A Slack user is linked to an engine user by verified email, and a GitHub user by an explicit link. A message from an unlinked person is recorded as external (see [Trust levels](tasks-and-process.md#trust-levels)). It cannot answer or approve.
 
+- **A token** (from 0.2) has an id and an end date, and its owner or an operator can withdraw it. The control plane stores a hash of it and never the token. A token can be made without the right to decide, for a script that only reads and comments, and it can be limited to one project and to a lower role than its user holds. A decision names the id of the token that made it. A token or a role that is taken away ends the live streams that it opened.
+- **A principal that is no person** (from 0.2). A script or a service gets a principal of its own, with tokens as above and with an actor kind of its own, `service`. It can never decide a gate or a permission request, whatever role it holds.
+- **A link is made once** (from 0.3). A link ties one account of a board to one engine user. It is stored as the id of the workspace and the id of the account, and never as an address. A later change of the address moves nothing. An engine user has one account on a board.
+- **A link by address.** An address makes a link only when Slack reports it as confirmed, exactly one engine user has it, and the account is a full member of the workspace of the connector instance. A guest and an account of a shared channel are never linked this way.
+- **A person who decides confirms the link.** An approver or an owner confirms the link once, at the command line with the own token, before a decision of that account counts. Until then the account comments and answers.
+- A link that was ended is never made again by itself. Removing a user ends the links and the tokens of the user at once and takes the roles. The open questions of the user pass to the owners, and the thread keeps the name.
+- **Sign-in** (from 0.2). A deployment can let its users sign in through its own identity provider, with OpenID Connect. This is optional, and it is part of the open core. Where a deployment has it, a gate can ask that the person signed in a short time ago.
+- Every event that came through a board names the account on that board next to the user.
+
 **People without access.** A person who lacks the role for an action is told so in a private note. From 0.3, when such a person mentions nigel in a task's thread, the owners are asked once and can let the person in with one click. The message that was held is then delivered.
+
+- The click gives the commenter role in this project and never more.
+- The request shows the owners the account as the board verified it, whether it is a guest, and the text that is held.
+- An account that no engine user has gets a new user with that click, linked to the account.
+- The grant is an event in the thread of the task, with the owner who gave it.

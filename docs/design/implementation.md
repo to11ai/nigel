@@ -4,12 +4,22 @@ This document records the choices for milestone 0.1. A choice changes here first
 
 ## API and CLI
 
-- **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move); threads (history from a cursor, live stream, a check of the hashes, the removal of a payload); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets.
-- **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish, release. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease.
+- **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move); threads (history from a cursor, live stream, a check of the hashes, the removal of a payload); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets. From 0.3 it also serves one typed stream of milestones over the tasks that the reader may see, which boards and the console read.
+- **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish, release. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease. One append carries several events and is one write. From 0.2 the protocol carries a version, and the control plane refuses a runner whose version it does not speak. When its messages are decided, one of them carries a blob for an attempt: the raw transcript and a file that an agent attached.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move, verify, erase), and store skills.
 - **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
-- **Reading a thread.** A client reads from a cursor, in pages of a fixed maximum size, and follows the live stream from the last cursor it got. A cursor is a string that the client does not interpret, and positions are not gapless (see [The event contract](tasks-and-process.md#the-event-contract)). A client skips an event type or a version that it does not know and still moves on, so an older client works with a newer server.
+- **Reading a thread.** A client reads from a cursor, in pages of a fixed maximum size, and follows the live stream from the last cursor it got. A cursor is a string that the client does not interpret, and positions are not gapless (see [The event contract](tasks-and-process.md#the-event-contract)). A client skips an event type or a version that it does not know and still moves on, and it shows an actor of a kind that it does not know as unknown. An older client therefore works with a newer server.
+- **The live stream** is server-sent events over HTTP, one stream for each thread. The server keeps no queue for a reader. It reads the next page from the database when the reader has taken the last one. A reader that takes nothing for a set time is cut off and reads on from its cursor. The server ends the stream when the task has ended, and a web page closes its stream while it is hidden. **Why.** A queue for each reader has no bound when a reader stalls.
+- **The command line shows text safely.** On a terminal it shows every control character of an event text as a mark, except a line break and a tab, and it starts each event on a line of its own with its type. `--raw` prints the stored text. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads. The colours and the progress lines of a command show as marks.
+- **A decision returns the head.** The reply to a decision holds the head of the thread, and the command line prints it (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
+- **Every command can print JSON.** With `--json` a command prints one JSON document and nothing else, so a script can read it.
+- **Errors have one form.** An error of the API holds a code that stays the same, a text for a person and the field that it is about.
+- **Health** (from 0.2). The control plane and the relay each serve a route that says that the process lives, and one that says that it can work: the database answers, and each worker made its last round in time. The control plane also serves a few numbers for the operator: the queued runs, the lost leases, the age of the oldest row that no worker has claimed, and the depth of the outbox. A log line never holds the content of an event or the value of a secret.
+- **A description and a limit** (from 0.2). The API publishes a description of its routes, and it limits the requests of one token in a period.
 - **Writes are safe to repeat (from 0.3).** Every write carries a command id. The engine stores the reply under that id in the same transaction as the change, and a repeated command gets the stored reply. A connector derives the id from the outside event, so a webhook or a click that arrives twice changes nothing.
+  - The reply is kept under the sender, a user or a connector instance, and the id, together with a digest of the command. The same id with another digest is refused as a conflict and changes nothing.
+  - A connector derives the id of a click from the person as well as from the button, so the click of a second person is a command of its own.
+  - A stored reply is kept for a set time (see [Default numbers](#default-numbers)).
 
 ## Layout
 
@@ -40,10 +50,11 @@ The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows
 | For | Library |
 | --- | --- |
 | Postgres client | `postgres` |
-| Local database for `nigel up` and for tests | `embedded-postgres`, a real Postgres server |
+| Local database for `nigel up` and for tests | `embedded-postgres`, a real Postgres server, at an exact version |
 | JSON Schema | `ajv` |
 | YAML | `yaml` |
-| CEL expressions | `@marcbachmann/cel-js` |
+| CEL expressions | `@marcbachmann/cel-js`, at an exact version |
+| Patterns in expressions and schemas | An engine that works in linear time, in the way of RE2. The package is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)). |
 | HTTP server | `hono` |
 | Engine tools for agents | `@modelcontextprotocol/sdk` |
 | ACP client | `@agentclientprotocol/sdk`, its entry point for version 2 of the protocol, at an exact version |
@@ -52,20 +63,38 @@ The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows
 
 nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
 
+- **Patterns.** The schema library takes another pattern engine through a setting. The CEL library runs `matches` on the engine of the runtime and takes no other, so nigel patches it or gives expressions a pattern function of its own. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
+- **Exact versions.** A library whose behaviour a stored thread or a stored snapshot depends on is named at an exact version: the CEL library, the database, the protocol library and each wrapper.
+- **Installs.** An install takes exactly what the committed lock file names, and a new version of a dependency is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). A release bundles its dependencies. **Why.** nigel holds the credentials of its deployment, and a dependency that was published an hour ago has been read by nobody.
+
 ## Starting a harness in 0.1
 
 The rule is in [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach). These are the choices for 0.1:
 
 - The variables of a process are `PATH`, a `HOME` that the runner creates for the attempt, `LANG`, `TERM`, `TMPDIR`, the variables of the run, what the definition declares, and the secrets that the file which starts the process names.
-- The model credential is a token that the person creates for nigel and stores as the secret that `auth` names.
+- In 0.1 the environment of nigel's own definition sets the author and the committer of a commit with `env`, to the account of the agents.
+- `HOME` is new for each attempt, so a package manager finds no cache of the machine there. `PATH` holds the folders of the system and those that the environment adds. With the `local` provider an environment points its package manager at a cache with `env`, and such a shared folder links its runs. In a container, until 0.4, an environment names an image that holds its dependencies.
+- The model credential is a token that the person creates for nigel and stores as the secret that `auth` names. For Claude Code it is an API key, which the harness reads as `ANTHROPIC_API_KEY`, or a long-lived token of a plan, which it reads as `CLAUDE_CODE_OAUTH_TOKEN`. The runner passes it to the harness under that name and to no other process.
+- `nigel task show` prints the tokens and the active time that a task has used.
 - The relay and the proxy come with 0.2.
 
 ## The database in 0.1
 
 - `nigel up` starts an embedded Postgres in the data folder. On the first start it creates a random password for each role of the database and keeps the passwords in the data folder, in a file that only the user can read. The server listens on the loopback address only. **Why.** The library starts its server with a password that everyone knows. Any user of the machine could then change a definition, and a definition names commands.
-- The database has two roles. The owner role creates and changes the tables. The control plane works with a second role, which can add an event and can neither update nor delete one. One function of the database replaces a payload by the removal mark, and the second role can do no more to an event than call it (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
-- Large content that events refer to lies in a table of its own, under its digest.
+- While the database is created, `nigel up` lets no other user read a new file, and it sets a login method that never sends a password in clear text. **Why.** The library writes the password of the first role to a file in the temporary folder of the system while it creates the database.
+- The database has two roles. The owner role creates and changes the tables. The control plane works with a second role, which can add an event and can neither update nor delete one. Two functions of the database change an event: one replaces a payload by the removal mark, and one deletes the stream events of a task that has ended. The second role can do no more to an event than call them (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
+- Large content that events refer to lies in a table of its own, under its digest. Each reference to stored content is a row of its own that points at the content, and a writer that refers to content writes the content row in the same statement. The step that deletes content which nothing refers to locks the row first and looks for references afterwards. A new reference and that step can then not cross.
+- The two functions that change an event each need the event that allows the change (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
 - With the `local` provider a run works as the user who started `nigel up`, and it can read the file with the passwords. The passwords keep other users of the machine out. They are no boundary around a run (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
+
+## The API and the data folder in 0.1
+
+- `nigel up` creates the data folder so that only the user can enter it. The database, the passwords, the token of the API, the stored secrets, the raw transcripts, the home folder of each attempt and the workspaces of the `local` provider lie inside it.
+- The API listens on the loopback address only. `nigel up` writes a token into the data folder, in a file that only the user can read. The command line reads it, and every route refuses a request without it, reads and the live stream included. The API also refuses a request whose `Host` header is not its own. **Why.** The API can apply a definition, create a task, approve and redirect. Without the token every user of the machine could do so, and so could a web page in a browser on it.
+- `nigel secret set <name>` reads a value from standard input and keeps it in the data folder, in a file that only the user can read. A value is never an argument of a command. The values are not encrypted before 0.2, when the key of the deployment comes, which lies outside the data folder (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
+- `nigel up` tells a `nigel up` that still runs from a database server that a dead one left behind. The control plane holds an advisory lock of its session on a connection of its own. When the lock is held, another control plane works on the data folder, and `nigel up` says so and ends. When the lock is free and a server still holds the data folder, `nigel up` stops that server and starts its own. **Why.** After a kill that cannot be caught, the embedded server runs on and holds the folder and the port.
+- The embedded server on macOS does not write through the cache of the disk by default, so a power loss can lose the last commits. `nigel up` keeps that default, because a development machine is the place for it, and it says so when it starts. A deployment uses its own Postgres.
+- The one runner of `nigel up` holds a set number of runs at the same time (see [Default numbers](#default-numbers)), and `nigel up --runs <number>` changes it. A run that finds no free place stays queued, and `nigel task show` says that it waits for a free place. No event records that wait, because it follows from what the runner holds at that moment. **Why.** The `local` provider has no limits of a container to count with, so the runner counts runs.
 
 ## Identifiers
 
@@ -88,11 +117,11 @@ The rule is in [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)
 ```ts
 type TaskState = 'open' | 'blocked' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
 type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
-type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired'
-type QuestionState = 'open' | 'answered' | 'skipped'
+type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired' | 'closed'   // expired: its timeout passed, or its subject was removed. closed: a move or a cancel ended the entry while the gate was open. A gate with `count` (from 0.2) stays open until its last approval
+type QuestionState = 'open' | 'answered' | 'skipped' | 'closed' | 'expired'   // closed: as for a gate. task.moved and task.cancelled name what they closed. expired (from 0.3): its timeout passed
 
 // who caused an event; the control plane sets it
-interface Actor { kind: 'user' | 'agent' | 'engine' | 'runner'; id: string; name?: string }
+interface Actor { kind: 'user' | 'service' | 'agent' | 'engine' | 'runner' | 'outside'; id: string; name?: string }   // service (from 0.2): a principal that is no person. outside (from 0.3): an account of an outside system that is linked to no user; its id is the connector instance, ':' and the id at the outside system
 
 // who wrote a text; the control plane sets it, and 'external' is the default
 type Trust = 'person' | 'agent' | 'external'
@@ -101,17 +130,25 @@ type Trust = 'person' | 'agent' | 'external'
 type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'transition.evaluated'
-  | 'run.queued' | 'run.spec' | 'run.started' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended'
-  | 'permission.decided' | 'skill.skipped' | 'steering.delivered'
+  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended'
+  | 'permission.decided'
+  | 'skill.skipped' | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
   | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
-  | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired'
-  | 'payload.removed'
+  | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired' | 'gate.closed'
+  | 'payload.removed' | 'retention.applied' | 'background.failed'
+  | 'run.late_report' | 'permission.requested' | 'budget.part_booked' | 'usage.late' | 'outbox.failed' | 'thread.checkpoint' | 'task.read'   // these seven from 0.2
 
 // a stream event is what a run puts out
-type StreamEventType = 'setup.output' | 'action.output' | 'agent.message' | 'tool.call' | 'usage'
+type StreamEventType = 'setup.output' | 'action.output' | 'agent.message' | 'tool.call' | 'usage' | 'harness.notice'
 
 type EventType = ProcessEventType | StreamEventType
+
+// the log of the deployment (from 0.2) has the form of a thread and event types of its own
+type DeploymentEventType =
+  | 'user.added' | 'user.removed' | 'role.granted' | 'role.withdrawn' | 'token.issued' | 'token.withdrawn'
+  | 'runner_credential.issued' | 'runner_credential.withdrawn' | 'connector.added' | 'connector.changed' | 'connector.removed'
+  | 'secret.stored' | 'secret.removed' | 'hold.set' | 'hold.lifted' | 'registry.labelled' | 'definition.applied'
 
 interface Event {
   task: string
@@ -124,19 +161,39 @@ interface Event {
   actor: Actor
   trust: Trust
   payload: unknown          // fits the published schema of its type and version, or is the removal mark
-  payload_hash: string      // SHA-256 of the payload in the canonical form of RFC 8785; it stays when the payload is removed
-  prev_hash: string         // the hash of the event before it in the thread
-  hash: string              // SHA-256 over every other field, with payload_hash in the place of the payload
+  salt?: string             // 16 random bytes; removed together with the payload
+  payload_hash: string      // it stays when the payload is removed
+  prev_hash: string         // the hash of the event before it in its chain
+  hash_v: number            // the version of the recipe below
+  hash: string
   at: string
 }
 
 // why a task needs a decision
 type DecisionReason =
   | 'no_transition' | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'
-  | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, could_not_run, runner_lost, outcome_unknown, budget_time, timeout, …
+  | 'engine_fault'           // a background action failed every time
+  | 'budget_tokens' | 'budget_money' | 'publish_failed' | 'no_runner'   // from 0.2
+  | 'question_expired'       // from 0.3
+  | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, interrupt_timeout, harness_version, tool_server,
+                             // quota, owner_limit, login, provider_refused, could_not_run, reported_could_not_run, runner_lost, outcome_unknown, budget_time, timeout,
+                             // and from 0.2 out_of_memory, out_of_disk, image_not_pulled, sandbox_killed, …
 ```
 
 An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false. An expression that passes one of its limits fails in the same way.
+
+**The time.** The `Clock` of production reads `clock_timestamp()` of the database: in the statement that takes the lock, above the lock, or in the statement after it. It never reads `now()`, which gives the time at which the transaction began, and that can lie before a long wait for the lock. A guard test waits behind a holder of the lock and compares the two times.
+
+**How an event is hashed.** The recipe is written here once, and every other document links to it.
+
+- `payload_hash` is the SHA-256 of the bytes of the salt, followed by the payload in the canonical form of RFC 8785.
+- `hash` is the SHA-256 of one JSON object in the canonical form of RFC 8785. The object holds `hash_v`, `task`, `cursor`, `class`, `type`, `v`, `run`, `attempt`, `actor`, `trust`, `payload_hash`, `prev_hash` and `at`. A field that an event does not have is left out. The payload and the salt are not in the object, so a removal changes no hash.
+- `prev_hash` of a process event is the hash of the process event before it in the thread. The first one names 64 zeros. `prev_hash` of a stream event is the hash of the stream event before it in the same attempt. The first one names the `run.started` event of the attempt.
+- `hash_v` is 1. A recipe that changes gets a new number, and an old event is checked by the recipe that it names.
+- The digest of the subject of a gate and, from 0.2, the digest of a tool call in a permission request are written out in the same way where they are defined (see [What an approval binds](tasks-and-process.md#what-an-approval-binds) and [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)). When a digest is signed, the signed bytes begin with a word that names its kind, so a signature for one kind never fits another.
+- The schemas ship with test vectors for the canonical form, for both hashes and for the digest of a gate.
+- **Numbers.** A result holds only numbers that every language reads alike: an integer up to 2^53 − 1 in size, or a number with a fraction that a double holds. Another number is refused when the result is handed in.
+- **Text that cannot be hashed.** The canonical form refuses a string with half of a character pair. The step on the runner replaces such a half in every string, and the API does so for text that enters there. An append whose payload the canonical form still refuses is answered with a reason that the sender does not repeat.
 
 The classes, the cursor, the versions and the hashes are explained in [The event contract](tasks-and-process.md#the-event-contract) and [What the thread proves](tasks-and-process.md#what-the-thread-proves). The trust levels are explained in [Trust levels](tasks-and-process.md#trust-levels).
 
@@ -148,54 +205,119 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Heartbeat of a runner | 15 s |
 | Lost attempts after which a run fails | 2 |
 | Times a run can be given back | 5 |
-| A check of the engine counts as late after | two intervals |
+| Check of the engine | every 5 s |
+| Attempts of a background action or of a message of the outbox | 8, with a pause that starts at 5 s and doubles, 10 min at most |
+| A check of the engine counts as late when it comes more than | two intervals after the check before it |
 | Times in a row that a late check moves a deadline | 3 |
 | Entries of one stage per task | 5 |
-| Warm period after a question | 10 min |
+| Warm period after a question | 10 min in a container, 2 h with the `local` provider |
 | Wait for a turn to end after an interrupt | 15 s |
-| Wait for the first event of a harness | 5 min |
+| Wait for the first event of a harness, and for its connection to the engine tool server | 5 min |
+| Silence inside a turn, while no tool call is in flight | the thread says so after 5 min, and the run fails after 30 min |
+| Time limit of an agent run whose agent names no budget | 2 h |
+| A session that is idle with background work and without a result | 10 min, then the reminder |
+| The clocks of the relay and the database may differ by (from 0.2) | 5 s |
 | Timeout of a setup or start command | 30 min |
 | Follow-ups of one task | 50 |
+| Failures in a row after which a signal file or an environment is held (from 0.3) | 5 |
+| Share of a budget or of a limit at which people are told (from 0.3) | 80 % |
+| Timeout of a question that declares none (from 0.3) | 7 d |
+| Tasks that the agents of one task may create (from 0.2) | 5 |
+| Events in one page of a thread | 500 |
+| A runner repeats a call that the control plane did not answer | after 1 s, then after twice the pause before, 15 s at most |
+| A run that could not run is tried again | after 10 s, then after twice the pause before, 5 min at most, for 30 min |
+| A queued run that no runner can execute: the thread says why after (from 0.2) | 1 min |
+| A queued run that no runner can execute: the task needs a decision after (from 0.2) | 30 min |
+| Questions of one `ask` call | 10 |
+| Artifacts of one run | 20 |
+| One file that an agent attaches | 10 MB |
+| Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
+| One tool call event | 16 KB; longer arguments are cut, and a mark says so |
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
 | Text given to a fresh session | 60,000 characters |
 | One output event | 16 KB |
+| Raw transcript of one attempt | 64 MB after compression; what comes later is left out, and a mark says so |
 | Output of one run | 1 MB: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
+| Results of one run that are refused | 3, then the run fails |
+| One `env` value | 32 KB; a longer one fails as an expression that passed a limit |
+| A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
+| Updates of one run | 200 |
+| One update, one question or one agent message | 64 KB |
+| One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
+| Requests that one attempt has open at the same time (from 0.2) | 64 |
+| The relay writes what an attempt used of its part of a budget (from 0.2) | every 30 s |
+| A part of a budget that was taken and not reported is booked as used (from 0.2) | after 2 min |
+| A secret value that is masked | 8 characters or more |
 | One expression | 2,000 characters, 32 levels deep |
 | Items of a list that an expression walks through | 1,000 |
 | Text that `matches` reads | 1,000 characters |
+| `maxLength` next to a `pattern` or a `format` in a declared schema | 1,000 characters at most |
+| Time for one evaluation, where the runtime can stop one | 1 s |
+| A new version of a dependency is taken after it has been public for | 7 d |
 | Files of one definition | 1,000 |
 | One file of a definition | 1 MB |
 | All files of one definition | 16 MB |
-| Stream events and raw transcripts of a finished task | kept, until the project sets `retention.stream` |
+| Stream events and raw transcripts of a task that has ended | kept, until the project sets `retention.stream` |
+| A live reader that takes nothing is cut off after | 60 s |
+| Hosts that were refused, recorded for one run (from 0.2) | 50 |
+| A runner stops before the end of its lease by (from 0.2) | 10 s |
+| The sweep for sandboxes that no run owns (from 0.2) | every 10 min; a sandbox that is younger than 10 min stays |
+| Every open thread is verified (from 0.2) | once a day |
+| A polling connector asks (from 0.3) | every 30 s |
+| The payload of a signal that was ignored or was a duplicate (from 0.3) | kept for 30 d |
+| The stored reply of a command (from 0.3) | kept for 7 d |
+| Rounds of a check inside a stage (from 0.4) | 3 |
+| Items of a list that gets one run each (from 0.4) | 20 |
+| Sub-processes inside a process (from 0.4) | three levels deep |
+| A turn is sent again after the provider was unreachable or overloaded (from 0.4) | five times, after a pause that grows |
+| Wait for a quota whose end the provider does not name (from 0.4) | 6 h |
+| Runs that a runner holds at the same time with the `local` provider | 4; `nigel up --runs` changes it, and from 0.2 a setting of the runner does |
 
 ## Commands in 0.1
 
 ```
-nigel up [--data <dir>] [--port <number>]
+nigel init [<dir>]                           # writes a starting definition that the tests cover
+nigel up [--data <dir>] [--port <number>] [--runs <number>]
+nigel doctor                                 # names what this machine lacks; it sends no model request
+nigel secret set <name>                      # reads the value from standard input
 nigel validate <dir>
+nigel test <dir>                             # runs the cases of a definition with the fakes
 nigel apply <dir>
 nigel task create --project <name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]...
 nigel task list [--project <name>] [--state <state>]
 nigel task show <id>
-nigel task tail <id> [--from-start] [--follow]
+nigel task tail <id> [--from-start] [--follow] [--raw]
 nigel task answer <id> <number> <text>
 nigel task skip <id> <number>
 nigel task comment <id> <text>
 nigel task redirect <id> <text>
-nigel task approve <id> <gate> --digest <digest> [--note <text>]
-nigel task reject <id> <gate> --digest <digest> [--note <text>]
+nigel task approve <id> <gate> [--digest <digest>] [--note <text>]   # without a digest it prints the subject and asks
+nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
 nigel task signal <id> <gate> --digest <digest> --payload <json>
-nigel task move <id> <stage> [--comment <text>]
-nigel task retry <id>
-nigel task result <id> <stage> --json <result>
-nigel task cancel <id>
-nigel task verify <id>
+nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
+nigel task retry <id> [--comment <text>]
+nigel task result <id> <stage> --result <json> --comment <text>
+nigel task cancel <id> [--comment <text>]
+nigel task verify <id> [--head <cursor>:<hash>]
+nigel task wait <id> [--timeout <duration>]  # ends when the task ends, needs a decision or waits for a person
 nigel task erase <id> <cursor> --reason <text>
 ```
 
-`<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task erase` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
+`<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task erase` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
+
+## Upgrades
+
+nigel is built with nigel, so it restarts on new code while tasks are open. A task keeps its snapshot for as long as it lives, and that can be weeks.
+
+- Each definition snapshot records the version of the engine and of the definition schema that it was applied with, and the default numbers that held then. A task keeps the defaults of its snapshot. In 0.1 every snapshot holds the numbers of the code. A release that changes a number reads the recorded one for a task that started before the change.
+- The engine reads every version of an event that a release wrote, through a reader that stays next to each schema. It runs every snapshot schema that an open task holds. An engine that cannot do so refuses to start and names the tasks. No command moves a running task to a newer snapshot: a task keeps the snapshot that it started with.
+- The tests fold stored threads of each earlier release, kept as fixtures, and compare the outcome with the state that was stored with them.
+- **One control plane.** The control plane holds an advisory lock of its session on a connection of its own. It ends when it cannot get the lock or loses that connection. A deploy therefore stops the old process before it starts the new one, and that one connection goes around a connection pooler that hands a connection out for one transaction only. **Why.** Nothing else refuses a second control plane on one database, and a rolling update starts one.
+- From 0.2 a runner of another release is told apart by the version of the runner protocol, and the control plane refuses one that it does not speak (see [API and CLI](#api-and-cli)). In 0.1 the one runner is part of `nigel up` and has its release.
+- What a backup holds, and how a deployment starts after a restore, is in [Storage](runs-and-sandboxes.md#storage).
+- A new version of the definition schema ships with a command that rewrites a definition folder from the version before it.
 
 ## Testing
 
@@ -203,5 +325,9 @@ nigel task erase <id> <cursor> --reason <text>
 - Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
 - An adapter for a real harness is also tested with recorded sessions. The frames that the harness sent are replayed through the adapter, without a model.
 - The acceptance path of each milestone runs as an automated test with the fakes, and by hand with real harnesses.
-- Every end-to-end test folds the process events of its tasks and compares the outcome with the tables of tasks, runs, gates and questions (see [The event contract](tasks-and-process.md#the-event-contract)).
+- Every end-to-end test folds the process events of its tasks and compares the outcome with the tables of tasks, runs, gates and questions (see [The event contract](tasks-and-process.md#the-event-contract)). The same is done for stored threads of earlier releases (see [Upgrades](#upgrades)).
 - A test starts two fresh databases and creates a task in each. The two ids differ.
+- **Faults are injected.** Next to the `Clock` the engine takes a seam for faults. A test runs the acceptance path once for each point at which the engine commits: the engine is dropped after that commit and started again, every task must still end, and the fold must give the tables. Every claimed action is run twice. A test store refuses a call to a plug-in while the lock of a task is held. This group grows with the number of commit points, so it runs next to `bun run check` and not inside it.
+- Tests that need a container runtime are a group of their own, as the tests under `test/live` are. They run outside `bun run check`, on a machine that can be lost, such as a job of the code host that holds no secret. A test that starts containers cannot run inside a Docker sandbox, so a task waits for that verdict at a `signal` gate.
+- From 0.2 the model requests of each pinned harness are recorded at the address of the relay and replayed through the relay, and the relay must pass every one. The fields that the relay knows and the pinned wrappers belong to one release and change together. The tests also plant requests that the relay must refuse: a source by URL, the id of a stored file, and a known field with a value of an unknown kind.
+- From 0.2 a test moves each of the three clocks of a runner on its own, and the deadline of the runner follows the clock that leaves the least time (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
