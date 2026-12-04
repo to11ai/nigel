@@ -179,7 +179,6 @@ These are planned after the milestones above, in no fixed order.
 - Taking over a sandbox by hand.
 - Proposals that turn repeated agent work into action steps.
 - Rules written as code by product builders (see [Not in the first version](design/overview.md#not-in-the-first-version)).
-- Single sign-on. Until then a user authenticates with a personal token (see [People: watching and steering](design/people-and-boards.md#people-watching-and-steering)).
 - Tasks that start other tasks and wait for them: a limit on how many, a rule for what one failed task means for the rest, and a gate that closes when they are finished.
 - Time: a gate that waits until a set time, and a mode for tasks that run with nobody there, in which an agent records its open questions in its result instead of asking.
 - A check with a third outcome, "could not tell", that runs again under a limit of its own.
