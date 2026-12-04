@@ -74,8 +74,8 @@ A project declares its process in files. This example takes a labelled issue to 
 | --- | --- | --- |
 | `plan` | An agent | Reads the typed result of the stage. Every plan waits for an approver, and a rejected plan goes back to the agent. |
 | `implement` | An agent | Starts this stage only when the plan has passed. The agent pushes a branch and opens a pull request. |
-| `check` | A command, without a model | Sends the task back to `implement` when the tests fail, at most three times. After that the task waits for the merge. |
-| The merge | A person | Ends the task when the pull request is merged. |
+| `check` | A command, without a model | Tests the commit that `implement` handed in. Sends the task back to `implement` when the tests fail, at most twice. When they pass, the task waits for the merge. |
+| The merge | A person | Ends the task when the pull request is merged at the commit that was tested. A review that asks for changes sends the task back to `implement`. |
 
 When no rule fits, for example after the third failed check, the task waits for a decision from a person.
 
@@ -99,19 +99,19 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 | Document | What it holds |
 | --- | --- |
 | [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow, how the engine coordinates the work |
-| [Definitions and skills](docs/design/definitions.md) | The files that describe a project, how an agent gets its instructions, and packs that projects share |
+| [Definitions and skills](docs/design/definitions.md) | The files that describe a project, tests of a definition, how an agent gets its instructions, and packs that projects share |
 | [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, stages and gates, loops, parallel stages and sub-processes, stages that share a session, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |
-| [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles |
+| [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles, identity, the operator of a deployment |
 | [Plug-ins](docs/design/plug-ins.md) | How plug-ins are described, and the interface of each kind |
-| [Implementation](docs/design/implementation.md) | Layout, libraries, the local database, the form of the ids, states and events, default numbers, commands |
+| [Implementation](docs/design/implementation.md) | Layout, libraries, the local database and the data folder, the form of the ids, states and events, how an event is hashed, default numbers, commands, upgrades, testing |
 | [Roadmap](docs/roadmap.md) | Milestones, 0.1 in detail, what is not decided, what comes later |
 
-Rules for working on nigel, for people and for agents, are in [AGENTS.md](AGENTS.md).
+Rules for working on nigel, for people and for agents, are in [AGENTS.md](AGENTS.md). How to report a vulnerability is in [SECURITY.md](SECURITY.md).
 
 ## Influences
 
-nigel is highly influenced by [Vercel's board](https://github.com/vercel/board), [Warp Factories](https://docs.warp.dev/factories/), [swamp](https://github.com/swamp-club/swamp), [OpenHands](https://github.com/OpenHands/OpenHands), the [Agent Client Protocol](https://agentclientprotocol.com), [OpenComputer](https://github.com/diggerhq/opencomputer), [beads](https://github.com/gastownhall/beads), [Gas City](https://github.com/gastownhall/gascity) and [T3 Code](https://github.com/pingdotgg/t3code). No code from these projects is used.
+nigel is highly influenced by [Vercel's board](https://github.com/vercel/board), [Warp Factories](https://docs.warp.dev/factories/), [swamp](https://github.com/swamp-club/swamp), [OpenHands](https://github.com/OpenHands/OpenHands), the [Agent Client Protocol](https://agentclientprotocol.com), [OpenComputer](https://github.com/diggerhq/opencomputer), [beads](https://github.com/gastownhall/beads), [Gas City](https://github.com/gastownhall/gascity), [T3 Code](https://github.com/pingdotgg/t3code), [Archon](https://github.com/coleam00/archon), [CompanyOS](https://github.com/kortix-ai/CompanyOS) and [TAKT](https://github.com/nrslib/takt). No code from these projects is used.
 
 ## Licence
 
