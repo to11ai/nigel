@@ -46,8 +46,8 @@ The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows
 | CEL expressions | `@marcbachmann/cel-js` |
 | HTTP server | `hono` |
 | Engine tools for agents | `@modelcontextprotocol/sdk` |
-| ACP client | `@agentclientprotocol/sdk` |
-| Claude Code over ACP | `@agentclientprotocol/claude-agent-acp`, an optional dependency |
+| ACP client | `@agentclientprotocol/sdk`, its entry point for version 2 of the protocol, at an exact version |
+| Claude Code over ACP | `@agentclientprotocol/claude-agent-acp`, an optional dependency, at an exact version |
 | Tests, lint and format | `vitest`, Biome |
 
 nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.

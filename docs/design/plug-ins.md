@@ -20,7 +20,7 @@ A harness, a sandbox, a connector and a board do different things, so each kind 
 
 | Kind | Form | Why |
 | --- | --- | --- |
-| Harness | Data only, when the harness speaks the Agent Client Protocol: a command, its flags and its capabilities. Code is the way out for a harness that needs more. | The protocol is the boundary, and the harness is a process of its own already. |
+| Harness | Data only, when the harness speaks the Agent Client Protocol: a command, its flags, its capabilities and the session settings that make it ask for permission. Code is the way out for a harness that needs more. | The protocol is the boundary, and the harness is a process of its own already. |
 | Sandbox, connector, board | A TypeScript package in the process that hosts it. | It is the simplest form to write and to type. A plug-in in the process has no isolation, so a deployment installs only what it trusts. |
 
 A form for plug-ins in other languages, as a separate executable that is tested from outside, is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)).
@@ -49,19 +49,27 @@ interface HarnessAdapter {
   resume(sessionId: string, spec: SessionSpec): Session
 }
 interface Session {
-  events: AsyncIterable<HarnessEvent>          // messages, tool calls, usage, permission requests, turn end
-  send(message: string): Promise<void>         // starts the next turn
-  inject?(message: string): Promise<"injected" | "not_running">   // delivers into the running turn
+  events: AsyncIterable<HarnessEvent>          // messages, tool calls, usage, permission requests, state
+  send(message: string, key: string): Promise<"during_turn" | "next_turn">   // resolves when the agent has the message
   interrupt(): Promise<void>
   decidePermission(requestId: string, decision: "allow" | "deny"): Promise<void>
   close(): Promise<void>
 }
 ```
 
+- **One way to send.** `send` resolves when the agent has the message. It says whether the message joined the running turn or started the next one, and the engine records that in the thread and tells the sender. An adapter without `injectMidTurn` holds a message that arrives while the agent works and sends it when the session is idle. The `key` names the message, so a `send` that is repeated after a lost reply does not reach the agent twice.
+- **Why one method.** With one method for the next turn and one for the running turn, the engine had to know whether a turn runs before it called, and a turn can end between the check and the call.
+- **State.** A session reports that the agent works, that it waits for a decision, or that it is idle. With idle it gives the reason why the work stopped and what still runs in the background.
+- **The end of a turn.** A turn has ended when the session is idle and nothing that the turn started still runs in the background. Until then the agent can start again by itself, for example when a command that it left running ends. So the engine does not yet treat the turn as one without a result (see [The process](tasks-and-process.md#the-process)), and the time of the run counts. Once a result is accepted, the runner waits only until the session is idle. When a run ends, the runner closes the session, and that stops what still runs.
+
 Implementations in the first version:
 
-- **ACP adapter.** Drives any harness that speaks the Agent Client Protocol. It is tested with Claude Code and Codex through their ACP wrappers. The interface must not expose ACP types, so that a harness without ACP can get its own adapter later.
+- **ACP adapter.** Drives any harness that speaks version 2 of the Agent Client Protocol. It is tested with Claude Code and Codex through their ACP wrappers, which serve version 2 next to version 1. The interface must not expose ACP types, so that a harness without ACP can get its own adapter later.
 - **Fake adapter.** Plays back scripted events. It is used in tests and in the conformance kit.
+
+**Why version 2 of the protocol.** Version 2 fits what nigel does with a session. A prompt can be sent at any time, and its reply says that the agent has the message. The end of the work is a state of the session and no longer the reply to a prompt. A prompt carries a key, so a repeat is safe. One call resumes a session, replays its history and marks the end of the replay. In version 1 a message for a running agent needs an extension of one wrapper, and a lost reply cannot be told from a lost prompt.
+
+Version 2 is a preview and can still change, so nigel pins the version of the protocol library and of each wrapper. The two versions cannot be translated into each other in general. A harness that speaks only version 1 therefore gets a second, thin layer under the same interface. That layer comes in 0.4, when harnesses from other authors arrive.
 
 A hosted agent service, for example Claude Managed Agents, runs the agent loop and the agent's tools on its own side. Its plug-in provides a harness and a sandbox that only work together, and the runner starts no sandbox of its own for such a run (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)). It is planned as the third harness, after Claude Code and Codex.
 
@@ -77,7 +85,15 @@ Three capabilities say what a harness can be trusted with (see [What an agent ca
 
 The kit plants what must not work and fails the adapter when it does. For `isolatedSettings` it puts a settings file that allows everything, a hook, an instruction file and a list of tools into the home folder and into the workspace. It also sends a prompt that names a file of the machine in the way in which the harness reads files, and a prompt that starts like a command of the harness. For `modelRoute` it puts a provider key into the environment and lets a command print everything that it can read. For `clientTools` a scripted model calls every built-in tool of the harness, and nothing may run where the harness runs. After an interrupt no process of the call is left in the work sandbox. The kit runs every check once more with the switches left on, and the planted thing must then work: a check that cannot fail shows nothing.
 
-**What ACP gives today.** Steering during a turn is not part of the protocol. It is an extension that the Claude Code wrapper implements; an agent without it gets a comment at the start of its next turn. A redirect is a cancel followed by a new turn in the same session. A permission request is a call that waits on the live connection, so it ends when the runner is gone. Whether Claude Code and Codex need adapters for their native interfaces is decided in 0.4, from measurement.
+**What version 2 of ACP gives today.**
+
+- **A message during a turn.** A client can send a prompt while the agent works. The protocol does not say yet whether the prompt joins the running turn or waits for the next one. That is the choice of the harness. So `injectMidTurn` stays a capability of each harness, and the conformance kit tries it. Claude Code and Codex both take the message in during the turn. Claude Code moves a command that runs at that moment to the background and reacts at once. Codex lets the command end and reads the message at its next step.
+- **A redirect** is a cancel, a wait until the session is idle, and then a prompt in the same session. Both harnesses are idle within a second of the cancel. The adapter waits because Claude Code reports the end of a prompt that follows the cancel directly as cancelled too, and the two ends cannot be told apart. The adapter does not wait for the background, because a cancel does not stop everything. Claude Code stops the command that runs, but not a command that it moved to the background before. Codex ends the turn and leaves the command running in the background until it ends. Such work runs on next to the new instruction, and under Claude Code its end can start the agent again.
+- **A permission request** is a call that waits on the live connection, so it ends when the runner is gone. The protocol runs only over the input and output of the harness process. A request names the kind of the tool call and the command. It offers to allow once, to allow from now on, and to reject. The adapter only answers for the one call, so the engine is asked every time. While a request is open, the session reports that it waits for a decision. After a deny, Claude Code marks the tool call as failed and goes on without it. Codex does not ask about everything that it may not do: its own sandbox refuses the action, and the model decides whether it asks.
+- **The settings of a session.** The model and the permission mode are settings of the session. A new session takes them from the settings of the user that the harness runs as, and a resumed session does not keep all of them. The adapter therefore sets both when a session starts and again after a resume. Left alone, both harnesses started in a mode in which the harness decides by itself what needs a question. The Claude Code wrapper can start a session with every source of settings switched off. The session then takes neither the model nor the plug-ins of the user, it starts in under half a second instead of several seconds, and its first call carries about half the context. A workspace that held a settings file that allows every tool and a hook was tried. With the sources off, the hook did not run and a permission request still came. With the source of the workspace on, the hook ran and nobody was asked. The mode still has to be set.
+- **Usage.** Both wrappers report the tokens of a turn when the turn ends. The Claude Code wrapper also reports the cost of the session so far. Each wrapper gives the name of the model in a field of its own, so the adapter reads it per harness.
+
+Whether Claude Code and Codex need adapters for their native interfaces is decided in 0.4, from measurement.
 
 **Sandbox provider**
 
