@@ -54,7 +54,7 @@ The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows
 | JSON Schema | `ajv` |
 | YAML | `yaml` |
 | CEL expressions | `@marcbachmann/cel-js`, at an exact version |
-| Patterns in expressions and schemas | An engine that works in linear time, in the way of RE2. The package is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)). |
+| Patterns in expressions and schemas | `re2js`, at an exact version |
 | HTTP server | `hono` |
 | Engine tools for agents | `@modelcontextprotocol/sdk` |
 | ACP client | `@agentclientprotocol/sdk`, its entry point for version 2 of the protocol, at an exact version |
@@ -63,8 +63,8 @@ The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows
 
 nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
 
-- **Patterns.** The schema library takes another pattern engine through a setting. The CEL library runs `matches` on the engine of the runtime and takes no other, so nigel patches it or gives expressions a pattern function of its own. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
-- **Exact versions.** A library whose behaviour a stored thread or a stored snapshot depends on is named at an exact version: the CEL library, the database, the protocol library and each wrapper.
+- **Patterns.** `re2js` runs a pattern in a time that grows only with the length of the text, in the way of RE2. It is plain JavaScript, so it runs on Node.js and on Bun. The schema library takes it as its pattern engine through a setting. The CEL library runs its own `text.matches(pattern)` on the engine of the runtime and takes no other engine for it. So nigel registers a function `matches(text, pattern)` of its own, which runs on `re2js`, and `nigel validate` refuses the form of the library. The library is not patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
+- **Exact versions.** A library whose behaviour a stored thread or a stored snapshot depends on is named at an exact version: the CEL library, the pattern engine, the database, the protocol library and each wrapper.
 - **Installs.** An install takes exactly what the committed lock file names, and a new version of a dependency is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). A release bundles its dependencies. **Why.** nigel holds the credentials of its deployment, and a dependency that was published an hour ago has been read by nobody.
 
 ## Starting a harness in 0.1
@@ -253,7 +253,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One expression | 2,000 characters, 32 levels deep |
 | Items of a list that an expression walks through | 1,000 |
 | Text that `matches` reads | 1,000 characters |
-| `maxLength` next to a `pattern` or a `format` in a declared schema | 1,000 characters at most |
+| `maxLength` next to a `pattern` in a declared schema | 1,000 characters at most |
 | Time for one evaluation, where the runtime can stop one | 1 s |
 | A new version of a dependency is taken after it has been public for | 7 d |
 | Files of one definition | 1,000 |
