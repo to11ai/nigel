@@ -3,7 +3,14 @@
   "remoteCache": { "enabled": false },
   "tasks": {
     "typecheck": {},
-    "test": {},
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/.github/workflows/**"
+      ]
+    },
     "//#lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
