@@ -612,6 +612,108 @@ describe('the problems of a file', () => {
   })
 })
 
+describe('a YAML text that is not plain data', () => {
+  test('with a tag is one problem with the code yaml_tag at the place of the tag', () => {
+    const { definition, problems } = parseProject(
+      changed(
+        'agent: planner\n',
+        'agent: planner\n            when: !result.ok && x\n            promt: x\n',
+      ),
+    )
+    expect(problems).toEqual([
+      {
+        level: 'error',
+        code: 'yaml_tag',
+        file: 'project.yaml',
+        path: `${plan}/when`,
+        message:
+          'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
+      },
+    ])
+    expect(definition).toBeUndefined()
+  })
+
+  test('with an alias is one problem with the code yaml_alias and a hint to name a schema', () => {
+    const { definition, problems } = parseProject(
+      changed('            result:\n', '            result: &plan\n').replace(
+        'pr_url: { type: string }\n',
+        'pr_url: { type: string }\n          again:\n            agent: builder\n            prompt: Again.\n            result: *plan\n',
+      ),
+    )
+    expect(problems).toMatchObject([
+      {
+        level: 'error',
+        code: 'yaml_alias',
+        file: 'project.yaml',
+        path: '/process/stages/build/loop/stages/again/result',
+        hint: expect.stringContaining('schemas/'),
+      },
+    ])
+    expect(definition).toBeUndefined()
+  })
+
+  test('with a key that comes twice in one map is one problem with the code yaml_duplicate_key at the second key', () => {
+    const { definition, problems } = parseProject(
+      changed(
+        'agent: planner\n',
+        'agent: planner\n            agent: builder\n            promt: x\n',
+      ),
+    )
+    expect(problems).toMatchObject([
+      {
+        level: 'error',
+        code: 'yaml_duplicate_key',
+        file: 'project.yaml',
+        path: `${plan}/agent`,
+        line: 17,
+        column: 13,
+      },
+    ])
+    expect(problems).toHaveLength(1)
+    expect(definition).toBeUndefined()
+  })
+
+  test('that is no YAML is a problem with the code yaml_syntax where the fault stands', () => {
+    const { definition, problems } = parseProject(
+      changed('  start: planning\n', '  start: planning\n\tpromt: x\n'),
+    )
+    expect(problems).toMatchObject([
+      {
+        level: 'error',
+        code: 'yaml_syntax',
+        file: 'project.yaml',
+        path: '/',
+        line: 11,
+        column: 1,
+      },
+    ])
+    expect(definition).toBeUndefined()
+  })
+
+  test('that the YAML library warns about is a problem with the code yaml_syntax', () => {
+    const { definition, problems } = parseProject(`%FOO bar\n---\n${project}`)
+    expect(problems).toMatchObject([
+      { level: 'error', code: 'yaml_syntax', file: 'project.yaml', path: '/' },
+    ])
+    expect(definition).toBeUndefined()
+  })
+
+  test.each([
+    ['nothing', ''],
+    ['only a comment', '# a project\n'],
+    ['only the start of a document', '---\n'],
+  ])(
+    'that holds %s is one problem at / with the code empty_file',
+    (_, text) => {
+      const { definition, problems } = parseProject(text)
+      expect(problems).toMatchObject([
+        { level: 'error', code: 'empty_file', file: 'project.yaml', path: '/' },
+      ])
+      expect(definition).toBeUndefined()
+    },
+  )
+})
+
 // The code and the path of each problem, sorted by the path.
 function codesAndPaths(
   problems: ReadonlyArray<{ readonly code: string; readonly path: string }>,

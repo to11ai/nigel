@@ -25,7 +25,12 @@ const decodeProject = Schema.decodeUnknownResult(ProjectFile)
 
 export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const text = files['project.yaml'] ?? ''
-  const project = decodeProject(readYaml(text), options)
+  // A file whose text is not plain data is not decoded further.
+  const value = readYaml('project.yaml', text)
+  if (Result.isFailure(value)) {
+    return { definition: undefined, problems: once(value.failure) }
+  }
+  const project = decodeProject(value.success, options)
   if (Result.isFailure(project)) {
     return {
       definition: undefined,

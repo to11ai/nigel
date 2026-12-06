@@ -1,0 +1,94 @@
+import { Result } from 'effect'
+import { describe, expect, test } from 'vitest'
+import { readYaml } from '../../src/definition/yaml.ts'
+
+describe('reading one YAML text alone', () => {
+  test('gives the value that the text holds', () => {
+    expect(readYaml('cases/a.yaml', 'a: 1\nb: [x, "y"]\n')).toEqual(
+      Result.succeed({ a: 1, b: ['x', 'y'] }),
+    )
+  })
+
+  test('keeps on, yes, no and off as text, also under a directive of YAML 1.1', () => {
+    const text = 'a: on\nb: yes\nc: no\nd: off\ne: true\n'
+    const value = { a: 'on', b: 'yes', c: 'no', d: 'off', e: true }
+    expect(readYaml('a.yaml', text)).toEqual(Result.succeed(value))
+    expect(readYaml('a.yaml', `%YAML 1.1\n---\n${text}`)).toEqual(
+      Result.succeed(value),
+    )
+  })
+
+  test('reads Windows line endings and a byte-order mark, and counts columns without the mark', () => {
+    expect(readYaml('a.yaml', '\uFEFFa: 1\r\nb:\r\n  c: x\r\n')).toEqual(
+      Result.succeed({ a: 1, b: { c: 'x' } }),
+    )
+    expect(readYaml('a.yaml', '\uFEFF{ a: 1, a: 2 }\r\n')).toEqual(
+      Result.fail([
+        expect.objectContaining({
+          code: 'yaml_duplicate_key',
+          path: '/a',
+          line: 1,
+          column: 9,
+        }),
+      ]),
+    )
+    expect(readYaml('a.yaml', '\uFEFFa: 1\nb:\n\tc: x\n')).toEqual(
+      Result.fail([
+        expect.objectContaining({ code: 'yaml_syntax', line: 3, column: 1 }),
+      ]),
+    )
+  })
+
+  test.each([
+    ['a tag that YAML knows', 'a: !!str 12\n', 'yaml_tag', '/a'],
+    ['a tag on a key', '!x k: 1\n', 'yaml_tag', '/k'],
+    ['a tag in a list', 'a: [b, !x c]\n', 'yaml_tag', '/a/1'],
+    ['a tag on a map', 'a: !x { b: 1 }\n', 'yaml_tag', '/a'],
+    ['an alias', 'a: &s { b: 1 }\nc: *s\n', 'yaml_alias', '/c'],
+    ['a merge key', 'a: &s { b: 1 }\nc:\n  <<: *s\n', 'yaml_alias', '/c/<<'],
+    [
+      'a key that comes twice',
+      'a: 1\nb: 2\na: 3\n',
+      'yaml_duplicate_key',
+      '/a',
+    ],
+    ['a text that is no YAML', 'a: "x\n', 'yaml_syntax', '/'],
+    ['two documents', 'a: 1\n---\nb: 2\n', 'yaml_syntax', '/'],
+    ['nothing', '', 'empty_file', '/'],
+  ])(
+    'refuses %s with one problem for the file that the caller names',
+    (_, text, code, path) => {
+      expect(readYaml('cases/a.yaml', text)).toEqual(
+        Result.fail([
+          expect.objectContaining({
+            level: 'error',
+            code,
+            file: 'cases/a.yaml',
+            path,
+          }),
+        ]),
+      )
+    },
+  )
+
+  test('gives one problem for a condition that starts with "!" and holds "&&"', () => {
+    expect(readYaml('a.yaml', 'when: !result.ok && x\n')).toEqual(
+      Result.fail([
+        {
+          level: 'error',
+          code: 'yaml_tag',
+          file: 'a.yaml',
+          path: '/when',
+          message:
+            'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
+        },
+      ]),
+    )
+  })
+
+  test('takes a lone anchor and a quoted "!"', () => {
+    expect(readYaml('a.yaml', 'a: &s 1\nwhen: "!result.ok"\n')).toEqual(
+      Result.succeed({ a: 1, when: '!result.ok' }),
+    )
+  })
+})
