@@ -336,6 +336,33 @@ describe('a value of env that YAML reads as a number or as true or false', () =>
     expect(definition).toBeUndefined()
   })
 
+  test.each([
+    [
+      'an approval gate',
+      '            approval: { who: approver, timeout: 72h }\n',
+      '            env: { PORT: 8080 }\n',
+      '/process/stages/planning/loop/stages/plan_approval',
+    ],
+    [
+      'a loop',
+      '    planning:\n',
+      '      env: { PORT: 8080 }\n',
+      '/process/stages/planning',
+    ],
+  ])(
+    'on %s, which takes no env, is only the problem of a key that it does not take',
+    (_, at, env, stage) => {
+      const { problems } = parseProject(changed(at, `${at}${env}`))
+      expect(problems).toMatchObject([
+        {
+          code: 'unknown_key',
+          path: `${stage}/env`,
+          message: '"env" is for a stage with "agent" or "run"',
+        },
+      ])
+    },
+  )
+
   test('in an environment file is one problem with a hint to write it in quotes', async () => {
     const { problems } = parseDefinition(
       await example({

@@ -39,11 +39,24 @@ function stagesForms(
     const loop = mapAt(stage, 'loop')
     return [
       ...stageName(file, name, at),
-      ...envValues(file, mapAt(stage, 'env'), [...at, 'env']),
-      ...variablesTwice(file, stage, at),
+      // A stage of another kind is told that it takes no variables.
+      ...(takesVariables(stage)
+        ? [
+            ...envValues(file, mapAt(stage, 'env'), [...at, 'env']),
+            ...variablesTwice(file, stage, at),
+          ]
+        : []),
       ...stagesForms(file, mapAt(loop, 'stages'), [...at, 'loop', 'stages']),
     ]
   })
+}
+
+// A stage with `agent` or `run` takes `with` and `env` (stage.ts).
+function takesVariables(stage: unknown): boolean {
+  return (
+    isMap(stage) &&
+    (Object.hasOwn(stage, 'agent') || Object.hasOwn(stage, 'run'))
+  )
 }
 
 function stageName(
