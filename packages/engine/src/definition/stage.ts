@@ -197,9 +197,10 @@ export const Subject = Schema.String.check(
 const noFields = { type: 'object', additionalProperties: false }
 
 // The keys of each kind of stage, as an author writes them. The key that
-// names the kind is one of them.
+// names the kind is one of them. The parsed form, with `kind`, is the type
+// of the same name without `Written`, such as `AgentStage`.
 
-export const AgentStage = Schema.Struct({
+export const WrittenAgentStage = Schema.Struct({
   ...common,
   agent: Text.annotate({
     description:
@@ -230,7 +231,7 @@ export const AgentStage = Schema.Struct({
 const exitCodeMessage =
   'could_not_run is an exit code, a whole number from 1 to 255, such as 75'
 
-export const RunStage = Schema.Struct({
+export const WrittenRunStage = Schema.Struct({
   ...common,
   run: Text.annotate({
     description:
@@ -283,7 +284,7 @@ export const RunStage = Schema.Struct({
   ...outcome,
 })
 
-export const ApprovalStage = Schema.Struct({
+export const WrittenApprovalStage = Schema.Struct({
   ...common,
   approval: Schema.Struct({
     who: Who.annotate({
@@ -310,7 +311,7 @@ export const ApprovalStage = Schema.Struct({
   ...outcome,
 })
 
-export const SignalStage = Schema.Struct({
+export const WrittenSignalStage = Schema.Struct({
   ...common,
   signal: Schema.Struct({
     who: Schema.optionalKey(
@@ -348,7 +349,7 @@ export const SignalStage = Schema.Struct({
 
 const roundsMessage = 'max is a whole number of 1 or more, such as 3'
 
-export const LoopStage = Schema.Struct({
+export const WrittenLoopStage = Schema.Struct({
   ...common,
   loop: Schema.Struct({
     max: Schema.Number.check(
@@ -387,16 +388,16 @@ type StageKind = (typeof stageKinds)[number]
 // The keys of each kind of stage, and the keys of the map under the key that
 // names a gate or a loop.
 const keysOfKind: Record<StageKind, ReadonlyArray<string>> = {
-  agent: Object.keys(AgentStage.fields),
-  run: Object.keys(RunStage.fields),
-  approval: Object.keys(ApprovalStage.fields),
-  signal: Object.keys(SignalStage.fields),
-  loop: Object.keys(LoopStage.fields),
+  agent: Object.keys(WrittenAgentStage.fields),
+  run: Object.keys(WrittenRunStage.fields),
+  approval: Object.keys(WrittenApprovalStage.fields),
+  signal: Object.keys(WrittenSignalStage.fields),
+  loop: Object.keys(WrittenLoopStage.fields),
 }
 const keysUnder: Partial<Record<StageKind, ReadonlyArray<string>>> = {
-  approval: Object.keys(ApprovalStage.fields.approval.fields),
-  signal: Object.keys(SignalStage.fields.signal.fields),
-  loop: Object.keys(LoopStage.fields.loop.fields),
+  approval: Object.keys(WrittenApprovalStage.fields.approval.fields),
+  signal: Object.keys(WrittenSignalStage.fields.signal.fields),
+  loop: Object.keys(WrittenLoopStage.fields.loop.fields),
 }
 
 // What a key says on a stage of one kind when it is a key of another kind,
@@ -447,7 +448,7 @@ const ownWords: Partial<
 // itself in the problems of its keys.
 const AgentKind = Schema.Struct({
   kind: parsedKind('agent'),
-  ...AgentStage.fields,
+  ...WrittenAgentStage.fields,
 }).annotate({
   place: 'an agent stage',
   unexpectedKeys: keysOfOtherKinds('agent'),
@@ -455,7 +456,7 @@ const AgentKind = Schema.Struct({
 })
 const RunKind = Schema.Struct({
   kind: parsedKind('run'),
-  ...RunStage.fields,
+  ...WrittenRunStage.fields,
 }).annotate({
   place: 'an action stage',
   unexpectedKeys: keysOfOtherKinds('run'),
@@ -463,7 +464,7 @@ const RunKind = Schema.Struct({
 })
 const ApprovalKind = Schema.Struct({
   kind: parsedKind('approval'),
-  ...ApprovalStage.fields,
+  ...WrittenApprovalStage.fields,
 }).annotate({
   place: 'an approval gate',
   unexpectedKeys: keysOfOtherKinds('approval'),
@@ -471,7 +472,7 @@ const ApprovalKind = Schema.Struct({
 })
 const SignalKind = Schema.Struct({
   kind: parsedKind('signal'),
-  ...SignalStage.fields,
+  ...WrittenSignalStage.fields,
 }).annotate({
   place: 'a signal gate',
   unexpectedKeys: keysOfOtherKinds('signal'),
@@ -479,7 +480,7 @@ const SignalKind = Schema.Struct({
 })
 const LoopKind = Schema.Struct({
   kind: parsedKind('loop'),
-  ...LoopStage.fields,
+  ...WrittenLoopStage.fields,
 }).annotate({
   place: 'a loop',
   unexpectedKeys: keysOfOtherKinds('loop'),

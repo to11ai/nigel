@@ -4,13 +4,13 @@ import { EnvironmentFile } from './environment.ts'
 import { ProjectFile } from './project.ts'
 import { SignalFile } from './signal.ts'
 import {
-  AgentStage,
-  ApprovalStage,
   DocumentArtifact,
-  LoopStage,
-  RunStage,
-  SignalStage,
   UrlArtifact,
+  WrittenAgentStage,
+  WrittenApprovalStage,
+  WrittenLoopStage,
+  WrittenRunStage,
+  WrittenSignalStage,
 } from './stage.ts'
 
 // Options that refuse an unknown key in every map, as the reader does.
@@ -22,11 +22,11 @@ const options = { onExcessProperty: 'error' } as const
 // in their place, under the identifier that the reader's schema carries.
 const kinds: Readonly<Record<string, Schema.Top>> = {
   Stage: Schema.Union([
-    AgentStage,
-    RunStage,
-    ApprovalStage,
-    SignalStage,
-    LoopStage,
+    WrittenAgentStage,
+    WrittenRunStage,
+    WrittenApprovalStage,
+    WrittenSignalStage,
+    WrittenLoopStage,
   ]),
   Artifact: Schema.Union([UrlArtifact, DocumentArtifact]),
 }
