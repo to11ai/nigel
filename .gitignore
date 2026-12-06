@@ -1,0 +1,6 @@
+# Folders that local tools create in a clone. Biome reads this file too.
+node_modules/
+.turbo/
+.amp/in/
+.amp/out/
+.amp/portals/

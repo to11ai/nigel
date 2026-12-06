@@ -1,0 +1,10 @@
+packages:
+  - packages/*
+
+# A release is taken only after it has been public for 7 days (10080 minutes).
+# The number stands in "Default numbers" of docs/design/implementation.md too.
+minimumReleaseAge: 10080
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+strictDepBuilds: true
+allowBuilds: {}
