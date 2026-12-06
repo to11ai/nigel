@@ -1,7 +1,7 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText, durationText } from './duration.ts'
 import type { UnexpectedKeyProblem } from './issues.ts'
-import { laterPlaces, severalEvents } from './later.ts'
+import { laterKinds, laterPlaces, severalEvents } from './later.ts'
 import { definitionLimits } from './limits.ts'
 import { type ResultSchemas, StageResult } from './result.ts'
 import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
@@ -522,6 +522,7 @@ export const Stage: Schema.Codec<Stage, unknown, ResultSchemas> = Schema.Record(
         Kinds,
         stageKinds,
         noKind('a', 'stage', stageKinds),
+        laterKinds,
       ),
     ),
   )

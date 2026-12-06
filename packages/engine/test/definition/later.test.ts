@@ -273,6 +273,62 @@ describe('a key of a later milestone on a stage', () => {
     ])
   })
 
+  // `tool` and `process` will name the kind of a stage, so a stage that has
+  // one of them and none of the keys of 0.1 is told its milestone alone.
+  test.each([
+    ['tool', 'tool: slack.post\n      with: { text: task.title }', ['tool']],
+    ['process', 'process: review', ['process']],
+    [
+      'tool and process',
+      'tool: slack.post\n      process: review',
+      ['process', 'tool'],
+    ],
+  ])(
+    'is the one problem of a stage with %s and no kind of 0.1',
+    async (_, lines, keys) => {
+      const { definition, problems } = parseDefinition(
+        await example({
+          'project.yaml': insert('  stages:', `    connect:\n      ${lines}\n`),
+        }),
+      )
+      const messages: Record<string, string> = {
+        tool: '"tool" comes with 0.3 (connector stages). 0.1 does not accept it.',
+        process:
+          '"process" comes with 0.4 (a process inside a process). 0.1 does not accept it.',
+      }
+      expect(seen(problems)).toEqual(
+        keys.map((key) =>
+          later(
+            'project.yaml',
+            `${stages}/connect/${key}`,
+            messages[key] ?? '',
+          ),
+        ),
+      )
+      expect(definition).toBeUndefined()
+    },
+  )
+
+  // Why: the key of 0.1 says what the stage is now, and `tool` is a key of
+  // a later milestone on it, as on any stage.
+  test('with tool beside a kind of 0.1 is read as that kind and refuses tool alone', async () => {
+    const { problems } = parseDefinition(
+      await example({
+        'project.yaml': insert(
+          '  stages:',
+          '    connect:\n      agent: planner\n      prompt: Post it.\n      tool: slack.post\n',
+        ),
+      }),
+    )
+    expect(seen(problems)).toEqual([
+      later(
+        'project.yaml',
+        `${stages}/connect/tool`,
+        '"tool" comes with 0.3 (connector stages). 0.1 does not accept it.',
+      ),
+    ])
+  })
+
   test('parallel is an unknown key like any other', async () => {
     const { problems } = parseDefinition(
       await example({

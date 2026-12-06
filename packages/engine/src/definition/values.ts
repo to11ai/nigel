@@ -62,6 +62,9 @@ export const Budget = Schema.Struct({
 // the faults of every member, and an author meant one of them.
 // `noKind` says what is wrong with a map that has none of the keys or more
 // than one: it gets the keys that are present and every key of the map.
+// `later` names the keys of a map without any of the keys that name a kind
+// of a later milestone, each with its own problem, which is then the only
+// one.
 export function kindByKey<Kinds extends { readonly kind: string }>(
   kinds: Schema.Top,
   keys: ReadonlyArray<Kinds['kind']>,
@@ -69,12 +72,32 @@ export function kindByKey<Kinds extends { readonly kind: string }>(
     present: ReadonlyArray<string>,
     written: ReadonlyArray<string>,
   ) => { readonly message: string; readonly hint?: string },
+  later: (written: ReadonlyArray<string>) => ReadonlyArray<{
+    readonly key: string
+    readonly code: string
+    readonly message: string
+  }> = () => [],
 ) {
   return {
     decode: SchemaGetter.transformEffect(
       (map: { readonly [key: string]: unknown }) => {
         const present = keys.filter((key) => Object.hasOwn(map, key))
         const [kind] = present
+        const [first, ...rest] =
+          kind === undefined
+            ? later(Object.keys(map)).map(
+                ({ key, ...problem }) =>
+                  new SchemaIssue.Pointer(
+                    [key],
+                    new SchemaIssue.InvalidValue(problem, map[key]),
+                  ),
+              )
+            : []
+        if (first !== undefined) {
+          return Effect.fail(
+            new SchemaIssue.Composite(kinds.ast, [first, ...rest], map),
+          )
+        }
         if (kind === undefined || present.length > 1) {
           return Effect.fail(
             new SchemaIssue.InvalidValue(

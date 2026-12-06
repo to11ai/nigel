@@ -91,15 +91,35 @@ export function laterKey(
     const keys: Readonly<Record<string, readonly [string, string]>> =
       laterKeys[place]
     const later = Object.hasOwn(keys, key) ? keys[key] : undefined
-    if (later !== undefined) {
-      const [milestone, what] = later
-      return {
-        code: 'later_milestone',
-        message: `${quoted(key)} comes with ${milestone} (${what}). 0.1 does not accept it.`,
-      }
-    }
+    if (later !== undefined) return laterMilestone(key, later)
   }
   return undefined
+}
+
+// The keys of a stage that will name its kind in a later milestone. A stage
+// with one of them and none of the keys that name a kind in 0.1 is told the
+// milestone of each, and nothing else: it was meant as a kind that 0.1 does
+// not have.
+const laterStageKinds = ['tool', 'process'] as const
+
+export function laterKinds(written: ReadonlyArray<string>): ReadonlyArray<{
+  readonly key: string
+  readonly code: string
+  readonly message: string
+}> {
+  return laterStageKinds
+    .filter((key) => written.includes(key))
+    .map((key) => ({ key, ...laterMilestone(key, laterKeys.stage[key]) }))
+}
+
+function laterMilestone(
+  key: string,
+  [milestone, what]: readonly [string, string],
+): { readonly code: string; readonly message: string } {
+  return {
+    code: 'later_milestone',
+    message: `${quoted(key)} comes with ${milestone} (${what}). 0.1 does not accept it.`,
+  }
 }
 
 // A list where a map stands that takes a list in a later milestone. Nothing
