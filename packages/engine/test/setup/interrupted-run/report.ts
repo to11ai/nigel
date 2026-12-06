@@ -18,6 +18,12 @@ export async function setup(project: TestProject): Promise<void> {
   const folder = String(row?.data_directory)
   const pidFile = await readFile(join(folder, 'postmaster.pid'), 'utf8')
   const pid = Number.parseInt(pidFile, 10)
-  process.stdout.write(`\nserver ${JSON.stringify({ pid, folder })}\n`)
+  // Why the wait: on a pipe the write can be asynchronous, and an exit right
+  // after it could end the process before the test reads the line.
+  await new Promise<void>((done) =>
+    process.stdout.write(`\nserver ${JSON.stringify({ pid, folder })}\n`, () =>
+      done(),
+    ),
+  )
   if (process.env.EXIT_BEFORE_TEARDOWN === '1') process.exit(1)
 }
