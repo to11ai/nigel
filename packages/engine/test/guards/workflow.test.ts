@@ -103,6 +103,13 @@ const commandViolations = (written: string): ReadonlyArray<string> => {
       found.add(settingsRule)
     }
     const [command] = nonOptions(args)
+    // `config` and `set` write the settings of pnpm, also to the workspace.
+    if (
+      (name === 'pnpm' || name === 'npm') &&
+      ['config', 'c', 'set'].includes(command ?? '')
+    ) {
+      found.add(settingsRule)
+    }
     if (
       runners.includes(name) ||
       (name === 'pnpm' && pnpmAdds.includes(command ?? '')) ||
@@ -307,6 +314,11 @@ describe('the matcher for workflows', () => {
       'npm_config_ignore_scripts=false pnpm install --frozen-lockfile',
       settings,
     ],
+    ['pnpm config set minimumReleaseAge 0', settings],
+    ['pnpm config set --location project strictDepBuilds false', settings],
+    ['pnpm c set trustPolicy off', settings],
+    ['npm config set ignore-scripts false', settings],
+    ['npm set ignore-scripts false', settings],
   ])('refuses "%s"', (command, rule) => {
     const text = valid.replace('pnpm install --frozen-lockfile', command)
     expect(workflowViolations(text)).toEqual([`line 20: ${rule}`])
