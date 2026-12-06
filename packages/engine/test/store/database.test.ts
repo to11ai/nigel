@@ -1,6 +1,7 @@
 import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
 import { Deferred, Effect, Fiber } from 'effect'
-import { DatabaseError } from '../../src/store/database.ts'
+import { inject } from 'vitest'
+import { Database, DatabaseError } from '../../src/store/database.ts'
 import { onServer, TestDatabase, testDatabase } from '../helpers/database.ts'
 
 // Asks the server, and not the helper.
@@ -56,6 +57,45 @@ describe('a test database', () => {
     }),
   )
 })
+
+// A server that NIGEL_TEST_DATABASE_URL names decides its own logins.
+describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))(
+  'the test server',
+  () => {
+    // embedded-postgres starts a server with the user `postgres` and the
+    // password `password` unless it is told otherwise.
+    //
+    // No case has an empty password. The driver, like libpq, sends no empty
+    // password: when the server asks for a password, it ends the login on its
+    // own side, so the server never answers. It also leaves the connection
+    // open, and the server then waits for it until `authentication_timeout`,
+    // which holds up every `create database` of the run. A server that lets
+    // a login in without a password lets in the cases below as well.
+    it.effect.each([
+      { user: 'postgres', password: 'password' },
+      { user: 'postgres', password: 'postgres' },
+      { user: 'nigel_owner', password: 'password' },
+      { user: 'nigel_app', password: 'password' },
+    ])(
+      'refuses the login $user with the password "$password"',
+      ({ user, password }) =>
+        Effect.gen(function* () {
+          const url = new URL(inject('databaseOwnerAddress'))
+          url.username = user
+          url.password = password
+          const error = yield* Database.connect(url.href).pipe(
+            Effect.flatMap((database) => database.query('select 1')),
+            Effect.flip,
+            Effect.scoped,
+          )
+          assert.instanceOf(error, DatabaseError)
+          // 28P01 is invalid_password: the server answered and refused the
+          // login.
+          assert.strictEqual(error.code, '28P01', error.message)
+        }),
+    )
+  },
+)
 
 // The two tests belong together: the second asks the server about the
 // database that the first took.
