@@ -193,8 +193,16 @@ export async function removeDeadFolders(directory: string): Promise<void> {
     const run = new RegExp(`^${folderPrefix}(\\d+)-`).exec(name)?.[1]
     if (run === undefined || isRunning(Number(run))) continue
     const folder = join(directory, name)
-    if (await stopServer(folder)) {
-      await rm(folder, { recursive: true, force: true })
+    // Why the catch: the temporary folder is shared. A folder that this run
+    // cannot remove, such as one of another user, must not stop every run.
+    try {
+      if (await stopServer(folder)) {
+        await rm(folder, { recursive: true, force: true })
+      }
+    } catch (error) {
+      process.stderr.write(
+        `nigel: could not remove the test folder ${folder}: ${error}\n`,
+      )
     }
   }
 }

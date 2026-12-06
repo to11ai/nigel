@@ -2,7 +2,7 @@
 
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -107,6 +107,23 @@ describe('before a run starts a server', () => {
 
     assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
     assert.deepStrictEqual(await readdir(directory), [])
+  })
+
+  it('skips a folder that it cannot remove and goes on', async () => {
+    // Another user's folder in the shared temporary folder is such a folder.
+    const stuck = await folder(`nigel-test-${deadPid()}-cannot-remove`)
+    await mkdir(join(stuck, 'locked'))
+    await writeFile(join(stuck, 'locked', 'file'), '')
+    await chmod(join(stuck, 'locked'), 0o500)
+    await folder(`nigel-test-${deadPid()}-no-server`)
+    try {
+      await removeDeadFolders(directory)
+      assert.deepStrictEqual(await readdir(directory), [
+        `nigel-test-${stuck.split('nigel-test-')[1]}`,
+      ])
+    } finally {
+      await chmod(join(stuck, 'locked'), 0o700)
+    }
   })
 
   it('leaves the server and the folder of a run that lives', async () => {
