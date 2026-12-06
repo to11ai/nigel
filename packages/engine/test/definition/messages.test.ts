@@ -33,6 +33,8 @@ describe('a required key that is not there', () => {
         code: 'missing_key',
         file: 'project.yaml',
         path: `${plan}/prompt`,
+        line: 15,
+        column: 11,
         message: 'an agent stage needs the key "prompt"',
       },
     ])
@@ -151,6 +153,8 @@ describe('a value that is not in a fixed list', () => {
         code: 'schema',
         file: 'project.yaml',
         path: who,
+        line: 26,
+        column: 25,
         message: '"who" is "approver" or "owner"',
       },
     ])
@@ -179,6 +183,8 @@ describe('a value that is not in a fixed list', () => {
         code: 'schema',
         file: 'agents/planner.md',
         path: '/permissions/0/decision',
+        line: 5,
+        column: 31,
         message: '"decision" is "allow", "deny" or "ask"',
         hint: 'Did you mean "allow"?',
       },
@@ -202,6 +208,8 @@ describe('the key that names the kind of a stage', () => {
         code: 'schema',
         file: 'project.yaml',
         path: plan,
+        line: 15,
+        column: 11,
         message:
           'a stage needs one of the keys agent, run, approval, signal and loop, which says what kind of stage it is',
       },
@@ -228,6 +236,8 @@ describe('the key that names the kind of a stage', () => {
         code: 'schema',
         file: 'project.yaml',
         path: plan,
+        line: 15,
+        column: 11,
         message:
           'a stage has only one of the keys agent, run, approval, signal and loop, and this one has "agent" and "run"',
       },
@@ -436,6 +446,8 @@ describe('a key that its place does not have', () => {
         code: 'unknown_key',
         file: 'project.yaml',
         path: `${plan}/promt`,
+        line: 17,
+        column: 13,
         message: '"promt" is not a key of an agent stage',
         hint: 'Did you mean "prompt"?',
       },
@@ -480,6 +492,8 @@ describe('a key that its place does not have', () => {
         code: 'unknown_key',
         file: 'project.yaml',
         path: '/owner',
+        line: 51,
+        column: 1,
         message: '"owner" is not a key of the project file',
       },
     ])

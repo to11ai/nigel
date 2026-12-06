@@ -138,6 +138,8 @@ describe('the subject of an approval', () => {
         code: 'subject_form',
         file: 'project.yaml',
         path: `${approval}/subject`,
+        line: 26,
+        column: 40,
         message:
           'a subject names a result or one field of it, such as task.results.spec; it is not an expression',
       },
@@ -191,6 +193,8 @@ describe('the dialect of a result', () => {
         ...dialect,
         file: 'project.yaml',
         path: '/process/stages/planning/loop/stages/plan/result/$schema',
+        line: 19,
+        column: 15,
       },
     ])
     expect(definition).toBeUndefined()
@@ -208,7 +212,13 @@ describe('the dialect of a result', () => {
       ),
     })
     expect(problems).toEqual([
-      { ...dialect, file: 'schemas/review.yaml', path: '/$schema' },
+      {
+        ...dialect,
+        file: 'schemas/review.yaml',
+        path: '/$schema',
+        line: 1,
+        column: 1,
+      },
     ])
   })
 
@@ -282,6 +292,8 @@ describe('a value of env that YAML reads as a number or as true or false', () =>
   const quote = (
     file: string,
     path: string,
+    line: number,
+    column: number,
     message: string,
     hint: string,
   ) => ({
@@ -289,6 +301,8 @@ describe('a value of env that YAML reads as a number or as true or false', () =>
     code: 'schema',
     file,
     path,
+    line,
+    column,
     message,
     hint,
   })
@@ -305,12 +319,16 @@ describe('a value of env that YAML reads as a number or as true or false', () =>
       quote(
         'project.yaml',
         `${env}/PORT`,
+        33,
+        20,
         'a value of env is text, and YAML reads this one as a number',
         'Write it in quotes, such as PORT: "8080".',
       ),
       quote(
         'project.yaml',
         `${env}/DEBUG`,
+        33,
+        32,
         'a value of env is text, and YAML reads this one as true or false',
         'Write it in quotes, such as DEBUG: "true".',
       ),
@@ -328,6 +346,8 @@ describe('a value of env that YAML reads as a number or as true or false', () =>
       quote(
         'environments/local.yaml',
         '/env/PORT',
+        2,
+        8,
         'a value of env is text, and YAML reads this one as a number',
         'Write it in quotes, such as PORT: "8080".',
       ),
