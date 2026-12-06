@@ -157,6 +157,26 @@ describe('before a run starts a server', () => {
     assert.deepStrictEqual(await readdir(directory), [])
   })
 
+  it('leaves a server whose folder only begins with the name of another', async () => {
+    // The folder of a run that lives, with its server.
+    const live = await folder(`nigel-test-${process.pid}-abcXYZ`)
+    const server = await fakeServer(live)
+    // A folder that another user made: the name of the first begins with its
+    // name, it names that server, and it is older than the run.
+    const planted = await folder(`nigel-test-${process.pid}-abc`, {
+      server: server.pid,
+    })
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+    await utimes(planted, hourAgo, hourAgo)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(isRunning(server.pid ?? 0), 'the server has ended')
+    assert.deepStrictEqual(await readdir(directory), [
+      live.slice(directory.length + 1),
+    ])
+  }, 20_000)
+
   it('leaves a folder whose server it cannot tell without ps', async () => {
     const path = await folder(`nigel-test-${deadPid()}-no-ps`)
     const server = await fakeServer(path)

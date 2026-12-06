@@ -296,7 +296,9 @@ function isServerOf(pid: number, folder: string): boolean {
     const args = execFileSync('ps', ['-ww', '-o', 'args=', '-p', `${pid}`], {
       encoding: 'utf8',
     })
-    return args.includes(`-D ${folder}`)
+    // Why the whole name: the folder of another run can begin with the name
+    // of this one, and its server must not be stopped for it.
+    return `${args.trimEnd()} `.includes(`-D ${folder} `)
   } catch (error) {
     // ps ends with 1 when no such process runs. Without ps this run cannot
     // tell, so the error reaches the sweep, which leaves the folder alone.
