@@ -1,5 +1,6 @@
 import { Schema } from 'effect'
 import { DurationText } from './duration.ts'
+import { laterPlaces } from './later.ts'
 import { listOf, mapOf, Text } from './values.ts'
 
 // `environments/<name>.yaml`.
@@ -17,5 +18,5 @@ export const EnvironmentFile = Schema.Struct({
   // How long a session stays open after a question. Without it the default
   // of the provider holds.
   warm: Schema.optionalKey(DurationText),
-})
+}).annotate(laterPlaces('environmentFile'))
 export type Environment = typeof EnvironmentFile.Type

@@ -1,5 +1,6 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText } from './duration.ts'
+import { laterPlaces, severalEvents } from './later.ts'
 import { definitionLimits } from './limits.ts'
 import { type ResultSchemas, StageResult } from './result.ts'
 import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
@@ -150,7 +151,7 @@ export const ApprovalStage = Schema.Struct({
     who: Who,
     timeout: gateTimeout,
     subject: Schema.optionalKey(Subject),
-  }),
+  }).annotate(laterPlaces('approval')),
   ...outcome,
 })
 
@@ -158,9 +159,11 @@ export const SignalStage = Schema.Struct({
   ...common,
   signal: Schema.Struct({
     who: Schema.optionalKey(Who),
-    on: Schema.optionalKey(Schema.Struct({ connector: Text, event: Text })),
+    on: Schema.optionalKey(
+      Schema.Struct({ connector: Text, event: Text }).annotate(severalEvents),
+    ),
     timeout: gateTimeout,
-  }),
+  }).annotate(laterPlaces('signalGate')),
   ...outcome,
 })
 
@@ -188,23 +191,23 @@ export const LoopStage = Schema.Struct({
 const AgentKind = Schema.Struct({
   kind: Schema.Literal('agent'),
   ...AgentStage.fields,
-})
+}).annotate(laterPlaces('stage', 'agentStage'))
 const RunKind = Schema.Struct({
   kind: Schema.Literal('run'),
   ...RunStage.fields,
-})
+}).annotate(laterPlaces('stage'))
 const ApprovalKind = Schema.Struct({
   kind: Schema.Literal('approval'),
   ...ApprovalStage.fields,
-})
+}).annotate(laterPlaces('stage'))
 const SignalKind = Schema.Struct({
   kind: Schema.Literal('signal'),
   ...SignalStage.fields,
-})
+}).annotate(laterPlaces('stage'))
 const LoopKind = Schema.Struct({
   kind: Schema.Literal('loop'),
   ...LoopStage.fields,
-})
+}).annotate(laterPlaces('stage'))
 
 export type AgentStage = typeof AgentKind.Type
 export type RunStage = typeof RunKind.Type
