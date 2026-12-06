@@ -183,9 +183,52 @@ const commands = (
   return result
 }
 
+// The lines of each list item: its `- ` line and the lines below it that are
+// indented deeper. A step of a job is such an item.
+const items = (
+  lines: ReadonlyArray<Line>,
+): ReadonlyArray<ReadonlyArray<Line>> => {
+  const result: Array<Array<Line>> = []
+  let open: { readonly column: number; readonly lines: Array<Line> } | undefined
+  for (const line of lines) {
+    const indent = line.text.length - line.text.trimStart().length
+    const inside =
+      open !== undefined &&
+      (line.inBlock || line.text.trim() === '' || indent > open.column)
+    if (inside) {
+      open?.lines.push(line)
+    } else if (/^\s*-(\s|$)/.test(line.text)) {
+      open = { column: indent, lines: [line] }
+      result.push(open.lines)
+    } else {
+      open = undefined
+    }
+  }
+  return result
+}
+
+// The inputs of pnpm/action-setup that choose another pnpm than the one that
+// `packageManager` in the root package.json names. GitHub turns the name of
+// an input into capitals, so `Version` names the same input.
+const pnpmSetupInputs = /(?<![\w-])(version|package_json_file)['"]?\s*:/i
+
 const workflowViolations = (text: string): ReadonlyArray<string> => {
   const violations: Array<string> = []
   const lines = readLines(text)
+  for (const item of items(lines)) {
+    const yaml = item
+      .filter(({ inBlock }) => !inBlock)
+      .map(({ number, text }) => ({ number, text: text.replace(/\s#.*$/, '') }))
+    if (!yaml.some(({ text }) => /pnpm\/action-setup/i.test(text))) continue
+    for (const { number, text: line } of yaml) {
+      const input = pnpmSetupInputs.exec(line)?.[1]
+      if (input !== undefined) {
+        violations.push(
+          `line ${number}: pnpm/action-setup must not take the input ${input.toLowerCase()}: packageManager in the root package.json names the version of pnpm`,
+        )
+      }
+    }
+  }
   for (const { number, text: command } of commands(lines)) {
     for (const rule of commandViolations(command)) {
       violations.push(`line ${number}: ${rule}`)
@@ -408,6 +451,54 @@ describe('the matcher for workflows', () => {
       ])
     },
   )
+
+  const input = (name: string) =>
+    `pnpm/action-setup must not take the input ${name}: packageManager in the root package.json names the version of pnpm`
+
+  test.each([
+    ['a version', '        with:\n          version: 9\n', 'version', 17],
+    [
+      'a quoted version',
+      "        with:\n          'version': 9\n",
+      'version',
+      17,
+    ],
+    [
+      'a version in capitals',
+      '        with:\n          Version: 9\n',
+      'version',
+      17,
+    ],
+    [
+      'a version in a flow map',
+      '        with: { version: 9 }\n',
+      'version',
+      16,
+    ],
+    [
+      'another manifest',
+      '        with:\n          package_json_file: tools/package.json\n',
+      'package_json_file',
+      17,
+    ],
+  ])('refuses %s for pnpm/action-setup', (_, inputs, name, line) => {
+    const text = valid.replace(setup, `${setup}${inputs}`)
+    expect(workflowViolations(text)).toEqual([`line ${line}: ${input(name)}`])
+  })
+
+  test('refuses a version for pnpm/action-setup that stands before "uses"', () => {
+    const step = `      - with:\n          version: 9\n${setup.replace('- ', '  ')}`
+    expect(workflowViolations(valid.replace(setup, step))).toEqual([
+      `line 16: ${input('version')}`,
+    ])
+  })
+
+  test('lets another action take a version', () => {
+    const step = `      - uses: acme/tool@${hash}\n        with:\n          version: 9\n`
+    expect(workflowViolations(valid.replace(setup, `${setup}${step}`))).toEqual(
+      [],
+    )
+  })
 
   test('lets a script mention "uses:"', () => {
     const script =

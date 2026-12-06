@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { repositoryRoot } from './source.ts'
@@ -249,6 +249,68 @@ const knownKeys: ReadonlyArray<string> = [
   'dangerouslyAllowAllBuilds',
 ]
 
+// The version of pnpm that the rules above were checked with. Why a guard:
+// pnpm switches to the version that `packageManager` names, and a setting
+// counts only for a pnpm that knows it. The field names one exact version of
+// line 11 that is not older than this one.
+const oldestPnpm = [11, 29, 0] as const
+
+const pnpmVersionViolations = (text: string): ReadonlyArray<string> => {
+  const manifest: unknown = JSON.parse(text)
+  if (
+    typeof manifest !== 'object' ||
+    manifest === null ||
+    Array.isArray(manifest)
+  ) {
+    return ['the manifest cannot be read']
+  }
+  const violations: Array<string> = []
+  const packageManager: unknown = Reflect.get(manifest, 'packageManager')
+  const [major, minor, patch] =
+    typeof packageManager === 'string'
+      ? (/^pnpm@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+          .exec(packageManager)
+          ?.slice(1)
+          .map(Number) ?? [])
+      : []
+  if (
+    major !== oldestPnpm[0] ||
+    minor === undefined ||
+    patch === undefined ||
+    minor < oldestPnpm[1] ||
+    (minor === oldestPnpm[1] && patch < oldestPnpm[2])
+  ) {
+    violations.push(
+      `packageManager must be one exact version of pnpm 11, ${oldestPnpm.join('.')} or newer (pnpm@11.2.3): ${String(packageManager)}`,
+    )
+  }
+  // pnpm takes this field before `packageManager`, and it can hold a range.
+  const devEngines: unknown = Reflect.get(manifest, 'devEngines')
+  if (
+    typeof devEngines === 'object' &&
+    devEngines !== null &&
+    'packageManager' in devEngines
+  ) {
+    violations.push(
+      'devEngines.packageManager must not be set: packageManager alone names the version of pnpm',
+    )
+  }
+  return violations
+}
+
+// pnpm reads the address of a registry from .npmrc, next to credentials and
+// certificates. A line that starts with `;` or `#` is a comment.
+const npmrcViolations = (text: string): ReadonlyArray<string> =>
+  text
+    .split('\n')
+    .flatMap((line, index) =>
+      /^\s*(?:@[^\s:=]+:)?registry\s*=/.test(line)
+        ? [
+            `line ${index + 1}: .npmrc must not name a registry: the packages come from the registry that pnpm takes by default`,
+          ]
+        : [],
+    )
+
 const valid = `packages:
   - packages/*
 
@@ -488,6 +550,118 @@ describe('the matcher for the settings of the workspace', () => {
       'packages must be exactly packages/*: the guards read the manifests there',
     ])
   })
+})
+
+describe('the matcher for the version of pnpm', () => {
+  const manifest = (fields: Record<string, unknown>) =>
+    JSON.stringify({ name: 'nigel-workspace', private: true, ...fields })
+  const rule = (found: string) =>
+    `packageManager must be one exact version of pnpm 11, ${oldestPnpm.join('.')} or newer (pnpm@11.2.3): ${found}`
+
+  test.each([
+    `pnpm@${oldestPnpm.join('.')}`,
+    'pnpm@11.29.1',
+    'pnpm@11.30.0',
+    'pnpm@11.100.0',
+  ])('lets %s pass', (packageManager) => {
+    expect(pnpmVersionViolations(manifest({ packageManager }))).toEqual([])
+  })
+
+  test.each([
+    ['an older patch', 'pnpm@11.28.9'],
+    ['an older minor with a higher first digit', 'pnpm@11.9.50'],
+    ['line 10', 'pnpm@10.33.0'],
+    ['line 9', 'pnpm@9.15.9'],
+    ['line 12', 'pnpm@12.0.0'],
+    ['a range', 'pnpm@^11.29.0'],
+    ['a partial version', 'pnpm@11'],
+    ['a tag', 'pnpm@latest'],
+    ['another package manager', 'npm@11.29.0'],
+    ['no version', 'pnpm'],
+  ])('refuses %s', (_, packageManager) => {
+    expect(pnpmVersionViolations(manifest({ packageManager }))).toEqual([
+      rule(packageManager),
+    ])
+  })
+
+  test('refuses a manifest that names no package manager', () => {
+    expect(pnpmVersionViolations(manifest({}))).toEqual([rule('undefined')])
+    expect(pnpmVersionViolations(manifest({ packageManager: 11 }))).toEqual([
+      rule('11'),
+    ])
+  })
+
+  test('refuses devEngines.packageManager, which pnpm takes first', () => {
+    const text = manifest({
+      packageManager: `pnpm@${oldestPnpm.join('.')}`,
+      devEngines: {
+        packageManager: {
+          name: 'pnpm',
+          version: '10.20.0',
+          onFail: 'download',
+        },
+      },
+    })
+    expect(pnpmVersionViolations(text)).toEqual([
+      'devEngines.packageManager must not be set: packageManager alone names the version of pnpm',
+    ])
+  })
+
+  test('lets devEngines name a runtime', () => {
+    const text = manifest({
+      packageManager: `pnpm@${oldestPnpm.join('.')}`,
+      devEngines: { runtime: { name: 'node', version: '^24.12.0' } },
+    })
+    expect(pnpmVersionViolations(text)).toEqual([])
+  })
+})
+
+test('the root package.json keeps the version of pnpm', () => {
+  const text = readFileSync(join(repositoryRoot, 'package.json'), 'utf8')
+  expect(
+    pnpmVersionViolations(text).map((rule) => `package.json: ${rule}`),
+  ).toEqual([])
+})
+
+describe('the matcher for .npmrc', () => {
+  test('lets credentials, certificates and comments pass', () => {
+    const text = [
+      '; registry=https://example.com/',
+      '# registry=https://example.com/',
+      '//registry.npmjs.org/:_authToken=abc',
+      '//registry.example.com/:cafile=ca.pem',
+      '',
+    ].join('\n')
+    expect(npmrcViolations(text)).toEqual([])
+  })
+
+  test.each([
+    ['the registry', 'registry=https://example.com/'],
+    ['the registry with spaces', '  registry = https://example.com/'],
+    ['the registry of a scope', '@acme:registry=https://example.com/'],
+  ])('refuses %s', (_, line) => {
+    const text = `//registry.npmjs.org/:_authToken=abc\n${line}\n`
+    expect(npmrcViolations(text)).toEqual([
+      'line 2: .npmrc must not name a registry: the packages come from the registry that pnpm takes by default',
+    ])
+  })
+})
+
+test('no other file of the repository changes what pnpm installs', () => {
+  const npmrc = join(repositoryRoot, '.npmrc')
+  const violations = existsSync(npmrc)
+    ? npmrcViolations(readFileSync(npmrc, 'utf8')).map(
+        (rule) => `.npmrc: ${rule}`,
+      )
+    : []
+  // pnpm loads a hook file when it is there, and a hook can change what a
+  // package depends on.
+  for (const file of ['.pnpmfile.cjs', '.pnpmfile.mjs']) {
+    if (existsSync(join(repositoryRoot, file))) {
+      violations.push(`${file}: the repository must hold no hook file of pnpm`)
+    }
+  }
+  expect(violations).toEqual([])
 })
 
 test('pnpm-workspace.yaml keeps the rules for installs', () => {
