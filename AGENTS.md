@@ -15,7 +15,8 @@ These rules apply to people and to agents.
 - `README.md` is for a reader who decides whether nigel fits. It lets that reader understand the project without opening another document. It holds what nigel is, its status, what can be built with it, why it exists, what it must be best at, must also do well and must never become, how it works in short with one example of a process, the milestones in one table, and where to read more. Do not shorten it and do not move these parts out.
 - `docs/design/` is for a reader who is about to read or change the design. Definition syntax, interfaces, states and numbers go there, one document per topic, and not into `README.md`. Milestones go into `docs/roadmap.md`.
 - A piece of text has one home. "Why", "What nigel must be best at", "What nigel must also do well" and "What nigel must never become" are in `README.md` only, and `docs/design/overview.md` links to them. Do not copy text from one document into another; link to it.
-- The repository holds no plans, proposals or decision logs. A plan belongs to its issue. The reason for a choice goes into a short "Why" next to what it explains.
+- The repository holds no plans and no proposals. A plan belongs to its issue. The reason for a choice goes into a short "Why" next to what it explains.
+- A decision gets a record under `docs/adr/` only when it is hard to reverse, surprising without its context and the result of a real trade-off. The record is short and links to the design. It does not repeat it.
 - A change that alters behaviour described in the design updates the design in the same pull request.
 
 ## Code
@@ -56,3 +57,17 @@ These rules apply to people and to agents.
 - A pull request names the issue it closes.
 - An agent does not merge a pull request and does not force-push.
 - Never commit a secret, a token or a private name.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are GitHub issues of this repository. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` at the root and decision records under `docs/adr/`. Both are created when the first term or decision is written down. Until `GLOSSARY.md` exists, the terms are in "Terms" of `docs/design/overview.md`, and the change that creates it moves them there. See `docs/agents/domain.md`.
