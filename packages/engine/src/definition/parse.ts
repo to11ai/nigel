@@ -45,8 +45,14 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     file: string,
     text: string,
   ): T | undefined => {
+    // A file whose text is not plain data is not decoded further.
+    const value = readYaml(file, text)
+    if (Result.isFailure(value)) {
+      problems.push(...value.failure)
+      return undefined
+    }
     const decoded = Schema.decodeUnknownEffect(schema)(
-      readYaml(text),
+      value.success,
       options,
     ).pipe(
       Effect.provideService(ResultSchemas, schemas),
