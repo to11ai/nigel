@@ -9,7 +9,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -191,8 +191,11 @@ function newFolder(directory: string): Promise<string> {
 export async function removeDeadFolders(directory: string): Promise<void> {
   for (const name of await readdir(directory)) {
     const run = new RegExp(`^${folderPrefix}(\\d+)-`).exec(name)?.[1]
-    if (run === undefined || isRunning(Number(run))) continue
+    if (run === undefined) continue
     const folder = join(directory, name)
+    if (isRunning(Number(run)) && (await isRunOf(Number(run), folder))) {
+      continue
+    }
     // Why the catch: the temporary folder is shared. A folder that this run
     // cannot remove, such as one of another user, must not stop every run.
     try {
@@ -205,6 +208,36 @@ export async function removeDeadFolders(directory: string): Promise<void> {
       )
     }
   }
+}
+
+/**
+ * Says whether the process `pid` can be the run that made `folder`: it started
+ * before the folder last changed. Why: the id of a run that was killed can
+ * belong to another process by now, which would keep the folder and its
+ * server for good. A process whose start this cannot read counts as the run.
+ */
+async function isRunOf(pid: number, folder: string): Promise<boolean> {
+  const changed = (await stat(folder)).mtimeMs
+  let elapsed: string
+  try {
+    elapsed = execFileSync('ps', ['-o', 'etime=', '-p', `${pid}`], {
+      encoding: 'utf8',
+    }).trim()
+  } catch {
+    return true
+  }
+  // ps writes the time since the start as [[dd-]hh:]mm:ss.
+  const parts = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(elapsed)
+  if (parts === null) return true
+  const [, days = '0', hours = '0', minutes = '0', seconds = '0'] = parts
+  const startedMs =
+    Date.now() -
+    (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 +
+      Number(seconds)) *
+      1000
+  // ps counts in whole seconds, so a start within the second after the
+  // change still counts as before it.
+  return startedMs <= changed + 1000
 }
 
 // A server stops in about a second.

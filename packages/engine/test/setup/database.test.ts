@@ -2,7 +2,15 @@
 
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,6 +132,28 @@ describe('before a run starts a server', () => {
     } finally {
       await chmod(join(stuck, 'locked'), 0o700)
     }
+  })
+
+  it('stops the server of a run whose id a later process took', async () => {
+    const later = spawn(
+      process.execPath,
+      ['-e', 'setInterval(() => {}, 60_000)'],
+      {
+        stdio: 'ignore',
+      },
+    )
+    servers.push(later)
+    assert.isDefined(later.pid)
+    const path = await folder(`nigel-test-${later.pid}-id-taken`)
+    const server = await fakeServer(path)
+    // The folder is older than the process that has the id of its run now.
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+    await utimes(path, hourAgo, hourAgo)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
+    assert.deepStrictEqual(await readdir(directory), [])
   })
 
   it('leaves the server and the folder of a run that lives', async () => {
