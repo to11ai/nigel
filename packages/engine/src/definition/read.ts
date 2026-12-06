@@ -1,0 +1,187 @@
+// Reads a definition folder on disk into the map of files that parsing takes.
+// It reads with the file module of Node.js: the file system module of Effect
+// is not stable.
+
+import type { Stats } from 'node:fs'
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { Effect, Schema } from 'effect'
+import { definitionLimits, limitPassed } from './limits.ts'
+import type { DefinitionFiles } from './parse.ts'
+import { Problem } from './problem.ts'
+
+/**
+ * A definition folder was not read. `problems` holds what the author can fix:
+ * a link that points outside the root, or a limit on the files that the folder
+ * passes. When the file system failed, `problems` is empty and `cause` holds
+ * what it threw.
+ */
+export class DefinitionReadError extends Schema.TaggedError<DefinitionReadError>()(
+  'DefinitionReadError',
+  {
+    message: Schema.String,
+    problems: Schema.Array(Problem),
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
+
+export interface ReadOptions {
+  /**
+   * The folder that a link may point into. It is the definition folder itself
+   * when none is named.
+   */
+  readonly root?: string
+}
+
+// The entries at the top of a definition folder that are read. `project.yml`
+// is read so that parsing can name it when `project.yaml` is missing; parsing
+// refuses a file under `processes/`. Every other entry, `tests/` included, is
+// left alone.
+const topFiles = ['project.yaml', 'project.yml']
+const topFolders = [
+  'agents',
+  'environments',
+  'signals',
+  'schemas',
+  'skills',
+  'processes',
+]
+
+/**
+ * Reads the files of the definition in `dir`, each by its path inside the
+ * folder with `/` between the parts. A link is followed when its real target
+ * lies inside the root. Reading counts the files and their bytes while it
+ * reads, and it stops at the first limit that the folder passes.
+ */
+export const readDefinitionDir = Effect.fnUntraced(function* (
+  dir: string,
+  options: ReadOptions = {},
+) {
+  const rootNamed = resolve(options.root ?? dir)
+  const root = yield* io(rootNamed, () => realpath(rootNamed))
+  const top = yield* io(dir, () => realpath(dir))
+
+  const files: Record<string, string> = {}
+  const problems: Array<Problem> = []
+  let count = 0
+  let total = 0
+
+  const refused = (problems: ReadonlyArray<Problem>) =>
+    new DefinitionReadError({
+      message: `the definition in ${dir} was not read`,
+      problems,
+    })
+  // Reading stops at the first limit that the folder passes.
+  const refuse = (limit: Problem) => refused([...problems, limit])
+
+  const readOne = (path: string, real: string, stats: Stats) =>
+    Effect.gen(function* () {
+      count += 1
+      if (count > definitionLimits.files) {
+        return yield* refuse(limitPassed('files'))
+      }
+      if (stats.size > definitionLimits.fileBytes) {
+        return yield* refuse(limitPassed('fileBytes', path))
+      }
+      total += stats.size
+      if (total > definitionLimits.totalBytes) {
+        return yield* refuse(limitPassed('totalBytes'))
+      }
+      files[path] = yield* io(real, () => readFile(real, 'utf8'))
+    })
+
+  // Reads the entry at `path` inside the definition. `real` is where it lies
+  // on disk, and `folders` holds the real paths of the folders above it, so a
+  // link to one of them is not followed in a circle.
+  const walk = (
+    path: string,
+    real: string,
+    folders: ReadonlySet<string>,
+  ): Effect.Effect<void, DefinitionReadError> =>
+    Effect.gen(function* () {
+      const entry = yield* io(real, () => lstat(real))
+      if (entry.isSymbolicLink()) {
+        const target = yield* io(real, () => realpath(real))
+        if (!inside(root, target)) {
+          problems.push(linkOutside(path, rootNamed))
+          return
+        }
+        return yield* follow(path, target, folders)
+      }
+      return yield* follow(path, real, folders)
+    })
+
+  const follow = (
+    path: string,
+    real: string,
+    folders: ReadonlySet<string>,
+  ): Effect.Effect<void, DefinitionReadError> =>
+    Effect.gen(function* () {
+      const stats = yield* io(real, () => stat(real))
+      if (stats.isFile()) return yield* readOne(path, real, stats)
+      if (!stats.isDirectory() || folders.has(real)) return
+      const names = yield* io(real, () => readdir(real))
+      for (const name of names.sort()) {
+        yield* walk(
+          `${path}/${name}`,
+          join(real, name),
+          new Set([...folders, real]),
+        )
+      }
+    })
+
+  for (const name of [...topFiles, ...topFolders].sort()) {
+    const real = join(top, name)
+    const exists = yield* io(real, () =>
+      lstat(real).then(
+        () => true,
+        (error: unknown) => (isMissing(error) ? false : Promise.reject(error)),
+      ),
+    )
+    if (exists) yield* walk(name, real, new Set([top]))
+  }
+
+  if (problems.length > 0) return yield* refused(problems)
+  return files as DefinitionFiles
+})
+
+// Runs one call of the file module. What it throws becomes the error.
+function io<A>(
+  path: string,
+  call: () => Promise<A>,
+): Effect.Effect<A, DefinitionReadError> {
+  return Effect.tryPromise({
+    try: call,
+    catch: (cause) =>
+      new DefinitionReadError({
+        message: `${path} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`,
+        problems: [],
+        cause,
+      }),
+  })
+}
+
+function isMissing(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'ENOENT'
+  )
+}
+
+function inside(root: string, target: string): boolean {
+  const path = relative(root, target)
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)
+}
+
+// A link has no position: it is not text that a line could point into.
+function linkOutside(file: string, root: string): Problem {
+  return {
+    level: 'error',
+    code: 'link_outside',
+    file,
+    path: '/',
+    message: `the link points outside ${root}; a definition may only link to files inside it`,
+  }
+}

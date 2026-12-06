@@ -1,7 +1,9 @@
+import { Buffer } from 'node:buffer'
 import { Effect, Result, Schema } from 'effect'
 import { type Agent, AgentFile, splitFrontMatter } from './agent.ts'
 import { type Environment, EnvironmentFile } from './environment.ts'
 import { problemsOf } from './issues.ts'
+import { definitionLimits, limitPassed } from './limits.ts'
 import type { Problem } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchemas } from './result.ts'
@@ -33,6 +35,10 @@ export interface ParsedDefinition {
 const options = { errors: 'all', onExcessProperty: 'error' } as const
 
 export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
+  // A definition that passes a limit on its files is not read further.
+  const limits = limitsPassed(files)
+  if (limits.length > 0) return { definition: undefined, problems: limits }
+
   const problems: Array<Problem> = []
 
   // The schemas under `schemas/` by name, for the stages that name one.
@@ -71,8 +77,12 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     schemas[name] = decode(JsonSchemaObject, file, text) ?? {}
   }
 
+  problems.push(...unexpectedFiles(files))
+
   const projectText = files['project.yaml']
-  if (projectText === undefined) problems.push(projectMissing)
+  if (projectText === undefined) {
+    problems.push(projectMissing('project.yml' in files))
+  }
   const project =
     projectText === undefined
       ? undefined
@@ -134,12 +144,73 @@ function filesIn(
   })
 }
 
-const projectMissing: Problem = {
-  level: 'error',
-  code: 'project_missing',
-  file: 'project.yaml',
-  path: '/',
-  message: 'a definition needs a file project.yaml at the top of its folder',
+// Every limit on the files that the map passes. Sizes count the bytes of the
+// text in UTF-8, as the file on disk holds it.
+function limitsPassed(files: DefinitionFiles): ReadonlyArray<Problem> {
+  const problems: Array<Problem> = []
+  const texts = Object.entries(files)
+  if (texts.length > definitionLimits.files) problems.push(limitPassed('files'))
+  let total = 0
+  for (const [file, text] of texts) {
+    const bytes = Buffer.byteLength(text, 'utf8')
+    total += bytes
+    if (bytes > definitionLimits.fileBytes) {
+      problems.push(limitPassed('fileBytes', file))
+    }
+  }
+  if (total > definitionLimits.totalBytes) {
+    problems.push(limitPassed('totalBytes'))
+  }
+  return problems
+}
+
+// The folders that take files of one ending, directly in the folder.
+const endings = {
+  'agents/': '.md',
+  'environments/': '.yaml',
+  'signals/': '.yaml',
+  'schemas/': '.yaml',
+} as const
+
+// A file in one of those folders that is not of its form. Why: without this,
+// `agents/planner.yaml` would be passed over without a word.
+function unexpectedFiles(files: DefinitionFiles): ReadonlyArray<Problem> {
+  return Object.keys(files).flatMap((file) =>
+    Object.entries(endings).flatMap(([folder, ending]): Array<Problem> => {
+      if (!file.startsWith(folder)) return []
+      const inside = file.slice(folder.length)
+      if (!inside.includes('/') && inside.endsWith(ending)) return []
+      const base = inside.slice(inside.lastIndexOf('/') + 1)
+      const dot = base.lastIndexOf('.')
+      const name = dot > 0 ? base.slice(0, dot) : base
+      return [
+        {
+          level: 'error',
+          code: 'unexpected_file',
+          file,
+          path: '/',
+          message: `${folder} takes only files that end in ${ending}, and no folders`,
+          hint: `Rename it to ${folder}${name}${ending}.`,
+        },
+      ]
+    }),
+  )
+}
+
+function projectMissing(withYml: boolean): Problem {
+  const problem: Problem = {
+    level: 'error',
+    code: 'project_missing',
+    file: 'project.yaml',
+    path: '/',
+    message: 'a definition needs a file project.yaml at the top of its folder',
+  }
+  if (!withYml) return problem
+  return {
+    ...problem,
+    message: `${problem.message}; project.yml is there, and nigel reads only the ending .yaml`,
+    hint: 'Rename project.yml to project.yaml.',
+  }
 }
 
 function noFrontMatter(file: string): Problem {
