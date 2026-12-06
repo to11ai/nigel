@@ -21,7 +21,8 @@ export const definitionLimits = {
 } as const
 
 // A definition that passes a limit on its files. The limit on one file names
-// that file; the others are about no file.
+// that file at its start, line 1 and column 1, without reading it; the others
+// are about no file and have no position.
 export function limitPassed(
   limit: 'files' | 'fileBytes' | 'totalBytes',
   file?: string,
@@ -32,7 +33,7 @@ export function limitPassed(
     path: '/',
     message: limitMessages[limit],
   } as const
-  return file === undefined ? problem : { ...problem, file }
+  return file === undefined ? problem : { ...problem, file, line: 1, column: 1 }
 }
 
 const limitMessages = {

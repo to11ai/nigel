@@ -272,6 +272,8 @@ describe('the limits on the files of a folder', () => {
           code: 'limit',
           file: 'skills/big/a.md',
           path: '/',
+          line: 1,
+          column: 1,
           message: 'a file of a definition is at most 1 MB',
         },
       ])
