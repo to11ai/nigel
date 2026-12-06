@@ -1,13 +1,32 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// The root of the repository. Paths of manifests and workflows are relative
+// to it.
+export const repositoryRoot = join(import.meta.dirname, '../../../..')
+
 // The root of the engine. Paths of source files are relative to it.
-export const root = fileURLToPath(new URL('../..', import.meta.url))
+export const engineRoot = fileURLToPath(new URL('../..', import.meta.url))
 
 export interface SourceFile {
   readonly path: string
   readonly text: string
+}
+
+// Every manifest of the workspace: the root one and each under packages/*.
+// install-rules.test.ts keeps `packages` in pnpm-workspace.yaml at packages/*.
+export function manifests(): SourceFile[] {
+  return [
+    'package.json',
+    ...readdirSync(join(repositoryRoot, 'packages'))
+      .map((name) => `packages/${name}/package.json`)
+      .filter((file) => existsSync(join(repositoryRoot, file))),
+  ].map((path) => ({
+    path,
+    text: readFileSync(join(repositoryRoot, path), 'utf8'),
+  }))
 }
 
 // A folder that does not exist yet has no files.
@@ -16,7 +35,7 @@ export async function filesUnder(
 ): Promise<SourceFile[]> {
   const files: SourceFile[] = []
   for (const folder of folders) {
-    const entries = await readdir(join(root, folder), {
+    const entries = await readdir(join(engineRoot, folder), {
       recursive: true,
       withFileTypes: true,
     }).catch((error: NodeJS.ErrnoException) => {
@@ -27,7 +46,7 @@ export async function filesUnder(
       if (!entry.isFile()) continue
       const absolute = join(entry.parentPath, entry.name)
       files.push({
-        path: relative(root, absolute),
+        path: relative(engineRoot, absolute),
         text: await readFile(absolute, 'utf8'),
       })
     }

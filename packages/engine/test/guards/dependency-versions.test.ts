@@ -1,12 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { manifests } from './source.ts'
 
 // A dependency is written as a `^` range. A few packages keep an exact
 // version, so that their version changes only by an edit that names it: see
 // "Versions" in docs/design/implementation.md.
-
-const root = join(import.meta.dirname, '../../../..')
 
 // The one list of packages that keep an exact version. Later issues extend
 // it: the expression library, the pattern engine and the protocol libraries.
@@ -27,8 +24,6 @@ const version =
   '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?'
 const caretRange = new RegExp(`^\\^${version}$`)
 const exactVersion = new RegExp(`^${version}$`)
-// A reference to another package of the workspace, by its own version.
-const workspaceReference = /^workspace:[*^~]$/
 
 const isRecordOfText = (value: unknown): value is Record<string, string> =>
   typeof value === 'object' &&
@@ -62,7 +57,7 @@ const versionViolations = (text: string): ReadonlyArray<string> => {
             `${section}: ${name} ${spec} must be an exact version (1.2.3), so that it changes only by an edit that names it`,
           )
         }
-      } else if (!caretRange.test(spec) && !workspaceReference.test(spec)) {
+      } else if (!caretRange.test(spec)) {
         violations.push(
           `${section}: ${name} ${spec} must be a ^ range (^1.2.3); only ${exactPackages.join(', ')} keep an exact version`,
         )
@@ -73,12 +68,11 @@ const versionViolations = (text: string): ReadonlyArray<string> => {
 }
 
 describe('the matcher for the versions of dependencies', () => {
-  test('lets ^ ranges, the exact versions of the named packages and workspace references pass', () => {
+  test('lets ^ ranges and the exact versions of the named packages pass', () => {
     const manifest = {
       dependencies: {
         effect: '^4.1.7',
         pg: '^8.23.1',
-        '@nigel/kit': 'workspace:^',
       },
       devDependencies: {
         '@effect/tsgo': '0.74.1',
@@ -87,7 +81,7 @@ describe('the matcher for the versions of dependencies', () => {
         'embedded-postgres': '18.7.0-beta.19',
         typescript: '^7.0.2',
       },
-      optionalDependencies: { '@nigel/other': 'workspace:*' },
+      optionalDependencies: { 'pg-native': '^3.5.2' },
       peerDependencies: { vitest: '^5.1.2' },
     }
     expect(versionViolations(JSON.stringify(manifest))).toEqual([])
@@ -106,6 +100,9 @@ describe('the matcher for the versions of dependencies', () => {
     ['a file', 'dependencies', 'pg', 'file:../pg'],
     ['an alias', 'dependencies', 'pg', 'npm:pg@^8.23.1'],
     ['a workspace path', 'dependencies', '@nigel/kit', 'workspace:../kit'],
+    ['a workspace star', 'dependencies', '@nigel/kit', 'workspace:*'],
+    ['a workspace ^', 'devDependencies', '@nigel/kit', 'workspace:^'],
+    ['a workspace ~', 'optionalDependencies', '@nigel/kit', 'workspace:~'],
   ])('refuses %s', (_, section, name, version) => {
     const text = JSON.stringify({ [section]: { [name]: version } })
     expect(versionViolations(text)).toEqual([
@@ -127,30 +124,20 @@ describe('the matcher for the versions of dependencies', () => {
   })
 })
 
-// Every manifest of the workspace: the root one and each under packages/*.
-// install-rules.test.ts keeps `packages` in pnpm-workspace.yaml at packages/*.
-const manifests = (): ReadonlyArray<string> => [
-  'package.json',
-  ...readdirSync(join(root, 'packages'))
-    .map((name) => `packages/${name}/package.json`)
-    .filter((file) => existsSync(join(root, file))),
-]
-
 test('every dependency of the workspace is a ^ range or a named exact version', () => {
   const files = manifests()
-  const violations = files.flatMap((file) =>
-    versionViolations(readFileSync(join(root, file), 'utf8')).map(
-      (rule) => `${file}: ${rule}`,
-    ),
+  const violations = files.flatMap(({ path, text }) =>
+    versionViolations(text).map((rule) => `${path}: ${rule}`),
   )
   expect(violations).toEqual([])
-  const dependencies = files.flatMap((file) => {
-    const manifest: Record<string, unknown> = JSON.parse(
-      readFileSync(join(root, file), 'utf8'),
-    )
+  const dependencies = files.flatMap(({ text }) => {
+    const manifest: Record<string, unknown> = JSON.parse(text)
     return sections.flatMap((section) => Object.keys(Object(manifest[section])))
   })
-  expect(files, 'the guard reads the root manifest and the engine').toEqual(
+  expect(
+    files.map(({ path }) => path),
+    'the guard reads the root manifest and the engine',
+  ).toEqual(
     expect.arrayContaining(['package.json', 'packages/engine/package.json']),
   )
   expect(

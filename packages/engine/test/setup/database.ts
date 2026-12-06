@@ -6,9 +6,10 @@
 // Why: every run sets the password of `nigel_app`, so a second run would lock
 // the first one out.
 
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -101,7 +102,7 @@ export async function startServer(
   const print = process.env.NIGEL_TEST_DATABASE_LOG === '1'
   const log: string[] = []
   let started = false
-  const folder = await mkdtemp(join(directory, folderPrefix))
+  const folder = await newFolder(directory)
   const postgres = new EmbeddedPostgres({
     databaseDir: folder,
     port,
@@ -172,33 +173,57 @@ export async function startServer(
 }
 
 const folderPrefix = 'nigel-test-'
-// A start takes seconds. A folder without a server that is older than this
-// belongs to a run that was interrupted while it started.
-const startGraceMs = 60 * 60 * 1000
+
+// The name of a folder holds the process id of the run that made it.
+// Why in the name: a run that is killed with SIGKILL runs no code at all, and
+// its server runs on. The next run can then tell its folder from that of a run
+// that lives. initdb wants an empty folder, so a file in it would come only
+// after initdb.
+function newFolder(directory: string): Promise<string> {
+  return mkdtemp(join(directory, `${folderPrefix}${process.pid}-`))
+}
 
 /**
  * Removes the folders in `directory` that killed runs left behind: a folder
- * of a test run whose server is dead, or that has no server and is older than
- * a start takes. A folder whose server still runs stays: another run may own
- * it.
+ * of a test run that has ended. A server that still holds such a folder is
+ * stopped first. The folder of a run that lives stays, with its server.
  */
 export async function removeDeadFolders(directory: string): Promise<void> {
   for (const name of await readdir(directory)) {
-    if (!name.startsWith(folderPrefix)) continue
+    const run = new RegExp(`^${folderPrefix}(\\d+)-`).exec(name)?.[1]
+    if (run === undefined || isRunning(Number(run))) continue
     const folder = join(directory, name)
-    if (await isDead(folder)) {
+    if (await stopServer(folder)) {
       await rm(folder, { recursive: true, force: true })
     }
   }
 }
 
-async function isDead(folder: string): Promise<boolean> {
+// A server stops in about a second.
+const stopWaitMs = 10_000
+
+/**
+ * Stops the server that holds `folder`, if one does, with a fast shutdown.
+ * Says whether no server holds the folder any more.
+ * Why the wait: a folder that is removed under a server that still writes
+ * leaves a part of itself behind.
+ */
+async function stopServer(folder: string): Promise<boolean> {
   const pid = await serverPid(folder)
-  if (pid !== undefined) return !isRunning(pid)
-  // No server has the folder. Its run is about to start one, or it was
-  // interrupted before it did.
-  const made = await stat(folder).catch(() => undefined)
-  return made !== undefined && Date.now() - made.mtimeMs > startGraceMs
+  if (pid === undefined || !isServerOf(pid, folder)) return true
+  try {
+    process.kill(pid, 'SIGINT')
+  } catch {
+    return false
+  }
+  // The server removes postmaster.pid as the last step of its shutdown. It is
+  // not a child of this run, so its end cannot be awaited.
+  const pidFile = join(folder, 'postmaster.pid')
+  const deadline = Date.now() + stopWaitMs
+  while (existsSync(pidFile) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return !existsSync(pidFile)
 }
 
 // The first line of postmaster.pid is the process id of the server. It is
@@ -210,6 +235,21 @@ async function serverPid(folder: string): Promise<number | undefined> {
   if (pidFile === undefined) return undefined
   const pid = Math.abs(Number.parseInt(pidFile, 10))
   return pid > 0 ? pid : undefined
+}
+
+// Why the command line is read: the process id in a postmaster.pid that a
+// killed server left can belong to another process by now, which must not be
+// stopped.
+function isServerOf(pid: number, folder: string): boolean {
+  try {
+    const args = execFileSync('ps', ['-ww', '-o', 'args=', '-p', `${pid}`], {
+      encoding: 'utf8',
+    })
+    return args.includes(`-D ${folder}`)
+  } catch {
+    // ps ends with 1 when no such process runs.
+    return false
+  }
 }
 
 function isRunning(pid: number): boolean {

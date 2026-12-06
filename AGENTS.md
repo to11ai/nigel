@@ -23,7 +23,7 @@ These rules apply to people and to agents.
 
 - A tool or dependency is added only after its issue has shown the options with data and a person has chosen. The options are judged by four criteria: documentation made for agents, output and errors that are clear and can be read by a machine, use wide enough that models know the tool, and types that catch a mistake before the code runs.
 - The tools and dependencies, the form of their versions and the rules for installs are in [Libraries](docs/design/implementation.md#libraries).
-- pnpm is the package manager, at the version that `packageManager` in the root `package.json` pins. Run its commands from the root: `pnpm install`, and `pnpm check` (see [Tests](#tests)).
+- pnpm is the package manager, at the version that `packageManager` in the root `package.json` pins. Run its commands from the root: `pnpm install`, `pnpm check` (see [Tests](#tests)), and `pnpm lint --write`, which applies the safe fixes of Biome.
 
 ## Code
 
@@ -49,7 +49,7 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - A transaction that needs the locks of several tasks takes them in the order of their ids. Unblocking a task is a change under the lock of that task alone, done by a claimed row.
 - A process that a run starts gets a written-out environment. Nothing passes on the environment of the runner.
 - `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken, with `clock_timestamp()` and never with `now()`. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.
-- No type of an outside protocol or library, Effect included, appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`). The engine wraps a plug-in on its own side.
+- No type of an outside protocol or library, Effect included, appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
 - A default number changes in the table of `docs/design/implementation.md` and in the code together.
 
 ## Effect
