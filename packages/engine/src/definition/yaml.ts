@@ -1,4 +1,4 @@
-import { JsonPointer, Result } from 'effect'
+import { Result } from 'effect'
 import {
   type Document,
   type ErrorCode,
@@ -11,7 +11,7 @@ import {
   parseDocument,
   type YAMLError,
 } from 'yaml'
-import type { Problem } from './problem.ts'
+import { type Fault, type Problem, pointer } from './problem.ts'
 
 // Reads one YAML text of a definition, or of anything else that must hold
 // plain data. It gives the value of the text, or the problems that make the
@@ -77,11 +77,7 @@ export function parseYaml(text: string): {
   return { document, lineCounter }
 }
 
-interface Fault {
-  readonly path: ReadonlyArray<string>
-  readonly code: string
-  readonly message: string
-  readonly hint?: string
+interface YamlFault extends Fault {
   // Where the fault stands in the text. Without it, the fault is about the
   // whole text, at line 1 and column 1.
   readonly offset?: number
@@ -91,7 +87,7 @@ const start = { line: 1, column: 1 } as const
 
 // An error or a warning of the YAML library. A tag is found by walking the
 // document, which also finds a tag that the library knows and is silent about.
-function syntaxFault(error: YAMLError): ReadonlyArray<Fault> {
+function syntaxFault(error: YAMLError): ReadonlyArray<YamlFault> {
   if (error.code === 'TAG_RESOLVE_FAILED') return []
   return [
     {
@@ -122,7 +118,7 @@ function faultsIn(
   node: Node | null,
   path: ReadonlyArray<string>,
   offset?: number,
-): ReadonlyArray<Fault> {
+): ReadonlyArray<YamlFault> {
   if (node === null) return []
   // Why: a value that is written once and repeated elsewhere is no longer
   // plain data, and a change to it changes every place that repeats it.
@@ -137,7 +133,7 @@ function faultsIn(
       },
     ]
   }
-  const own: ReadonlyArray<Fault> =
+  const own: ReadonlyArray<YamlFault> =
     node.tag === undefined
       ? []
       : [{ path, code: 'yaml_tag', message: tagMessage, offset }]
@@ -195,9 +191,4 @@ export function positionAt(
 ): { readonly line: number; readonly column: number } {
   const { line, col } = lineCounter.linePos(offset)
   return { line, column: col }
-}
-
-// A JSON pointer. The spec writes the whole file as `/`.
-function pointer(path: ReadonlyArray<string>): string {
-  return `/${path.map(JsonPointer.escapeToken).join('/')}`
 }

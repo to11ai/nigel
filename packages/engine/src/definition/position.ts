@@ -1,4 +1,3 @@
-import { JsonPointer } from 'effect'
 import {
   type Document,
   isMap,
@@ -9,6 +8,7 @@ import {
 } from 'yaml'
 import { splitFrontMatter } from './agent.ts'
 import type { DefinitionFiles } from './parse.ts'
+import { segmentsOf } from './problem.ts'
 import { parseYaml, positionAt } from './yaml.ts'
 
 // A place in a file: its line and its column, both counted from 1.
@@ -80,11 +80,4 @@ function positionIn(
   // A path that the file holds no key of is the whole file.
   const offset = at?.range?.[0]
   return offset === undefined ? start : positionAt(lineCounter, offset)
-}
-
-// The keys of a JSON pointer. The spec writes the whole file as `/`.
-function segmentsOf(path: string): ReadonlyArray<string> {
-  return path === '/'
-    ? []
-    : path.slice(1).split('/').map(JsonPointer.unescapeToken)
 }

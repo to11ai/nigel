@@ -1,6 +1,6 @@
-import { JsonPointer, SchemaAST, type SchemaIssue } from 'effect'
+import { SchemaAST, type SchemaIssue } from 'effect'
 import { laterKey, laterList } from './later.ts'
-import type { Problem } from './problem.ts'
+import { type Fault, type Problem, pointer } from './problem.ts'
 
 // Turns what a schema found in one file into problems. The problems are made
 // from Effect's list of what did not fit, not from its text, so a message
@@ -17,13 +17,6 @@ export function problemsOf(
     message,
     ...(hint === undefined ? {} : { hint }),
   }))
-}
-
-interface Fault {
-  readonly path: ReadonlyArray<string>
-  readonly code: string
-  readonly message: string
-  readonly hint?: string
 }
 
 // The annotations of a map that its problems read:
@@ -335,9 +328,4 @@ function wordFor(schema: SchemaAST.AST): string {
 
 function quoted(key: string | undefined): string {
   return JSON.stringify(key ?? '')
-}
-
-// A JSON pointer. The spec writes the whole file as `/`.
-function pointer(path: ReadonlyArray<string>): string {
-  return `/${path.map(JsonPointer.escapeToken).join('/')}`
 }

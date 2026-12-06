@@ -1,4 +1,4 @@
-import { Schema } from 'effect'
+import { JsonPointer, Schema } from 'effect'
 
 // A code is made of lower-case words that `_` joins. It keeps its meaning
 // for good, and a new kind of problem gets a new code.
@@ -20,3 +20,24 @@ export const Problem = Schema.Struct({
   hint: Schema.optionalKey(Schema.String),
 })
 export type Problem = typeof Problem.Type
+
+// A problem that a check found inside one file, before it names the file:
+// its path is the list of keys down to the value.
+export interface Fault {
+  readonly path: ReadonlyArray<string>
+  readonly code: string
+  readonly message: string
+  readonly hint?: string
+}
+
+// The JSON pointer of a list of keys. The spec writes the whole file as `/`.
+export function pointer(path: ReadonlyArray<string>): string {
+  return `/${path.map(JsonPointer.escapeToken).join('/')}`
+}
+
+// The keys of a JSON pointer.
+export function segmentsOf(path: string): ReadonlyArray<string> {
+  return path === '/'
+    ? []
+    : path.slice(1).split('/').map(JsonPointer.unescapeToken)
+}

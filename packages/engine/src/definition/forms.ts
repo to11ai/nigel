@@ -1,5 +1,4 @@
-import { JsonPointer } from 'effect'
-import type { Problem } from './problem.ts'
+import { type Problem, pointer } from './problem.ts'
 
 // The rules of form that the schema of a file does not say alone. They read
 // the value of a file as YAML gave it, so they find their faults also when
@@ -161,9 +160,4 @@ function mapAt(value: unknown, key: string): Map | undefined {
 
 function isMap(value: unknown): value is Map {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-// A JSON pointer. The spec writes the whole file as `/`.
-function pointer(path: ReadonlyArray<string>): string {
-  return `/${path.map(JsonPointer.escapeToken).join('/')}`
 }
