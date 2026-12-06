@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "harness": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "The harness that runs the agent, as text, such as claude-code."
+        },
+        "model": {
+          "type": "string",
+          "description": "The model that the harness uses, as text."
+        },
+        "auth": {
+          "type": "string",
+          "description": "The name of the secret that holds the credential of the model, as text."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "The harness that runs the agent."
+    },
+    "environment": {
+      "type": "string",
+      "description": "The name of the environment file that the runs of the agent use, as text."
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991,
+          "description": "The most tokens that may be used, a whole number."
+        },
+        "duration": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
+          "description": "The longest time, a duration: a whole number and a unit (ms, s, m, h or d), such as 6h."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The budget of one run: its tokens and its time."
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "read",
+              "edit",
+              "delete",
+              "move",
+              "search",
+              "execute",
+              "think",
+              "fetch",
+              "other",
+              "*"
+            ],
+            "description": "The kind of tool call that the rule matches: read, edit, delete, move, search, execute, think, fetch, other, or * for all."
+          },
+          "match": {
+            "type": "string",
+            "description": "The text that the tool call must match, as text, such as \"rm -rf*\"."
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny",
+              "ask"
+            ],
+            "description": "What the rule answers: allow, deny, or ask a person."
+          }
+        },
+        "required": [
+          "kind",
+          "match",
+          "decision"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Ordered rules that answer when a tool call needs a decision."
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The names of the skills under skills/ that the agent gets, as text."
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The names of the secrets that the harness gets besides the one that auth names, as text."
+    }
+  },
+  "required": [
+    "harness",
+    "environment"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "connector": {
+      "type": "string",
+      "description": "The name of the connector that sends the event, as text."
+    },
+    "event": {
+      "type": "string",
+      "description": "The name of the event that starts a task, as text."
+    },
+    "filter": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "The values that each field of the event may have, each a list of text."
+    },
+    "start": {
+      "type": "string",
+      "description": "The name of the stage that the task starts at, as text. Without it the task starts at the start of the process."
+    }
+  },
+  "required": [
+    "connector",
+    "event"
+  ],
+  "additionalProperties": false
+}
