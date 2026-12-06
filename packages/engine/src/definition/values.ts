@@ -1,4 +1,4 @@
-import { Effect, Schema, SchemaGetter, SchemaIssue } from 'effect'
+import { Effect, Schema, SchemaAST, SchemaGetter, SchemaIssue } from 'effect'
 import { DurationText } from './duration.ts'
 import { laterPlaces } from './later.ts'
 
@@ -83,12 +83,16 @@ export function kindByKey<Kinds extends { readonly kind: string }>(
             ),
           )
         }
-        // `kind` is the parsed form's key, and no author writes it.
+        // `kind` is the parsed form's key, and no author writes it. It is
+        // not a key of the kind that the map has, which names its place.
         if (Object.hasOwn(map, 'kind')) {
           return Effect.fail(
             new SchemaIssue.Pointer(
               ['kind'],
-              new SchemaIssue.UnexpectedKey(kinds.ast, map.kind),
+              new SchemaIssue.UnexpectedKey(
+                memberOf(kinds.ast, kind),
+                map.kind,
+              ),
             ),
           )
         }
@@ -99,4 +103,21 @@ export function kindByKey<Kinds extends { readonly kind: string }>(
       ({ kind: _, ...map }: Kinds): { readonly [key: string]: unknown } => map,
     ),
   }
+}
+
+// The member of a union of kinds whose `kind` is the given one.
+function memberOf(kinds: SchemaAST.AST, kind: string): SchemaAST.AST {
+  const members = SchemaAST.isUnion(kinds) ? kinds.types : []
+  return (
+    members.find(
+      (member) =>
+        SchemaAST.isObjects(member) &&
+        member.propertySignatures.some(
+          ({ name, type }) =>
+            name === 'kind' &&
+            SchemaAST.isLiteral(type) &&
+            type.literal === kind,
+        ),
+    ) ?? kinds
+  )
 }

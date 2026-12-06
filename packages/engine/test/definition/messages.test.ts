@@ -269,6 +269,34 @@ describe('the key that names the kind of a stage', () => {
   })
 })
 
+describe('a key "kind" that an author writes', () => {
+  test('on a stage is not a key of the kind of stage that its key names', () => {
+    const problems = problemsOf(
+      changed('agent: planner\n', 'agent: planner\n            kind: agent\n'),
+    )
+    expect(problems).toEqual([
+      {
+        level: 'error',
+        code: 'unknown_key',
+        file: 'project.yaml',
+        path: `${plan}/kind`,
+        line: 17,
+        column: 13,
+        message: '"kind" is not a key of an agent stage',
+      },
+    ])
+  })
+
+  test('on an artifact is not a key of an artifact', () => {
+    const problems = problemsOf(
+      changed('- url: result.pr_url', '- { url: result.pr_url, kind: url }'),
+    )
+    expect(problems).toMatchObject([
+      { code: 'unknown_key', message: '"kind" is not a key of an artifact' },
+    ])
+  })
+})
+
 describe('an artifact without the key that names its kind', () => {
   test('names the two keys', () => {
     const problems = problemsOf(
