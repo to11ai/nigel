@@ -1,8 +1,9 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 
-const fixtures = new URL('../fixtures/', import.meta.url).pathname
+const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url))
 
 // Reads the fixture folder of that name into a map of files: the path of each
 // file inside the folder, with `/` between its parts, and its text.

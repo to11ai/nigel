@@ -1,4 +1,5 @@
 import type { Milliseconds } from './duration.ts'
+import type { Problem } from './problem.ts'
 
 // The default numbers of a definition. No other code of a definition holds
 // one of them. The table of default numbers in docs/design/implementation.md
@@ -10,4 +11,32 @@ export const definitionLimits = {
   gateTimeout: (7 * 86_400_000) as Milliseconds,
   // The rounds of a loop that declares no `max`.
   loopRounds: 3,
+  // The files of one definition.
+  files: 1_000,
+  // One file of a definition, in bytes. A MB is 1024 KB, as the other
+  // limits of the design count it.
+  fileBytes: 1024 * 1024,
+  // All files of one definition together, in bytes.
+  totalBytes: 16 * 1024 * 1024,
+} as const
+
+// A definition that passes a limit on its files. The limit on one file names
+// that file; the others are about no file.
+export function limitPassed(
+  limit: 'files' | 'fileBytes' | 'totalBytes',
+  file?: string,
+): Problem {
+  const problem = {
+    level: 'error',
+    code: 'limit',
+    path: '/',
+    message: limitMessages[limit],
+  } as const
+  return file === undefined ? problem : { ...problem, file }
+}
+
+const limitMessages = {
+  files: 'a definition holds at most 1,000 files',
+  fileBytes: 'a file of a definition is at most 1 MB',
+  totalBytes: 'the files of a definition are at most 16 MB together',
 } as const

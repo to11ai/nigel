@@ -549,6 +549,9 @@ describe('the default numbers', () => {
       actionTimeout: 30 * minute,
       gateTimeout: 7 * day,
       loopRounds: 3,
+      files: 1_000,
+      fileBytes: 1024 * 1024,
+      totalBytes: 16 * 1024 * 1024,
     })
   })
 
