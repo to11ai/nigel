@@ -207,20 +207,47 @@ const settingsViolations = (text: string): ReadonlyArray<string> => {
     )
   }
   // pnpm 11 removed these; an older pnpm would read them as a list of scripts.
-  for (const key of [
-    'onlyBuiltDependencies',
-    'onlyBuiltDependenciesFile',
-    'neverBuiltDependencies',
-    'ignoredBuiltDependencies',
-  ]) {
+  for (const key of removedKeys) {
     if (settings.has(key)) {
       violations.push(
         `${key} must not be set: no install script runs, and allowBuilds denies each by name`,
       )
     }
   }
+  // Why a list of known settings: a setting such as `overrides` changes what
+  // an install takes without touching the rules above.
+  for (const key of settings.keys()) {
+    if (!knownKeys.includes(key) && !removedKeys.includes(key)) {
+      violations.push(
+        `${key} is a setting that the guard does not know: a person adds it to the guard after checking that it weakens no rule`,
+      )
+    }
+  }
   return violations
 }
+
+const removedKeys: ReadonlyArray<string> = [
+  'onlyBuiltDependencies',
+  'onlyBuiltDependenciesFile',
+  'neverBuiltDependencies',
+  'ignoredBuiltDependencies',
+]
+
+const knownKeys: ReadonlyArray<string> = [
+  'packages',
+  'shellEmulator',
+  'minimumReleaseAge',
+  'minimumReleaseAgeStrict',
+  'minimumReleaseAgeExclude',
+  'trustPolicy',
+  'trustPolicyExclude',
+  'trustPolicyIgnoreAfter',
+  'trustLockfile',
+  'blockExoticSubdeps',
+  'strictDepBuilds',
+  'allowBuilds',
+  'dangerouslyAllowAllBuilds',
+]
 
 const valid = `packages:
   - packages/*
@@ -435,6 +462,24 @@ describe('the matcher for the settings of the workspace', () => {
     ],
   ])('refuses %s, which it cannot read with confidence', (_, text, rules) => {
     expect(settingsViolations(text)).toEqual(rules)
+  })
+
+  test.each([
+    [
+      'an override',
+      'overrides:\n  pg: https://example.com/pg.tgz\n',
+      'overrides',
+    ],
+    [
+      'an extension of a package',
+      'packageExtensions: {}\n',
+      'packageExtensions',
+    ],
+    ['a hook file', 'pnpmfile: hooks.mjs\n', 'pnpmfile'],
+  ])('refuses %s, a setting that it does not know', (_, line, key) => {
+    expect(settingsViolations(`${valid}${line}`)).toEqual([
+      `${key} is a setting that the guard does not know: a person adds it to the guard after checking that it weakens no rule`,
+    ])
   })
 
   test('refuses packages outside packages/*, where the guards read manifests', () => {
