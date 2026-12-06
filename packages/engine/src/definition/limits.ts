@@ -37,7 +37,11 @@ export function limitPassed(
 }
 
 const limitMessages = {
-  files: 'a definition holds at most 1,000 files',
-  fileBytes: 'a file of a definition is at most 1 MB',
-  totalBytes: 'the files of a definition are at most 16 MB together',
+  files: `a definition holds at most ${definitionLimits.files.toLocaleString('en-US')} files`,
+  fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
+  totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
 } as const
+
+function megabytes(bytes: number): string {
+  return `${bytes / (1024 * 1024)} MB`
+}

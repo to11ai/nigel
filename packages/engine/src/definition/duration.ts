@@ -31,6 +31,18 @@ export function parseDuration(text: string): Milliseconds | undefined {
     : undefined
 }
 
+// Writes milliseconds as a duration in the largest unit that counts them
+// whole, such as `30m`, for a text that names a default.
+export function durationText(milliseconds: Milliseconds): string {
+  const [unit, size] =
+    Object.entries(units)
+      .sort(([, a], [, b]) => b - a)
+      .find(([, size]) => milliseconds % size === 0) ?? []
+  return unit === undefined || size === undefined
+    ? `${milliseconds}ms`
+    : `${milliseconds / size}${unit}`
+}
+
 // A duration as an author writes it, decoded to milliseconds. A value that
 // is not text gets the same message as text that is no duration.
 export const DurationText = Schema.String.annotate({

@@ -1,5 +1,5 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
-import { DurationText } from './duration.ts'
+import { DurationText, durationText } from './duration.ts'
 import type { UnexpectedKeyProblem } from './issues.ts'
 import { laterPlaces, severalEvents } from './later.ts'
 import { definitionLimits } from './limits.ts'
@@ -245,8 +245,7 @@ export const RunStage = Schema.Struct({
       Effect.succeed(definitionLimits.actionTimeout),
     ),
     Schema.annotateEncoded({
-      description:
-        'How long the command may run, a duration such as 10m. Without it the command may run 30m.',
+      description: `How long the command may run, a duration such as 10m. Without it the command may run ${durationText(definitionLimits.actionTimeout)}.`,
     }),
   ),
   repeatable: Schema.Boolean.pipe(
@@ -292,8 +291,7 @@ export const ApprovalStage = Schema.Struct({
     }),
     timeout: gateTimeout.pipe(
       Schema.annotateEncoded({
-        description:
-          'How long the gate waits, a duration such as 72h. Without it the gate waits 7d.',
+        description: `How long the gate waits, a duration such as 72h. Without it the gate waits ${durationText(definitionLimits.gateTimeout)}.`,
       }),
     ),
     subject: Schema.optionalKey(
@@ -337,8 +335,7 @@ export const SignalStage = Schema.Struct({
     ),
     timeout: gateTimeout.pipe(
       Schema.annotateEncoded({
-        description:
-          'How long the gate waits, a duration such as 14d. Without it the gate waits 7d.',
+        description: `How long the gate waits, a duration such as 14d. Without it the gate waits ${durationText(definitionLimits.gateTimeout)}.`,
       }),
     ),
   }).annotate({
@@ -362,8 +359,7 @@ export const LoopStage = Schema.Struct({
         Effect.succeed(definitionLimits.loopRounds),
       ),
       Schema.annotateEncoded({
-        description:
-          'The most rounds, a whole number of 1 or more. Without it a loop has 3 rounds.',
+        description: `The most rounds, a whole number of 1 or more. Without it a loop has ${definitionLimits.loopRounds} rounds.`,
       }),
     ),
     stages: Schema.Record(
