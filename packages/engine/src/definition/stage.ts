@@ -1,15 +1,8 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText } from './duration.ts'
 import { definitionLimits } from './limits.ts'
-import {
-  Expression,
-  JsonSchemaObject,
-  kindByKey,
-  listOf,
-  mapOf,
-  Needs,
-  Text,
-} from './values.ts'
+import { type ResultSchemas, StageResult } from './result.ts'
+import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
 
 // The keys that every stage may have.
 const common = {
@@ -111,7 +104,7 @@ export const AgentStage = Schema.Struct({
   ...common,
   agent: Text,
   prompt: Text,
-  result: JsonSchemaObject.pipe(
+  result: StageResult.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(noFields)),
   ),
   skills: listOf(Text),
@@ -145,7 +138,7 @@ export const RunStage = Schema.Struct({
       ),
     ),
   ),
-  result: Schema.optionalKey(JsonSchemaObject),
+  result: Schema.optionalKey(StageResult),
   ...variables,
   artifacts: listOf(Artifact),
   ...outcome,
@@ -186,7 +179,7 @@ export const LoopStage = Schema.Struct({
     ),
     stages: Schema.Record(
       Text,
-      Schema.suspend((): Schema.Codec<Stage, unknown> => Stage),
+      Schema.suspend((): Schema.Codec<Stage, unknown, ResultSchemas> => Stage),
     ),
   }),
 })
@@ -243,7 +236,7 @@ const Kinds = Schema.Union([
 ])
 
 // A stage of the process, of the kind that its key names.
-export const Stage: Schema.Codec<Stage, unknown> = Schema.Record(
+export const Stage: Schema.Codec<Stage, unknown, ResultSchemas> = Schema.Record(
   Schema.String,
   Schema.Unknown,
 ).pipe(

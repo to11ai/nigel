@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaGetter, SchemaIssue } from 'effect'
+import { DurationText } from './duration.ts'
 
 // The values that the files of a definition share. The key says what a
 // value holds: text is used as it stands, and an expression is read by the
@@ -34,6 +35,12 @@ export const mapOf = <S extends Schema.Top>(value: S) => {
     Schema.withDecodingDefaultKey(Effect.succeed({} as typeof map.Encoded)),
   )
 }
+
+// A budget of tokens and of time, of a task or of one run.
+export const Budget = Schema.Struct({
+  tokens: Schema.optionalKey(Schema.Int),
+  duration: Schema.optionalKey(DurationText),
+}).pipe(Schema.withDecodingDefaultKey(Effect.succeed({})))
 
 // A map whose kind one of its keys names, such as `agent` or `run` for a
 // stage. The kind is chosen by that key before the map is decoded, and the

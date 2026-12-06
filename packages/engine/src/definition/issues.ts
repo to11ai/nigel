@@ -48,9 +48,24 @@ function walk(
           message: `${quoted(path.at(-1))} is not a key here`,
         },
       ]
+    case 'InvalidValue':
+      return [
+        {
+          path,
+          code: codeIn(issue.annotations) ?? 'schema',
+          message: messageOf(issue),
+        },
+      ]
     default:
       return [{ path, code: 'schema', message: messageOf(issue) }]
   }
+}
+
+// The code that a check of nigel's own gives to what it found.
+function codeIn(
+  annotations: { readonly [key: string]: unknown } | undefined,
+): string | undefined {
+  return typeof annotations?.code === 'string' ? annotations.code : undefined
 }
 
 function messageOf(issue: SchemaIssue.Issue): string {

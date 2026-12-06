@@ -1,7 +1,12 @@
-import { Result, Schema } from 'effect'
+import { Effect, Result, Schema } from 'effect'
+import { type Agent, AgentFile, splitFrontMatter } from './agent.ts'
+import { type Environment, EnvironmentFile } from './environment.ts'
 import { problemsOf } from './issues.ts'
 import type { Problem } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
+import { ResultSchemas } from './result.ts'
+import { type Signal, SignalFile } from './signal.ts'
+import { JsonSchemaObject } from './values.ts'
 import { readYaml } from './yaml.ts'
 
 // The files of a definition: the path of each file in the folder, and its text.
@@ -9,6 +14,12 @@ export type DefinitionFiles = Readonly<Record<string, string>>
 
 export interface Definition {
   readonly project: Project
+  // Each file by its name: `agents/planner.md` is the agent `planner`.
+  readonly agents: Readonly<Record<string, Agent>>
+  readonly environments: Readonly<Record<string, Environment>>
+  readonly signals: Readonly<Record<string, Signal>>
+  // The files of each skill by their path inside the skill.
+  readonly skills: Readonly<Record<string, Readonly<Record<string, string>>>>
 }
 
 export interface ParsedDefinition {
@@ -21,18 +32,119 @@ export interface ParsedDefinition {
 // is a fault.
 const options = { errors: 'all', onExcessProperty: 'error' } as const
 
-const decodeProject = Schema.decodeUnknownResult(ProjectFile)
-
 export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
-  const text = files['project.yaml'] ?? ''
-  const project = decodeProject(readYaml(text), options)
-  if (Result.isFailure(project)) {
-    return {
-      definition: undefined,
-      problems: once(problemsOf('project.yaml', project.failure.issue)),
+  const problems: Array<Problem> = []
+
+  // The schemas under `schemas/` by name, for the stages that name one.
+  const schemas: Record<string, typeof JsonSchemaObject.Type> = {}
+
+  // Reads one YAML text and decodes it with the schema of its file type.
+  // Every YAML text of a definition is read here.
+  const decode = <T>(
+    schema: Schema.Decoder<T, ResultSchemas>,
+    file: string,
+    text: string,
+  ): T | undefined => {
+    const decoded = Schema.decodeUnknownEffect(schema)(
+      readYaml(text),
+      options,
+    ).pipe(
+      Effect.provideService(ResultSchemas, schemas),
+      Effect.result,
+      Effect.runSync,
+    )
+    if (Result.isSuccess(decoded)) return decoded.success
+    problems.push(...problemsOf(file, decoded.failure.issue))
+    return undefined
+  }
+
+  // The schemas come first, because a stage can name one as its result.
+  for (const [file, name, text] of filesIn(files, 'schemas/', '.yaml')) {
+    // A schema with a fault is reported with its own file. The stages that
+    // name it are not told that it is missing.
+    schemas[name] = decode(JsonSchemaObject, file, text) ?? {}
+  }
+
+  const projectText = files['project.yaml']
+  if (projectText === undefined) problems.push(projectMissing)
+  const project =
+    projectText === undefined
+      ? undefined
+      : decode(ProjectFile, 'project.yaml', projectText)
+
+  const agents: Record<string, Agent> = {}
+  for (const [file, name, text] of filesIn(files, 'agents/', '.md')) {
+    const parts = splitFrontMatter(text)
+    if (parts === undefined) {
+      problems.push(noFrontMatter(file))
+      continue
+    }
+    const agent = decode(AgentFile, file, parts.frontMatter)
+    if (agent !== undefined) {
+      agents[name] = { ...agent, instructions: parts.instructions }
     }
   }
-  return { definition: { project: project.success }, problems: [] }
+
+  const environments: Record<string, Environment> = {}
+  for (const [file, name, text] of filesIn(files, 'environments/', '.yaml')) {
+    const environment = decode(EnvironmentFile, file, text)
+    if (environment !== undefined) environments[name] = environment
+  }
+
+  const signals: Record<string, Signal> = {}
+  for (const [file, name, text] of filesIn(files, 'signals/', '.yaml')) {
+    const signal = decode(SignalFile, file, text)
+    if (signal !== undefined) signals[name] = signal
+  }
+
+  const skills: Record<string, Record<string, string>> = {}
+  for (const [path, text] of Object.entries(files)) {
+    const [, skill, inside] = /^skills\/([^/]+)\/(.+)$/u.exec(path) ?? []
+    if (skill === undefined || inside === undefined) continue
+    skills[skill] = { ...skills[skill], [inside]: text }
+  }
+
+  const found = once(problems)
+  if (project === undefined || found.some(({ level }) => level === 'error')) {
+    return { definition: undefined, problems: found }
+  }
+  return {
+    definition: { project, agents, environments, signals, skills },
+    problems: found,
+  }
+}
+
+// The files directly in a folder that have its ending, each with its name:
+// the file name without the ending.
+function filesIn(
+  files: DefinitionFiles,
+  folder: string,
+  ending: string,
+): ReadonlyArray<readonly [file: string, name: string, text: string]> {
+  return Object.entries(files).flatMap(([file, text]) => {
+    if (!file.startsWith(folder) || !file.endsWith(ending)) return []
+    const name = file.slice(folder.length, -ending.length)
+    return name === '' || name.includes('/') ? [] : [[file, name, text]]
+  })
+}
+
+const projectMissing: Problem = {
+  level: 'error',
+  code: 'project_missing',
+  file: 'project.yaml',
+  path: '/',
+  message: 'a definition needs a file project.yaml at the top of its folder',
+}
+
+function noFrontMatter(file: string): Problem {
+  return {
+    level: 'error',
+    code: 'front_matter',
+    file,
+    path: '/',
+    message:
+      'an agent file starts with front matter: its configuration between two lines "---", then its instructions',
+  }
 }
 
 // The same file, path and message is reported once.

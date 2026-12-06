@@ -1,7 +1,7 @@
 import { Effect, Schema } from 'effect'
 import { DurationText } from './duration.ts'
 import { Stage } from './stage.ts'
-import { listOf, Text } from './values.ts'
+import { Budget, listOf, Text } from './values.ts'
 
 // `project.yaml`.
 export const ProjectFile = Schema.Struct({
@@ -9,10 +9,7 @@ export const ProjectFile = Schema.Struct({
   name: Text,
   description: Schema.optionalKey(Text),
   // The budget of one task.
-  budget: Schema.Struct({
-    tokens: Schema.optionalKey(Schema.Int),
-    duration: Schema.optionalKey(DurationText),
-  }).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
+  budget: Budget,
   retention: Schema.Struct({
     stream: Schema.optionalKey(DurationText),
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
