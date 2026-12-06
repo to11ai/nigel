@@ -46,6 +46,12 @@ const pinnedAction = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/
 
 const frozenRule = 'pnpm install must have --frozen-lockfile'
 const addsRule = 'no step adds or updates a package'
+const settingsRule =
+  'no step changes the settings of pnpm; they stand in pnpm-workspace.yaml'
+
+// The options that an install may take. Any other option can change what is
+// installed or run, such as --allow-build or --config.<setting>.
+const installOptions = ['--frozen-lockfile', '--prefer-offline', '--offline']
 
 // Commands that add, update or fetch a package that the lock file does not
 // fix. Only `pnpm install --frozen-lockfile` installs.
@@ -90,7 +96,12 @@ const commandViolations = (written: string): ReadonlyArray<string> => {
           : []
       }),
     )
+  // pnpm reads its settings from these variables too.
+  if (/\b(?:pnpm|npm)_config_/i.test(code)) found.add(settingsRule)
   for (const { name, args } of programs(script)) {
+    if (name === 'pnpm' && args.some((arg) => arg.startsWith('--config.'))) {
+      found.add(settingsRule)
+    }
     const [command] = nonOptions(args)
     if (
       runners.includes(name) ||
@@ -105,6 +116,17 @@ const commandViolations = (written: string): ReadonlyArray<string> => {
     const [command, ...packages] = nonOptions(args)
     if (name !== 'pnpm' || !pnpmInstalls.includes(command ?? '')) continue
     if (packages.length > 0) found.add(addsRule)
+    if (
+      args.some(
+        (arg) =>
+          arg.startsWith('-') &&
+          !arg.includes('frozen-lockfile') &&
+          !installOptions.includes(arg) &&
+          !pnpmValueOptions.includes(arg),
+      )
+    ) {
+      found.add(settingsRule)
+    }
     if (
       !args.includes('--frozen-lockfile') ||
       args.some((arg) =>
@@ -221,6 +243,8 @@ describe('the matcher for workflows', () => {
 
   const frozen = 'pnpm install must have --frozen-lockfile'
   const adds = 'no step adds or updates a package'
+  const settings =
+    'no step changes the settings of pnpm; they stand in pnpm-workspace.yaml'
 
   test.each([
     'pnpm install --frozen-lockfile',
@@ -269,9 +293,31 @@ describe('the matcher for workflows', () => {
     ['bun install', adds],
     ['bunx create-acme', adds],
     ['echo " #" && pnpm add left-pad', adds],
+    ['pnpm install --frozen-lockfile --allow-build=esbuild', settings],
+    ['pnpm install --frozen-lockfile --no-ignore-scripts', settings],
+    ['pnpm install --frozen-lockfile --ignore-scripts=false', settings],
+    ['pnpm install --frozen-lockfile --dangerously-allow-all-builds', settings],
+    ['pnpm install --frozen-lockfile --config.minimumReleaseAge=0', settings],
+    ['pnpm --config.strictDepBuilds=false check', settings],
+    [
+      'PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 pnpm install --frozen-lockfile',
+      settings,
+    ],
+    [
+      'npm_config_ignore_scripts=false pnpm install --frozen-lockfile',
+      settings,
+    ],
   ])('refuses "%s"', (command, rule) => {
     const text = valid.replace('pnpm install --frozen-lockfile', command)
     expect(workflowViolations(text)).toEqual([`line 20: ${rule}`])
+  })
+
+  test('refuses a variable that changes the settings of pnpm', () => {
+    const text = valid.replace(
+      '      - run: pnpm check\n',
+      "      - run: pnpm check\n        env:\n          PNPM_CONFIG_STRICT_DEP_BUILDS: 'false'\n",
+    )
+    expect(workflowViolations(text)).toEqual([`line 23: ${settings}`])
   })
 
   test('reads the commands of a script in a block', () => {
