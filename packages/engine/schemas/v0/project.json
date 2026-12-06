@@ -1,0 +1,533 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "enum": [
+        "v0"
+      ],
+      "description": "The version of the definition language. Write v0."
+    },
+    "name": {
+      "type": "string",
+      "description": "The name of the project, as text: lower-case letters, digits and \"-\", such as acme-api."
+    },
+    "description": {
+      "type": "string",
+      "description": "Text that says what the project is for. A board shows it."
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991,
+          "description": "The most tokens that may be used, a whole number."
+        },
+        "duration": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
+          "description": "The longest time, a duration: a whole number and a unit (ms, s, m, h or d), such as 6h."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The budget of one task: its tokens and its time."
+    },
+    "retention": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
+          "description": "How long the stream events and the raw transcripts of a task that has ended are kept, a duration such as 90d. Without it they are kept."
+        }
+      },
+      "additionalProperties": false,
+      "description": "How long the records of a task are kept."
+    },
+    "boards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "connector": {
+            "type": "string",
+            "description": "The name of the connector of the board, as text, such as slack."
+          },
+          "channel": {
+            "type": "string",
+            "description": "The channel of the board where the threads of tasks appear, as text."
+          }
+        },
+        "required": [
+          "connector"
+        ],
+        "additionalProperties": false
+      },
+      "description": "The boards outside nigel where people see tasks, answer and approve."
+    },
+    "process": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string",
+          "description": "The name of the stage that a task starts at when its signal names none."
+        },
+        "stages": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Stage"
+          },
+          "description": "The stages of the process by name. A name is made of letters, digits and \"_\" and starts with a letter, because an expression reads task.results.<stage>."
+        }
+      },
+      "required": [
+        "start",
+        "stages"
+      ],
+      "additionalProperties": false,
+      "description": "The process: a graph of stages, and the stage it starts at."
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "process"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Stage": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string",
+              "description": "Text that says what the stage is for. A person at a gate reads it."
+            },
+            "needs": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "The name of a stage, or a list of names, that this stage waits for. Each name is text, not an expression."
+            },
+            "when": {
+              "type": "string",
+              "description": "An expression: when it is false, the stage is skipped, such as task.visits.implement < 3. Quote it when it starts with \"!\"."
+            },
+            "agent": {
+              "type": "string",
+              "description": "The name of the agent file under agents/ that runs this stage, as text. This key makes the stage an agent stage."
+            },
+            "prompt": {
+              "type": "string",
+              "description": "The instructions of the run, as plain text. No value of the task is pasted into it."
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "The result that the run hands in: a JSON Schema of the dialect 2020-12 written here, or the name of a file under schemas/ as text. Without it the result is an object without fields."
+            },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The names of further skills under skills/ that the run gets, as text."
+            },
+            "with": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Variables of the run by name. Each value is an expression over the task, such as task.results.plan.plan."
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Variables of the run by name. Each value is text used as it stands, not an expression; quote a number or true."
+            },
+            "artifacts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Artifact"
+              },
+              "description": "Links and documents that the stage shows on a board, each with url or with document."
+            },
+            "passes": {
+              "type": "string",
+              "description": "An expression over result that must be true for the stage to pass, such as result.payload.merged. Quote it when it starts with \"!\"."
+            },
+            "stops": {
+              "type": "string",
+              "description": "An expression over result, read before passes: when it is true, the task needs a decision of a person. Quote it when it starts with \"!\"."
+            }
+          },
+          "required": [
+            "agent",
+            "prompt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string",
+              "description": "Text that says what the stage is for. A person at a gate reads it."
+            },
+            "needs": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "The name of a stage, or a list of names, that this stage waits for. Each name is text, not an expression."
+            },
+            "when": {
+              "type": "string",
+              "description": "An expression: when it is false, the stage is skipped, such as task.visits.implement < 3. Quote it when it starts with \"!\"."
+            },
+            "run": {
+              "type": "string",
+              "description": "The command that the stage runs, as text that is run as it stands, such as npm test. This key makes the stage an action stage."
+            },
+            "environment": {
+              "type": "string",
+              "description": "The name of the environment file under environments/ that the command runs in, as text."
+            },
+            "timeout": {
+              "type": "string",
+              "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
+              "description": "How long the command may run, a duration such as 10m. Without it the command may run 30m."
+            },
+            "repeatable": {
+              "type": "boolean",
+              "description": "true when running the command twice does no harm. false when absent."
+            },
+            "secrets": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The names of the secrets that the command gets, as text."
+            },
+            "could_not_run": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 255,
+              "description": "The exit code, from 1 to 255, that means the command could not run and changed nothing, such as 75."
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "The result that the command writes: a JSON Schema of the dialect 2020-12 written here, or the name of a file under schemas/ as text. Without it the stage has no result."
+            },
+            "with": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Variables of the run by name. Each value is an expression over the task, such as task.results.plan.plan."
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Variables of the run by name. Each value is text used as it stands, not an expression; quote a number or true."
+            },
+            "artifacts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Artifact"
+              },
+              "description": "Links and documents that the stage shows on a board, each with url or with document."
+            },
+            "passes": {
+              "type": "string",
+              "description": "An expression over result that must be true for the stage to pass, such as result.payload.merged. Quote it when it starts with \"!\"."
+            },
+            "stops": {
+              "type": "string",
+              "description": "An expression over result, read before passes: when it is true, the task needs a decision of a person. Quote it when it starts with \"!\"."
+            }
+          },
+          "required": [
+            "run",
+            "environment"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string",
+              "description": "Text that says what the stage is for. A person at a gate reads it."
+            },
+            "needs": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "The name of a stage, or a list of names, that this stage waits for. Each name is text, not an expression."
+            },
+            "when": {
+              "type": "string",
+              "description": "An expression: when it is false, the stage is skipped, such as task.visits.implement < 3. Quote it when it starts with \"!\"."
+            },
+            "approval": {
+              "type": "object",
+              "properties": {
+                "who": {
+                  "type": "string",
+                  "enum": [
+                    "approver",
+                    "owner"
+                  ],
+                  "description": "The role of the people who may approve: approver or owner."
+                },
+                "timeout": {
+                  "type": "string",
+                  "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
+                  "description": "How long the gate waits, a duration such as 72h. Without it the gate waits 7d."
+                },
+                "subject": {
+                  "type": "string",
+                  "pattern": "^task\\.results\\.([A-Za-z][A-Za-z0-9_]*)(?:\\.([A-Za-z_][A-Za-z0-9_]*))?$",
+                  "description": "The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without it the approval is about the result of the one stage that it needs."
+                }
+              },
+              "required": [
+                "who"
+              ],
+              "additionalProperties": false,
+              "description": "A person approves or rejects. This key makes the stage an approval gate."
+            },
+            "passes": {
+              "type": "string",
+              "description": "An expression over result that must be true for the stage to pass, such as result.payload.merged. Quote it when it starts with \"!\"."
+            },
+            "stops": {
+              "type": "string",
+              "description": "An expression over result, read before passes: when it is true, the task needs a decision of a person. Quote it when it starts with \"!\"."
+            }
+          },
+          "required": [
+            "approval"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string",
+              "description": "Text that says what the stage is for. A person at a gate reads it."
+            },
+            "needs": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "The name of a stage, or a list of names, that this stage waits for. Each name is text, not an expression."
+            },
+            "when": {
+              "type": "string",
+              "description": "An expression: when it is false, the stage is skipped, such as task.visits.implement < 3. Quote it when it starts with \"!\"."
+            },
+            "signal": {
+              "type": "object",
+              "properties": {
+                "who": {
+                  "type": "string",
+                  "enum": [
+                    "approver",
+                    "owner"
+                  ],
+                  "description": "The role of the people whose signal counts: approver or owner."
+                },
+                "on": {
+                  "type": "object",
+                  "properties": {
+                    "connector": {
+                      "type": "string",
+                      "description": "The name of the connector that sends the event, as text."
+                    },
+                    "event": {
+                      "type": "string",
+                      "description": "The name of the event, as text."
+                    }
+                  },
+                  "required": [
+                    "connector",
+                    "event"
+                  ],
+                  "additionalProperties": false,
+                  "description": "The one event that the gate waits for."
+                },
+                "timeout": {
+                  "type": "string",
+                  "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
+                  "description": "How long the gate waits, a duration such as 14d. Without it the gate waits 7d."
+                }
+              },
+              "additionalProperties": false,
+              "description": "The stage waits for a signal. This key makes the stage a signal gate."
+            },
+            "passes": {
+              "type": "string",
+              "description": "An expression over result that must be true for the stage to pass, such as result.payload.merged. Quote it when it starts with \"!\"."
+            },
+            "stops": {
+              "type": "string",
+              "description": "An expression over result, read before passes: when it is true, the task needs a decision of a person. Quote it when it starts with \"!\"."
+            }
+          },
+          "required": [
+            "signal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string",
+              "description": "Text that says what the stage is for. A person at a gate reads it."
+            },
+            "needs": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "The name of a stage, or a list of names, that this stage waits for. Each name is text, not an expression."
+            },
+            "when": {
+              "type": "string",
+              "description": "An expression: when it is false, the stage is skipped, such as task.visits.implement < 3. Quote it when it starts with \"!\"."
+            },
+            "loop": {
+              "type": "object",
+              "properties": {
+                "max": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991,
+                  "description": "The most rounds, a whole number of 1 or more. Without it a loop has 3 rounds."
+                },
+                "stages": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/Stage"
+                  },
+                  "description": "The stages that the loop repeats, by name. A round ends when a stage does not pass."
+                }
+              },
+              "required": [
+                "stages"
+              ],
+              "additionalProperties": false,
+              "description": "Stages that are repeated until every one of them passes in one round. This key makes the stage a loop."
+            }
+          },
+          "required": [
+            "loop"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Artifact": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "An expression that gives the address of the link, such as result.url."
+            },
+            "title": {
+              "type": "string",
+              "description": "The title of the link, as text."
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "document": {
+              "type": "string",
+              "description": "An expression that gives the text of the document, such as result.report."
+            },
+            "title": {
+              "type": "string",
+              "description": "The title of the document, as text."
+            }
+          },
+          "required": [
+            "document",
+            "title"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

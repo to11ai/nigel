@@ -39,8 +39,19 @@ export const mapOf = <S extends Schema.Top>(value: S) => {
 
 // A budget of tokens and of time, of a task or of one run.
 export const Budget = Schema.Struct({
-  tokens: Schema.optionalKey(Schema.Int),
-  duration: Schema.optionalKey(DurationText),
+  tokens: Schema.optionalKey(
+    Schema.Int.annotate({
+      description: 'The most tokens that may be used, a whole number.',
+    }),
+  ),
+  duration: Schema.optionalKey(
+    DurationText.pipe(
+      Schema.annotateEncoded({
+        description:
+          'The longest time, a duration: a whole number and a unit (ms, s, m, h or d), such as 6h.',
+      }),
+    ),
+  ),
 })
   .annotate(laterPlaces('budget'))
   .pipe(Schema.withDecodingDefaultKey(Effect.succeed({})))

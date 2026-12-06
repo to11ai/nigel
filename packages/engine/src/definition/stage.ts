@@ -8,38 +8,89 @@ import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
 
 // The keys that every stage may have.
 const common = {
-  description: Schema.optionalKey(Text),
-  needs: Needs,
-  when: Schema.optionalKey(Expression),
+  description: Schema.optionalKey(
+    Text.annotate({
+      description:
+        'Text that says what the stage is for. A person at a gate reads it.',
+    }),
+  ),
+  needs: Needs.pipe(
+    Schema.annotateEncoded({
+      description:
+        'The name of a stage, or a list of names, that this stage waits for. Each name is text, not an expression.',
+    }),
+  ),
+  when: Schema.optionalKey(
+    Expression.annotate({
+      description:
+        'An expression: when it is false, the stage is skipped, such as task.visits.implement < 3. Quote it when it starts with "!".',
+    }),
+  ),
 }
 
 // The keys that say whether a stage passed.
 const outcome = {
-  passes: Schema.optionalKey(Expression),
-  stops: Schema.optionalKey(Expression),
+  passes: Schema.optionalKey(
+    Expression.annotate({
+      description:
+        'An expression over result that must be true for the stage to pass, such as result.payload.merged. Quote it when it starts with "!".',
+    }),
+  ),
+  stops: Schema.optionalKey(
+    Expression.annotate({
+      description:
+        'An expression over result, read before passes: when it is true, the task needs a decision of a person. Quote it when it starts with "!".',
+    }),
+  ),
 }
 
 // The variables of a run: `with` holds expressions and `env` holds text.
 const variables = {
-  with: mapOf(Expression),
-  env: mapOf(Text),
+  with: mapOf(Expression).pipe(
+    Schema.annotateEncoded({
+      description:
+        'Variables of the run by name. Each value is an expression over the task, such as task.results.plan.plan.',
+    }),
+  ),
+  env: mapOf(Text).pipe(
+    Schema.annotateEncoded({
+      description:
+        'Variables of the run by name. Each value is text used as it stands, not an expression; quote a number or true.',
+    }),
+  ),
 }
 
 // The key that parsing adds to say what kind a map is. No author writes it.
 const parsedKind = <const Kind extends string>(kind: Kind) =>
   Schema.Literal(kind).annotate({ parsedOnly: true })
 
-// An artifact is a link or a document, and never both.
+// An artifact is a link or a document, and never both. These are the keys of
+// each as an author writes them.
+export const UrlArtifact = Schema.Struct({
+  url: Expression.annotate({
+    description:
+      'An expression that gives the address of the link, such as result.url.',
+  }),
+  title: Schema.optionalKey(
+    Text.annotate({ description: 'The title of the link, as text.' }),
+  ),
+})
+
+export const DocumentArtifact = Schema.Struct({
+  document: Expression.annotate({
+    description:
+      'An expression that gives the text of the document, such as result.report.',
+  }),
+  title: Text.annotate({ description: 'The title of the document, as text.' }),
+})
+
 const ArtifactKinds = Schema.Union([
-  Schema.Struct({
-    kind: parsedKind('url'),
-    url: Expression,
-    title: Schema.optionalKey(Text),
-  }).annotate({ place: 'an artifact' }),
+  Schema.Struct({ kind: parsedKind('url'), ...UrlArtifact.fields }).annotate({
+    place: 'an artifact',
+  }),
   Schema.Struct({
     kind: parsedKind('document'),
-    document: Expression,
-    title: Text,
+    ...DocumentArtifact.fields,
   }).annotate({ place: 'an artifact' }),
 ])
 
@@ -64,16 +115,19 @@ function noKind(article: string, noun: string, keys: ReadonlyArray<string>) {
   }
 }
 
-export const Artifact = Schema.Record(Schema.String, Schema.Unknown).pipe(
-  Schema.decodeTo(
-    ArtifactKinds,
-    kindByKey<typeof ArtifactKinds.Encoded>(
+// The identifier names the published form of an artifact (see json-schema.ts).
+export const Artifact = Schema.Record(Schema.String, Schema.Unknown)
+  .annotate({ identifier: 'Artifact' })
+  .pipe(
+    Schema.decodeTo(
       ArtifactKinds,
-      ['url', 'document'],
-      noKind('an', 'artifact', ['url', 'document']),
+      kindByKey<typeof ArtifactKinds.Encoded>(
+        ArtifactKinds,
+        ['url', 'document'],
+        noKind('an', 'artifact', ['url', 'document']),
+      ),
     ),
-  ),
-)
+  )
 export type Artifact = typeof Artifact.Type
 
 // The time that a gate waits.
@@ -132,14 +186,34 @@ const noFields = { type: 'object', additionalProperties: false }
 
 export const AgentStage = Schema.Struct({
   ...common,
-  agent: Text,
-  prompt: Text,
+  agent: Text.annotate({
+    description:
+      'The name of the agent file under agents/ that runs this stage, as text. This key makes the stage an agent stage.',
+  }),
+  prompt: Text.annotate({
+    description:
+      'The instructions of the run, as plain text. No value of the task is pasted into it.',
+  }),
   result: StageResult.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(noFields)),
+    Schema.annotateEncoded({
+      description:
+        'The result that the run hands in: a JSON Schema of the dialect 2020-12 written here, or the name of a file under schemas/ as text. Without it the result is an object without fields.',
+    }),
   ),
-  skills: listOf(Text),
+  skills: listOf(Text).pipe(
+    Schema.annotateEncoded({
+      description:
+        'The names of further skills under skills/ that the run gets, as text.',
+    }),
+  ),
   ...variables,
-  artifacts: listOf(Artifact),
+  artifacts: listOf(Artifact).pipe(
+    Schema.annotateEncoded({
+      description:
+        'Links and documents that the stage shows on a board, each with url or with document.',
+    }),
+  ),
   ...outcome,
 })
 
@@ -148,17 +222,35 @@ const exitCodeMessage =
 
 export const RunStage = Schema.Struct({
   ...common,
-  run: Text,
-  environment: Text,
+  run: Text.annotate({
+    description:
+      'The command that the stage runs, as text that is run as it stands, such as npm test. This key makes the stage an action stage.',
+  }),
+  environment: Text.annotate({
+    description:
+      'The name of the environment file under environments/ that the command runs in, as text.',
+  }),
   timeout: DurationText.pipe(
     Schema.withDecodingDefaultTypeKey(
       Effect.succeed(definitionLimits.actionTimeout),
     ),
+    Schema.annotateEncoded({
+      description:
+        'How long the command may run, a duration such as 10m. Without it the command may run 30m.',
+    }),
   ),
   repeatable: Schema.Boolean.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(false)),
+    Schema.annotateEncoded({
+      description:
+        'true when running the command twice does no harm. false when absent.',
+    }),
   ),
-  secrets: listOf(Text),
+  secrets: listOf(Text).pipe(
+    Schema.annotateEncoded({
+      description: 'The names of the secrets that the command gets, as text.',
+    }),
+  ),
   could_not_run: Schema.optionalKey(
     Schema.Number.check(
       Schema.isInt({ message: exitCodeMessage }),
@@ -166,33 +258,89 @@ export const RunStage = Schema.Struct({
         { minimum: 1, maximum: 255 },
         { message: exitCodeMessage },
       ),
-    ),
+    ).annotate({
+      description:
+        'The exit code, from 1 to 255, that means the command could not run and changed nothing, such as 75.',
+    }),
   ),
-  result: Schema.optionalKey(StageResult),
+  result: Schema.optionalKey(
+    StageResult.annotate({
+      description:
+        'The result that the command writes: a JSON Schema of the dialect 2020-12 written here, or the name of a file under schemas/ as text. Without it the stage has no result.',
+    }),
+  ),
   ...variables,
-  artifacts: listOf(Artifact),
+  artifacts: listOf(Artifact).pipe(
+    Schema.annotateEncoded({
+      description:
+        'Links and documents that the stage shows on a board, each with url or with document.',
+    }),
+  ),
   ...outcome,
 })
 
 export const ApprovalStage = Schema.Struct({
   ...common,
   approval: Schema.Struct({
-    who: Who,
-    timeout: gateTimeout,
-    subject: Schema.optionalKey(Subject),
-  }).annotate(laterPlaces('approval')),
+    who: Who.annotate({
+      description: 'The role of the people who may approve: approver or owner.',
+    }),
+    timeout: gateTimeout.pipe(
+      Schema.annotateEncoded({
+        description:
+          'How long the gate waits, a duration such as 72h. Without it the gate waits 7d.',
+      }),
+    ),
+    subject: Schema.optionalKey(
+      Subject.pipe(
+        Schema.annotateEncoded({
+          description:
+            'The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without it the approval is about the result of the one stage that it needs.',
+        }),
+      ),
+    ),
+  }).annotate({
+    description:
+      'A person approves or rejects. This key makes the stage an approval gate.',
+    ...laterPlaces('approval'),
+  }),
   ...outcome,
 })
 
 export const SignalStage = Schema.Struct({
   ...common,
   signal: Schema.Struct({
-    who: Schema.optionalKey(Who),
-    on: Schema.optionalKey(
-      Schema.Struct({ connector: Text, event: Text }).annotate(severalEvents),
+    who: Schema.optionalKey(
+      Who.annotate({
+        description:
+          'The role of the people whose signal counts: approver or owner.',
+      }),
     ),
-    timeout: gateTimeout,
-  }).annotate(laterPlaces('signalGate')),
+    on: Schema.optionalKey(
+      Schema.Struct({
+        connector: Text.annotate({
+          description:
+            'The name of the connector that sends the event, as text.',
+        }),
+        event: Text.annotate({
+          description: 'The name of the event, as text.',
+        }),
+      }).annotate({
+        description: 'The one event that the gate waits for.',
+        ...severalEvents,
+      }),
+    ),
+    timeout: gateTimeout.pipe(
+      Schema.annotateEncoded({
+        description:
+          'How long the gate waits, a duration such as 14d. Without it the gate waits 7d.',
+      }),
+    ),
+  }).annotate({
+    description:
+      'The stage waits for a signal. This key makes the stage a signal gate.',
+    ...laterPlaces('signalGate'),
+  }),
   ...outcome,
 })
 
@@ -208,11 +356,21 @@ export const LoopStage = Schema.Struct({
       Schema.withDecodingDefaultKey(
         Effect.succeed(definitionLimits.loopRounds),
       ),
+      Schema.annotateEncoded({
+        description:
+          'The most rounds, a whole number of 1 or more. Without it a loop has 3 rounds.',
+      }),
     ),
     stages: Schema.Record(
       Text,
       Schema.suspend((): Schema.Codec<Stage, unknown, ResultSchemas> => Stage),
-    ),
+    ).annotate({
+      description:
+        'The stages that the loop repeats, by name. A round ends when a stage does not pass.',
+    }),
+  }).annotate({
+    description:
+      'Stages that are repeated until every one of them passes in one round. This key makes the stage a loop.',
   }),
 })
 
@@ -348,17 +506,20 @@ const Kinds = Schema.Union([
   LoopKind,
 ])
 
-// A stage of the process, of the kind that its key names.
+// A stage of the process, of the kind that its key names. The identifier
+// names the published form of a stage (see json-schema.ts).
 export const Stage: Schema.Codec<Stage, unknown, ResultSchemas> = Schema.Record(
   Schema.String,
   Schema.Unknown,
-).pipe(
-  Schema.decodeTo(
-    Kinds,
-    kindByKey<typeof Kinds.Encoded>(
-      Kinds,
-      stageKinds,
-      noKind('a', 'stage', stageKinds),
-    ),
-  ),
 )
+  .annotate({ identifier: 'Stage' })
+  .pipe(
+    Schema.decodeTo(
+      Kinds,
+      kindByKey<typeof Kinds.Encoded>(
+        Kinds,
+        stageKinds,
+        noKind('a', 'stage', stageKinds),
+      ),
+    ),
+  )
