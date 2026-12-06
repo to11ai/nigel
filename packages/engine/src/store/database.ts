@@ -64,6 +64,13 @@ export class Database extends Context.Service<
           checkOut(pool),
           (client) =>
             Effect.gen(function* () {
+              if (!backends.has(client)) {
+                const [row] = yield* run(
+                  client,
+                  'select pg_backend_pid() as pid',
+                )
+                backends.set(client, Number(row?.pid))
+              }
               yield* run(client, 'begin')
               const result = yield* body({
                 query: (text, parameters) => run(client, text, parameters),
@@ -74,7 +81,8 @@ export class Database extends Context.Service<
           (client, exit) =>
             Exit.isSuccess(exit)
               ? Effect.sync(() => client.release())
-              : run(client, 'rollback').pipe(
+              : cancelOnInterrupt(pool, client, exit).pipe(
+                  Effect.andThen(run(client, 'rollback')),
                   Effect.match({
                     onSuccess: () => client.release(),
                     // A connection whose rollback failed is not given out
@@ -99,6 +107,26 @@ const run = (
     try: () => on.query(text, parameters === undefined ? [] : [...parameters]),
     catch: toDatabaseError,
   }).pipe(Effect.map((result): ReadonlyArray<Row> => result.rows))
+
+// The process id on the server of each connection, read once per connection.
+const backends = new WeakMap<PoolClient, number>()
+
+// Why: an interrupt does not stop a statement that the server still runs, such
+// as one that waits for a lock. The rollback would queue behind it and wait as
+// long. So the statement is cancelled from another connection first. A cancel
+// that comes when no statement runs changes nothing, and a rollback that a
+// cancel ends leaves a connection that is not given out again; the server then
+// ends its transaction.
+const cancelOnInterrupt = (
+  pool: Pool,
+  client: PoolClient,
+  exit: Exit.Exit<unknown, unknown>,
+) => {
+  const backend = backends.get(client)
+  return Exit.hasInterrupts(exit) && backend !== undefined
+    ? run(pool, 'select pg_cancel_backend($1)', [backend]).pipe(Effect.ignore)
+    : Effect.void
+}
 
 const checkOut = (pool: Pool) =>
   Effect.tryPromise({ try: () => pool.connect(), catch: toDatabaseError })

@@ -1,5 +1,5 @@
 import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber, Option } from 'effect'
 import { inject } from 'vitest'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import { onServer, TestDatabase, testDatabase } from '../helpers/database.ts'
@@ -187,6 +187,43 @@ describe('a transaction', () => {
         `select to_regclass('left_behind') as found`,
       )
       assert.deepStrictEqual(rows, [{ found: null }])
+    }),
+  )
+
+  // Live time: the test waits on the server, which the test clock does not
+  // move.
+  it.live('that is interrupted while it waits for a lock ends at once', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      yield* owner.query('create table held (x int)')
+      const locked = yield* Deferred.make<void>()
+      const holder = yield* Effect.forkChild(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.query('lock table held')
+            yield* Deferred.succeed(locked, undefined)
+            return yield* Effect.never
+          }),
+        ),
+      )
+      yield* Deferred.await(locked)
+      const waiter = yield* Effect.forkChild(
+        owner.transaction((tx) => tx.query('lock table held')),
+      )
+      const waiting = owner.query('select 1 from pg_locks where not granted')
+      while ((yield* waiting).length === 0) yield* Effect.sleep('20 millis')
+
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(waiter))
+      const ended = yield* Fiber.await(interrupting).pipe(
+        Effect.timeoutOption('2 seconds'),
+      )
+      // The holder lets go in any case, so that a failure here ends too.
+      yield* Fiber.interrupt(holder)
+      assert.isTrue(
+        Option.isSome(ended),
+        'the interrupt waited until the lock was free',
+      )
+      assert.deepStrictEqual(yield* waiting, [])
     }),
   )
 })
