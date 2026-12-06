@@ -110,6 +110,7 @@ nigel installs and runs without the Claude Code adapter. No library that calls a
   - pnpm refuses a release whose trust evidence is weaker than that of an earlier release (`trustPolicy: no-downgrade`), and a dependency deep in the tree from a git repository or a tarball address (`blockExoticSubdeps`).
   - The actions of the workflow are pinned to full commit hashes and are taken after the same number of days, by hand. Versions move by hand, without an update bot. The check has no audit step; a person runs the audit when a version moves.
   - A release bundles its dependencies.
+  - Guard tests under `test/guards` read `pnpm-workspace.yaml`, every `package.json` of the workspace and every workflow file as text. They fail, with the rule and the file, when a change weakens these rules or writes a version in another form than Versions above gives.
 
 ## Starting a harness in 0.1
 

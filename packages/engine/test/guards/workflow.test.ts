@@ -1,0 +1,353 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, test } from 'vitest'
+
+// Continuous integration installs exactly what the lock file names, adds or
+// updates no package, and takes actions pinned to full commit hashes: see
+// "Installs" in docs/design/implementation.md.
+
+const root = join(import.meta.dirname, '../../../..')
+
+interface Line {
+  readonly number: number
+  readonly text: string
+  // Inside a block scalar (`run: |`), where the text is a script, not YAML.
+  readonly inBlock: boolean
+}
+
+// No YAML library is a dependency, so the guard reads a workflow line by
+// line. It tells YAML lines from the lines of a block scalar. The checks
+// refuse a line that they cannot read with confidence rather than pass it.
+const readLines = (text: string): ReadonlyArray<Line> => {
+  const lines: Array<Line> = []
+  let blockColumn: number | undefined
+  for (const [index, raw] of text.split('\n').entries()) {
+    const line = raw.replace(/\r$/, '')
+    const indent = line.length - line.trimStart().length
+    if (
+      blockColumn !== undefined &&
+      (line.trim() === '' || indent > blockColumn)
+    ) {
+      lines.push({ number: index + 1, text: line, inBlock: true })
+      continue
+    }
+    blockColumn = undefined
+    lines.push({ number: index + 1, text: line, inBlock: false })
+    const block =
+      /^(\s*)(-\s+)?([^\s#'"][^:#]*:\s+)?[|>][-+0-9]*\s*(?:#.*)?$/.exec(line)
+    if (block !== null) {
+      const [, spaces = '', dash = '', key] = block
+      blockColumn = spaces.length + (key === undefined ? 0 : dash.length)
+    }
+  }
+  return lines
+}
+
+const pinnedAction = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/
+
+const frozenRule = 'pnpm install must have --frozen-lockfile'
+const addsRule = 'no step adds or updates a package'
+
+// Commands that add, update or fetch a package that the lock file does not
+// fix. Only `pnpm install --frozen-lockfile` installs.
+const pnpmAdds = ['add', 'update', 'up', 'upgrade', 'dlx']
+const pnpmInstalls = ['install', 'i']
+const npmInstalls = [
+  ...['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isntall'],
+  ...['add', 'ci', 'install-test', 'it', 'install-ci-test', 'cit'],
+  ...['update', 'up', 'upgrade', 'udpate', 'exec', 'x'],
+]
+const bunInstalls = ['add', 'a', 'install', 'i', 'update', 'upgrade', 'x']
+const runners = ['npx', 'pnpx', 'bunx', 'yarn']
+// Options of pnpm that take a value, so that the value is not a command.
+const pnpmValueOptions = ['--filter', '-F', '-C', '--dir']
+
+const nonOptions = (words: ReadonlyArray<string>): ReadonlyArray<string> =>
+  words.filter(
+    (word, index) =>
+      !word.startsWith('-') &&
+      !pnpmValueOptions.includes(words[index - 1] ?? ''),
+  )
+
+// The rules that one command breaks. `script` is the command as written;
+// `code` is the same command without its shell comment.
+const commandViolations = (script: string): ReadonlyArray<string> => {
+  const found = new Set<string>()
+  const code = script.replace(/(^|\s)#.*$/, '')
+  const segments = (text: string) =>
+    text
+      .split(/&&|\|\||\$\(|[;|&()`]/)
+      .map((segment) => segment.trim().split(/\s+/))
+  // Each program in the command, by its name, with the words after it.
+  const programs = (text: string) =>
+    segments(text).flatMap((words) =>
+      words.flatMap((word, index) => {
+        const name = word.replace(/^.*\//, '')
+        return ['pnpm', 'npm', 'bun', ...runners].includes(name)
+          ? [{ name, args: words.slice(index + 1) }]
+          : []
+      }),
+    )
+  for (const { name, args } of programs(script)) {
+    const [command] = nonOptions(args)
+    if (
+      runners.includes(name) ||
+      (name === 'pnpm' && pnpmAdds.includes(command ?? '')) ||
+      (name === 'npm' && npmInstalls.includes(command ?? '')) ||
+      (name === 'bun' && bunInstalls.includes(command ?? ''))
+    ) {
+      found.add(addsRule)
+    }
+  }
+  for (const { name, args } of programs(code)) {
+    const [command, ...packages] = nonOptions(args)
+    if (name !== 'pnpm' || !pnpmInstalls.includes(command ?? '')) continue
+    if (packages.length > 0) found.add(addsRule)
+    if (
+      !args.includes('--frozen-lockfile') ||
+      args.some((arg) =>
+        /^--(no-)?frozen-lockfile=|^--no-frozen-lockfile$/.test(arg),
+      )
+    ) {
+      found.add(frozenRule)
+    }
+  }
+  return [...found]
+}
+
+// A command that a backslash continues on the next line is read as one.
+const commands = (
+  lines: ReadonlyArray<Line>,
+): ReadonlyArray<{ readonly number: number; readonly text: string }> => {
+  const result: Array<{ number: number; text: string }> = []
+  let open: { number: number; text: string } | undefined
+  for (const { number, text } of lines) {
+    const current = open ?? { number, text: '' }
+    current.text = `${current.text} ${text.replace(/\\$/, '')}`
+    if (text.endsWith('\\')) {
+      open = current
+    } else {
+      result.push(current)
+      open = undefined
+    }
+  }
+  if (open !== undefined) result.push(open)
+  return result
+}
+
+const workflowViolations = (text: string): ReadonlyArray<string> => {
+  const violations: Array<string> = []
+  const lines = readLines(text)
+  for (const { number, text: command } of commands(lines)) {
+    for (const rule of commandViolations(command)) {
+      violations.push(`line ${number}: ${rule}`)
+    }
+  }
+  for (const { number, text: line, inBlock } of lines) {
+    if (
+      !inBlock &&
+      /\brun_install\b/.test(line) &&
+      !/^\s*run_install:\s+false(?:\s+#.*)?$/.test(line)
+    ) {
+      violations.push(
+        `line ${number}: pnpm/action-setup must not install (run_install); the install is a step with --frozen-lockfile`,
+      )
+    }
+    if (inBlock || !/\buses['"]?\s*:/.test(line)) continue
+    const uses =
+      /^\s*(?:-\s+)?uses:\s+(?:'([^']*)'|"([^"]*)"|([^\s'"#]+))(?:\s+#.*)?$/.exec(
+        line,
+      )
+    if (uses === null) {
+      violations.push(`line ${number}: cannot read this "uses" with confidence`)
+      continue
+    }
+    const action = uses[1] ?? uses[2] ?? uses[3] ?? ''
+    if (!pinnedAction.test(action)) {
+      violations.push(
+        `line ${number}: an action must be named by a full 40-character commit hash: ${action}`,
+      )
+    }
+  }
+  return violations
+}
+
+const hash = '3d3c42e5aac5ba805825da76410c181273ba90b1'
+
+const valid = `name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@${hash} # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Set up Node.js
+        uses: 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+`
+
+describe('the matcher for workflows', () => {
+  test('lets the workflow of nigel pass', () => {
+    expect(workflowViolations(valid)).toEqual([])
+  })
+
+  test.each([
+    ['a tag', 'actions/checkout@v7'],
+    ['a branch', 'actions/checkout@main'],
+    ['a short hash', 'actions/checkout@3d3c42e'],
+    ['a hash in capitals', `actions/checkout@${hash.toUpperCase()}`],
+    ['no version', 'actions/checkout'],
+    ['a container', 'docker://alpine:3.22'],
+    ['a local action', './.github/actions/setup'],
+  ])('refuses an action named by %s', (_, action) => {
+    const text = valid.replace(`actions/checkout@${hash}`, action)
+    expect(workflowViolations(text)).toEqual([
+      `line 12: an action must be named by a full 40-character commit hash: ${action}`,
+    ])
+  })
+
+  const frozen = 'pnpm install must have --frozen-lockfile'
+  const adds = 'no step adds or updates a package'
+
+  test.each([
+    'pnpm install --frozen-lockfile',
+    'pnpm i --frozen-lockfile',
+    'pnpm --frozen-lockfile install',
+    'CI=1 pnpm install --frozen-lockfile --prefer-offline',
+    'pnpm install --frozen-lockfile && pnpm check',
+    'pnpm check',
+    'pnpm --filter @nigel/engine test',
+  ])('lets "%s" pass', (command) => {
+    const text = valid.replace('pnpm install --frozen-lockfile', command)
+    expect(workflowViolations(text)).toEqual([])
+  })
+
+  test.each([
+    ['pnpm install', frozen],
+    ['pnpm i', frozen],
+    ['pnpm install --no-frozen-lockfile', frozen],
+    ['pnpm install --frozen-lockfile=false', frozen],
+    ['pnpm install # --frozen-lockfile', frozen],
+    ['pnpm check && pnpm install', frozen],
+    ['pnpm add left-pad', adds],
+    ['pnpm add -D left-pad', adds],
+    ['pnpm --filter @nigel/engine add left-pad', adds],
+    ['pnpm update', adds],
+    ['pnpm up --latest', adds],
+    ['pnpm upgrade', adds],
+    ['pnpm dlx create-acme', adds],
+    ['pnpx create-acme', adds],
+    ['pnpm install --frozen-lockfile left-pad', adds],
+    ['npm install', adds],
+    ['npm i left-pad', adds],
+    ['npm ci', adds],
+    ['npm update', adds],
+    ['npx create-acme', adds],
+    ['yarn', adds],
+    ['yarn add left-pad', adds],
+    ['bun add left-pad', adds],
+    ['bun install', adds],
+    ['bunx create-acme', adds],
+    ['echo " #" && pnpm add left-pad', adds],
+  ])('refuses "%s"', (command, rule) => {
+    const text = valid.replace('pnpm install --frozen-lockfile', command)
+    expect(workflowViolations(text)).toEqual([`line 20: ${rule}`])
+  })
+
+  test('reads the commands of a script in a block', () => {
+    const script = `      - run: |
+          pnpm install \\
+            --frozen-lockfile
+          pnpm add left-pad
+        env:
+          CI: 'true'
+`
+    const text = valid.replace('      - run: pnpm check\n', script)
+    expect(workflowViolations(text)).toEqual([`line 24: ${adds}`])
+  })
+
+  const setup =
+    '      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115\n'
+  const runInstall =
+    'line 17: pnpm/action-setup must not install (run_install); the install is a step with --frozen-lockfile'
+
+  test('lets pnpm/action-setup leave the install to a step', () => {
+    const text = valid.replace(
+      setup,
+      `${setup}        with:\n          run_install: false\n`,
+    )
+    expect(workflowViolations(text)).toEqual([])
+  })
+
+  test.each([
+    ['true', '          run_install: true\n'],
+    [
+      'a list of installs',
+      '          run_install: |\n            - args: [--frozen-lockfile]\n',
+    ],
+    ['a flow map', '          { run_install: true }\n'],
+  ])('refuses pnpm/action-setup that installs with %s', (_, input) => {
+    const text = valid.replace(setup, `${setup}        with:\n${input}`)
+    expect(workflowViolations(text)).toEqual([runInstall])
+  })
+
+  test.each([
+    ['a flow map', `      - { uses: actions/checkout@${hash} }`],
+    ['a quoted key', `      - "uses": actions/checkout@${hash}`],
+    ['a value on the next line', '      - uses:'],
+  ])(
+    'refuses a "uses" in %s, which it cannot read with confidence',
+    (_, line) => {
+      const text = valid.replace(
+        `      - uses: actions/checkout@${hash} # v7.0.1`,
+        line,
+      )
+      expect(workflowViolations(text)).toEqual([
+        'line 12: cannot read this "uses" with confidence',
+      ])
+    },
+  )
+
+  test('lets a script mention "uses:"', () => {
+    const script =
+      '      - run: |\n          echo "uses: actions/checkout@v7"\n'
+    expect(
+      workflowViolations(valid.replace('      - run: pnpm check\n', script)),
+    ).toEqual([])
+  })
+})
+
+// Every file under .github/workflows, at any depth.
+const workflowFiles = (): ReadonlyArray<string> =>
+  readdirSync(join(root, '.github/workflows'), {
+    recursive: true,
+    withFileTypes: true,
+  })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1))
+    .sort()
+
+test('every workflow installs with the frozen lock file and pins its actions', () => {
+  const files = workflowFiles()
+  expect(
+    files.length,
+    'the guard finds workflow files to read',
+  ).toBeGreaterThan(0)
+  const violations = files.flatMap((file) =>
+    workflowViolations(readFileSync(join(root, file), 'utf8')).map(
+      (rule) => `${file}: ${rule}`,
+    ),
+  )
+  expect(violations).toEqual([])
+})
