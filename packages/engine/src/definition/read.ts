@@ -11,17 +11,29 @@ import type { DefinitionFiles } from './parse.ts'
 import { Problem } from './problem.ts'
 
 /**
- * A definition folder was not read. `problems` holds what the author can fix:
+ * A definition folder was refused. `problems` holds what the author can fix:
  * a link that points outside the root, or a limit on the files that the folder
- * passes. When the file system failed, `problems` is empty and `cause` holds
- * what it threw.
+ * passes.
  */
 export class DefinitionReadError extends Schema.TaggedError<DefinitionReadError>()(
   'DefinitionReadError',
   {
     message: Schema.String,
     problems: Schema.Array(Problem),
-    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
+
+/**
+ * The file system failed while a definition folder was read. `code` is the
+ * code of Node.js, such as `ENOENT` for a missing folder or `EACCES` for a
+ * missing permission. It is missing when what was thrown has none.
+ */
+export class DefinitionFolderError extends Schema.TaggedError<DefinitionFolderError>()(
+  'DefinitionFolderError',
+  {
+    code: Schema.optional(Schema.String),
+    message: Schema.String,
+    cause: Schema.Defect(),
   },
 ) {}
 
@@ -97,7 +109,7 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
     path: string,
     real: string,
     folders: ReadonlySet<string>,
-  ): Effect.Effect<void, DefinitionReadError> =>
+  ): Effect.Effect<void, DefinitionReadError | DefinitionFolderError> =>
     Effect.gen(function* () {
       const entry = yield* io(real, () => lstat(real))
       if (entry.isSymbolicLink()) {
@@ -115,7 +127,7 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
     path: string,
     real: string,
     folders: ReadonlySet<string>,
-  ): Effect.Effect<void, DefinitionReadError> =>
+  ): Effect.Effect<void, DefinitionReadError | DefinitionFolderError> =>
     Effect.gen(function* () {
       const stats = yield* io(real, () => stat(real))
       if (stats.isFile()) return yield* readOne(path, real, stats)
@@ -149,25 +161,30 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
 function io<A>(
   path: string,
   call: () => Promise<A>,
-): Effect.Effect<A, DefinitionReadError> {
+): Effect.Effect<A, DefinitionFolderError> {
   return Effect.tryPromise({
     try: call,
     catch: (cause) =>
-      new DefinitionReadError({
-        message: `${path} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`,
-        problems: [],
+      new DefinitionFolderError({
+        code: codeOf(cause),
+        message: `${path} could not be read`,
         cause,
       }),
   })
 }
 
-function isMissing(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
+// The code that Node.js gives an error of the file system, such as `ENOENT`.
+function codeOf(error: unknown): string | undefined {
+  return typeof error === 'object' &&
     error !== null &&
     'code' in error &&
-    error.code === 'ENOENT'
-  )
+    typeof error.code === 'string'
+    ? error.code
+    : undefined
+}
+
+function isMissing(error: unknown): boolean {
+  return codeOf(error) === 'ENOENT'
 }
 
 function inside(root: string, target: string): boolean {

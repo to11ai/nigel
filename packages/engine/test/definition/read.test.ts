@@ -14,6 +14,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { parseDefinition } from '../../src/definition/parse.ts'
 import {
+  DefinitionFolderError,
   DefinitionReadError,
   readDefinitionDir,
 } from '../../src/definition/read.ts'
@@ -212,6 +213,7 @@ describe('a symbolic link in a definition folder', () => {
       yield* link(definition, 'shared/grilling', join(folder, 'outside'))
       yield* link(definition, 'skills/grilling', '../shared/grilling')
       const error = yield* Effect.flip(readDefinitionDir(definition))
+      assert.instanceOf(error, DefinitionReadError)
       assert.deepStrictEqual(
         error.problems.map(({ code, file }) => [code, file]),
         [['link_outside', 'skills/grilling']],
@@ -226,6 +228,7 @@ describe('a symbolic link in a definition folder', () => {
       const error = yield* Effect.flip(
         readDefinitionDir(definition, { root: join(folder, 'definition') }),
       )
+      assert.instanceOf(error, DefinitionReadError)
       assert.deepStrictEqual(
         error.problems.map(({ code, file }) => [code, file]),
         [['link_outside', 'skills/grilling']],
@@ -247,6 +250,7 @@ describe('the limits on the files of a folder', () => {
         }
       })
       const error = yield* Effect.flip(readDefinitionDir(definition))
+      assert.instanceOf(error, DefinitionReadError)
       assert.deepStrictEqual(error.problems, [
         {
           level: 'error',
@@ -266,6 +270,7 @@ describe('the limits on the files of a folder', () => {
         'skills/big/c.md': 'x'.repeat(megabyte),
       })
       const error = yield* Effect.flip(readDefinitionDir(definition))
+      assert.instanceOf(error, DefinitionReadError)
       assert.deepStrictEqual(error.problems, [
         {
           level: 'error',
@@ -287,6 +292,7 @@ describe('the limits on the files of a folder', () => {
         files[`skills/big/${i}.md`] = 'x'.repeat(megabyte)
       const { definition } = yield* example(files)
       const error = yield* Effect.flip(readDefinitionDir(definition))
+      assert.instanceOf(error, DefinitionReadError)
       assert.deepStrictEqual(error.problems, [
         {
           level: 'error',
@@ -306,8 +312,9 @@ describe('a folder that cannot be read', () => {
       const error = yield* Effect.flip(
         readDefinitionDir(join(folder, 'missing')),
       )
-      assert.instanceOf(error, DefinitionReadError)
-      assert.deepStrictEqual(error.problems, [])
+      assert.instanceOf(error, DefinitionFolderError)
+      assert.strictEqual(error._tag, 'DefinitionFolderError')
+      assert.strictEqual(error.code, 'ENOENT')
       assert.isDefined(error.cause)
     }),
   )
