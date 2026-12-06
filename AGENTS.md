@@ -87,4 +87,4 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` at the root and decision records under `docs/adr/`. Both are created when the first term or decision is written down. Until `GLOSSARY.md` exists, the terms are in "Terms" of `docs/design/overview.md`, and the change that creates it moves them there. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` at the root holds the terms, and decision records lie under `docs/adr/`. See `docs/agents/domain.md`.
