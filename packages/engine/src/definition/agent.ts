@@ -44,11 +44,12 @@ export type Agent = typeof AgentFile.Type & { readonly instructions: string }
 
 // Splits an agent file at its first two lines `---`. The front matter keeps
 // the first `---`, so that its lines count from the top of the file. A file
-// that does not start with front matter gives nothing.
+// that does not start with front matter gives nothing. A byte-order mark
+// before the first `---` stays in the front matter, whose reader drops it.
 export function splitFrontMatter(
   text: string,
 ): { readonly frontMatter: string; readonly instructions: string } | undefined {
-  const open = /^---[ \t]*\r?\n/u.exec(text)
+  const open = /^\uFEFF?---[ \t]*\r?\n/u.exec(text)
   if (open === null) return undefined
   const close = /^---[ \t]*(\r?\n|$)/mu.exec(text.slice(open[0].length))
   if (close === null) return undefined

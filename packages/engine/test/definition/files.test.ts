@@ -310,6 +310,97 @@ describe('a key that its file does not have', () => {
   })
 })
 
+describe('a YAML text of another file that is not plain data', () => {
+  const tag = (file: string, path: string) => ({
+    level: 'error',
+    code: 'yaml_tag',
+    file,
+    path,
+    message:
+      'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
+  })
+  const twice = (file: string, key: string, line: number) => ({
+    level: 'error',
+    code: 'yaml_duplicate_key',
+    file,
+    path: `/${key}`,
+    message: `"${key}" comes twice in this map; a key stands once`,
+    line,
+    column: 1,
+  })
+
+  test.each([
+    [
+      'a tag',
+      'image: node:24\n',
+      'image: !custom node:24\ncolour: blue\n',
+      tag('environments/docker-node.yaml', '/image'),
+    ],
+    [
+      'a key that comes twice',
+      'sandbox: docker\n',
+      'sandbox: docker\nsandbox: docker\ncolour: blue\n',
+      twice('environments/docker-node.yaml', 'sandbox', 2),
+    ],
+  ])(
+    'with %s in an environment file is only that problem, with the name of the file',
+    async (_, from, to, problem) => {
+      const files = await example()
+      const { definition, problems } = parseDefinition({
+        ...files,
+        'environments/docker-node.yaml': (
+          files['environments/docker-node.yaml'] ?? ''
+        ).replace(from, to),
+      })
+      expect(problems).toEqual([problem])
+      expect(definition).toBeUndefined()
+    },
+  )
+
+  test.each([
+    [
+      'a tag',
+      'environment: docker-node\n',
+      'environment: !custom docker-node\ncolour: blue\n',
+      tag('agents/planner.md', '/environment'),
+    ],
+    [
+      'a key that comes twice',
+      'environment: docker-node\n',
+      'environment: docker-node\nenvironment: docker-node\ncolour: blue\n',
+      twice('agents/planner.md', 'environment', 4),
+    ],
+  ])(
+    'with %s in the front matter of an agent file is only that problem, with the name of the file',
+    async (_, from, to, problem) => {
+      const files = await example()
+      const { definition, problems } = parseDefinition({
+        ...files,
+        'agents/planner.md': (files['agents/planner.md'] ?? '').replace(
+          from,
+          to,
+        ),
+      })
+      expect(problems).toEqual([problem])
+      expect(definition).toBeUndefined()
+    },
+  )
+})
+
+describe('an agent file that starts with a byte-order mark', () => {
+  test('is read like the same file without it', async () => {
+    const files = await example()
+    const { definition, problems } = parseDefinition({
+      ...files,
+      'agents/planner.md': `\uFEFF${files['agents/planner.md']}`,
+    })
+    expect(problems).toEqual([])
+    expect(definition?.agents.planner).toEqual(
+      parseDefinition(files).definition?.agents.planner,
+    )
+  })
+})
+
 describe('a definition without project.yaml', () => {
   test('is one problem, and no definition is returned', async () => {
     const { definition, problems } = parseDefinition(
