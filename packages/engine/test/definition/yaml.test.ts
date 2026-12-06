@@ -104,4 +104,21 @@ describe('reading one YAML text alone', () => {
       Result.succeed({ a: 1, when: '!result.ok' }),
     )
   })
+
+  // Why 50,000: a file of 1 MB holds about as many keys, and a check that
+  // compares each key with every earlier one takes minutes for them.
+  test('finds a key that comes twice among 50,000 keys of one map in time', () => {
+    const keys = Array.from({ length: 50_000 }, (_, index) => `k${index}: 1`)
+    const text = `${keys.join('\n')}\nk0: 2\n`
+    expect(readYaml('a.yaml', text)).toEqual(
+      Result.fail([
+        expect.objectContaining({
+          code: 'yaml_duplicate_key',
+          path: '/k0',
+          line: 50_001,
+          column: 1,
+        }),
+      ]),
+    )
+  })
 })

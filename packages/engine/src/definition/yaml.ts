@@ -22,9 +22,7 @@ export function readYaml(
   text: string,
 ): Result.Result<unknown, ReadonlyArray<Problem>> {
   const { document, lineCounter } = parseYaml(text)
-  const syntax = document.errors.filter(
-    (error) => error.code !== 'DUPLICATE_KEY',
-  )
+  const syntax = document.errors
   // Why only the first: later errors of a broken text mostly follow from it.
   const faults =
     syntax[0] === undefined
@@ -70,9 +68,13 @@ export function parseYaml(text: string): {
   // Why the mark goes: it would count as a character of the first line.
   // Why `core`: a `%YAML 1.1` directive would otherwise switch to the schema
   // of YAML 1.1, in which `yes` and `on` are true.
+  // Why no `uniqueKeys`: the library compares each key with every earlier
+  // one, which takes minutes for the keys of a large file. `faultsIn` finds a
+  // key that comes twice.
   const document = parseDocument(text.replace(/^\uFEFF/u, ''), {
     schema: 'core',
     version: '1.2',
+    uniqueKeys: false,
     lineCounter,
   })
   return { document, lineCounter }
@@ -139,15 +141,15 @@ function faultsIn(
       ? []
       : [{ path, code: 'yaml_tag', message: tagMessage, offset }]
   if (isMap(node)) {
+    const seen = new Set<string>()
     return [
       ...own,
-      ...node.items.flatMap((pair, index) => {
+      ...node.items.flatMap((pair) => {
         const key = String(scalarValue(pair.key))
         const at = [...path, key]
         const keyOffset = (pair.key as Node | null)?.range?.[0]
-        const twice = node.items
-          .slice(0, index)
-          .some((earlier) => String(scalarValue(earlier.key)) === key)
+        const twice = seen.has(key)
+        seen.add(key)
         return [
           ...(twice
             ? [
