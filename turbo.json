@@ -9,6 +9,9 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/.npmrc",
+        "$TURBO_ROOT$/.pnpmfile.cjs",
+        "$TURBO_ROOT$/.pnpmfile.mjs",
         "$TURBO_ROOT$/.github/workflows/**"
       ]
     },

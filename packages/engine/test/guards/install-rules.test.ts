@@ -298,6 +298,10 @@ const pnpmVersionViolations = (text: string): ReadonlyArray<string> => {
   return violations
 }
 
+// pnpm loads a hook file when it is there, and a hook can change what a
+// package depends on.
+const hookFiles = ['.pnpmfile.cjs', '.pnpmfile.mjs']
+
 // pnpm reads the address of a registry from .npmrc, next to credentials and
 // certificates. A line that starts with `;` or `#` is a comment.
 const npmrcViolations = (text: string): ReadonlyArray<string> =>
@@ -654,14 +658,29 @@ test('no other file of the repository changes what pnpm installs', () => {
         (rule) => `.npmrc: ${rule}`,
       )
     : []
-  // pnpm loads a hook file when it is there, and a hook can change what a
-  // package depends on.
-  for (const file of ['.pnpmfile.cjs', '.pnpmfile.mjs']) {
+  for (const file of hookFiles) {
     if (existsSync(join(repositoryRoot, file))) {
       violations.push(`${file}: the repository must hold no hook file of pnpm`)
     }
   }
   expect(violations).toEqual([])
+})
+
+// Turborepo restores the result of the test task while its inputs are
+// unchanged. These files lie outside the package, so the task names them.
+test('the test task runs again when a file changes that a guard reads', () => {
+  const turbo: { tasks: { test: { inputs: ReadonlyArray<string> } } } =
+    JSON.parse(readFileSync(join(repositoryRoot, 'turbo.json'), 'utf8'))
+  const files = [
+    'package.json',
+    'pnpm-workspace.yaml',
+    '.github/workflows/**',
+    '.npmrc',
+    ...hookFiles,
+  ]
+  expect(turbo.tasks.test.inputs).toEqual(
+    expect.arrayContaining(files.map((file) => `$TURBO_ROOT$/${file}`)),
+  )
 })
 
 test('pnpm-workspace.yaml keeps the rules for installs', () => {
