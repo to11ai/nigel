@@ -118,6 +118,8 @@ const backends = new WeakMap<PoolClient, number>()
 // of this very transaction. A cancel that comes when no statement runs changes
 // nothing, and a rollback that a cancel ends leaves a connection that is not
 // given out again; the server then ends its transaction.
+const cancelConnectMs = 3_000
+
 const cancelOnInterrupt = (
   address: string,
   client: PoolClient,
@@ -128,7 +130,13 @@ const cancelOnInterrupt = (
   return Effect.acquireUseRelease(
     Effect.tryPromise({
       try: async () => {
-        const canceller = new Client({ connectionString: address })
+        // Why the limit: a cancel that cannot connect would otherwise hold
+        // the connection of the transaction for good. Without the cancel the
+        // rollback still comes, once the statement ends.
+        const canceller = new Client({
+          connectionString: address,
+          connectionTimeoutMillis: cancelConnectMs,
+        })
         canceller.on('error', () => {})
         await canceller.connect()
         return canceller

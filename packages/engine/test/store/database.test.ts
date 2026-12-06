@@ -1,3 +1,4 @@
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Option } from 'effect'
 import { inject } from 'vitest'
@@ -9,6 +10,40 @@ const databaseExists = (name: string) =>
   onServer('select 1 from pg_database where datname = $1', [name]).pipe(
     Effect.map((rows) => rows.length === 1),
   )
+
+/**
+ * A proxy in front of the test server. It forwards each connection until
+ * `silence` is called, and afterwards takes a new connection and never
+ * answers it.
+ */
+const silencingProxy = Effect.acquireRelease(
+  Effect.promise(async () => {
+    const target = new URL(inject('databaseOwnerAddress'))
+    const sockets = new Set<Socket>()
+    let silent = false
+    const server = createServer((client) => {
+      sockets.add(client)
+      if (silent) return
+      const upstream = connect(Number(target.port), target.hostname)
+      sockets.add(upstream)
+      client.pipe(upstream).pipe(client)
+      client.on('error', () => upstream.destroy())
+      upstream.on('error', () => client.destroy())
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    return {
+      port: (server.address() as AddressInfo).port,
+      silence: () => {
+        silent = true
+      },
+      close: () => {
+        for (const socket of sockets) socket.destroy()
+        server.close()
+      },
+    }
+  }),
+  (proxy) => Effect.sync(() => proxy.close()),
+)
 
 describe('the database service', () => {
   it.effect('is provided by its layer', () =>
@@ -236,6 +271,41 @@ describe('a transaction', () => {
 
   // Live time, as above. The pool of the service holds 10 connections, the
   // default of pg; the test takes more than that.
+  // Live time, as above.
+  it.live(
+    'that is interrupted when no new connection gets through ends',
+    () =>
+      Effect.gen(function* () {
+        const { name } = yield* testDatabase
+        const proxy = yield* silencingProxy
+        const url = new URL(inject('databaseOwnerAddress'))
+        url.port = String(proxy.port)
+        url.pathname = `/${name}`
+        const database = yield* Database.connect(url.href)
+
+        const started = yield* Deferred.make<void>()
+        const fiber = yield* Effect.forkChild(
+          database.transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.query('select 1')
+              yield* Deferred.succeed(started, undefined)
+              return yield* Effect.never
+            }),
+          ),
+        )
+        yield* Deferred.await(started)
+        // From here on a new connection is taken and never answered.
+        proxy.silence()
+
+        const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber))
+        const ended = yield* Fiber.await(interrupting).pipe(
+          Effect.timeoutOption('8 seconds'),
+        )
+        assert.isTrue(Option.isSome(ended), 'the interrupt waited for ever')
+      }),
+    15_000,
+  )
+
   it.live('that is interrupted while the pool is full ends at once', () =>
     Effect.gen(function* () {
       const { name, owner } = yield* testDatabase
