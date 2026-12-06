@@ -2,14 +2,7 @@
 
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  rm,
-  utimes,
-  writeFile,
-} from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,29 +10,32 @@ import { afterEach, assert, beforeEach, describe, it } from 'vitest'
 import { removeDeadFolders, startServer } from './database.ts'
 
 let directory: string
+let servers: ChildProcess[]
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+  servers = []
 })
 
 afterEach(async () => {
+  for (const server of servers) server.kill('SIGKILL')
   await rm(directory, { recursive: true, force: true })
 })
 
-/** A folder as a server leaves it: the first line of postmaster.pid is its process id. */
-async function folder(
-  name: string,
-  options: { pid?: number; ageMs?: number } = {},
-) {
+/**
+ * A folder as a run and its server leave it: its name holds the process id of
+ * the run, and the first line of postmaster.pid that of the server.
+ */
+async function folder(name: string, options: { server?: number } = {}) {
   const path = join(directory, name)
   await mkdir(path)
-  if (options.pid !== undefined) {
-    await writeFile(join(path, 'postmaster.pid'), `${options.pid}\n${path}\n`)
+  if (options.server !== undefined) {
+    await writeFile(
+      join(path, 'postmaster.pid'),
+      `${options.server}\n${path}\n`,
+    )
   }
-  if (options.ageMs !== undefined) {
-    const then = new Date(Date.now() - options.ageMs)
-    await utimes(path, then, then)
-  }
+  return path
 }
 
 /** The id of a process that has ended. */
@@ -49,25 +45,79 @@ function deadPid(): number {
   return pid
 }
 
-const hour = 60 * 60 * 1000
+/**
+ * A process in place of a server in `folder`. Its command line names the
+ * folder, and on SIGINT it removes postmaster.pid and ends, as a server does.
+ */
+async function fakeServer(folder: string): Promise<ChildProcess> {
+  const pidFile = join(folder, 'postmaster.pid')
+  const server = spawn(
+    process.execPath,
+    [
+      '-e',
+      `process.on('SIGINT', () => {
+        require('node:fs').rmSync(${JSON.stringify(pidFile)})
+        process.exit(0)
+      })
+      setInterval(() => {}, 60_000)
+      process.stdout.write('ready')`,
+      '--',
+      '-D',
+      folder,
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  )
+  servers.push(server)
+  await new Promise((resolve) => server.stdout?.once('data', resolve))
+  assert.isDefined(server.pid)
+  await writeFile(pidFile, `${server.pid}\n${folder}\n`)
+  return server
+}
 
 describe('before a run starts a server', () => {
-  it('removes the folders that killed runs left behind', async () => {
-    await folder('nigel-test-dead-server', { pid: deadPid() })
-    await folder('nigel-test-dead-server-in-initdb', { pid: -deadPid() })
-    await folder('nigel-test-no-server-old', { ageMs: 2 * hour })
-    await folder('nigel-test-running-server', { pid: process.pid })
-    await folder('nigel-test-no-server-young')
-    await folder('other-dead-server', { pid: deadPid() })
+  it('removes the folders of runs that have ended', async () => {
+    const run = deadPid()
+    await folder(`nigel-test-${run}-dead-server`, { server: deadPid() })
+    await folder(`nigel-test-${run}-dead-server-in-initdb`, {
+      server: -deadPid(),
+    })
+    await folder(`nigel-test-${run}-no-server`)
+    // A process that took the id of a killed server, here this one.
+    await folder(`nigel-test-${run}-server-id-reused`, { server: process.pid })
+    await folder(`nigel-test-${process.pid}-no-server`)
+    await folder('nigel-test-no-run', { server: deadPid() })
+    await folder('other-dead-server', { server: deadPid() })
 
     await removeDeadFolders(directory)
 
     assert.deepStrictEqual((await readdir(directory)).sort(), [
-      // A run may own the server, or be about to start one.
-      'nigel-test-no-server-young',
-      'nigel-test-running-server',
+      // The run lives and may be about to start its server.
+      `nigel-test-${process.pid}-no-server`,
       // Not a folder of a test run.
+      'nigel-test-no-run',
       'other-dead-server',
+    ])
+  })
+
+  it('stops the server of a run that has ended and removes its folder', async () => {
+    const path = await folder(`nigel-test-${deadPid()}-running-server`)
+    const server = await fakeServer(path)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
+    assert.deepStrictEqual(await readdir(directory), [])
+  })
+
+  it('leaves the server and the folder of a run that lives', async () => {
+    const path = await folder(`nigel-test-${process.pid}-running-server`)
+    const server = await fakeServer(path)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(isRunning(server.pid ?? 0), 'the server has ended')
+    assert.deepStrictEqual(await readdir(directory), [
+      `nigel-test-${process.pid}-running-server`,
     ])
   })
 })
@@ -172,12 +222,18 @@ async function hasEnded(pid: number, ms: number): Promise<boolean> {
 /** Stops what a run that failed its test left behind. */
 async function cleanUp(run: ChildRun | undefined): Promise<void> {
   if (run === undefined) return
-  if (run.child.exitCode === null && run.child.signalCode === null) {
-    process.kill(-(run.child.pid ?? 0), 'SIGKILL')
-  }
   if (isRunning(run.server.pid)) {
     process.kill(run.server.pid, 'SIGINT')
     await hasEnded(run.server.pid, 10_000)
+  }
+  // What is left of its process group, such as the workers of a run whose
+  // own process alone was killed.
+  if (run.child.pid !== undefined) {
+    try {
+      process.kill(-run.child.pid, 'SIGKILL')
+    } catch {
+      // The group has ended.
+    }
   }
   await rm(run.server.folder, { recursive: true, force: true })
 }
@@ -224,6 +280,37 @@ describe('a run that is interrupted', () => {
     },
     60_000,
   )
+})
+
+describe('a run that is killed with SIGKILL', () => {
+  it('leaves its server, which the sweep of the next run stops and removes', async () => {
+    let run: ChildRun | undefined
+    try {
+      // The run makes its folder in `directory`, where the sweep below looks.
+      run = await startRun({ TMPDIR: directory })
+      // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
+      // the same process group and would die with it.
+      const killed = new Promise((resolve) => run?.child.once('exit', resolve))
+      run.child.kill('SIGKILL')
+      await killed
+      // Nothing can run in a process that is killed so.
+      assert.isTrue(isRunning(run.server.pid), 'the server has ended')
+      assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
+
+      await removeDeadFolders(directory)
+
+      assert.isTrue(
+        await hasEnded(run.server.pid, 5000),
+        `the server still runs\n${run.output()}`,
+      )
+      assert.isFalse(
+        existsSync(run.server.folder),
+        `the folder is still there\n${run.output()}`,
+      )
+    } finally {
+      await cleanUp(run)
+    }
+  }, 60_000)
 })
 
 describe('NIGEL_TEST_DATABASE_LOG=1', () => {
