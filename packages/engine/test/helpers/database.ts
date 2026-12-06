@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { Context, Effect, Layer } from 'effect'
-import { inject } from 'vitest'
+import { inject, type ProvidedContext } from 'vitest'
 import { Database } from '../../src/store/database.ts'
 
 export interface TestDatabaseService {
@@ -48,10 +48,7 @@ export const onServer = (text: string, parameters?: ReadonlyArray<unknown>) =>
     Effect.scoped,
   )
 
-function inDatabase(
-  address: 'databaseOwnerAddress' | 'databaseAppAddress',
-  name: string,
-): string {
+function inDatabase(address: keyof ProvidedContext, name: string): string {
   const url = new URL(inject(address))
   url.pathname = `/${name}`
   return url.href
