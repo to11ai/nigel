@@ -1,10 +1,11 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText } from './duration.ts'
-import { didYouMean, type UnexpectedKeyProblem } from './issues.ts'
+import type { UnexpectedKeyProblem } from './issues.ts'
 import { laterPlaces, severalEvents } from './later.ts'
 import { definitionLimits } from './limits.ts'
 import { type ResultSchemas, StageResult } from './result.ts'
 import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
+import { didYouMean, listed, quoted } from './words.ts'
 
 // The keys that every stage may have.
 const common = {
@@ -98,12 +99,12 @@ const ArtifactKinds = Schema.Union([
 // these keys, or more than one. A key that is near one of them was meant.
 function noKind(article: string, noun: string, keys: ReadonlyArray<string>) {
   const what = `${article} ${noun}`
-  const list = `${keys.slice(0, -1).join(', ')} and ${keys.at(-1)}`
+  const list = listed(keys, 'and')
   return (present: ReadonlyArray<string>, written: ReadonlyArray<string>) => {
     if (present.length > 1) {
-      const named = present.map((key) => `"${key}"`)
+      const named = listed(present.map(quoted), 'and')
       return {
-        message: `${what} has only one of the keys ${list}, and this one has ${named.slice(0, -1).join(', ')} and ${named.at(-1)}`,
+        message: `${what} has only one of the keys ${list}, and this one has ${named}`,
       }
     }
     const message = `${what} needs one of the keys ${list}, which says what kind of ${noun} it is`
@@ -409,11 +410,11 @@ function keysOfOtherKinds(
     if (own.has(key)) continue
     const kinds = stageKinds.filter((other) => keysOfKind[other].includes(key))
     problems[key] = {
-      message: `"${key}" is for a stage with ${kinds.map((other) => `"${other}"`).join(' or ')}`,
+      message: `${quoted(key)} is for a stage with ${listed(kinds.map(quoted), 'or')}`,
     }
   }
   for (const key of keysUnder[kind] ?? []) {
-    problems[key] = { message: `"${key}" belongs under "${kind}"` }
+    problems[key] = { message: `${quoted(key)} belongs under ${quoted(kind)}` }
   }
   return { ...problems, ...ownWords[kind] }
 }
@@ -436,7 +437,7 @@ const ownWords: Partial<
     ['result', 'passes', 'stops'].map((key) => [
       key,
       {
-        message: `a loop has no result of its own; put "${key}" on a stage inside it`,
+        message: `a loop has no result of its own; put ${quoted(key)} on a stage inside it`,
       },
     ]),
   ),

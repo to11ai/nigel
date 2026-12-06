@@ -1,6 +1,7 @@
 import { SchemaAST, type SchemaIssue } from 'effect'
 import { laterKey, laterList } from './later.ts'
 import { type Fault, type Problem, pointer } from './problem.ts'
+import { didYouMean, listed, quoted } from './words.ts'
 
 // Turns what a schema found in one file into problems. The problems are made
 // from Effect's list of what did not fit, not from its text, so a message
@@ -99,45 +100,6 @@ function nameOf(path: ReadonlyArray<string>): string {
     return `an item of ${quoted(path.at(-2))}`
   }
   return quoted(key)
-}
-
-// `Did you mean "prompt"?` when one of the words is near the given one: at
-// most two letters apart, and fewer than half of its letters.
-export function didYouMean(
-  given: string,
-  words: ReadonlyArray<string>,
-): string | undefined {
-  let nearest: string | undefined
-  let best = Number.POSITIVE_INFINITY
-  for (const word of words) {
-    const distance = editDistance(given.toLowerCase(), word.toLowerCase())
-    if (distance < best) {
-      nearest = word
-      best = distance
-    }
-  }
-  if (nearest === undefined || best > 2) return undefined
-  if (best * 2 >= Math.max(given.length, nearest.length)) return undefined
-  return `Did you mean ${quoted(nearest)}?`
-}
-
-// The number of letters to add, remove or change to turn one word into the
-// other.
-function editDistance(a: string, b: string): number {
-  let previous = Array.from({ length: b.length + 1 }, (_, j) => j)
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i]
-    for (let j = 1; j <= b.length; j++) {
-      const change = a[i - 1] === b[j - 1] ? 0 : 1
-      current[j] = Math.min(
-        (previous[j] ?? 0) + 1,
-        (current[j - 1] ?? 0) + 1,
-        (previous[j - 1] ?? 0) + change,
-      )
-    }
-    previous = current
-  }
-  return previous[b.length] ?? 0
 }
 
 // `map` is the map whose keys the issue is about, so that a missing key can
@@ -265,10 +227,7 @@ function notInList(
   input: unknown,
   path: ReadonlyArray<string>,
 ): Fault {
-  const quotedList = list.map(quoted)
-  const last = quotedList.pop()
-  const values =
-    quotedList.length === 0 ? last : `${quotedList.join(', ')} or ${last}`
+  const values = listed(list.map(quoted), 'or')
   const hint = typeof input === 'string' ? didYouMean(input, list) : undefined
   return {
     path,
@@ -324,8 +283,4 @@ function wordFor(schema: SchemaAST.AST): string {
     default:
       return 'another value'
   }
-}
-
-function quoted(key: string | undefined): string {
-  return JSON.stringify(key ?? '')
 }

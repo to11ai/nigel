@@ -1,5 +1,6 @@
 import type { SchemaAST } from 'effect'
 import type { Problem } from './problem.ts'
+import { quoted } from './words.ts'
 
 // The keys that the design promises for a later milestone, by the place
 // that will take them: the milestone and what it brings. Such a key is
@@ -94,7 +95,7 @@ export function laterKey(
       const [milestone, what] = later
       return {
         code: 'later_milestone',
-        message: `"${key}" comes with ${milestone} (${what}). 0.1 does not accept it.`,
+        message: `${quoted(key)} comes with ${milestone} (${what}). 0.1 does not accept it.`,
       }
     }
   }

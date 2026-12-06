@@ -12,6 +12,7 @@ import {
   type YAMLError,
 } from 'yaml'
 import { type Fault, type Problem, pointer } from './problem.ts'
+import { quoted } from './words.ts'
 
 // Reads one YAML text of a definition, or of anything else that must hold
 // plain data. It gives the value of the text, or the problems that make the
@@ -127,7 +128,7 @@ function faultsIn(
       {
         path,
         code: 'yaml_alias',
-        message: `an alias repeats the value of "&${node.source}"; each value is written out where it is used`,
+        message: `an alias repeats the value of ${quoted(`&${node.source}`)}; each value is written out where it is used`,
         hint: 'Put a shared schema into a file under schemas/ and name it in result.',
         offset,
       },
@@ -153,7 +154,7 @@ function faultsIn(
                 {
                   path: at,
                   code: 'yaml_duplicate_key',
-                  message: `"${key}" comes twice in this map; a key stands once`,
+                  message: `${quoted(key)} comes twice in this map; a key stands once`,
                   offset: keyOffset,
                 },
               ]

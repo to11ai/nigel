@@ -1,4 +1,5 @@
 import { type Problem, pointer } from './problem.ts'
+import { quoted } from './words.ts'
 
 // The rules of form that the schema of a file does not say alone. They read
 // the value of a file as YAML gave it, so they find their faults also when
@@ -98,7 +99,7 @@ function envValues(
         file,
         path: pointer([...path, name]),
         message: `a value of env is text, and YAML reads this one as ${read}`,
-        hint: `Write it in quotes, such as ${name}: "${String(value)}".`,
+        hint: `Write it in quotes, such as ${name}: ${quoted(String(value))}.`,
       },
     ]
   })
@@ -119,8 +120,8 @@ function variablesTwice(
       code: 'variable_twice',
       file,
       path: pointer([...path, 'env', name]),
-      message: `"${name}" is set in both with and env of this stage; a variable of a run is set once`,
-      hint: `Keep "${name}" in with for an expression, or in env for text.`,
+      message: `${quoted(name)} is set in both with and env of this stage; a variable of a run is set once`,
+      hint: `Keep ${quoted(name)} in with for an expression, or in env for text.`,
     }))
 }
 
@@ -142,7 +143,7 @@ export function fileNameForm(file: string, name: string): Array<Problem> {
       code: 'name_form',
       file,
       path: '/',
-      message: `a name that comes from a file, as "${name}" does, ${fileNameRule}`,
+      message: `a name that comes from a file, as ${quoted(name)} does, ${fileNameRule}`,
       ...(fileNamePattern.test(better)
         ? {
             hint: `Rename it to ${file.slice(0, at)}${better}${file.slice(at + name.length)}.`,
