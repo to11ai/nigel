@@ -1,4 +1,4 @@
-import type { SchemaIssue } from 'effect'
+import type { SchemaAST } from 'effect'
 import type { Problem } from './problem.ts'
 
 // The keys that the design promises for a later milestone, by the place
@@ -76,28 +76,15 @@ export const severalEvents = {
     'a gate that names several events comes with 0.3. 0.1 does not accept a list under "on".',
 }
 
-// A key of a later milestone, found where a schema found an unknown key, or
-// a list where a map stands that takes a list in a later milestone. Nothing
-// for every other issue.
-export function laterMilestone(
-  issue: SchemaIssue.Issue,
-  path: ReadonlyArray<string>,
-):
-  | {
-      readonly path: ReadonlyArray<string>
-      readonly code: string
-      readonly message: string
-    }
-  | undefined {
-  if (issue._tag === 'InvalidType') {
-    const message = issue.ast.annotations?.laterList
-    return typeof message === 'string' && Array.isArray(issue.input)
-      ? { path, code: 'later_milestone', message }
-      : undefined
-  }
-  const key = path.at(-1)
-  if (issue._tag !== 'UnexpectedKey' || key === undefined) return undefined
-  const places = issue.ast.annotations?.laterPlaces
+// What a later milestone says about a key that a map does not take: the
+// milestone that brings it, when one of the places of the map has the key.
+// Nothing for every other key. issues.ts asks this where an unexpected key
+// becomes a problem.
+export function laterKey(
+  ast: SchemaAST.AST,
+  key: string,
+): { readonly code: string; readonly message: string } | undefined {
+  const places = ast.annotations?.laterPlaces
   if (!Array.isArray(places)) return undefined
   for (const place of places as ReadonlyArray<LaterPlace>) {
     const keys: Readonly<Record<string, readonly [string, string]>> =
@@ -106,13 +93,24 @@ export function laterMilestone(
     if (later !== undefined) {
       const [milestone, what] = later
       return {
-        path,
         code: 'later_milestone',
         message: `"${key}" comes with ${milestone} (${what}). 0.1 does not accept it.`,
       }
     }
   }
   return undefined
+}
+
+// A list where a map stands that takes a list in a later milestone. Nothing
+// for every other value.
+export function laterList(
+  ast: SchemaAST.AST,
+  input: unknown,
+): { readonly code: string; readonly message: string } | undefined {
+  const message = ast.annotations?.laterList
+  return typeof message === 'string' && Array.isArray(input)
+    ? { code: 'later_milestone', message }
+    : undefined
 }
 
 // A file of a later milestone: each file under `processes/` is one problem.

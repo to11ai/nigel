@@ -1,5 +1,5 @@
 import { JsonPointer, SchemaAST, type SchemaIssue } from 'effect'
-import { laterMilestone } from './later.ts'
+import { laterKey, laterList } from './later.ts'
 import type { Problem } from './problem.ts'
 
 // Turns what a schema found in one file into problems. The problems are made
@@ -45,10 +45,13 @@ export interface UnexpectedKeyProblem {
   readonly hint?: string
 }
 
-// A key that the map at `path` does not take. The map's own words come first,
-// then the plain `unknown_key` with the nearest key that the map takes.
+// A key that the map at `path` does not take. A key of a later milestone
+// names its milestone (later.ts), then the map's own words come, then the
+// plain `unknown_key` with the nearest key that the map takes.
 function unexpectedKey(ast: SchemaAST.AST, path: ReadonlyArray<string>): Fault {
   const key = path.at(-1) ?? ''
+  const later = laterKey(ast, key)
+  if (later !== undefined) return { path, ...later }
   const own = annotationsOf(ast).unexpectedKeys?.[key]
   if (own !== undefined) {
     return {
@@ -151,10 +154,6 @@ function walk(
   path: ReadonlyArray<string>,
   map?: SchemaAST.AST,
 ): ReadonlyArray<Fault> {
-  // A key or a form of a later milestone names its milestone (later.ts).
-  const later = laterMilestone(issue, path)
-  if (later !== undefined) return [later]
-
   switch (issue._tag) {
     case 'Pointer':
       return walk(issue.issue, [...path, ...issue.path.map(String)], map)
@@ -170,8 +169,12 @@ function walk(
         return issue.issues.flatMap((inner) => walk(inner, path, map))
       }
       return [wrongValue(issue.ast, issue.input, path)]
-    case 'InvalidType':
+    case 'InvalidType': {
+      // A form of a later milestone names its milestone (later.ts).
+      const later = laterList(issue.ast, issue.input)
+      if (later !== undefined) return [{ path, ...later }]
       return [wrongValue(issue.ast, issue.input, path)]
+    }
     case 'UnexpectedKey':
       return [unexpectedKey(issue.ast, path)]
     case 'MissingKey': {
