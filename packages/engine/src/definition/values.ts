@@ -1,0 +1,71 @@
+import { Effect, Schema, SchemaGetter, SchemaIssue } from 'effect'
+
+// The values that the files of a definition share. The key says what a
+// value holds: text is used as it stands, and an expression is read by the
+// engine.
+
+export const Text = Schema.String
+
+// A CEL expression. Parsing keeps its text as it stands.
+export const Expression = Schema.String
+
+// One name or a list of names, always a list after parsing.
+export const Needs = Schema.Union([Text, Schema.Array(Text)]).pipe(
+  Schema.decodeTo(Schema.Array(Text), {
+    decode: SchemaGetter.transform((needs: string | ReadonlyArray<string>) =>
+      typeof needs === 'string' ? [needs] : needs,
+    ),
+    encode: SchemaGetter.transform((needs: ReadonlyArray<string>) => needs),
+  }),
+  Schema.withDecodingDefaultKey(Effect.succeed([])),
+)
+
+// A JSON Schema written in place.
+export const JsonSchemaObject = Schema.Record(Schema.String, Schema.Unknown)
+
+// A list that may be absent, and is then empty.
+export const listOf = <S extends Schema.Top>(item: S) =>
+  Schema.Array(item).pipe(Schema.withDecodingDefaultKey(Effect.succeed([])))
+
+// A map of text keys that may be absent, and is then empty.
+export const mapOf = <S extends Schema.Top>(value: S) => {
+  const map = Schema.Record(Schema.String, value)
+  return map.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed({} as typeof map.Encoded)),
+  )
+}
+
+// A map whose kind one of its keys names, such as `agent` or `run` for a
+// stage. The kind is chosen by that key before the map is decoded, and the
+// parsed map carries it as `kind`. Why: a union of maps that fails reports
+// the faults of every member, and an author meant one of them.
+export function kindByKey<Kinds extends { readonly kind: string }>(
+  kinds: Schema.Top,
+  keys: ReadonlyArray<Kinds['kind']>,
+  message: string,
+) {
+  return {
+    decode: SchemaGetter.transformEffect(
+      (map: { readonly [key: string]: unknown }) => {
+        const present = keys.filter((key) => Object.hasOwn(map, key))
+        const [kind] = present
+        if (kind === undefined || present.length > 1) {
+          return Effect.fail(new SchemaIssue.InvalidValue({ message }, map))
+        }
+        // `kind` is the parsed form's key, and no author writes it.
+        if (Object.hasOwn(map, 'kind')) {
+          return Effect.fail(
+            new SchemaIssue.Pointer(
+              ['kind'],
+              new SchemaIssue.UnexpectedKey(kinds.ast, map.kind),
+            ),
+          )
+        }
+        return Effect.succeed({ ...map, kind } as unknown as Kinds)
+      },
+    ),
+    encode: SchemaGetter.transform(
+      ({ kind: _, ...map }: Kinds): { readonly [key: string]: unknown } => map,
+    ),
+  }
+}

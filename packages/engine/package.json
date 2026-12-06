@@ -9,7 +9,8 @@
   },
   "dependencies": {
     "effect": "^4.1.7",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@effect/tsgo": "0.74.1",

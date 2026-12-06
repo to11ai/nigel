@@ -1,0 +1,22 @@
+import { Schema } from 'effect'
+
+// A code is made of lower-case words that `_` joins. It keeps its meaning
+// for good, and a new kind of problem gets a new code.
+export const problemCodePattern = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/u
+
+// One fault of a definition, as plain data that can be written as JSON.
+export const Problem = Schema.Struct({
+  level: Schema.Literals(['error', 'warning', 'unchecked']),
+  code: Schema.String.check(Schema.isPattern(problemCodePattern)),
+  // The path of the file in the definition. A problem about no file has none.
+  file: Schema.optionalKey(Schema.String),
+  // A JSON pointer to the key that the problem is about. `/` is the whole file.
+  path: Schema.String,
+  line: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  column: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  ),
+  message: Schema.String,
+  hint: Schema.optionalKey(Schema.String),
+})
+export type Problem = typeof Problem.Type

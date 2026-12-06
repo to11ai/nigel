@@ -74,6 +74,7 @@ A tool or dependency is chosen as [AGENTS.md](../../AGENTS.md#dependencies) says
 | Type check | TypeScript 7 (`typescript`), run through `@effect/tsgo` | `effect-tsgo tsc` runs a build of the installed TypeScript with the diagnostics of Effect added, and it leaves `node_modules` unchanged. Among them are an effect that is neither yielded nor assigned, an API that Effect 4 removed or renamed, and an API that is marked unstable. Options decide whether they fail the check, and here they do. The one exception is `@effect/vitest`, which is marked unstable and is allowed in `test/`. |
 | Programming model | Effect 4 (`effect`), its stable core in 0.1 | See [Effect is the programming model](../adr/0001-effect-as-the-programming-model.md). Effect 4 is a release with long-term support, at least three years of bug and security fixes. An API marked `@stability stable` changes in a breaking way only in a major release, and one marked `@stability unstable` may do so in a minor release. |
 | nigel's own schemas | The `Schema` module of `effect` | It ships inside `effect`, is marked stable, and defines, validates and transforms structured data with typed encoding and decoding. No second schema library is a direct dependency. |
+| Reading YAML | `yaml` | It collects every error and warning of a text, each with a code that stays the same and with its line and column, and it gives the position of every key, so a problem points at its place. A key that comes twice is an error by default, and an alias is found with its position. It is written in TypeScript and has no dependency and no install script. The options with data are in #2. |
 | Lint and format | Biome (`@biomejs/biome`) | One tool lints and formats TypeScript, JSON and YAML, applies its safe fixes with `--write`, and reports its diagnostics in context. Its formatter for Markdown is off. |
 | Tests | Vitest (`vitest`) | A global setup runs once before the test files, and its teardown after all of them. It hands values to the tests with `provide` and `inject`. |
 | Tests that run an effect | `@effect/vitest` | `it.effect` runs a test with the test services of Effect, such as `TestClock`, and with a scope that is closed when the test finishes. `layer` and `it.layer` share a layer between the tests of a file or a block and close its scope after them. |
@@ -85,8 +86,7 @@ A library that a later issue uses first is chosen when that issue starts, from o
 
 | For | Chosen by | Version |
 | --- | --- | --- |
-| YAML | #2 | `^` range |
-| JSON Schema | #2 | `^` range |
+| JSON Schema | #3 | `^` range |
 | CEL expressions | #3 | exact |
 | Patterns in expressions and schemas | #3 | exact |
 | HTTP server | #15, or #13 if it starts first, because it serves the engine tools over HTTP | `^` range |
@@ -292,13 +292,14 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One tool call event | 16 KB; longer arguments are cut, and a mark says so |
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
+| Rounds of a loop that declares no `max` | 3 |
 | Text given to a fresh session | 60,000 characters |
 | One output event | 16 KB |
 | Raw transcript of one attempt | 64 MB after compression; what comes later is left out, and a mark says so |
 | Output of one run | 1 MB: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
-| One `env` value | 32 KB; a longer one fails as an expression that passed a limit |
+| One value of `with` | 32 KB; a longer one fails as an expression that passed a limit |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
 | One update, one question or one agent message | 64 KB |
