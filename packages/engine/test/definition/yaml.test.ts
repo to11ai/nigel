@@ -2,6 +2,16 @@ import { Result } from 'effect'
 import { describe, expect, test } from 'vitest'
 import { readYaml } from '../../src/definition/yaml.ts'
 
+// A map with the key `k` on each of `levels` lines, each line one deeper
+// than the one before, and `last` one deeper again.
+function nested(levels: number, last: string): string {
+  const lines = Array.from(
+    { length: levels },
+    (_, index) => `${' '.repeat(index)}k:`,
+  )
+  return `${[...lines, `${' '.repeat(levels)}${last}`].join('\n')}\n`
+}
+
 describe('reading one YAML text alone', () => {
   test('gives the value that the text holds', () => {
     expect(readYaml('cases/a.yaml', 'a: 1\nb: [x, "y"]\n')).toEqual(
@@ -102,6 +112,54 @@ describe('reading one YAML text alone', () => {
   test('takes a lone anchor and a quoted "!"', () => {
     expect(readYaml('a.yaml', 'a: &s 1\nwhen: "!result.ok"\n')).toEqual(
       Result.succeed({ a: 1, when: '!result.ok' }),
+    )
+  })
+
+  test('takes maps nested 64 deep', () => {
+    const text = nested(63, 'x: 1')
+    expect(Result.isSuccess(readYaml('a.yaml', text))).toBe(true)
+  })
+
+  test('refuses maps nested 65 deep with one problem where they pass 64', () => {
+    expect(readYaml('a.yaml', nested(64, 'x: 1'))).toEqual(
+      Result.fail([
+        {
+          level: 'error',
+          code: 'limit',
+          file: 'a.yaml',
+          path: `/${Array(64).fill('k').join('/')}`,
+          line: 64,
+          column: 64,
+          message:
+            'a file of a definition nests maps and lists at most 64 deep',
+        },
+      ]),
+    )
+  })
+
+  test('counts a list as a level, as a map', () => {
+    expect(readYaml('a.yaml', nested(63, '- [x]'))).toEqual(
+      Result.fail([
+        expect.objectContaining({
+          code: 'limit',
+          path: `/${Array(63).fill('k').join('/')}/0`,
+        }),
+      ]),
+    )
+  })
+
+  test('refuses lists nested far too deep for the YAML library with the same problem', () => {
+    const deep = 100_000
+    expect(
+      readYaml('a.yaml', `a: ${'['.repeat(deep)}${']'.repeat(deep)}\n`),
+    ).toEqual(
+      Result.fail([
+        expect.objectContaining({
+          code: 'limit',
+          message:
+            'a file of a definition nests maps and lists at most 64 deep',
+        }),
+      ]),
     )
   })
 

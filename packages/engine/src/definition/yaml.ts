@@ -11,6 +11,7 @@ import {
   parseDocument,
   type YAMLError,
 } from 'yaml'
+import { definitionLimits, limitMessages } from './limits.ts'
 import { type Fault, type Problem, pointer } from './problem.ts'
 import { quoted } from './words.ts'
 
@@ -24,12 +25,14 @@ export function readYaml(
   const { document, lineCounter } = parseYaml(text)
   const syntax = document.errors
   // Why only the first: later errors of a broken text mostly follow from it.
+  // Why the nesting comes before the other faults: they are found by a walk
+  // that goes down level by level.
   const faults =
     syntax[0] === undefined
-      ? [
+      ? (nestingFault(document.contents) ?? [
           ...document.warnings.flatMap(syntaxFault),
           ...faultsIn(document.contents, []),
-        ]
+        ])
       : syntaxFault(syntax[0])
   if (faults.length > 0) {
     return Result.fail(
@@ -92,6 +95,17 @@ const start = { line: 1, column: 1 } as const
 // document, which also finds a tag that the library knows and is silent about.
 function syntaxFault(error: YAMLError): ReadonlyArray<YamlFault> {
   if (error.code === 'TAG_RESOLVE_FAILED') return []
+  // The library runs out of stack on a text that is nested far too deep.
+  if (error.code === 'RESOURCE_EXHAUSTION') {
+    return [
+      {
+        path: [],
+        code: 'limit',
+        message: limitMessages.nesting,
+        offset: error.pos[0],
+      },
+    ]
+  }
   return [
     {
       path: [],
@@ -180,6 +194,70 @@ function faultsIn(
     ]
   }
   return own
+}
+
+// A map or a list inside the value of a text, with what is above it.
+interface Level {
+  readonly node: unknown
+  // The top map or list of a text is the first level.
+  readonly depth: number
+  readonly above?: Level
+  // The key or the index of the item, as in the path of a fault.
+  readonly key?: string
+  readonly offset?: number
+}
+
+// The first map or list, in the order of the text, that is nested deeper than
+// the limit. Why a loop with its own stack: a walk that calls itself for each
+// level would run out of stack on the very text that the limit is for.
+function nestingFault(
+  contents: Node | null,
+): ReadonlyArray<YamlFault> | undefined {
+  const stack: Array<Level> = [{ node: contents, depth: 1 }]
+  for (let level = stack.pop(); level !== undefined; level = stack.pop()) {
+    const { node, depth } = level
+    if (!isMap(node) && !isSeq(node)) continue
+    if (depth > definitionLimits.nesting) {
+      return [
+        {
+          path: pathOf(level),
+          code: 'limit',
+          message: limitMessages.nesting,
+          offset: level.offset,
+        },
+      ]
+    }
+    const inner: Array<Level> = isMap(node)
+      ? node.items.flatMap((pair) => {
+          const key = String(scalarValue(pair.key))
+          const offset = (pair.key as Node | null)?.range?.[0]
+          const at = { depth: depth + 1, above: level, key, offset }
+          return [
+            { node: pair.key, ...at },
+            { node: pair.value, ...at },
+          ]
+        })
+      : node.items.map((item, index) => ({
+          node: item,
+          depth: depth + 1,
+          above: level,
+          key: String(index),
+          offset: (item as Node | null)?.range?.[0],
+        }))
+    // The last goes in first, so that the first comes out first.
+    for (let index = inner.length - 1; index >= 0; index--) {
+      stack.push(inner[index] as Level)
+    }
+  }
+  return undefined
+}
+
+function pathOf(level: Level): ReadonlyArray<string> {
+  const path: Array<string> = []
+  for (let at: Level | undefined = level; at !== undefined; at = at.above) {
+    if (at.key !== undefined) path.push(at.key)
+  }
+  return path.reverse()
 }
 
 function scalarValue(key: unknown): unknown {

@@ -18,11 +18,17 @@ export const definitionLimits = {
   fileBytes: 1024 * 1024,
   // All files of one definition together, in bytes.
   totalBytes: 16 * 1024 * 1024,
+  // The levels of maps and lists inside one another in one file. The top
+  // map of a file is the first. Why 64: a loop adds three levels and a
+  // schema written in place a few more, and the reader and the schemas walk
+  // a value level by level, which a deeper one would run out of stack for.
+  nesting: 64,
 } as const
 
 // A definition that passes a limit on its files. The limit on one file names
 // that file at its start, line 1 and column 1, without reading it; the others
-// are about no file and have no position.
+// are about no file and have no position. The reader of YAML finds where a
+// file passes the limit on nesting, and names that place.
 export function limitPassed(
   limit: 'files' | 'fileBytes' | 'totalBytes',
   file?: string,
@@ -36,7 +42,8 @@ export function limitPassed(
   return file === undefined ? problem : { ...problem, file, line: 1, column: 1 }
 }
 
-const limitMessages = {
+export const limitMessages = {
+  nesting: `a file of a definition nests maps and lists at most ${definitionLimits.nesting} deep`,
   files: `a definition holds at most ${definitionLimits.files.toLocaleString('en-US')} files`,
   fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,

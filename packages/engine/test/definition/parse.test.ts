@@ -552,6 +552,7 @@ describe('the default numbers', () => {
       files: 1_000,
       fileBytes: 1024 * 1024,
       totalBytes: 16 * 1024 * 1024,
+      nesting: 64,
     })
   })
 
