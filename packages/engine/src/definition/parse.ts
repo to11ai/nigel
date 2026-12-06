@@ -1,13 +1,14 @@
 import { Effect, Result, Schema } from 'effect'
 import { type Agent, AgentFile, splitFrontMatter } from './agent.ts'
 import { type Environment, EnvironmentFile } from './environment.ts'
+import { environmentForms, fileNameForm, projectForms } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
 import type { Problem } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
-import { ResultSchemas } from './result.ts'
+import { ResultSchema, ResultSchemas } from './result.ts'
 import { type Signal, SignalFile } from './signal.ts'
-import { JsonSchemaObject } from './values.ts'
+import type { JsonSchemaObject } from './values.ts'
 import { readYaml } from './yaml.ts'
 
 // The files of a definition: the path of each file in the folder, and its text.
@@ -46,11 +47,13 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const schemas: Record<string, typeof JsonSchemaObject.Type> = {}
 
   // Reads one YAML text and decodes it with the schema of its file type.
-  // Every YAML text of a definition is read here.
+  // Every YAML text of a definition is read here. `forms` finds the faults
+  // that the schema cannot say alone.
   const decode = <T>(
     schema: Schema.Decoder<T, ResultSchemas>,
     file: string,
     text: string,
+    forms?: (file: string, value: unknown) => ReadonlyArray<Problem>,
   ): T | undefined => {
     // A file whose text is not plain data is not decoded further.
     const value = readYaml(file, text)
@@ -58,6 +61,8 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
       problems.push(...value.failure)
       return undefined
     }
+    const own = forms?.(file, value.success) ?? []
+    problems.push(...own)
     const decoded = Schema.decodeUnknownEffect(schema)(
       value.success,
       options,
@@ -67,15 +72,25 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
       Effect.runSync,
     )
     if (Result.isSuccess(decoded)) return decoded.success
-    problems.push(...problemsOf(file, decoded.failure.issue))
+    // A fault that `forms` found is reported in its words, and not again in
+    // those of the schema.
+    problems.push(
+      ...problemsOf(file, decoded.failure.issue).filter(
+        (problem) =>
+          !own.some(
+            ({ code, path }) => code === problem.code && path === problem.path,
+          ),
+      ),
+    )
     return undefined
   }
 
   // The schemas come first, because a stage can name one as its result.
   for (const [file, name, text] of filesIn(files, 'schemas/', '.yaml')) {
+    problems.push(...fileNameForm(file, name))
     // A schema with a fault is reported with its own file. The stages that
     // name it are not told that it is missing.
-    schemas[name] = decode(JsonSchemaObject, file, text) ?? {}
+    schemas[name] = decode(ResultSchema, file, text) ?? {}
   }
 
   const projectText = files['project.yaml']
@@ -83,10 +98,11 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const project =
     projectText === undefined
       ? undefined
-      : decode(ProjectFile, 'project.yaml', projectText)
+      : decode(ProjectFile, 'project.yaml', projectText, projectForms)
 
   const agents: Record<string, Agent> = {}
   for (const [file, name, text] of filesIn(files, 'agents/', '.md')) {
+    problems.push(...fileNameForm(file, name))
     const parts = splitFrontMatter(text)
     if (parts === undefined) {
       problems.push(noFrontMatter(file))
@@ -100,12 +116,14 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
 
   const environments: Record<string, Environment> = {}
   for (const [file, name, text] of filesIn(files, 'environments/', '.yaml')) {
-    const environment = decode(EnvironmentFile, file, text)
+    problems.push(...fileNameForm(file, name))
+    const environment = decode(EnvironmentFile, file, text, environmentForms)
     if (environment !== undefined) environments[name] = environment
   }
 
   const signals: Record<string, Signal> = {}
   for (const [file, name, text] of filesIn(files, 'signals/', '.yaml')) {
+    problems.push(...fileNameForm(file, name))
     const signal = decode(SignalFile, file, text)
     if (signal !== undefined) signals[name] = signal
   }
@@ -114,6 +132,10 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   for (const [path, text] of Object.entries(files)) {
     const [, skill, inside] = /^skills\/([^/]+)\/(.+)$/u.exec(path) ?? []
     if (skill === undefined || inside === undefined) continue
+    // A skill is named by its folder, so its name is reported once.
+    if (skills[skill] === undefined) {
+      problems.push(...fileNameForm(`skills/${skill}`, skill))
+    }
     skills[skill] = { ...skills[skill], [inside]: text }
   }
 

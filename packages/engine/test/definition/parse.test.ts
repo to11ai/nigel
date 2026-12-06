@@ -496,7 +496,9 @@ describe('the subject of an approval', () => {
 
   test('is no expression', () => {
     const { problems } = subject('result.plan')
-    expect(codesAndPaths(problems)).toEqual([['schema', `${approval}/subject`]])
+    expect(codesAndPaths(problems)).toEqual([
+      ['subject_form', `${approval}/subject`],
+    ])
   })
 })
 
