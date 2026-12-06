@@ -1,6 +1,7 @@
 import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
 import { Deferred, Effect, Fiber } from 'effect'
-import { DatabaseError } from '../../src/store/database.ts'
+import { inject } from 'vitest'
+import { Database, DatabaseError } from '../../src/store/database.ts'
 import { onServer, TestDatabase, testDatabase } from '../helpers/database.ts'
 
 // Asks the server, and not the helper.
@@ -8,6 +9,18 @@ const databaseExists = (name: string) =>
   onServer('select 1 from pg_database where datname = $1', [name]).pipe(
     Effect.map((rows) => rows.length === 1),
   )
+
+describe('the database service', () => {
+  it.effect('is provided by its layer', () =>
+    Effect.gen(function* () {
+      const database = yield* Database
+      assert.deepStrictEqual(
+        yield* database.query('select current_user as role'),
+        [{ role: 'nigel_owner' }],
+      )
+    }).pipe(Effect.provide(Database.layer(inject('databaseOwnerAddress')))),
+  )
+})
 
 describe('a test database', () => {
   it.effect('answers a statement', () =>
@@ -51,6 +64,7 @@ describe('a test database', () => {
         app.query('create table not_allowed (x int)'),
       )
       assert.instanceOf(error, DatabaseError)
+      assert.strictEqual(error._tag, 'DatabaseError')
       // 42501 is insufficient_privilege.
       assert.strictEqual(error.code, '42501')
     }),
