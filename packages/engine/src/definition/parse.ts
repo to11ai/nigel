@@ -29,8 +29,13 @@ export interface ParsedDefinition {
 }
 
 // Every fault of a file in one pass, and a key that its place does not have
-// is a fault.
-const options = { errors: 'all', onExcessProperty: 'error' } as const
+// is a fault. A fault keeps the value that did not fit, so that its message
+// can name what was written.
+const options = {
+  errors: 'all',
+  onExcessProperty: 'error',
+  reportInput: true,
+} as const
 
 export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const problems: Array<Problem> = []

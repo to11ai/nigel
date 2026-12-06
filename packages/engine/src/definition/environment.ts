@@ -17,5 +17,5 @@ export const EnvironmentFile = Schema.Struct({
   // How long a session stays open after a question. Without it the default
   // of the provider holds.
   warm: Schema.optionalKey(DurationText),
-})
+}).annotate({ place: 'an environment file' })
 export type Environment = typeof EnvironmentFile.Type

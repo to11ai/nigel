@@ -439,8 +439,9 @@ describe('an artifact', () => {
   test('is a document with a title', () => {
     const { problems } = artifact('{ document: result.text }')
     expect(codesAndPaths(problems)).toEqual([
-      ['schema', `${implement}/artifacts/0/title`],
+      ['missing_key', `${implement}/artifacts/0/title`],
     ])
+    expect(problems[0]?.message).toBe('an artifact needs the key "title"')
   })
 
   test('is never both', () => {

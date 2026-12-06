@@ -37,7 +37,7 @@ export const AgentFile = Schema.Struct({
   skills: listOf(Text),
   // Secrets that the harness gets, besides the one that `auth` names.
   secrets: listOf(Text),
-})
+}).annotate({ place: 'an agent file' })
 
 // An agent: its front matter, and the body of its file as its instructions.
 export type Agent = typeof AgentFile.Type & { readonly instructions: string }

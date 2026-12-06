@@ -20,5 +20,5 @@ export const ProjectFile = Schema.Struct({
     start: Text,
     stages: Schema.Record(Text, Stage),
   }),
-})
+}).annotate({ place: 'the project file' })
 export type Project = typeof ProjectFile.Type
