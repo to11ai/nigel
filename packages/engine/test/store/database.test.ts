@@ -310,6 +310,46 @@ describe('a transaction', () => {
     15_000,
   )
 
+  // Live time, as above. The pool holds 10 connections, the default of pg.
+  it.live('that is interrupted while it waits for a connection ends', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      // Ten transactions hold every connection of the pool.
+      const holding = yield* Deferred.make<void>()
+      let held = 0
+      const holders = yield* Effect.forkChild(
+        Effect.forEach(
+          Array.from({ length: 10 }),
+          () =>
+            owner.transaction(() =>
+              Effect.gen(function* () {
+                held += 1
+                if (held === 10) yield* Deferred.succeed(holding, undefined)
+                return yield* Effect.never
+              }),
+            ),
+          { concurrency: 'unbounded' },
+        ),
+      )
+      yield* Deferred.await(holding)
+      const waiter = yield* Effect.forkChild(
+        owner.transaction((tx) => tx.query('select 1')),
+      )
+      yield* Effect.sleep('100 millis')
+
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(waiter))
+      const ended = yield* Fiber.await(interrupting).pipe(
+        Effect.timeoutOption('2 seconds'),
+      )
+      yield* Fiber.interrupt(holders)
+      assert.isTrue(Option.isSome(ended), 'the interrupt waited for the pool')
+      // The connection that the waiter would have got goes back to the pool.
+      assert.deepStrictEqual(yield* owner.query('select 1 as one'), [
+        { one: 1 },
+      ])
+    }),
+  )
+
   it.live('that is interrupted while the pool is full ends at once', () =>
     Effect.gen(function* () {
       const { name, owner } = yield* testDatabase

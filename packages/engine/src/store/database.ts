@@ -148,8 +148,23 @@ const cancelOnInterrupt = (
   ).pipe(Effect.ignore)
 }
 
+// Why it can be interrupted: with every connection of the pool taken, the
+// checkout waits until one is free. A connection that comes after the
+// interrupt goes back to the pool at once.
 const checkOut = (pool: Pool) =>
-  Effect.tryPromise({ try: () => pool.connect(), catch: toDatabaseError })
+  Effect.tryPromise({
+    try: (signal) => {
+      const connecting = pool.connect()
+      signal.addEventListener('abort', () => {
+        connecting.then(
+          (client) => client.release(),
+          () => {},
+        )
+      })
+      return connecting
+    },
+    catch: toDatabaseError,
+  }).pipe(Effect.interruptible)
 
 const toDatabaseError = (cause: unknown) =>
   cause instanceof DriverError
