@@ -7,82 +7,70 @@ The files that describe a project, how an agent gets its instructions, and how p
 A project is described by files.
 
 ```
-project.yaml              name, budget, retention, boards, packs, the process
+project.yaml              name, description, budget, retention, boards, the process, and from 0.4 packs
 agents/<name>.md          front matter is configuration; the body is the instructions
-signals/<name>.yaml       which signals start work, and where
-environments/<name>.yaml  sandbox provider, image, setup and start commands
-skills/<name>/SKILL.md    optional skills, copied into the sandbox
+signals/<name>.yaml       connector, event, filter, and the stage that a task starts at
+environments/<name>.yaml  sandbox provider, image, secrets, setup and start commands, env, warm
+schemas/<name>.yaml       one JSON Schema that a stage names as its result
+skills/<name>/SKILL.md    optional skills, copied into the sandbox, with further files
+tests/<name>.yaml         cases of the definition, no part of a definition snapshot
 processes/<name>.yaml     optional further processes that a stage can run (from 0.4)
 ```
 
-Example, shortened:
+The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
 
 ```yaml
 # project.yaml
 schema: v0
 name: issue-to-pr
-budget: { tokens: 5000000, duration: 6h }    # for one task
-retention: { stream: 90d }                   # how long the output of a task that has ended is kept
-boards:                                      # where people see the tasks, besides nigel's own board
+description: Takes a labelled issue of acme/api to a merged pull request.
+budget: { tokens: 5000000, duration: 6h }
+retention: { stream: 90d }
+boards:
   - connector: slack
     channel: C0123456789
 process:
-  start: plan
+  start: planning
   stages:
-    plan:
-      agent: planner
-      prompt: Read the issue. Write a short plan. Ask if anything is unclear. Do not edit code.
-      result:
-        type: object
-        required: [plan]
-        properties:
-          plan: { type: string }
-      gates:
-        plan_approval:                         # no `when`: a person approves every plan
-          kind: approval
-          who: approver
-          timeout: 72h
-      to:
-        - stage: implement
-          when: gates.plan_approval.approved
-        - stage: plan
-          when: gates.plan_approval.rejected
-    implement:
-      agent: builder
-      prompt: Implement the approved plan on the current branch. Push it and open a pull request. Do not merge.
-      result:
-        type: object
-        required: [pr_url, commit]
-        properties:
-          pr_url: { type: string }
-          commit: { type: string }
-      artifacts:
-        - url: result.pr_url
-      to: check
-    check:
-      action:
-        run: npm test
-        environment: docker-node-check         # the sources, and no way to write to the code host
-      env: { COMMIT: task.results.implement.commit }
-      status: { connector: github, commit: task.results.implement.commit }   # from 0.3: the verdict, where the merge happens
-      gates:
-        merged:
-          kind: signal
-          object: task.results.implement.pr_url    # only an event about this pull request answers
-          on:                                      # the first of these events answers
-            - { connector: github, event: pull_request.closed }
-            - { connector: github, event: review.submitted, filter: { state: [changes_requested] } }
-            - { connector: github, event: check.completed, filter: { conclusion: [failure] } }
-          when: result.ok
-          timeout: 14d
-      to:
-        - stage: end                               # merged, and at the commit that was tested
-          when: >-
-            result.ok && gates.merged.event == "pull_request.closed" && gates.merged.payload.merged
-            && gates.merged.payload.head == task.results.implement.commit
-        - stage: implement                         # the tests failed, a reviewer asked for changes, or a check of the code host failed
-          when: >-
-            (!result.ok || gates.merged.event != "pull_request.closed") && task.visits.implement < 3
+    planning:
+      loop:
+        stages:
+          plan:
+            agent: planner
+            prompt: Read the issue. Write a short plan. Ask if anything is unclear. Do not edit code.
+            result:
+              type: object
+              required: [plan]
+              properties:
+                plan: { type: string }
+          plan_approval:
+            needs: plan
+            description: A person approves every plan.
+            approval: { who: approver, timeout: 72h }
+    build:
+      needs: planning
+      loop:
+        stages:
+          implement:
+            agent: builder
+            prompt: Implement the approved plan on the current branch. Push it and open a pull request. Do not merge.
+            result:
+              type: object
+              required: [pr_url]
+              properties:
+                pr_url: { type: string }
+            artifacts:
+              - url: result.pr_url
+          check:
+            needs: implement
+            run: npm test
+            environment: docker-node
+    merged:
+      needs: build
+      signal:
+        on: { connector: github, event: pull_request.closed }
+        timeout: 14d
+      passes: result.payload.merged
 ```
 
 ```markdown
@@ -102,7 +90,7 @@ You plan changes for the acme/api repository.
 connector: github
 event: issue.labeled
 filter: { repo: [acme/api], label: [agent] }
-start: plan
+start: planning
 ```
 
 ```yaml
@@ -120,23 +108,9 @@ start:                      # runs at the start of every run
   - git checkout "task/$NIGEL_TASK_ID" 2>/dev/null || git checkout -b "task/$NIGEL_TASK_ID"
 ```
 
-```yaml
-# environments/docker-node-check.yaml
-sandbox: docker
-image: node:24
-sources:
-  - { connector: github, repository: acme/api }
-network:
-  setup: [registry.npmjs.org]
-  run: [registry.npmjs.org]   # read-only; no code host, so the code under test cannot push
-setup:
-  - npm ci
-start:
-  - git checkout --detach "$COMMIT"   # the commit that `implement` handed in, and no branch
-  - npm ci
-```
+`agents/builder.md` has the form of `agents/planner.md`. The budget of `project.yaml` is for one task. Until `sources` and `network` come with 0.2, the fixture's environment fetches the code in a `setup` command (see Access without the credential in [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
-`task.visits.implement` is 1 after the first entry. With `< 3` the stage `implement` runs at most three times: a task returns to it twice, and after the third failed check no transition matches.
+`planning` and `build` are loops. A rejected plan or failed tests end a round, and the next round starts again at `plan` or at `implement`; after three rounds the task needs a decision. `merged` passes only when the payload of its signal says that the pull request was merged (see [The process](tasks-and-process.md#the-process)).
 
 A stage publishes with `publish` (from 0.2). It names a source whose changes the engine publishes, or with `content` a field of a result:
 
@@ -145,17 +119,38 @@ implement:
   agent: builder
   publish: { source: acme/api }            # the changes of the run, as the branch of the task
 announce:
-  action: { run: "true" }
+  run: "true"
+  environment: docker-node
   publish: { connector: blog, content: task.results.write.post }   # a text that an earlier stage wrote and a person approved
 ```
 
 Rules for definitions:
 
-- The engine publishes a JSON Schema for every file type and rejects unknown keys.
+- The engine publishes a JSON Schema for every file type, made from its own code, with a description on every key. An editor that knows the schema completes the keys and says what each one means. The engine rejects unknown keys.
+- **Stages are flat.** Every key of a stage stands on one level, beside the one key that says what kind of stage it is (see [The process](tasks-and-process.md#the-process)).
+- **Text and expressions.** The key says what a value holds. There is no text templating, and no value of a task is pasted into a text. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
+
+  | Holds | Keys |
+  | --- | --- |
+  | Text | `description`, `prompt`, `run`, the values of `env`, the `title` of an artifact, the commands of `setup` and `start` |
+  | A CEL expression | `when`, `passes`, `stops`, the values of `with`, `url` and `document` of an artifact, and from 0.4 `for_each` |
+  | The name of a result, and no expression | `subject` |
+
+  - `env` holds text wherever it stands, in an environment file and on a stage. A value that YAML reads as a number, as true or as false is refused, and the hint says to quote it. **Why.** When every value of `env` was an expression, a fixed text needed two layers of quotes: `GIT_AUTHOR_NAME: "'nigel-agent'"`.
+  - `with` hands values of the task to a run. The values of `env` and of `with` both become variables of the run (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)), and a name that one stage has in both is refused.
+  - A `subject` is `task.results.<stage>` or `task.results.<stage>.<field>`.
+- **Names.** The name of a stage is made of letters, digits and `_`, and it starts with a letter. The name of the project, and a name that comes from a file (an agent, an environment, a signal file, a schema, a skill), is made of lower-case letters, digits and `-`. **Why.** An expression reads `task.results.<stage>`, and in `task.results.spec-review` the `-` would be a subtraction.
+- **Durations** are a whole number above 0 and a unit, `ms`, `s`, `m`, `h` or `d`, such as `45m` or `14d`.
+- **Descriptions.** The project, a stage and a gate can have a `description`. A board shows it, so a person at a gate reads what the approval is for.
+- **Results.** A `result` is a JSON Schema written in place, or the name of a file under `schemas/`, so that several stages share one schema. An agent stage without `result` hands in an object without fields. An action stage without `result` has no schema.
 - A schema that a definition declares, for a result, for the inputs of a task or for the payload of a gate, is written in the dialect 2020-12 of JSON Schema. A schema that names another dialect with `$schema` is refused. The root of a result is a plain object. `format` is a note, as that dialect has it: the engine does not check it, and `nigel validate` warns where a schema uses it. A check is written as a `pattern`. **Why.** The check of a format would run on another pattern engine than the bounded one (see [Libraries](implementation.md#libraries)).
-- `nigel validate` checks a definition without applying it. It also checks the names that expressions read, such as `result.pr_url` and `gates.plan_approval`, against the stages, gates and result schemas of the definition. The check follows the `properties` of an object and the `items` of a list. A part under `oneOf`, `anyOf` or `$ref`, and one with `additionalProperties`, is reported as not checked. It warns when a person is asked only on the word of the agent that is judged (see [The process](tasks-and-process.md#the-process)).
+- **Reading YAML.** One reader reads every YAML text of a definition, the front matter of an agent file included, and knows the line and the column of every key. It refuses a tag, an alias, a key that comes twice in one map, and every other warning of the YAML library, and it does not check such a file further. An empty file, and an agent file without front matter, is a problem as well. **Why.** YAML reads `when: !result.ok && x` as a value with a tag, and the condition would lose its `!` without a word. A value that starts with `!` therefore stands in quotes. A schema that several stages share lies in `schemas/`, not behind an alias.
+- **The files of the folder.** In `agents/`, `signals/`, `environments/` and `schemas/`, a file with another ending than its folder takes is a problem, so `agents/planner.yaml` is not passed over. The cases under `tests/` are no part of the definition. A file under `processes/` is refused until 0.4.
+- **Problems.** A check reports every problem of a file in one pass. A problem has a level (`error`, `warning`, or `unchecked` for a part that was not checked, which is no fault), a code, the file, the path of the key as a JSON pointer, the line and the column, a message and, where it can, a hint that says what to write instead. The code keeps its meaning for good, and a new kind of problem gets a new code. The path names the key that the problem is about also when the file does not hold it, as for a missing key, and the position is then that of the nearest key above it. A problem can be written as JSON, so the command line and the API send the same thing.
+  - Messages use the words of a YAML author (text, number, list, map) and say what is expected, with an example. An unknown key names its place and the nearest key: `"promt" is not a key of an agent stage`, with the hint `Did you mean "prompt"?`. A key that another kind of stage takes says where it belongs, and a key of a later milestone names the milestone that brings it.
+- `nigel validate` checks a definition without applying it. It also checks the names that expressions read, such as `result.pr_url` and `task.results.plan_approval.approved`, against the stages and result schemas of the definition. The check follows the `properties` of an object and the `items` of a list. A part under `oneOf`, `anyOf` or `$ref`, and one with `additionalProperties`, is reported as not checked. It warns when a person is asked only on the word of the agent that is judged (see [The process](tasks-and-process.md#the-process)).
 - `nigel apply` validates and then applies the whole definition as one unit. If validation fails, the previous definition stays active.
-- **`nigel apply` shows what changes.** It lists every file that differs from the active definition. From 0.2 it also prints what differs in control: a gate with its `who`, `when`, `subject`, `count`, `not_creator`, `object` and `on`, a transition that passes a gate, a host, a named secret and the stage that gets it, a tool of the provider, a sandbox provider, an image, a source, a `publish`, a command of `setup`, of `start` or of an action, a permission rule, a budget and `allow_external`. It marks each change that widens what a run can reach.
+- **`nigel apply` shows what changes.** It lists every file that differs from the active definition. From 0.2 it also prints what differs in control: a gate with its `who`, `when`, `subject`, `count`, `not_creator`, `object` and `on`, a change of `needs`, `when` or `passes` that lets work go on without a gate, a host, a named secret and the stage that gets it, a tool of the provider, a sandbox provider, an image, a source, a `publish`, a command of `setup`, of `start` or of an action, a permission rule, a budget and `allow_external`. It marks each change that widens what a run can reach.
   - From 0.2 the list is stored with the snapshot. At the command line `nigel apply` then asks for a yes unless `--yes` is given, and `nigel apply --dry-run` prints the list and applies nothing.
   - When the list of what widens is not empty, the call to the API carries the digest of the list. A client that did not show the list can therefore not apply it.
   - **Why.** The folder that is applied lies in the repository that agents change. One changed line can take a gate away or add a host, and the person who applies would not see it among the other lines.
@@ -164,12 +159,11 @@ Rules for definitions:
 - `name` in `project.yaml` is the label of the project. The project has an id of its own, and the name can change (see [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)).
 - `retention.stream` in `project.yaml` says how long the stream events and the raw transcripts of a task that has ended are kept. Without it they are kept. Process events are always kept (see [The event contract](tasks-and-process.md#the-event-contract)).
 - An environment can set `warm`, the time for which a session stays open after a question, for example `warm: 30m` (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). Without it the default of the provider holds (see [Default numbers](implementation.md#default-numbers)).
-- A definition folder may hold a symbolic link only when its target lies inside the repository that holds the folder, or inside the folder when no repository holds it. `nigel validate` refuses any other link. The command line names that root. The core is given a folder and knows no repository. **Why.** A link is one line in a change, and a link to a place outside would copy what lies there into the definition snapshot and into every sandbox that gets the skill.
+- A definition folder may hold a symbolic link only when the real path of its target lies inside the repository that holds the folder, or inside the folder when no repository holds it. A link to a link is judged by its real path. `nigel validate` refuses any other link. The command line names that root. The core is given a folder and knows no repository. **Why.** A link is one line in a change, and a link to a place outside would copy what lies there into the definition snapshot and into every sandbox that gets the skill.
 - A definition has limits on the number and the size of its files (see [Default numbers](implementation.md#default-numbers)). `nigel validate` refuses a definition that passes one.
 - `nigel validate` warns about an image that is named by a tag and not by a digest. `run.spec` records the digest of the image that ran (see [The event contract](tasks-and-process.md#the-event-contract)).
 - `nigel validate` says what it did not check, for example a host that only a connector instance knows, or a command whose text it read and whose effect it cannot see.
 - Against a deployment, `nigel validate` also names each secret that the definition names and the deployment has not stored, and each environment that no connected runner can serve.
-- Fields that hold a condition or a value (`when`, `url`, `env` values, and from 0.4 `for_each` and the values of `with`) are plain CEL expressions. There is no text templating. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
 
 ## Tests of a definition
 
@@ -226,7 +220,7 @@ skills: [grilling, tdd@stable]
 
 Material that is large or changes often, such as product documents, is fetched by the environment's commands or read through the agent's own tools.
 
-A prompt asks; it does not enforce. What must hold is checked by a later stage: a reviewing agent with its own skill hands in findings, and a transition or a gate blocks on them (see [The process](tasks-and-process.md#the-process)).
+A prompt asks; it does not enforce. What must hold is checked by a later stage: a reviewing agent with its own skill hands in findings, and its `passes` or a gate blocks on them (see [The process](tasks-and-process.md#the-process)).
 
 ## Packs
 
@@ -241,15 +235,14 @@ process:
     build:
       process: sdlc/issue-to-pr
       with: { issue: task.inputs.issue }
-      to: announce
     announce:
+      needs: build
       agent: writer
       prompt: Write the release note for the merged change.
       result: { type: object, required: [note], properties: { note: { type: string } } }
-      to: end
 ```
 
-- A pack has a `pack.yaml` with its name, its version and the nigel versions it works with, and the folders `processes/`, `agents/` and `skills/`. A process of a pack is run as a sub-process (see [Loops, parallel stages and sub-processes](tasks-and-process.md#loops-parallel-stages-and-sub-processes)).
+- A pack has a `pack.yaml` with its name, its version and the nigel versions it works with, and the folders `processes/`, `agents/` and `skills/`. A process of a pack is run as a sub-process (see [Checks, parallel stages and sub-processes](tasks-and-process.md#checks-parallel-stages-and-sub-processes)).
 - The parts of a pack carry its name in front: `sdlc/issue-to-pr`, `sdlc/builder`. Inside a pack, a part names its neighbours without it.
 - Environments and signal files stay in the project, because they name the project's own repositories, images and channels. An agent or an action of a pack names an environment by a plain name, and the project has an environment of that name. `nigel validate` names each one that is missing.
 - Packs live in the registry of the deployment, next to the skills. `nigel pack store <dir>` saves a version. A reference names a version or a label. The rule on who may store holds for a pack as for a skill.

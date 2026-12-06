@@ -25,7 +25,7 @@ nigel is built for such a team. The engine enforces the process that the team de
 
 ## What nigel must be best at
 
-- **Proof.** The engine enforces the order of the work. Every transition is recorded with the values it read, so anyone can check why a task is where it is.
+- **Proof.** The engine enforces the order of the work. Every step from one stage to the next is recorded with the values it read, so anyone can check why a task is where it is.
 - **Approvals that hold.** Rules that people would check by hand are gates. A named person in a role approves exact content, and the record says who approved and what.
 - **Containment.** An agent reaches no long-lived credential and no network that was not allowed (see [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach)).
 - **Watching and steering.** Several people, each within a role, see the work live where they already talk, and they can steer it in the middle of a turn.
@@ -68,16 +68,19 @@ The engine is the coordinator. It decides what happens next, and each agent is a
 
 ## A process, as an example
 
-A project declares its process in files. This example takes a labelled issue to a merged pull request.
+A project declares its process in files. The process is a graph: each stage names the stages that it needs, and a loop repeats the stages that it holds until all of them pass. This example takes a labelled issue to a merged pull request.
 
 | Stage | Done by | What the engine does |
 | --- | --- | --- |
-| `plan` | An agent | Reads the typed result of the stage. Every plan waits for an approver, and a rejected plan goes back to the agent. |
-| `implement` | An agent | Starts this stage only when the plan has passed. The agent pushes a branch and opens a pull request. |
-| `check` | A command, without a model | Tests the commit that `implement` handed in. Sends the task back to `implement` when the tests fail, at most twice. When they pass, the task waits for the merge. |
-| The merge | A person | Ends the task when the pull request is merged at the commit that was tested. A review that asks for changes sends the task back to `implement`. |
+| `planning` | A loop around `plan` and `plan_approval` | Repeats the two stages until a plan is approved, three rounds at most. |
+| `plan` | An agent | Reads the typed result of the stage, the plan. |
+| `plan_approval` | A person | Every plan waits for an approver. A rejected plan starts the next round, and the agent plans again. |
+| `build` | A loop around `implement` and `check` | Starts only when `planning` has passed. Repeats the two stages until the tests pass, three rounds at most. |
+| `implement` | An agent | The agent pushes a branch and opens a pull request. |
+| `check` | A command, without a model | Runs the tests. When they fail, the next round starts at `implement`. |
+| `merged` | A person | Starts only when `build` has passed. Ends the task when the pull request was merged. |
 
-When no rule fits, for example after the third failed check, the task waits for a decision from a person.
+When a stage does not pass and no loop can repeat it, for example after the third failed round of `build` or when the pull request was closed without a merge, the task waits for a decision from a person.
 
 The files of this example are in [Definitions and skills](docs/design/definitions.md#definition-files).
 
@@ -100,7 +103,7 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 | --- | --- |
 | [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow, how the engine coordinates the work |
 | [Definitions and skills](docs/design/definitions.md) | The files that describe a project, tests of a definition, how an agent gets its instructions, and packs that projects share |
-| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, stages and gates, loops, parallel stages and sub-processes, stages that share a session, the tools of an agent |
+| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, the process as a graph of stages, loops and gates, checks inside a stage, parallel stages and sub-processes, stages that share a session, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |
 | [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles, identity, the operator of a deployment |
 | [Plug-ins](docs/design/plug-ins.md) | How plug-ins are described, and the interface of each kind |
