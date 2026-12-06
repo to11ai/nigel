@@ -131,6 +131,16 @@ export const Artifact = Schema.Record(Schema.String, Schema.Unknown)
   )
 export type Artifact = typeof Artifact.Type
 
+// The links and documents of a stage that runs.
+const artifacts = {
+  artifacts: listOf(Artifact).pipe(
+    Schema.annotateEncoded({
+      description:
+        'Links and documents that the stage shows on a board, each with url or with document.',
+    }),
+  ),
+}
+
 // The time that a gate waits.
 const gateTimeout = DurationText.pipe(
   Schema.withDecodingDefaultTypeKey(
@@ -143,8 +153,12 @@ const Who = Schema.Literals(['approver', 'owner'])
 
 // Why a stage name and a field in a subject have this form: an expression
 // reads the result as `task.results.<stage>.<field>`.
-const subjectPattern =
-  /^task\.results\.([A-Za-z][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?$/u
+const stageName = '[A-Za-z][A-Za-z0-9_]*'
+export const stageNamePattern = new RegExp(`^${stageName}$`, 'u')
+const subjectPattern = new RegExp(
+  `^task\\.results\\.(${stageName})(?:\\.([A-Za-z_][A-Za-z0-9_]*))?$`,
+  'u',
+)
 
 // What an approval asks about: the result of a stage, or one field of it.
 // Another form is a problem with its own code, and the pattern stays in the
@@ -209,12 +223,7 @@ export const AgentStage = Schema.Struct({
     }),
   ),
   ...variables,
-  artifacts: listOf(Artifact).pipe(
-    Schema.annotateEncoded({
-      description:
-        'Links and documents that the stage shows on a board, each with url or with document.',
-    }),
-  ),
+  ...artifacts,
   ...outcome,
 })
 
@@ -271,12 +280,7 @@ export const RunStage = Schema.Struct({
     }),
   ),
   ...variables,
-  artifacts: listOf(Artifact).pipe(
-    Schema.annotateEncoded({
-      description:
-        'Links and documents that the stage shows on a board, each with url or with document.',
-    }),
-  ),
+  ...artifacts,
   ...outcome,
 })
 

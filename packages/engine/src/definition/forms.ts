@@ -1,13 +1,12 @@
 import { type Problem, pointer } from './problem.ts'
+import { stageNamePattern } from './stage.ts'
 import { quoted } from './words.ts'
 
 // The rules of form that the schema of a file does not say alone. They read
 // the value of a file as YAML gave it, so they find their faults also when
 // another part of the file does not fit.
 
-type Map = { readonly [key: string]: unknown }
-
-const stageNamePattern = /^[A-Za-z][A-Za-z0-9_]*$/u
+type YamlMap = { readonly [key: string]: unknown }
 
 // The problems of form in the value of `project.yaml`.
 export function projectForms(file: string, value: unknown): Array<Problem> {
@@ -31,7 +30,7 @@ export function projectForms(file: string, value: unknown): Array<Problem> {
 
 function stagesForms(
   file: string,
-  stages: Map | undefined,
+  stages: YamlMap | undefined,
   path: ReadonlyArray<string>,
 ): Array<Problem> {
   return Object.entries(stages ?? {}).flatMap(([name, stage]) => {
@@ -86,7 +85,7 @@ export function environmentForms(file: string, value: unknown): Array<Problem> {
 // number and as true or false, so the author is told to quote them.
 function envValues(
   file: string,
-  env: Map | undefined,
+  env: YamlMap | undefined,
   path: ReadonlyArray<string>,
 ): Array<Problem> {
   return Object.entries(env ?? {}).flatMap(([name, value]) => {
@@ -153,12 +152,12 @@ export function fileNameForm(file: string, name: string): Array<Problem> {
   ]
 }
 
-function mapAt(value: unknown, key: string): Map | undefined {
+function mapAt(value: unknown, key: string): YamlMap | undefined {
   if (!isMap(value)) return undefined
   const inner = value[key]
   return isMap(inner) ? inner : undefined
 }
 
-function isMap(value: unknown): value is Map {
+function isMap(value: unknown): value is YamlMap {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
