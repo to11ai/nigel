@@ -2,6 +2,7 @@ import {
   Context,
   Effect,
   JsonSchema,
+  Layer,
   Schema,
   SchemaGetter,
   SchemaIssue,
@@ -13,7 +14,12 @@ import { JsonSchemaObject, Text } from './values.ts'
 export class ResultSchemas extends Context.Service<
   ResultSchemas,
   Readonly<Record<string, typeof JsonSchemaObject.Type>>
->()('@nigel/engine/definition/ResultSchemas') {}
+>()('@nigel/engine/definition/ResultSchemas') {
+  // Why no function that makes it: the service is a plain map, and nothing
+  // is acquired that would have to be released.
+  static readonly layer = (schemas: ResultSchemas['Service']) =>
+    Layer.succeed(ResultSchemas, schemas)
+}
 
 // The JSON Schema of a result, in the dialect 2020-12. A schema without
 // `$schema` is read as 2020-12.

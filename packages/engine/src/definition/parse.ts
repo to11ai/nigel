@@ -74,7 +74,7 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
       value.success,
       options,
     ).pipe(
-      Effect.provideService(ResultSchemas, schemas),
+      Effect.provide(ResultSchemas.layer(schemas)),
       Effect.result,
       Effect.runSync,
     )
