@@ -74,6 +74,30 @@ const nonOptions = (words: ReadonlyArray<string>): ReadonlyArray<string> =>
       !pnpmValueOptions.includes(words[index - 1] ?? ''),
   )
 
+// The words that can be the command of a program: the first word that is no
+// option and no value of one. An option that the guard does not know can take
+// the next word as its value, as `--loglevel error` does, so the word after
+// that one can be the command too. `rest` holds the words behind the command.
+const commandsOf = (
+  args: ReadonlyArray<string>,
+): ReadonlyArray<{
+  readonly command: string
+  readonly rest: ReadonlyArray<string>
+}> => {
+  const found: Array<{ command: string; rest: ReadonlyArray<string> }> = []
+  for (const [index, word] of args.entries()) {
+    const before = args[index - 1] ?? ''
+    if (word.startsWith('-') || pnpmValueOptions.includes(before)) continue
+    found.push({ command: word, rest: nonOptions(args.slice(index + 1)) })
+    const canBeValue =
+      before.startsWith('-') &&
+      !before.includes('=') &&
+      !installOptions.includes(before)
+    if (!canBeValue) break
+  }
+  return found
+}
+
 // The rules that one command breaks. `script` is the command as written;
 // `code` is the same command without its shell comment.
 const commandViolations = (written: string): ReadonlyArray<string> => {
@@ -112,27 +136,31 @@ const commandViolations = (written: string): ReadonlyArray<string> => {
     if (name === 'pnpm' && args.some((arg) => arg.startsWith('--config.'))) {
       found.add(settingsRule)
     }
-    const [command] = nonOptions(args)
+    const isOneOf = (list: ReadonlyArray<string>) =>
+      commandsOf(args).some(({ command }) => list.includes(command))
     // `config` and `set` write the settings of pnpm, also to the workspace.
     if (
       (name === 'pnpm' || name === 'npm') &&
-      ['config', 'c', 'set'].includes(command ?? '')
+      isOneOf(['config', 'c', 'set'])
     ) {
       found.add(settingsRule)
     }
     if (
       runners.includes(name) ||
-      (name === 'pnpm' && pnpmAdds.includes(command ?? '')) ||
-      (name === 'npm' && npmInstalls.includes(command ?? '')) ||
-      (name === 'bun' && bunInstalls.includes(command ?? ''))
+      (name === 'pnpm' && isOneOf(pnpmAdds)) ||
+      (name === 'npm' && isOneOf(npmInstalls)) ||
+      (name === 'bun' && isOneOf(bunInstalls))
     ) {
       found.add(addsRule)
     }
   }
   for (const { name, args } of programs(code)) {
-    const [command, ...packages] = nonOptions(args)
-    if (name !== 'pnpm' || !pnpmInstalls.includes(command ?? '')) continue
-    if (packages.length > 0) found.add(addsRule)
+    const install =
+      name === 'pnpm'
+        ? commandsOf(args).find(({ command }) => pnpmInstalls.includes(command))
+        : undefined
+    if (install === undefined) continue
+    if (install.rest.length > 0) found.add(addsRule)
     // The options of the install, without a word that an option before it
     // takes as its value, as --filter takes the next word.
     const options = args.filter(
@@ -164,15 +192,20 @@ const commandViolations = (written: string): ReadonlyArray<string> => {
 }
 
 // A command that a backslash continues on the next line is read as one.
+// The shell ends a comment at the end of its line, so a backslash in a
+// comment continues nothing. A `#` after a space can also stand inside
+// quotes, where it starts no comment. `afterComment` says which of the two
+// such a line is read as, and the guard checks both readings.
 const commands = (
   lines: ReadonlyArray<Line>,
+  afterComment: boolean,
 ): ReadonlyArray<{ readonly number: number; readonly text: string }> => {
   const result: Array<{ number: number; text: string }> = []
   let open: { number: number; text: string } | undefined
   for (const { number, text } of lines) {
     const current = open ?? { number, text: '' }
     current.text = `${current.text} ${text.replace(/\\$/, '')}`
-    if (text.endsWith('\\')) {
+    if (text.endsWith('\\') && (afterComment || !/(^|\s)#/.test(text))) {
       open = current
     } else {
       result.push(current)
@@ -229,11 +262,15 @@ const workflowViolations = (text: string): ReadonlyArray<string> => {
       }
     }
   }
-  for (const { number, text: command } of commands(lines)) {
-    for (const rule of commandViolations(command)) {
-      violations.push(`line ${number}: ${rule}`)
+  const found = new Set<string>()
+  for (const reading of [commands(lines, true), commands(lines, false)]) {
+    for (const { number, text: command } of reading) {
+      for (const rule of commandViolations(command)) {
+        found.add(`line ${number}: ${rule}`)
+      }
     }
   }
+  violations.push(...found)
   for (const { number, text: line, inBlock } of lines) {
     if (
       !inBlock &&
@@ -385,9 +422,33 @@ describe('the matcher for workflows', () => {
     ['pnpm c set trustPolicy off', settings],
     ['npm config set ignore-scripts false', settings],
     ['npm set ignore-scripts false', settings],
+    ['pnpm --loglevel error add left-pad', adds],
+    ['pnpm --reporter silent add left-pad', adds],
+    ['npm --loglevel error install left-pad', adds],
+    ['pnpm --loglevel error config set strictDepBuilds false', settings],
   ])('refuses "%s"', (command, rule) => {
     const text = valid.replace('pnpm install --frozen-lockfile', command)
     expect(workflowViolations(text)).toEqual([`line 20: ${rule}`])
+  })
+
+  test('reads the command behind an option that can take a value', () => {
+    const text = valid.replace(
+      'pnpm install --frozen-lockfile',
+      'pnpm --loglevel error install',
+    )
+    expect(workflowViolations(text)).toEqual([
+      `line 20: ${settings}`,
+      `line 20: ${frozen}`,
+    ])
+  })
+
+  test.each([
+    'pnpm --frozen-lockfile install',
+    'pnpm --silent check',
+    'pnpm --silent run check',
+  ])('lets "%s" pass, whose option takes no command away', (command) => {
+    const text = valid.replace('pnpm install --frozen-lockfile', command)
+    expect(workflowViolations(text)).toEqual([])
   })
 
   test('refuses a variable that changes the settings of pnpm', () => {
@@ -408,6 +469,31 @@ describe('the matcher for workflows', () => {
 `
     const text = valid.replace('      - run: pnpm check\n', script)
     expect(workflowViolations(text)).toEqual([`line 24: ${adds}`])
+  })
+
+  // The shell ends a comment at the end of its line, backslash or not.
+  test.each([
+    ['after a command', 'echo done # a note \\'],
+    ['on a line of its own', '# a note \\'],
+  ])(
+    'reads the line below a comment %s that ends in a backslash',
+    (_, line) => {
+      const script = `      - run: |
+          ${line}
+          pnpm install
+`
+      const text = valid.replace('      - run: pnpm check\n', script)
+      expect(workflowViolations(text)).toEqual([`line 23: ${frozen}`])
+    },
+  )
+
+  test('reads a line with a # in quotes as continued, too', () => {
+    const script = `      - run: |
+          echo "a # b" && pnpm \\
+            add left-pad
+`
+    const text = valid.replace('      - run: pnpm check\n', script)
+    expect(workflowViolations(text)).toEqual([`line 22: ${adds}`])
   })
 
   const setup =
