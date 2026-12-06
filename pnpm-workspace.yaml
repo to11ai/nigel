@@ -12,4 +12,12 @@ minimumReleaseAge: 10080
 trustPolicy: no-downgrade
 blockExoticSubdeps: true
 strictDepBuilds: true
-allowBuilds: {}
+allowBuilds:
+  "@embedded-postgres/darwin-arm64": false
+  "@embedded-postgres/darwin-x64": false
+  "@embedded-postgres/linux-arm": false
+  "@embedded-postgres/linux-arm64": false
+  "@embedded-postgres/linux-ia32": false
+  "@embedded-postgres/linux-ppc64": false
+  "@embedded-postgres/linux-x64": false
+  "@embedded-postgres/windows-x64": false
