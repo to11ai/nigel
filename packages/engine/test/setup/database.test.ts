@@ -156,6 +156,22 @@ describe('before a run starts a server', () => {
     assert.deepStrictEqual(await readdir(directory), [])
   })
 
+  it('leaves a folder whose server it cannot tell without ps', async () => {
+    const path = await folder(`nigel-test-${deadPid()}-no-ps`)
+    const server = await fakeServer(path)
+    const searchPath = process.env.PATH
+    process.env.PATH = ''
+    try {
+      await removeDeadFolders(directory)
+    } finally {
+      process.env.PATH = searchPath
+    }
+    assert.isTrue(isRunning(server.pid ?? 0), 'the server has ended')
+    assert.deepStrictEqual(await readdir(directory), [
+      path.slice(directory.length + 1),
+    ])
+  })
+
   it('leaves the server and the folder of a run that lives', async () => {
     const path = await folder(`nigel-test-${process.pid}-running-server`)
     const server = await fakeServer(path)

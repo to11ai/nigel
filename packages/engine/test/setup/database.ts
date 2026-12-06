@@ -289,9 +289,11 @@ function isServerOf(pid: number, folder: string): boolean {
       encoding: 'utf8',
     })
     return args.includes(`-D ${folder}`)
-  } catch {
-    // ps ends with 1 when no such process runs.
-    return false
+  } catch (error) {
+    // ps ends with 1 when no such process runs. Without ps this run cannot
+    // tell, so the error reaches the sweep, which leaves the folder alone.
+    if ((error as { status?: number | null }).status === 1) return false
+    throw error
   }
 }
 
