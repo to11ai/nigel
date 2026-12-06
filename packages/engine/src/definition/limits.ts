@@ -23,6 +23,10 @@ export const definitionLimits = {
   // schema written in place a few more, and the reader and the schemas walk
   // a value level by level, which a deeper one would run out of stack for.
   nesting: 64,
+  // The folders and links that reading one definition passes through. Why:
+  // links that each point to the next folder twice make a walk that visits
+  // a folder millions of times without reading a file.
+  foldersAndLinks: 10_000,
 } as const
 
 // A definition that passes a limit on its files. The limit on one file names
@@ -30,7 +34,7 @@ export const definitionLimits = {
 // are about no file and have no position. The reader of YAML finds where a
 // file passes the limit on nesting, and names that place.
 export function limitPassed(
-  limit: 'files' | 'fileBytes' | 'totalBytes',
+  limit: 'files' | 'fileBytes' | 'totalBytes' | 'foldersAndLinks',
   file?: string,
 ): Problem {
   const problem = {
@@ -47,6 +51,7 @@ export const limitMessages = {
   files: `a definition holds at most ${definitionLimits.files.toLocaleString('en-US')} files`,
   fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
+  foldersAndLinks: `reading a definition passes through at most ${definitionLimits.foldersAndLinks.toLocaleString('en-US')} folders and links`,
 } as const
 
 function megabytes(bytes: number): string {

@@ -62,8 +62,9 @@ const topFolders = [
 /**
  * Reads the files of the definition in `dir`, each by its path inside the
  * folder with `/` between the parts. A link is followed when its real target
- * lies inside the root. Reading counts the files and their bytes while it
- * reads, and it stops at the first limit that the folder passes.
+ * lies inside the root. Reading counts the files and their bytes, and the
+ * folders and links that it passes through, while it reads, and it stops at
+ * the first limit that the folder passes.
  */
 export const readDefinitionDir = Effect.fnUntraced(function* (
   dir: string,
@@ -77,6 +78,8 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
   const problems: Array<Problem> = []
   let count = 0
   let total = 0
+  // The folders and links that the walk has passed through.
+  let passed = 0
 
   const refused = (problems: ReadonlyArray<Problem>) =>
     new DefinitionReadError({
@@ -85,6 +88,16 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
     })
   // Reading stops at the first limit that the folder passes.
   const refuse = (limit: Problem) => refused([...problems, limit])
+
+  // Counts one folder or link. Why: the ancestors of a folder stop a link
+  // in a circle, but separate links can lead to the same folder again.
+  const pass = () =>
+    Effect.gen(function* () {
+      passed += 1
+      if (passed > definitionLimits.foldersAndLinks) {
+        return yield* refuse(limitPassed('foldersAndLinks'))
+      }
+    })
 
   const readOne = (path: string, real: string, stats: Stats) =>
     Effect.gen(function* () {
@@ -113,6 +126,7 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const entry = yield* io(real, () => lstat(real))
       if (entry.isSymbolicLink()) {
+        yield* pass()
         const target = yield* io(real, () => realpath(real))
         if (!inside(root, target)) {
           problems.push(linkOutside(path, rootNamed))
@@ -132,6 +146,7 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
       const stats = yield* io(real, () => stat(real))
       if (stats.isFile()) return yield* readOne(path, real, stats)
       if (!stats.isDirectory() || folders.has(real)) return
+      yield* pass()
       const names = yield* io(real, () => readdir(real))
       for (const name of names.sort()) {
         yield* walk(

@@ -300,6 +300,42 @@ describe('the limits on the files of a folder', () => {
       ])
     }),
   )
+
+  // Why: each folder links twice to the next, so the walk would visit the
+  // last of 25 folders 2^24 times without reading one file.
+  it.effect('stop after 10,000 folders and links', () =>
+    Effect.gen(function* () {
+      const { definition } = yield* example()
+      yield* Effect.promise(async () => {
+        const levels = 25
+        for (let level = 0; level < levels; level++) {
+          const folder = join(definition, `skills/wide/${level}`)
+          await mkdir(folder, { recursive: true })
+          if (level + 1 < levels) {
+            await symlink(
+              join(definition, `skills/wide/${level + 1}`),
+              join(folder, 'a'),
+            )
+            await symlink(
+              join(definition, `skills/wide/${level + 1}`),
+              join(folder, 'b'),
+            )
+          }
+        }
+      })
+      const error = yield* Effect.flip(readDefinitionDir(definition))
+      assert.instanceOf(error, DefinitionReadError)
+      assert.deepStrictEqual(error.problems, [
+        {
+          level: 'error',
+          code: 'limit',
+          path: '/',
+          message:
+            'reading a definition passes through at most 10,000 folders and links',
+        },
+      ])
+    }),
+  )
 })
 
 describe('a folder that cannot be read', () => {
