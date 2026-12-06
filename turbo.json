@@ -4,6 +4,7 @@
   "tasks": {
     "typecheck": {},
     "test": {
+      "env": ["NIGEL_TEST_DATABASE_URL", "NIGEL_TEST_DATABASE_LOG"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/package.json",
