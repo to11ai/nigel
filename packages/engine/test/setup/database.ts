@@ -167,7 +167,15 @@ export async function startServer(
     address: `postgres://nigel_owner:${password}@127.0.0.1:${port}/postgres`,
     stop: async () => {
       process.off('exit', stopOnExit)
-      await postgres.stop()
+      // Why: embedded-postgres waits for the end of its server, and for one
+      // that has already ended it waits for ever. Nothing is awaited between
+      // this check and stop(), which listens for that end at once.
+      const pid = await serverPid(folder)
+      if (pid !== undefined && canBeServerOf(pid, folder)) {
+        await postgres.stop()
+      } else {
+        await rm(folder, { recursive: true, force: true })
+      }
     },
   }
 }
@@ -294,6 +302,15 @@ function isServerOf(pid: number, folder: string): boolean {
     // tell, so the error reaches the sweep, which leaves the folder alone.
     if ((error as { status?: number | null }).status === 1) return false
     throw error
+  }
+}
+
+// Without ps this run cannot tell, and the process counts as the server.
+function canBeServerOf(pid: number, folder: string): boolean {
+  try {
+    return isServerOf(pid, folder)
+  } catch {
+    return true
   }
 }
 

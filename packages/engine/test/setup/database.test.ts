@@ -7,6 +7,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   rm,
   utimes,
   writeFile,
@@ -203,6 +204,25 @@ describe('a server that does not start', () => {
     } finally {
       taken.close()
     }
+  }, 60_000)
+})
+
+describe('a server that has ended on its own', () => {
+  it('is stopped without a wait for its end, and its folder is removed', async () => {
+    const server = await startServer({ directory })
+    const [name = ''] = await readdir(directory)
+    const pidFile = join(directory, name, 'postmaster.pid')
+    const pid = Number.parseInt(await readFile(pidFile, 'utf8'), 10)
+    // A fast shutdown that the code which started the server did not ask for.
+    process.kill(pid, 'SIGINT')
+    assert.isTrue(await hasEnded(pid, 10_000), 'the server did not end')
+
+    const stopped = await Promise.race([
+      server.stop().then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(resolve, 5000, false)),
+    ])
+    assert.isTrue(stopped, 'the stop waited for a server that has ended')
+    assert.deepStrictEqual(await readdir(directory), [])
   }, 60_000)
 })
 
