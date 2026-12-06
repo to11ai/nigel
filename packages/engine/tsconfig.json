@@ -15,6 +15,7 @@
         "name": "@effect/language-service",
         "ignoreEffectErrorsInTscExitCode": false,
         "ignoreEffectWarningsInTscExitCode": false,
+        "brandedSchemaClasses": ["Class", "TaggedClass", "Error", "Opaque"],
         "overrides": [
           {
             "include": ["test/**/*.ts"],
