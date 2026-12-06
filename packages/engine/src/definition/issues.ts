@@ -173,6 +173,10 @@ function walk(
       // A form of a later milestone names its milestone (later.ts).
       const later = laterList(issue.ast, issue.input)
       if (later !== undefined) return [{ path, ...later }]
+      // A value whose schema says in its own words what it takes.
+      if (typeof issue.ast.annotations?.message === 'string') {
+        return [broken(issue.ast.annotations, path)]
+      }
       return [wrongValue(issue.ast, issue.input, path)]
     }
     case 'UnexpectedKey':
@@ -201,7 +205,8 @@ function walk(
 
 // A value that breaks a rule of nigel's own. The rule may give its code, its
 // message and its hint: `SchemaIssue.InvalidValue({ code, message, hint })`
-// in a check, or the same keys in the annotations of a filter.
+// in a check, the same keys in the annotations of a filter, or in those of a
+// schema for a value of the wrong kind.
 function broken(
   annotations: { readonly [key: string]: unknown } | undefined,
   path: ReadonlyArray<string>,

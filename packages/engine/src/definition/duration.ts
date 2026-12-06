@@ -31,21 +31,24 @@ export function parseDuration(text: string): Milliseconds | undefined {
     : undefined
 }
 
-// A duration as an author writes it, decoded to milliseconds.
-export const DurationText = Schema.String.check(
-  Schema.isPattern(durationPattern, { message: durationMessage }),
-).pipe(
-  Schema.decodeTo(Milliseconds, {
-    decode: SchemaGetter.transformEffect((text: string) => {
-      const milliseconds = parseDuration(text)
-      return milliseconds === undefined
-        ? Effect.fail(
-            new SchemaIssue.InvalidValue({ message: durationMessage }, text),
-          )
-        : Effect.succeed(milliseconds)
+// A duration as an author writes it, decoded to milliseconds. A value that
+// is not text gets the same message as text that is no duration.
+export const DurationText = Schema.String.annotate({
+  message: durationMessage,
+})
+  .check(Schema.isPattern(durationPattern, { message: durationMessage }))
+  .pipe(
+    Schema.decodeTo(Milliseconds, {
+      decode: SchemaGetter.transformEffect((text: string) => {
+        const milliseconds = parseDuration(text)
+        return milliseconds === undefined
+          ? Effect.fail(
+              new SchemaIssue.InvalidValue({ message: durationMessage }, text),
+            )
+          : Effect.succeed(milliseconds)
+      }),
+      encode: SchemaGetter.transform(
+        (milliseconds: number) => `${milliseconds}ms`,
+      ),
     }),
-    encode: SchemaGetter.transform(
-      (milliseconds: number) => `${milliseconds}ms`,
-    ),
-  }),
-)
+  )

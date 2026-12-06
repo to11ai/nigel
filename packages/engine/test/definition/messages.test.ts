@@ -130,6 +130,30 @@ describe('a value that breaks a rule of its key', () => {
     ])
   })
 
+  test.each([
+    [
+      'timeout: 72h',
+      'timeout: 30',
+      '/process/stages/planning/loop/stages/plan_approval/approval/timeout',
+    ],
+    ['duration: 6h', 'duration: [6h]', '/budget/duration'],
+    ['stream: 90d', 'stream: true', '/retention/stream'],
+    ['timeout: 14d', 'timeout:', '/process/stages/merged/signal/timeout'],
+  ])(
+    'a duration of the wrong kind names the units and gives an example: %s becomes %s',
+    (from, to, path) => {
+      const problems = problemsOf(changed(from, to))
+      expect(problems).toMatchObject([
+        {
+          code: 'schema',
+          path,
+          message:
+            'a duration is a whole number and a unit (ms, s, m, h or d), such as 45m',
+        },
+      ])
+    },
+  )
+
   test('a number that is not whole says so', () => {
     const problems = problemsOf(changed('tokens: 5000000', 'tokens: 1.5'))
     expect(problems).toMatchObject([
