@@ -1,6 +1,7 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText } from './duration.ts'
 import { didYouMean, type UnexpectedKeyProblem } from './issues.ts'
+import { laterPlaces, severalEvents } from './later.ts'
 import { definitionLimits } from './limits.ts'
 import { type ResultSchemas, StageResult } from './result.ts'
 import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
@@ -176,7 +177,7 @@ export const ApprovalStage = Schema.Struct({
     who: Who,
     timeout: gateTimeout,
     subject: Schema.optionalKey(Subject),
-  }),
+  }).annotate(laterPlaces('approval')),
   ...outcome,
 })
 
@@ -184,9 +185,11 @@ export const SignalStage = Schema.Struct({
   ...common,
   signal: Schema.Struct({
     who: Schema.optionalKey(Who),
-    on: Schema.optionalKey(Schema.Struct({ connector: Text, event: Text })),
+    on: Schema.optionalKey(
+      Schema.Struct({ connector: Text, event: Text }).annotate(severalEvents),
+    ),
     timeout: gateTimeout,
-  }),
+  }).annotate(laterPlaces('signalGate')),
   ...outcome,
 })
 
@@ -286,6 +289,7 @@ const AgentKind = Schema.Struct({
 }).annotate({
   place: 'an agent stage',
   unexpectedKeys: keysOfOtherKinds('agent'),
+  ...laterPlaces('stage', 'agentStage'),
 })
 const RunKind = Schema.Struct({
   kind: parsedKind('run'),
@@ -293,6 +297,7 @@ const RunKind = Schema.Struct({
 }).annotate({
   place: 'an action stage',
   unexpectedKeys: keysOfOtherKinds('run'),
+  ...laterPlaces('stage'),
 })
 const ApprovalKind = Schema.Struct({
   kind: parsedKind('approval'),
@@ -300,6 +305,7 @@ const ApprovalKind = Schema.Struct({
 }).annotate({
   place: 'an approval gate',
   unexpectedKeys: keysOfOtherKinds('approval'),
+  ...laterPlaces('stage'),
 })
 const SignalKind = Schema.Struct({
   kind: parsedKind('signal'),
@@ -307,11 +313,16 @@ const SignalKind = Schema.Struct({
 }).annotate({
   place: 'a signal gate',
   unexpectedKeys: keysOfOtherKinds('signal'),
+  ...laterPlaces('stage'),
 })
 const LoopKind = Schema.Struct({
   kind: parsedKind('loop'),
   ...LoopStage.fields,
-}).annotate({ place: 'a loop', unexpectedKeys: keysOfOtherKinds('loop') })
+}).annotate({
+  place: 'a loop',
+  unexpectedKeys: keysOfOtherKinds('loop'),
+  ...laterPlaces('stage'),
+})
 
 export type AgentStage = typeof AgentKind.Type
 export type RunStage = typeof RunKind.Type

@@ -2,6 +2,7 @@ import { Effect, Result, Schema } from 'effect'
 import { type Agent, AgentFile, splitFrontMatter } from './agent.ts'
 import { type Environment, EnvironmentFile } from './environment.ts'
 import { problemsOf } from './issues.ts'
+import { laterFiles } from './later.ts'
 import type { Problem } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchemas } from './result.ts'
@@ -30,7 +31,8 @@ export interface ParsedDefinition {
 
 // Every fault of a file in one pass, and a key that its place does not have
 // is a fault. A fault keeps the value that did not fit, so that its message
-// can name what was written.
+// can name what was written and a list under `on` is told apart from other
+// values (later.ts).
 const options = {
   errors: 'all',
   onExcessProperty: 'error',
@@ -114,6 +116,8 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     if (skill === undefined || inside === undefined) continue
     skills[skill] = { ...skills[skill], [inside]: text }
   }
+
+  problems.push(...laterFiles(Object.keys(files)))
 
   const found = once(problems)
   if (project === undefined || found.some(({ level }) => level === 'error')) {

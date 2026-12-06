@@ -1,4 +1,5 @@
 import { Schema } from 'effect'
+import { laterPlaces } from './later.ts'
 import { Budget, listOf, Text } from './values.ts'
 
 // The kinds of tool call that a permission rule matches, and `*` for all.
@@ -37,7 +38,7 @@ export const AgentFile = Schema.Struct({
   skills: listOf(Text),
   // Secrets that the harness gets, besides the one that `auth` names.
   secrets: listOf(Text),
-}).annotate({ place: 'an agent file' })
+}).annotate({ place: 'an agent file', ...laterPlaces('agentFile') })
 
 // An agent: its front matter, and the body of its file as its instructions.
 export type Agent = typeof AgentFile.Type & { readonly instructions: string }

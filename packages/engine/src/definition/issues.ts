@@ -1,4 +1,5 @@
 import { JsonPointer, SchemaAST, type SchemaIssue } from 'effect'
+import { laterMilestone } from './later.ts'
 import type { Problem } from './problem.ts'
 
 // Turns what a schema found in one file into problems. The problems are made
@@ -150,6 +151,10 @@ function walk(
   path: ReadonlyArray<string>,
   map?: SchemaAST.AST,
 ): ReadonlyArray<Fault> {
+  // A key or a form of a later milestone names its milestone (later.ts).
+  const later = laterMilestone(issue, path)
+  if (later !== undefined) return [later]
+
   switch (issue._tag) {
     case 'Pointer':
       return walk(issue.issue, [...path, ...issue.path.map(String)], map)

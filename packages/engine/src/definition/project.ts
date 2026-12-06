@@ -1,5 +1,6 @@
 import { Effect, Schema } from 'effect'
 import { DurationText } from './duration.ts'
+import { laterPlaces } from './later.ts'
 import { Stage } from './stage.ts'
 import { Budget, listOf, Text } from './values.ts'
 
@@ -20,5 +21,5 @@ export const ProjectFile = Schema.Struct({
     start: Text,
     stages: Schema.Record(Text, Stage),
   }),
-}).annotate({ place: 'the project file' })
+}).annotate({ place: 'the project file', ...laterPlaces('project') })
 export type Project = typeof ProjectFile.Type
