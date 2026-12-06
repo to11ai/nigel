@@ -36,7 +36,7 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 
 ## Ground rules
 
-- **Language:** plain TypeScript. It runs on Node.js (current LTS) and on Bun, and the core uses no runtime-specific API.
+- **Language:** TypeScript, written with Effect ([why](../adr/0001-effect-as-the-programming-model.md)). It runs on Node.js, at the version that [Layout](implementation.md#layout) names.
 - **The engine never runs its own agent loop.** It starts a harness in a sandbox with a goal, tools and a budget, and records what happens.
 - **Every signal passes triage before it becomes a task.**
 - **Control lives at the edges:** sandbox, tool access, spend and human approval.
