@@ -195,7 +195,7 @@ A stage can declare what it **reads** (from 0.3): `reads: [plan, implement]` nam
 **The shape of a process is checked as well.** `nigel validate` refuses a stage that no route reaches, a rule that follows a rule without `when` in one `to` list, a schema that does not compile, and a process that has no route to `end`. It warns about an expression that reads the result of a stage which has not run on some route to it.
 
 - It checks each expression against the types that the schemas declare, for a result, for the payload of a gate and for the inputs of a task. It refuses a comparison of two types that can never be equal. At run time such a comparison fails, like any expression that cannot be evaluated.
-- Every finding has a code that stays the same, a position with line and column, and the nearest key. The reader of YAML refuses an alias and a key that comes twice.
+- Every problem has a code that stays the same, a position with line and column, and the nearest key. The reader of YAML refuses an alias and a key that comes twice.
 
 **Results and expressions have limits.** An agent chooses its result, and expressions then read it inside the control plane.
 

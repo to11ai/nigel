@@ -1,0 +1,124 @@
+# nigel
+
+The words that nigel's documents, code, commands and issues use for its concepts. [Overview](docs/design/overview.md) explains how the parts fit together.
+
+## Language
+
+### Projects and definitions
+
+**Project**:
+One product built on nigel. It has one active definition, an id that never changes and a name that can change.
+_Avoid_: factory, except in the README
+
+**Factory**:
+The plain word for a project: work comes in, moves through stages and leaves as a finished result. The README uses it. The design documents say project.
+
+**Definition**:
+A folder of YAML and Markdown files that describes a project.
+
+**Definition snapshot**:
+A definition as it was applied, stored whole together with the skills that it names. A task keeps the snapshot that it started with for as long as it lives.
+
+**Problem**:
+One error, warning or unchecked part that the check of a definition reports. It has a code that keeps its meaning for good, and it names the file and the place it is about.
+_Avoid_: finding, issue, diagnostic
+
+**Environment**:
+Where a run executes: sandbox provider, image, setup and start commands.
+
+**Skill**:
+A folder of instructions that an agent loads for one kind of work.
+
+**Pack**:
+A folder of processes, agents and skills that several projects share.
+
+### The process
+
+**Stage**:
+One step of the process. It is an agent step, an action step, a gate or a loop, and from 0.3 it can be one call of a connector tool.
+
+**Agent**:
+A configured agent: harness, model, instructions, tools, secrets, budget.
+
+**Action**:
+A step that runs a command and needs no model.
+
+**Gate**:
+A stage that waits for a person or for an outside event.
+
+**Entry**:
+One time that a task enters a stage. Expressions read the count as `task.visits.<stage>`. The count is 1 after the first entry.
+
+**Loop**:
+A stage that holds stages and repeats them until every one of them passes.
+_Avoid_: back, return, retry
+
+**Round**:
+One pass through the stages of a loop.
+_Avoid_: iteration
+
+### Tasks and the thread
+
+**Signal**:
+Something that happened outside: an issue was labelled, a message was posted.
+
+**Triage**:
+The intake step that decides what a signal means.
+
+**Task**:
+One unit of work. It keeps its identity from intake to the end, and its id is unique everywhere.
+
+**Thread**:
+The ordered history of one task. It is made of events.
+
+**Event**:
+One thing that happened to a task. It is recorded in the thread with who caused it, as a process event or a stream event (see [The event contract](docs/design/tasks-and-process.md#the-event-contract)).
+
+**Head**:
+The task, the cursor and the hash of the newest process event of a thread. A person keeps it to see later that nothing is missing at the end.
+
+**Artifact**:
+A result attached to a task: a link, a file, a document.
+
+### Runs
+
+**Run**:
+One execution of a stage for a task.
+
+**Attempt**:
+One claim of a run by a runner. A run that loses its runner gets a new attempt.
+
+**Lease**:
+The time for which an attempt holds its run. The runner renews it with a heartbeat.
+
+**Placement**:
+Where the harness of a run executes: inside the sandbox of the work, or split from it.
+
+**Continuation**:
+A run that carries on from an earlier run of the same stage, or of a stage that shares its session.
+
+**Runner**:
+A process that claims runs and executes them.
+
+**Harness**:
+The agent runtime, for example Claude Code or Codex.
+
+**Sandbox**:
+The isolated place where a run's commands execute.
+
+**Relay**:
+The process that forwards the model requests of a harness and holds the model credential.
+
+**Proxy**:
+The process on a runner that all outbound traffic of a sandbox passes. It refuses hosts that are not allowed, and it adds credentials outside the sandbox.
+
+### People and outside systems
+
+**Connector**:
+A plug-in for an outside system. It can receive signals and act as a board. It is set up once per deployment as a named instance.
+
+**Board**:
+A place where people see tasks, read along, answer, approve and steer. nigel has its own; Slack and others are plug-ins.
+
+**Operator**:
+The person who runs a deployment. The role stands above the projects (see [People: watching and steering](docs/design/people-and-boards.md#people-watching-and-steering)).
