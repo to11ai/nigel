@@ -123,21 +123,28 @@ const commandViolations = (written: string): ReadonlyArray<string> => {
     const [command, ...packages] = nonOptions(args)
     if (name !== 'pnpm' || !pnpmInstalls.includes(command ?? '')) continue
     if (packages.length > 0) found.add(addsRule)
+    // The options of the install, without a word that an option before it
+    // takes as its value, as --filter takes the next word.
+    const options = args.filter(
+      (arg, index) =>
+        arg.startsWith('-') &&
+        !pnpmValueOptions.includes(args[index - 1] ?? ''),
+    )
+    const frozenForms = /^--(?:no-)?frozen-lockfile(?:=.*)?$/
     if (
-      args.some(
-        (arg) =>
-          arg.startsWith('-') &&
-          !arg.includes('frozen-lockfile') &&
-          !installOptions.includes(arg) &&
-          !pnpmValueOptions.includes(arg),
+      options.some(
+        (option) =>
+          !frozenForms.test(option) &&
+          !installOptions.includes(option) &&
+          !pnpmValueOptions.includes(option),
       )
     ) {
       found.add(settingsRule)
     }
     if (
-      !args.includes('--frozen-lockfile') ||
-      args.some((arg) =>
-        /^--(no-)?frozen-lockfile=|^--no-frozen-lockfile$/.test(arg),
+      !options.includes('--frozen-lockfile') ||
+      options.some(
+        (option) => frozenForms.test(option) && option !== '--frozen-lockfile',
       )
     ) {
       found.add(frozenRule)
@@ -314,6 +321,9 @@ describe('the matcher for workflows', () => {
       'npm_config_ignore_scripts=false pnpm install --frozen-lockfile',
       settings,
     ],
+    ['pnpm install --filter --frozen-lockfile', frozen],
+    ['pnpm install -C --frozen-lockfile', frozen],
+    ['pnpm install --frozen-lockfile --frozen-lockfile-off', settings],
     ['pnpm config set minimumReleaseAge 0', settings],
     ['pnpm config set --location project strictDepBuilds false', settings],
     ['pnpm c set trustPolicy off', settings],
