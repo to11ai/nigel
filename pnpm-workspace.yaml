@@ -1,6 +1,11 @@
 packages:
   - packages/*
 
+# Scripts run through pnpm's own shell on every platform. Why: the script
+# `check` sets a variable in front of a command, which cmd.exe on Windows
+# would take as the name of a program.
+shellEmulator: true
+
 # A release is taken only after it has been public for 7 days (10080 minutes).
 # The number stands in "Default numbers" of docs/design/implementation.md too.
 minimumReleaseAge: 10080
