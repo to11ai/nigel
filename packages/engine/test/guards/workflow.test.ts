@@ -70,8 +70,11 @@ const nonOptions = (words: ReadonlyArray<string>): ReadonlyArray<string> =>
 
 // The rules that one command breaks. `script` is the command as written;
 // `code` is the same command without its shell comment.
-const commandViolations = (script: string): ReadonlyArray<string> => {
+const commandViolations = (written: string): ReadonlyArray<string> => {
   const found = new Set<string>()
+  // Quotes of YAML or of the shell do not change the words of a command, so
+  // they are read as spaces.
+  const script = written.replace(/['"]/g, ' ')
   const code = script.replace(/(^|\s)#.*$/, '')
   const segments = (text: string) =>
     text
@@ -221,6 +224,8 @@ describe('the matcher for workflows', () => {
 
   test.each([
     'pnpm install --frozen-lockfile',
+    "'pnpm install --frozen-lockfile'",
+    '"pnpm install --frozen-lockfile"',
     'pnpm i --frozen-lockfile',
     'pnpm --frozen-lockfile install',
     'CI=1 pnpm install --frozen-lockfile --prefer-offline',
@@ -234,6 +239,11 @@ describe('the matcher for workflows', () => {
 
   test.each([
     ['pnpm install', frozen],
+    ["'pnpm install'", frozen],
+    ['"pnpm install"', frozen],
+    ["'pnpm' install", frozen],
+    ["'pnpm add left-pad'", adds],
+    ['"pnpm add" left-pad', adds],
     ['pnpm i', frozen],
     ['pnpm install --no-frozen-lockfile', frozen],
     ['pnpm install --frozen-lockfile=false', frozen],
