@@ -19,13 +19,21 @@ These rules apply to people and to agents.
 - A decision gets a record under `docs/adr/` only when it is hard to reverse, surprising without its context and the result of a real trade-off. The record is short and links to the design. It does not repeat it.
 - A change that alters behaviour described in the design updates the design in the same pull request.
 
+## Dependencies
+
+- A tool or dependency is added only after its issue has shown the options with data and a person has chosen. The options are judged by four criteria: documentation made for agents, output and errors that are clear and can be read by a machine, use wide enough that models know the tool, and types that catch a mistake before the code runs.
+- The tools and dependencies, the form of their versions and the rules for installs are in [Libraries](docs/design/implementation.md#libraries).
+- pnpm is the package manager, at the version that `packageManager` in the root `package.json` pins. Run its commands from the root: `pnpm install`, `pnpm check` (see [Tests](#tests)), and `pnpm lint --write`, which applies the safe fixes of Biome.
+
 ## Code
+
+The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `test/...`, `schemas/...`) are relative to it.
 
 - ESM only (`"type": "module"`). Relative imports carry the `.ts` extension.
 - Only erasable TypeScript syntax: no `enum`, no `namespace`, no parameter properties.
-- `src/` uses `node:` built-ins that Bun also implements. No `Bun.*` API in `src/`.
+- No `Bun.*` API in `src/`.
 - The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It must not mention git, GitHub, repositories or pull requests. A guard test enforces this.
-- The engine never writes a request to a model. The relay forwards requests that a harness wrote. No code in `src/` builds the body of a model request, and `package.json` depends on no model SDK. Guard tests enforce both.
+- The engine never writes a request to a model. The relay forwards requests that a harness wrote. No code in `src/` builds the body of a model request, and no `package.json` of the workspace depends on a model SDK, the provider packages of Effect included. Guard tests enforce both.
 - Every change to a task happens inside `withTask` and appends at least one event.
 - A change to a task, its events and every intention that follows from it commit in one transaction. An intention is a run to queue, a gate to open, a timer or a message to an outside system. No code acts first and records afterwards.
 - Every background action is a row that a worker claims. Before it acts, the worker checks under the lock of the task that the action is still wanted. Every such action can run twice without harm.
@@ -41,14 +49,23 @@ These rules apply to people and to agents.
 - A transaction that needs the locks of several tasks takes them in the order of their ids. Unblocking a task is a change under the lock of that task alone, done by a claimed row.
 - A process that a run starts gets a written-out environment. Nothing passes on the environment of the runner.
 - `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken, with `clock_timestamp()` and never with `now()`. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.
-- No type of an outside protocol or library appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
+- No type of an outside protocol or library, Effect included, appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
 - A default number changes in the table of `docs/design/implementation.md` and in the code together.
+
+## Effect
+
+- nigel's code is written with Effect 4 ([why](docs/adr/0001-effect-as-the-programming-model.md)).
+- Before you write Effect code, read the guidance that ships inside the installed package: `packages/engine/node_modules/effect/AGENTS.md` and the examples under `packages/engine/node_modules/effect/ai-docs/src/`. They match the version in the lock file. Most examples elsewhere are for Effect 3. The source and the guidance of Effect are not copied into the repository.
+- How nigel declares a service, an error, a transaction, time and a test is in [How the code uses Effect](docs/design/implementation.md#how-the-code-uses-effect). Write it in that way.
+- In 0.1 `src/` uses the stable core of Effect only. It imports no module that the installed Effect does not mark `@stability stable`: none marked `unstable`, such as `effect/sql`, `effect/http`, `effect/cli` or `effect/workflow`, and none marked `experimental`. A guard test enforces this.
+- `src/` never imports the model abstraction that ships inside the Effect package (`effect/ai`, which also holds the MCP modules of Effect). A guard test enforces this.
+- nigel's own schemas are written with the `Schema` module of `effect`, which is stable. The modules under `effect/schema` are not.
 
 ## Tests
 
 - Write the failing test first, see it fail, then write the code.
-- `bun run check` runs the type check, the lint and the tests. It passes before every commit.
-- Tests use the fake harness and the fake sandbox. Only tests under `test/live` may need a model or a login, and they do not run in `bun run check`.
+- `pnpm check` runs the type check, the lint and the tests. It passes before every commit.
+- Tests use the fake harness and the fake sandbox. Only tests under `test/live` may need a model or a login. They run with `pnpm test:live` and not in `pnpm check`. The other test groups are in [Testing](docs/design/implementation.md#testing).
 - Fixtures and examples use neutral names such as `acme/api` and `alice`.
 
 ## Commits and pull requests

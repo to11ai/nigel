@@ -1,6 +1,6 @@
 # Implementation
 
-This document records the choices for milestone 0.1. A choice changes here first and then in the code. Rules for writing code are in [AGENTS.md](../../AGENTS.md).
+This document records the choices for milestone 0.1. A choice changes here first and then in the code. Rules for writing code are in [AGENTS.md](../../AGENTS.md), and how the code uses Effect is in [How the code uses Effect](#how-the-code-uses-effect).
 
 ## API and CLI
 
@@ -23,9 +23,28 @@ This document records the choices for milestone 0.1. A choice changes here first
 
 ## Layout
 
-Node.js 24 or later runs the TypeScript source directly, and so does Bun. Bun is the package manager. nigel is one package for now; it is split into packages when the plug-in kits are published.
+nigel is a pnpm workspace. The engine is its one package for now, `@nigel/engine` in `packages/engine/`. Further packages, such as the plug-in kits and the console, are added beside it. A new package lies under `packages/`, because the guards of the installs read the manifests at the root and under `packages/*` only, and they keep `packages` in `pnpm-workspace.yaml` at `packages/*`.
+
+Node.js 24.12 or later is the only runtime. It runs the TypeScript source directly, without a build step. **Why 24.12.** From this version Node.js marks its stripping of types as stable. By default Node.js runs a TypeScript file only when it holds erasable syntax alone, which is why [AGENTS.md](../../AGENTS.md#code) allows no other.
+
+The root of the workspace:
 
 ```
+package.json          the pinned package manager, the floor of Node.js, and the script `check`
+pnpm-workspace.yaml   the packages of the workspace and the rules for installs
+pnpm-lock.yaml        the lock file
+turbo.json            the tasks typecheck, lint and test
+biome.json            lint and format
+.github/workflows/    the workflow `check`
+.nigel/               nigel's own definition
+scripts/              commands that the action stages of nigel's own definition run
+packages/engine/      the engine
+```
+
+The engine, in `packages/engine/`:
+
+```
+package.json        the dependencies of the engine
 schemas/v0/         published JSON Schemas for the definition files
 schemas/events/     published JSON Schemas for the payload of each event type, one for each version
 src/definition/     reading, parsing and checking a definition; expressions
@@ -38,8 +57,6 @@ src/runner/         the runner: agent runs, action runs, permissions, the tool s
 src/api/            the HTTP API and its client
 src/cli/            the command line
 src/local/          the one-command local start
-.nigel/             nigel's own definition
-scripts/            commands that the action stages of nigel's own definition run
 test/               tests, fixtures and guards
 ```
 
@@ -47,25 +64,65 @@ The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It knows
 
 ## Libraries
 
-| For | Library |
-| --- | --- |
-| Postgres client | `postgres` |
-| Local database for `nigel up` and for tests | `embedded-postgres`, a real Postgres server, at an exact version |
-| JSON Schema | `ajv` |
-| YAML | `yaml` |
-| CEL expressions | `@marcbachmann/cel-js`, at an exact version |
-| Patterns in expressions and schemas | `re2js`, at an exact version |
-| HTTP server | `hono` |
-| Engine tools for agents | `@modelcontextprotocol/sdk` |
-| ACP client | `@agentclientprotocol/sdk`, its entry point for version 2 of the protocol, at an exact version |
-| Claude Code over ACP | `@agentclientprotocol/claude-agent-acp`, an optional dependency, at an exact version |
-| Tests, lint and format | `vitest`, Biome |
+A tool or dependency is chosen as [AGENTS.md](../../AGENTS.md#dependencies) says. Each "Why" below says only what was checked against the tool's own documentation on 2026-12-06.
+
+| For | Tool or library | Why |
+| --- | --- | --- |
+| Package manager | pnpm, line 11, at the version that `packageManager` pins | It runs no install script of a dependency that `allowBuilds` does not allow. It can refuse a release that is younger than a set age, a release whose trust evidence is weaker than that of an earlier one, and a dependency deep in the tree that comes from a git repository or a tarball address (see Installs below). |
+| Tasks | Turborepo (`turbo`) | It keeps the logs and the outputs of a task and restores them when the inputs of the task have not changed, so an unchanged part is not checked again. It is made for workspaces of several packages. Its cache stays on the machine, and its telemetry is off: Turborepo has no setting for that in the repository, so `pnpm check` sets `TURBO_TELEMETRY_DISABLED=1`. |
+| Runtime | Node.js 24.12 or later | It runs TypeScript source without a build step (see [Layout](#layout)). |
+| Type check | TypeScript 7 (`typescript`), run through `@effect/tsgo` | `effect-tsgo tsc` runs a build of the installed TypeScript with the diagnostics of Effect added, and it leaves `node_modules` unchanged. Among them are an effect that is neither yielded nor assigned, an API that Effect 4 removed or renamed, and an API that is marked unstable. Options decide whether they fail the check, and here they do. The one exception is `@effect/vitest`, which is marked unstable and is allowed in `test/`. |
+| Programming model | Effect 4 (`effect`), its stable core in 0.1 | See [Effect is the programming model](../adr/0001-effect-as-the-programming-model.md). Effect 4 is a release with long-term support, at least three years of bug and security fixes. An API marked `@stability stable` changes in a breaking way only in a major release, and one marked `@stability unstable` may do so in a minor release. |
+| nigel's own schemas | The `Schema` module of `effect` | It ships inside `effect`, is marked stable, and defines, validates and transforms structured data with typed encoding and decoding. No second schema library is a direct dependency. |
+| Lint and format | Biome (`@biomejs/biome`) | One tool lints and formats TypeScript, JSON and YAML, applies its safe fixes with `--write`, and reports its diagnostics in context. Its formatter for Markdown is off. |
+| Tests | Vitest (`vitest`) | A global setup runs once before the test files, and its teardown after all of them. It hands values to the tests with `provide` and `inject`. |
+| Tests that run an effect | `@effect/vitest` | `it.effect` runs a test with the test services of Effect, such as `TestClock`, and with a scope that is closed when the test finishes. `layer` and `it.layer` share a layer between the tests of a file or a block and close its scope after them. |
+| Database driver | `pg` | A client for PostgreSQL in plain JavaScript, with pooling, parameterized queries, transactions and `LISTEN`/`NOTIFY`. It lies behind a database service that nigel owns, and no other code sees a type of it, so it can be replaced. |
+| Test server, later the database of `nigel up` | `embedded-postgres` with PostgreSQL 18 | A Node.js package that starts a real PostgreSQL server from binaries that its packages for each platform hold, so a test needs no container runtime and no database installed on the machine. Its version names the version of PostgreSQL. 18.7 is the current minor release of 18, which the PostgreSQL project supports until November 2030. Its install script is denied: the option `autoRehydrateSymlinks` makes the links that the script would make. |
+| Types for development | `@types/node` on line 24, `@types/pg` | `pg` ships no types of its own. Line 24 of `@types/node` is the line of the oldest Node.js that nigel runs on. |
+
+A library that a later issue uses first is chosen when that issue starts, from options with current data:
+
+| For | Chosen by | Version |
+| --- | --- | --- |
+| YAML | #2 | `^` range |
+| JSON Schema | #2 | `^` range |
+| CEL expressions | #3 | exact |
+| Patterns in expressions and schemas | #3 | exact |
+| HTTP server | #15, or #13 if it starts first, because it serves the engine tools over HTTP | `^` range |
+| Engine tools for agents over MCP | #13, which also chooses the line of the library | `^` range |
+| ACP client | #14, which also chooses the version of the protocol | exact |
+| Claude Code over ACP, an optional dependency | #14 | exact |
+| Command line | #16 | `^` range |
 
 nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
 
-- **Patterns.** `re2js` runs a pattern in a time that grows only with the length of the text, in the way of RE2. It is plain JavaScript, so it runs on Node.js and on Bun. The schema library takes it as its pattern engine through a setting. The CEL library runs its own `text.matches(pattern)` on the engine of the runtime and takes no other engine for it. So nigel registers a function `matches(text, pattern)` of its own, which runs on `re2js`, and `nigel validate` refuses the form of the library. The library is not patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
-- **Exact versions.** A library whose behaviour a stored thread or a stored snapshot depends on is named at an exact version: the CEL library, the pattern engine, the database, the protocol library and each wrapper.
-- **Installs.** An install takes exactly what the committed lock file names, and a new version of a dependency is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). A release bundles its dependencies. **Why.** nigel holds the credentials of its deployment, and a dependency that was published an hour ago has been read by nobody.
+- **Patterns.** The pattern engine runs a pattern in a time that grows only with the length of the text, in the way of RE2. The schema library takes it as its pattern engine through a setting. A CEL library can run its own `text.matches(pattern)` on the engine of the runtime. So nigel registers a function `matches(text, pattern)` of its own, which runs on the pattern engine, and `nigel validate` refuses the form of the library. No library is patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
+- **Versions.** A dependency is written as a `^` range. The lock file fixes what an install takes, so a range moves nothing until a person updates the lock file. A few packages keep an exact version, so that their version changes only by an edit that names it:
+  - `embedded-postgres`, because its version names the version of PostgreSQL that the tests run on.
+  - `@effect/tsgo`, because each of its releases ships builds for the versions of TypeScript that it names, so it moves together with `typescript`.
+  - `@effect/vitest`, because Effect releases it together with `effect` under one version number, and its modules are marked `@stability unstable`, so a minor release can break them.
+  - Later the CEL library, the pattern engine, the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
+- **Installs.** nigel holds the credentials of its deployment. What gets installed, and when, counts for that.
+  - An install takes exactly what the committed lock file names. Continuous integration installs with the frozen lock file, and a change of a dependency carries its change of the lock file in the same commit.
+  - A new version of a dependency, also deep in the tree, is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). `minimumReleaseAge` in `pnpm-workspace.yaml` holds the same number. An exception names one package at one exact version, and a person approves it. pnpm also takes an exception for a whole package; nigel does not. **Why.** A dependency that was published an hour ago has been read by nobody.
+  - No install script of a dependency runs. Each package that has one is denied by name in `allowBuilds`. **Why.** pnpm fails an install that reaches a script on which nobody ruled, so a new script is seen.
+  - pnpm refuses a release whose trust evidence is weaker than that of an earlier release (`trustPolicy: no-downgrade`), and a dependency deep in the tree from a git repository or a tarball address (`blockExoticSubdeps`).
+  - The actions of the workflow are pinned to full commit hashes and are taken after the same number of days, by hand. Versions move by hand, without an update bot. The check has no audit step; a person runs the audit when a version moves.
+  - A release bundles its dependencies.
+  - Guard tests under `test/guards` read `pnpm-workspace.yaml`, every `package.json` of the workspace and every workflow file as text. They fail, with the rule and the file, when a change weakens these rules or writes a version in another form than Versions above gives. They also fail on what changes an install from outside these rules: a setting of `pnpm-workspace.yaml` that they do not know, such as `overrides`, until a person adds it to the guard; a `packageManager` in the root `package.json` that is not one exact version of pnpm 11, or that is older than the version that these rules were checked with; `devEngines.packageManager`; an input of `pnpm/action-setup` that names a version of pnpm or another manifest; a registry in `.npmrc`; and a hook file of pnpm (`.pnpmfile.cjs`, `.pnpmfile.mjs`). **Why.** pnpm switches to the version that `packageManager` names, and it takes `devEngines.packageManager` before that. From `.npmrc` it reads the address of a registry, next to credentials and certificates. It loads a hook file when one is there. It reads no setting from the `pnpm` field of `package.json`.
+
+## How the code uses Effect
+
+nigel's code is written with Effect ([why](../adr/0001-effect-as-the-programming-model.md)). The rules for imports, and where the guidance for the installed version lies, are in [AGENTS.md](../../AGENTS.md#effect). This section says how nigel writes a service, an error, a transaction, time, a test and the wrapper of a plug-in, so that every task does it in the same way. Each point names the code that does it so. The paths are relative to `packages/engine/`. **Why here.** This document holds the choices of 0.1 and the table that chooses Effect, and a document of its own would hold this one section.
+
+- **A service** is a class that extends `Context.Service<Name, Shape>()`, with an identifier of the form `@nigel/engine/<folder>/<Name>`. Its shape names only nigel's own types and those of Effect, never a type of a library that it wraps. A static function makes the service: it takes what the service holds with `Effect.acquireRelease`, so that it is released when the scope that took the service closes, and it returns `Name.of({ ... })`. A static `layer` wraps that function with `Layer.effect`. Code that needs the service takes it with `yield* Name`, and the code that starts it provides it with `Effect.provide(Name.layer(...))`. Another type names the shape as `Name['Service']`. A reused function with a generator body is written with `Effect.fnUntraced`, and code inside a function with `Effect.gen`. The `Database` service in [`src/store/database.ts`](../../packages/engine/src/store/database.ts) does all of this, and the test "the database service is provided by its layer" in [`test/store/database.test.ts`](../../packages/engine/test/store/database.test.ts) provides it through its layer. **Why the function next to the layer.** A layer gives one service, and the helper for tests takes two connections to one database in one scope.
+- **An error** is a class that extends `Schema.TaggedError<Name>()('Name', fields)`. Its tag is the name of the class. Its fields are `message`, `cause` as `Schema.Defect()` with what was thrown, and, for an error of an outside system, `code` as that system gives it. Code tells one error from another by the tag and the code, never by the text of `message`. The code stays the same when the text changes: PostgreSQL fixes the SQLSTATE `42501` for a missing privilege, while the message differs with the version and the language of the server. The error is made where a promise becomes an effect, in the `catch` of `Effect.tryPromise`. `DatabaseError` in [`src/store/database.ts`](../../packages/engine/src/store/database.ts) is such an error, and the test "refuses to let the role of the control plane create a table" reads its tag and its code. An error of the API has a code of its own (see [API and CLI](#api-and-cli)).
+  - **An error has no brand.** The type check asks for a brand on a schema class, and `brandedSchemaClasses` in [`tsconfig.json`](../../packages/engine/tsconfig.json) leaves out `TaggedError` and keeps the other kinds. **Why.** The tag already keeps two errors apart in a type: an error with another tag is refused where `DatabaseError` is expected. A brand would add a type argument to every error and change nothing at run time, where an error is told apart by its tag.
+- **A transaction** is `database.transaction((tx) => Effect.gen(function* () { ... }))`. The body runs its statements on `tx`, which is the connection of the transaction, and not on `database`. The transaction commits when the body succeeds, and it rolls back when the body fails or is interrupted. The error of the body comes out unchanged, next to `DatabaseError`. The body does no input or output outside the database (see [AGENTS.md](../../AGENTS.md#code)). `transaction` in [`src/store/database.ts`](../../packages/engine/src/store/database.ts) does this, and the three tests "a transaction ..." in [`test/store/database.test.ts`](../../packages/engine/test/store/database.test.ts) show the commit, the rollback after a failure and the rollback after an interrupt.
+- **Time** comes from the `Clock` service of Effect: `DateTime.now` reads a point in time, and `Effect.sleep` waits. `src/engine` and `src/runs` never call `Date.now()` or `new Date()` without arguments (see [AGENTS.md](../../AGENTS.md#code)). `it.effect` provides the `TestClock`, which starts at 0 and moves only when a test calls `TestClock.adjust`, so a sleep ends without real time passing. The test "moves the test clock and sees time pass" in [`test/effect.test.ts`](../../packages/engine/test/effect.test.ts) does so. No code in `src/` reads the time yet. In production the time that the engine records comes from the database (see The time in [States and events](#states-and-events)). The store issue (#4) builds that and adds here how it reaches the code.
+- **A test** of an effect imports `describe`, `it`, `assert` and `layer` from `@effect/vitest`. `it.effect` runs the effect with the test services of Effect and with a scope that closes when the test ends. A test without a database is an `it.effect` alone, as in [`test/effect.test.ts`](../../packages/engine/test/effect.test.ts). A test with a database takes one with `yield* testDatabase` from [`test/helpers/database.ts`](../../packages/engine/test/helpers/database.ts): a fresh database with a connection for each role, `owner` and `app`, as the database service, dropped when the test ends. `layer(TestDatabase.layer)((it) => { ... })` gives one database to the tests of a block and drops it after them, and such tests say that they share it. A test of an error takes the error with `Effect.flip` and asserts on its tag and its fields. [`test/store/database.test.ts`](../../packages/engine/test/store/database.test.ts) does each of these. `@effect/vitest` is marked unstable, and [`tsconfig.json`](../../packages/engine/tsconfig.json) allows it in `test/` only. The test server and its variables are in [Testing](#testing).
+- **A plug-in** interface (`src/harness/types.ts`, `src/sandbox/types.ts`) shows no type of Effect. It uses promises, async iterables and plain data, as the sketches in [Plug-in interfaces](plug-ins.md#plug-in-interfaces) do. The engine wraps a plug-in on its own side, in the way that the database service wraps `pg`: it turns each promise into an effect with `Effect.tryPromise`, makes what was thrown an error of its own, and gives the rest of the engine a service. No plug-in interface exists yet. #9 builds the first ones, with the wrapper of each.
 
 ## Starting a harness in 0.1
 
@@ -255,7 +312,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Text that `matches` reads | 1,000 characters |
 | `maxLength` next to a `pattern` in a declared schema | 1,000 characters at most |
 | Time for one evaluation, where the runtime can stop one | 1 s |
-| A new version of a dependency is taken after it has been public for | 7 d |
+| A new version of a dependency is taken after it has been public for | 7 d; `minimumReleaseAge` in `pnpm-workspace.yaml` holds it as 10080 minutes |
 | Files of one definition | 1,000 |
 | One file of a definition | 1 MB |
 | All files of one definition | 16 MB |
@@ -321,6 +378,12 @@ nigel is built with nigel, so it restarts on new code while tasks are open. A ta
 
 ## Testing
 
+- **The groups of tests and their variables** are described here.
+  - `pnpm check` runs `turbo run typecheck lint test` (see [AGENTS.md](../../AGENTS.md#tests)). Continuous integration runs it on every pull request and on every push to `main`.
+  - `pnpm test:live` runs the tests under `test/live`, which need a model or a login.
+  - `pnpm test:crash` runs the tests that inject faults (see below).
+  - `NIGEL_TEST_DATABASE_URL` names a PostgreSQL server of the contributor in place of the embedded test server. The address logs in as the owner role, and such a server serves one run at a time. An empty value starts the embedded server.
+  - `NIGEL_TEST_DATABASE_LOG=1` prints the log of the embedded test server as it comes. Without it the log is shown only when the server does not start.
 - The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
 - Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
 - An adapter for a real harness is also tested with recorded sessions. The frames that the harness sent are replayed through the adapter, without a model.
@@ -328,7 +391,7 @@ nigel is built with nigel, so it restarts on new code while tasks are open. A ta
 - The acceptance path of each milestone runs as an automated test with the fakes, and by hand with real harnesses.
 - Every end-to-end test folds the process events of its tasks and compares the outcome with the tables of tasks, runs, gates and questions (see [The event contract](tasks-and-process.md#the-event-contract)). The same is done for stored threads of earlier releases (see [Upgrades](#upgrades)).
 - A test starts two fresh databases and creates a task in each. The two ids differ.
-- **Faults are injected.** Next to the `Clock` the engine takes a seam for faults. A test runs the acceptance path once for each point at which the engine commits: the engine is dropped after that commit and started again, every task must still end, and the fold must give the tables. Every claimed action is run twice. A test store refuses a call to a plug-in while the lock of a task is held. This group grows with the number of commit points, so it runs next to `bun run check` and not inside it.
-- Tests that need a container runtime are a group of their own, as the tests under `test/live` are. They run outside `bun run check`, on a machine that can be lost, such as a job of the code host that holds no secret. A test that starts containers cannot run inside a Docker sandbox, so a task waits for that verdict at a `signal` gate.
+- **Faults are injected.** Next to the `Clock` the engine takes a seam for faults. A test runs the acceptance path once for each point at which the engine commits: the engine is dropped after that commit and started again, every task must still end, and the fold must give the tables. Every claimed action is run twice. A test store refuses a call to a plug-in while the lock of a task is held. This group grows with the number of commit points, so it runs with `pnpm test:crash`, next to `pnpm check` and not inside it.
+- Tests that need a container runtime are a group of their own, as the tests under `test/live` are. They run outside `pnpm check`, on a machine that can be lost, such as a job of the code host that holds no secret. A test that starts containers cannot run inside a Docker sandbox, so a task waits for that verdict at a `signal` gate.
 - From 0.2 the model requests of each pinned harness are recorded at the address of the relay and replayed through the relay, and the relay must pass every one. The fields that the relay knows and the pinned wrappers belong to one release and change together. The tests also plant requests that the relay must refuse: a source by URL, the id of a stored file, and a known field with a value of an unknown kind.
 - From 0.2 a test moves each of the three clocks of a runner on its own, and the deadline of the runner follows the clock that leaves the least time (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).

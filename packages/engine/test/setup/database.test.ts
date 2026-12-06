@@ -1,0 +1,433 @@
+// Tests of the test server itself: what a run leaves behind and what it shows.
+
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
+import { type AddressInfo, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, assert, beforeEach, describe, it } from 'vitest'
+import { removeDeadFolders, startServer } from './database.ts'
+
+let directory: string
+let servers: ChildProcess[]
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+  servers = []
+})
+
+afterEach(async () => {
+  for (const server of servers) server.kill('SIGKILL')
+  await rm(directory, { recursive: true, force: true })
+})
+
+/**
+ * A folder as a run and its server leave it: its name holds the process id of
+ * the run, and the first line of postmaster.pid that of the server.
+ */
+async function folder(name: string, options: { server?: number } = {}) {
+  const path = join(directory, name)
+  await mkdir(path)
+  if (options.server !== undefined) {
+    await writeFile(
+      join(path, 'postmaster.pid'),
+      `${options.server}\n${path}\n`,
+    )
+  }
+  return path
+}
+
+/** The id of a process that has ended. */
+function deadPid(): number {
+  const { pid } = spawnSync(process.execPath, ['-e', ''])
+  assert.isDefined(pid)
+  return pid
+}
+
+/**
+ * A process in place of a server in `folder`. Its command line names the
+ * folder, and on SIGINT it removes postmaster.pid and ends, as a server does.
+ */
+async function fakeServer(folder: string): Promise<ChildProcess> {
+  const pidFile = join(folder, 'postmaster.pid')
+  const server = spawn(
+    process.execPath,
+    [
+      '-e',
+      `process.on('SIGINT', () => {
+        require('node:fs').rmSync(${JSON.stringify(pidFile)})
+        process.exit(0)
+      })
+      setInterval(() => {}, 60_000)
+      process.stdout.write('ready')`,
+      '--',
+      '-D',
+      folder,
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  )
+  servers.push(server)
+  await new Promise((resolve) => server.stdout?.once('data', resolve))
+  assert.isDefined(server.pid)
+  await writeFile(pidFile, `${server.pid}\n${folder}\n`)
+  return server
+}
+
+describe('before a run starts a server', () => {
+  it('removes the folders of runs that have ended', async () => {
+    const run = deadPid()
+    await folder(`nigel-test-${run}-dead-server`, { server: deadPid() })
+    await folder(`nigel-test-${run}-dead-server-in-initdb`, {
+      server: -deadPid(),
+    })
+    await folder(`nigel-test-${run}-no-server`)
+    // A process that took the id of a killed server, here this one.
+    await folder(`nigel-test-${run}-server-id-reused`, { server: process.pid })
+    await folder(`nigel-test-${process.pid}-no-server`)
+    await folder('nigel-test-no-run', { server: deadPid() })
+    await folder('other-dead-server', { server: deadPid() })
+
+    await removeDeadFolders(directory)
+
+    assert.deepStrictEqual((await readdir(directory)).sort(), [
+      // The run lives and may be about to start its server.
+      `nigel-test-${process.pid}-no-server`,
+      // Not a folder of a test run.
+      'nigel-test-no-run',
+      'other-dead-server',
+    ])
+  })
+
+  it('stops the server of a run that has ended and removes its folder', async () => {
+    const path = await folder(`nigel-test-${deadPid()}-running-server`)
+    const server = await fakeServer(path)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
+    assert.deepStrictEqual(await readdir(directory), [])
+  })
+
+  it('skips a folder that it cannot remove and goes on', async () => {
+    // Another user's folder in the shared temporary folder is such a folder.
+    const stuck = await folder(`nigel-test-${deadPid()}-cannot-remove`)
+    await mkdir(join(stuck, 'locked'))
+    await writeFile(join(stuck, 'locked', 'file'), '')
+    await chmod(join(stuck, 'locked'), 0o500)
+    await folder(`nigel-test-${deadPid()}-no-server`)
+    try {
+      await removeDeadFolders(directory)
+      assert.deepStrictEqual(await readdir(directory), [
+        `nigel-test-${stuck.split('nigel-test-')[1]}`,
+      ])
+    } finally {
+      await chmod(join(stuck, 'locked'), 0o700)
+    }
+  })
+
+  it('stops the server of a run whose id a later process took', async () => {
+    const later = spawn(
+      process.execPath,
+      ['-e', 'setInterval(() => {}, 60_000)'],
+      {
+        stdio: 'ignore',
+      },
+    )
+    servers.push(later)
+    assert.isDefined(later.pid)
+    const path = await folder(`nigel-test-${later.pid}-id-taken`)
+    const server = await fakeServer(path)
+    // The folder is older than the process that has the id of its run now.
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+    await utimes(path, hourAgo, hourAgo)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
+    assert.deepStrictEqual(await readdir(directory), [])
+  })
+
+  it('leaves a server whose folder only begins with the name of another', async () => {
+    // The folder of a run that lives, with its server.
+    const live = await folder(`nigel-test-${process.pid}-abcXYZ`)
+    const server = await fakeServer(live)
+    // A folder that another user made: the name of the first begins with its
+    // name, it names that server, and it is older than the run.
+    const planted = await folder(`nigel-test-${process.pid}-abc`, {
+      server: server.pid,
+    })
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+    await utimes(planted, hourAgo, hourAgo)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(isRunning(server.pid ?? 0), 'the server has ended')
+    assert.deepStrictEqual(await readdir(directory), [
+      live.slice(directory.length + 1),
+    ])
+  }, 20_000)
+
+  it('leaves a folder whose server it cannot tell without ps', async () => {
+    const path = await folder(`nigel-test-${deadPid()}-no-ps`)
+    const server = await fakeServer(path)
+    const searchPath = process.env.PATH
+    process.env.PATH = ''
+    try {
+      await removeDeadFolders(directory)
+    } finally {
+      process.env.PATH = searchPath
+    }
+    assert.isTrue(isRunning(server.pid ?? 0), 'the server has ended')
+    assert.deepStrictEqual(await readdir(directory), [
+      path.slice(directory.length + 1),
+    ])
+  })
+
+  it('leaves the server and the folder of a run that lives', async () => {
+    const path = await folder(`nigel-test-${process.pid}-running-server`)
+    const server = await fakeServer(path)
+
+    await removeDeadFolders(directory)
+
+    assert.isTrue(isRunning(server.pid ?? 0), 'the server has ended')
+    assert.deepStrictEqual(await readdir(directory), [
+      `nigel-test-${process.pid}-running-server`,
+    ])
+  })
+})
+
+describe('a server that does not start', () => {
+  it('fails with its log and leaves no folder', async () => {
+    // A port that another program holds.
+    const taken = createServer()
+    await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve))
+    const { port } = taken.address() as AddressInfo
+    try {
+      const error = await startServer({ directory, port }).then(
+        () => assert.fail('the server started on a port that is taken'),
+        (error: unknown) => error,
+      )
+      assert.instanceOf(error, Error)
+      // The words of PostgreSQL in its log.
+      assert.include(error.message, 'could not bind IPv4 address')
+      assert.deepStrictEqual(await readdir(directory), [])
+    } finally {
+      taken.close()
+    }
+  }, 60_000)
+})
+
+describe('a server that has ended on its own', () => {
+  it('is stopped without a wait for its end, and its folder is removed', async () => {
+    const server = await startServer({ directory })
+    const [name = ''] = await readdir(directory)
+    const pidFile = join(directory, name, 'postmaster.pid')
+    const pid = Number.parseInt(await readFile(pidFile, 'utf8'), 10)
+    // A fast shutdown that the code which started the server did not ask for.
+    process.kill(pid, 'SIGINT')
+    assert.isTrue(await hasEnded(pid, 10_000), 'the server did not end')
+
+    const stopped = await Promise.race([
+      server.stop().then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(resolve, 5000, false)),
+    ])
+    assert.isTrue(stopped, 'the stop waited for a server that has ended')
+    assert.deepStrictEqual(await readdir(directory), [])
+  }, 60_000)
+})
+
+// A run of the tests in a child process. It starts the test server the way
+// every run does, prints where the server is, and waits to be interrupted.
+const packageRoot = join(import.meta.dirname, '..', '..')
+const vitest = join(packageRoot, 'node_modules', 'vitest', 'vitest.mjs')
+const runConfig = join(
+  import.meta.dirname,
+  'interrupted-run',
+  'vitest.config.ts',
+)
+
+interface ChildRun {
+  readonly child: ChildProcess
+  readonly server: { readonly pid: number; readonly folder: string }
+  readonly ended: Promise<void>
+  output(): string
+}
+
+async function startRun(env: Record<string, string> = {}): Promise<ChildRun> {
+  const child = spawn(
+    process.execPath,
+    [vitest, 'run', '--config', runConfig],
+    {
+      cwd: packageRoot,
+      // Its own process group, so that a signal can reach the whole run, as
+      // Ctrl-C in a terminal does.
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: process.env.HOME ?? '',
+        ...(process.env.TMPDIR === undefined
+          ? {}
+          : { TMPDIR: process.env.TMPDIR }),
+        ...env,
+      },
+    },
+  )
+  let output = ''
+  const ended = new Promise<void>((resolve) =>
+    child.once('close', () => resolve()),
+  )
+  const server = await new Promise<ChildRun['server']>((resolve, reject) => {
+    const read = (chunk: Buffer) => {
+      output += chunk.toString('utf8')
+      const line = /^server (.*)$/m.exec(output)?.[1]
+      if (line !== undefined) resolve(JSON.parse(line))
+    }
+    child.stdout?.on('data', read)
+    child.stderr?.on('data', read)
+    void ended.then(() =>
+      reject(
+        new Error(`the run ended before it printed its server\n${output}`),
+      ),
+    )
+  })
+  return { child, server, ended, output: () => output }
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Waits up to `ms` for the process to end. */
+async function hasEnded(pid: number, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms
+  while (isRunning(pid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return !isRunning(pid)
+}
+
+/** Stops what a run that failed its test left behind. */
+async function cleanUp(run: ChildRun | undefined): Promise<void> {
+  if (run === undefined) return
+  if (isRunning(run.server.pid)) {
+    process.kill(run.server.pid, 'SIGINT')
+    await hasEnded(run.server.pid, 10_000)
+  }
+  // What is left of its process group, such as the workers of a run whose
+  // own process alone was killed.
+  if (run.child.pid !== undefined) {
+    try {
+      process.kill(-run.child.pid, 'SIGKILL')
+    } catch {
+      // The group has ended.
+    }
+  }
+  await rm(run.server.folder, { recursive: true, force: true })
+}
+
+const serverIsReady = 'database system is ready to accept connections'
+
+describe('a run that is interrupted', () => {
+  it.each([
+    {
+      how: 'Ctrl-C (SIGINT to its process group)',
+      interrupt: (child: ChildProcess) =>
+        process.kill(-(child.pid ?? 0), 'SIGINT'),
+    },
+    {
+      how: 'SIGTERM',
+      interrupt: (child: ChildProcess) => child.kill('SIGTERM'),
+    },
+    {
+      how: 'its process exiting before the teardown',
+      env: { EXIT_BEFORE_TEARDOWN: '1' },
+      interrupt: () => {},
+    },
+  ])(
+    'by $how stops its server and removes its folder',
+    async ({ env, interrupt }) => {
+      let run: ChildRun | undefined
+      try {
+        run = await startRun(env)
+        interrupt(run.child)
+        await run.ended
+        assert.isTrue(
+          await hasEnded(run.server.pid, 5000),
+          `the server still runs\n${run.output()}`,
+        )
+        assert.isFalse(
+          existsSync(run.server.folder),
+          `the folder is still there\n${run.output()}`,
+        )
+        // The log of a server that started stays out of the output.
+        assert.notInclude(run.output(), serverIsReady)
+      } finally {
+        await cleanUp(run)
+      }
+    },
+    60_000,
+  )
+})
+
+describe('a run that is killed with SIGKILL', () => {
+  it('leaves its server, which the sweep of the next run stops and removes', async () => {
+    let run: ChildRun | undefined
+    try {
+      // The run makes its folder in `directory`, where the sweep below looks.
+      run = await startRun({ TMPDIR: directory })
+      // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
+      // the same process group and would die with it.
+      const killed = new Promise((resolve) => run?.child.once('exit', resolve))
+      run.child.kill('SIGKILL')
+      await killed
+      // Nothing can run in a process that is killed so.
+      assert.isTrue(isRunning(run.server.pid), 'the server has ended')
+      assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
+
+      await removeDeadFolders(directory)
+
+      assert.isTrue(
+        await hasEnded(run.server.pid, 5000),
+        `the server still runs\n${run.output()}`,
+      )
+      assert.isFalse(
+        existsSync(run.server.folder),
+        `the folder is still there\n${run.output()}`,
+      )
+    } finally {
+      await cleanUp(run)
+    }
+  }, 60_000)
+})
+
+describe('NIGEL_TEST_DATABASE_LOG=1', () => {
+  it('prints the log of the server as it comes', async () => {
+    let run: ChildRun | undefined
+    try {
+      run = await startRun({
+        NIGEL_TEST_DATABASE_LOG: '1',
+        EXIT_BEFORE_TEARDOWN: '1',
+      })
+      await run.ended
+      assert.include(run.output(), serverIsReady)
+    } finally {
+      await cleanUp(run)
+    }
+  }, 60_000)
+})

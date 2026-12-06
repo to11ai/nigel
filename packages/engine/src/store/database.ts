@@ -1,0 +1,172 @@
+// The database service. It is the only code that imports the driver, and no
+// type of the driver appears in its interface, so the driver can be replaced
+// without touching the rest of the engine.
+
+import { Context, Effect, Exit, Layer, Schema } from 'effect'
+import { Client, DatabaseError as DriverError, Pool, type PoolClient } from 'pg'
+
+/**
+ * A statement failed, or the database could not be reached. `code` is the
+ * SQLSTATE of the database, such as `42501` for a missing privilege or `55P03`
+ * for a lock that was not granted. It is missing when the database did not
+ * answer.
+ */
+export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
+  'DatabaseError',
+  {
+    code: Schema.optional(Schema.String),
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+export type Row = Readonly<Record<string, unknown>>
+
+export interface Statements {
+  /** Runs one statement. `$1`, `$2`, ... in the text name the parameters. */
+  query(
+    text: string,
+    parameters?: ReadonlyArray<unknown>,
+  ): Effect.Effect<ReadonlyArray<Row>, DatabaseError>
+}
+
+export class Database extends Context.Service<
+  Database,
+  Statements & {
+    /**
+     * Runs `body` on one connection inside a transaction. The transaction
+     * commits when `body` succeeds, and it rolls back when `body` fails or is
+     * interrupted.
+     */
+    transaction<A, E, R>(
+      body: (tx: Statements) => Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E | DatabaseError, R>
+  }
+>()('@nigel/engine/store/Database') {
+  static readonly connect = Effect.fnUntraced(function* (address: string) {
+    const pool = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const pool = new Pool({ connectionString: address })
+        // Why: a connection that the server ends, as a forced drop of its
+        // database does, would otherwise end the process. The pool listens
+        // for errors only while a connection is idle, so each connection
+        // gets a listener of its own as well.
+        pool.on('error', () => {})
+        pool.on('connect', (client) => client.on('error', () => {}))
+        return pool
+      }),
+      (pool) => Effect.promise(() => pool.end()),
+    )
+    return Database.of({
+      query: (text, parameters) => run(pool, text, parameters),
+      transaction: (body) =>
+        Effect.acquireUseRelease(
+          checkOut(pool),
+          (client) =>
+            Effect.gen(function* () {
+              if (!backends.has(client)) {
+                const [row] = yield* run(
+                  client,
+                  'select pg_backend_pid() as pid',
+                )
+                backends.set(client, Number(row?.pid))
+              }
+              yield* run(client, 'begin')
+              const result = yield* body({
+                query: (text, parameters) => run(client, text, parameters),
+              })
+              yield* run(client, 'commit')
+              return result
+            }),
+          (client, exit) =>
+            Exit.isSuccess(exit)
+              ? Effect.sync(() => client.release())
+              : cancelOnInterrupt(address, client, exit).pipe(
+                  Effect.andThen(run(client, 'rollback')),
+                  Effect.match({
+                    onSuccess: () => client.release(),
+                    // A connection whose rollback failed is not given out
+                    // again.
+                    onFailure: (error) => client.release(error),
+                  }),
+                ),
+        ),
+    })
+  })
+
+  static readonly layer = (address: string) =>
+    Layer.effect(Database, Database.connect(address))
+}
+
+const run = (
+  on: Pool | PoolClient | Client,
+  text: string,
+  parameters?: ReadonlyArray<unknown>,
+) =>
+  Effect.tryPromise({
+    try: () => on.query(text, parameters === undefined ? [] : [...parameters]),
+    catch: toDatabaseError,
+  }).pipe(Effect.map((result): ReadonlyArray<Row> => result.rows))
+
+// The process id on the server of each connection, read once per connection.
+const backends = new WeakMap<PoolClient, number>()
+
+// Why: an interrupt does not stop a statement that the server still runs, such
+// as one that waits for a lock. The rollback would queue behind it and wait as
+// long. So the statement is cancelled first, over a connection of its own and
+// not one of the pool: the pool can be full of sessions that wait for the locks
+// of this very transaction. A cancel that comes when no statement runs changes
+// nothing, and a rollback that a cancel ends leaves a connection that is not
+// given out again; the server then ends its transaction.
+const cancelConnectMs = 3_000
+
+const cancelOnInterrupt = (
+  address: string,
+  client: PoolClient,
+  exit: Exit.Exit<unknown, unknown>,
+) => {
+  const backend = backends.get(client)
+  if (!Exit.hasInterrupts(exit) || backend === undefined) return Effect.void
+  return Effect.acquireUseRelease(
+    Effect.tryPromise({
+      try: async () => {
+        // Why the limit: a cancel that cannot connect would otherwise hold
+        // the connection of the transaction for good. Without the cancel the
+        // rollback still comes, once the statement ends.
+        const canceller = new Client({
+          connectionString: address,
+          connectionTimeoutMillis: cancelConnectMs,
+        })
+        canceller.on('error', () => {})
+        await canceller.connect()
+        return canceller
+      },
+      catch: toDatabaseError,
+    }),
+    (canceller) => run(canceller, 'select pg_cancel_backend($1)', [backend]),
+    (canceller) => Effect.promise(() => canceller.end()),
+  ).pipe(Effect.ignore)
+}
+
+// Why it can be interrupted: with every connection of the pool taken, the
+// checkout waits until one is free. A connection that comes after the
+// interrupt goes back to the pool at once.
+const checkOut = (pool: Pool) =>
+  Effect.tryPromise({
+    try: (signal) => {
+      const connecting = pool.connect()
+      signal.addEventListener('abort', () => {
+        connecting.then(
+          (client) => client.release(),
+          () => {},
+        )
+      })
+      return connecting
+    },
+    catch: toDatabaseError,
+  }).pipe(Effect.interruptible)
+
+const toDatabaseError = (cause: unknown) =>
+  cause instanceof DriverError
+    ? new DatabaseError({ code: cause.code, message: cause.message, cause })
+    : new DatabaseError({ message: String(cause), cause })

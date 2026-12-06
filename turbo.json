@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/turbo/schema.json",
+  "remoteCache": { "enabled": false },
+  "tasks": {
+    "typecheck": {},
+    "test": {
+      "env": ["NIGEL_TEST_DATABASE_URL", "NIGEL_TEST_DATABASE_LOG"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/.npmrc",
+        "$TURBO_ROOT$/.pnpmfile.cjs",
+        "$TURBO_ROOT$/.pnpmfile.mjs",
+        "$TURBO_ROOT$/.github/workflows/**"
+      ]
+    },
+    "//#lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "packages/**",
+        "!**/node_modules/**",
+        "!**/.turbo/**"
+      ]
+    }
+  }
+}

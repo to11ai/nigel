@@ -1,0 +1,426 @@
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
+import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
+import { Deferred, Effect, Fiber, Option } from 'effect'
+import { inject } from 'vitest'
+import { Database, DatabaseError } from '../../src/store/database.ts'
+import { onServer, TestDatabase, testDatabase } from '../helpers/database.ts'
+
+// Asks the server, and not the helper.
+const databaseExists = (name: string) =>
+  onServer('select 1 from pg_database where datname = $1', [name]).pipe(
+    Effect.map((rows) => rows.length === 1),
+  )
+
+/**
+ * A proxy in front of the test server. It forwards each connection until
+ * `silence` is called, and afterwards takes a new connection and never
+ * answers it.
+ */
+const silencingProxy = Effect.acquireRelease(
+  Effect.promise(async () => {
+    const target = new URL(inject('databaseOwnerAddress'))
+    const sockets = new Set<Socket>()
+    let silent = false
+    const server = createServer((client) => {
+      sockets.add(client)
+      if (silent) return
+      // PostgreSQL listens on 5432 when the address names no port.
+      const upstream = connect(Number(target.port || 5432), target.hostname)
+      sockets.add(upstream)
+      client.pipe(upstream).pipe(client)
+      client.on('error', () => upstream.destroy())
+      upstream.on('error', () => client.destroy())
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    return {
+      port: (server.address() as AddressInfo).port,
+      silence: () => {
+        silent = true
+      },
+      close: () => {
+        for (const socket of sockets) socket.destroy()
+        server.close()
+      },
+    }
+  }),
+  (proxy) => Effect.sync(() => proxy.close()),
+)
+
+describe('the database service', () => {
+  it.effect('is provided by its layer', () =>
+    Effect.gen(function* () {
+      const database = yield* Database
+      assert.deepStrictEqual(
+        yield* database.query('select current_user as role'),
+        [{ role: 'nigel_owner' }],
+      )
+    }).pipe(Effect.provide(Database.layer(inject('databaseOwnerAddress')))),
+  )
+})
+
+describe('a test database', () => {
+  it.effect('answers a statement', () =>
+    Effect.gen(function* () {
+      const { app } = yield* testDatabase
+      const rows = yield* app.query('select 1 as one')
+      assert.deepStrictEqual(rows, [{ one: 1 }])
+    }),
+  )
+
+  it.effect('is separate from another test database', () =>
+    Effect.gen(function* () {
+      const a = yield* testDatabase
+      const b = yield* testDatabase
+      yield* a.owner.query('create table only_in_a (x int)')
+      const rows = yield* b.owner.query(
+        `select to_regclass('only_in_a') as found`,
+      )
+      assert.deepStrictEqual(rows, [{ found: null }])
+    }),
+  )
+
+  it.effect('has one connection for each role, both in the database', () =>
+    Effect.gen(function* () {
+      const { name, owner, app } = yield* testDatabase
+      const who = 'select current_user as role, current_database() as database'
+      assert.deepStrictEqual(yield* owner.query(who), [
+        { role: 'nigel_owner', database: name },
+      ])
+      assert.deepStrictEqual(yield* app.query(who), [
+        { role: 'nigel_app', database: name },
+      ])
+      assert.match(name, /^t_[0-9a-f]{12}$/)
+    }),
+  )
+
+  it.effect('refuses to let the role of the control plane create a table', () =>
+    Effect.gen(function* () {
+      const { app } = yield* testDatabase
+      const error = yield* Effect.flip(
+        app.query('create table not_allowed (x int)'),
+      )
+      assert.instanceOf(error, DatabaseError)
+      assert.strictEqual(error._tag, 'DatabaseError')
+      // 42501 is insufficient_privilege.
+      assert.strictEqual(error.code, '42501')
+    }),
+  )
+})
+
+// A server that NIGEL_TEST_DATABASE_URL names decides its own logins.
+describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))(
+  'the test server',
+  () => {
+    // embedded-postgres starts a server with the user `postgres` and the
+    // password `password` unless it is told otherwise.
+    //
+    // No case has an empty password. The driver, like libpq, sends no empty
+    // password: when the server asks for a password, it ends the login on its
+    // own side, so the server never answers. It also leaves the connection
+    // open, and the server then waits for it until `authentication_timeout`,
+    // which holds up every `create database` of the run. A server that lets
+    // a login in without a password lets in the cases below as well.
+    it.effect.each([
+      { user: 'postgres', password: 'password' },
+      { user: 'postgres', password: 'postgres' },
+      { user: 'nigel_owner', password: 'password' },
+      { user: 'nigel_app', password: 'password' },
+    ])(
+      'refuses the login $user with the password "$password"',
+      ({ user, password }) =>
+        Effect.gen(function* () {
+          const url = new URL(inject('databaseOwnerAddress'))
+          url.username = user
+          url.password = password
+          const error = yield* Database.connect(url.href).pipe(
+            Effect.flatMap((database) => database.query('select 1')),
+            Effect.flip,
+            Effect.scoped,
+          )
+          assert.instanceOf(error, DatabaseError)
+          // 28P01 is invalid_password: the server answered and refused the
+          // login.
+          assert.strictEqual(error.code, '28P01', error.message)
+        }),
+    )
+  },
+)
+
+// The two tests belong together: the second asks the server about the
+// database that the first took.
+describe('a test database that a test takes', () => {
+  let name: string | undefined
+
+  it.effect('is there while the test runs', () =>
+    Effect.gen(function* () {
+      name = (yield* testDatabase).name
+      assert.isTrue(yield* databaseExists(name))
+    }),
+  )
+
+  it.effect('is dropped when the test ends', () =>
+    Effect.gen(function* () {
+      assert.isDefined(name, 'this test needs the test before it')
+      assert.isFalse(yield* databaseExists(name))
+    }),
+  )
+})
+
+describe('a transaction', () => {
+  it.effect('that fails leaves nothing behind', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      const error = yield* Effect.flip(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.query('create table left_behind (x int)')
+            yield* tx.query('insert into left_behind values ($1)', [1])
+            return yield* Effect.fail('the body fails' as const)
+          }),
+        ),
+      )
+      assert.strictEqual(error, 'the body fails')
+      const rows = yield* owner.query(
+        `select to_regclass('left_behind') as found`,
+      )
+      assert.deepStrictEqual(rows, [{ found: null }])
+    }),
+  )
+
+  it.effect('that succeeds commits', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      const result = yield* owner.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* tx.query('create table kept (x int)')
+          yield* tx.query('insert into kept values ($1)', [1])
+          return 'done'
+        }),
+      )
+      assert.strictEqual(result, 'done')
+      assert.deepStrictEqual(yield* owner.query('select x from kept'), [
+        { x: 1 },
+      ])
+    }),
+  )
+
+  it.effect('that is interrupted leaves nothing behind', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      const started = yield* Deferred.make<void>()
+      const fiber = yield* Effect.forkChild(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.query('create table left_behind (x int)')
+            yield* Deferred.succeed(started, undefined)
+            return yield* Effect.never
+          }),
+        ),
+      )
+      yield* Deferred.await(started)
+      yield* Fiber.interrupt(fiber)
+      const rows = yield* owner.query(
+        `select to_regclass('left_behind') as found`,
+      )
+      assert.deepStrictEqual(rows, [{ found: null }])
+    }),
+  )
+
+  // Live time: the test waits on the server, which the test clock does not
+  // move.
+  it.live('that is interrupted while it waits for a lock ends at once', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      yield* owner.query('create table held (x int)')
+      const locked = yield* Deferred.make<void>()
+      const holder = yield* Effect.forkChild(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.query('lock table held')
+            yield* Deferred.succeed(locked, undefined)
+            return yield* Effect.never
+          }),
+        ),
+      )
+      yield* Deferred.await(locked)
+      const waiter = yield* Effect.forkChild(
+        owner.transaction((tx) => tx.query('lock table held')),
+      )
+      // Only the locks on the table of this test count: a server that
+      // NIGEL_TEST_DATABASE_URL names can have other sessions that wait.
+      const waiting = owner.query(
+        `select 1 from pg_locks
+          where not granted and relation = 'held'::regclass
+            and database = (select oid from pg_database
+                             where datname = current_database())`,
+      )
+      while ((yield* waiting).length === 0) yield* Effect.sleep('20 millis')
+
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(waiter))
+      const ended = yield* Fiber.await(interrupting).pipe(
+        Effect.timeoutOption('2 seconds'),
+      )
+      // The holder lets go in any case, so that a failure here ends too.
+      yield* Fiber.interrupt(holder)
+      assert.isTrue(
+        Option.isSome(ended),
+        'the interrupt waited until the lock was free',
+      )
+      assert.deepStrictEqual(yield* waiting, [])
+    }),
+  )
+
+  // Live time, as above. The pool of the service holds 10 connections, the
+  // default of pg; the test takes more than that.
+  // Live time, as above.
+  it.live(
+    'that is interrupted when no new connection gets through ends',
+    () =>
+      Effect.gen(function* () {
+        const { name } = yield* testDatabase
+        const proxy = yield* silencingProxy
+        const url = new URL(inject('databaseOwnerAddress'))
+        // The proxy listens on the loopback address, also when the test
+        // server lies on another host.
+        url.hostname = '127.0.0.1'
+        url.port = String(proxy.port)
+        url.pathname = `/${name}`
+        const database = yield* Database.connect(url.href)
+
+        const started = yield* Deferred.make<void>()
+        const fiber = yield* Effect.forkChild(
+          database.transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.query('select 1')
+              yield* Deferred.succeed(started, undefined)
+              return yield* Effect.never
+            }),
+          ),
+        )
+        yield* Deferred.await(started)
+        // From here on a new connection is taken and never answered.
+        proxy.silence()
+
+        const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber))
+        const ended = yield* Fiber.await(interrupting).pipe(
+          Effect.timeoutOption('8 seconds'),
+        )
+        assert.isTrue(Option.isSome(ended), 'the interrupt waited for ever')
+      }),
+    15_000,
+  )
+
+  // Live time, as above. The pool holds 10 connections, the default of pg.
+  it.live('that is interrupted while it waits for a connection ends', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      // Ten transactions hold every connection of the pool.
+      const holding = yield* Deferred.make<void>()
+      let held = 0
+      const holders = yield* Effect.forkChild(
+        Effect.forEach(
+          Array.from({ length: 10 }),
+          () =>
+            owner.transaction(() =>
+              Effect.gen(function* () {
+                held += 1
+                if (held === 10) yield* Deferred.succeed(holding, undefined)
+                return yield* Effect.never
+              }),
+            ),
+          { concurrency: 'unbounded' },
+        ),
+      )
+      yield* Deferred.await(holding)
+      const waiter = yield* Effect.forkChild(
+        owner.transaction((tx) => tx.query('select 1')),
+      )
+      yield* Effect.sleep('100 millis')
+
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(waiter))
+      const ended = yield* Fiber.await(interrupting).pipe(
+        Effect.timeoutOption('2 seconds'),
+      )
+      yield* Fiber.interrupt(holders)
+      assert.isTrue(Option.isSome(ended), 'the interrupt waited for the pool')
+      // The connection that the waiter would have got goes back to the pool.
+      assert.deepStrictEqual(yield* owner.query('select 1 as one'), [
+        { one: 1 },
+      ])
+    }),
+  )
+
+  it.live('that is interrupted while the pool is full ends at once', () =>
+    Effect.gen(function* () {
+      const { name, owner } = yield* testDatabase
+      yield* owner.query('create table held (x int)')
+      const locked = yield* Deferred.make<void>()
+      const holder = yield* Effect.forkChild(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.query('lock table held')
+            yield* Deferred.succeed(locked, undefined)
+            return yield* Effect.never
+          }),
+        ),
+      )
+      yield* Deferred.await(locked)
+      // Every other connection of the pool waits for the lock of the holder.
+      const waiters = yield* Effect.forkChild(
+        Effect.forEach(
+          Array.from({ length: 12 }),
+          () => owner.transaction((tx) => tx.query('lock table held')),
+          { concurrency: 'unbounded' },
+        ),
+      )
+      // The nine other connections of the pool wait; the rest wait for one.
+      // The server is asked over a connection of its own, as the pool is full.
+      const waiting = onServer(
+        `select 1 from pg_locks
+          where not granted
+            and database = (select oid from pg_database where datname = $1)`,
+        [name],
+      )
+      while ((yield* waiting).length < 9) yield* Effect.sleep('20 millis')
+
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(holder))
+      const ended = yield* Fiber.await(interrupting).pipe(
+        Effect.timeoutOption('2 seconds'),
+      )
+      assert.isTrue(Option.isSome(ended), 'the interrupt waited for the pool')
+      yield* Fiber.join(waiters)
+    }),
+  )
+})
+
+// A database that a hook of the file takes belongs to no test. It lives until
+// the file ends.
+let shared: string | undefined
+
+aroundAll(async (runFile) => {
+  await runFile()
+  // Every hook of the file has run here, also the one that drops it.
+  if (shared === undefined) return
+  assert.isFalse(
+    await Effect.runPromise(databaseExists(shared)),
+    'the database that the hook took is still there',
+  )
+})
+
+layer(TestDatabase.layer)((it) => {
+  it.effect('a database that a hook takes is there in a test', () =>
+    Effect.gen(function* () {
+      shared = (yield* TestDatabase).name
+      assert.isTrue(yield* databaseExists(shared))
+    }),
+  )
+
+  it.effect('a database that a hook takes outlives the test before', () =>
+    Effect.gen(function* () {
+      const { name, app } = yield* TestDatabase
+      assert.strictEqual(name, shared)
+      assert.isTrue(yield* databaseExists(name))
+      assert.deepStrictEqual(yield* app.query('select 1 as one'), [{ one: 1 }])
+    }),
+  )
+})
