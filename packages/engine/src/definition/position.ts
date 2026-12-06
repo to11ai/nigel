@@ -5,6 +5,8 @@ import {
   isSeq,
   type LineCounter,
   type Node,
+  type Pair,
+  type YAMLMap,
 } from 'yaml'
 import { splitFrontMatter } from './agent.ts'
 import type { DefinitionFiles } from './parse.ts'
@@ -65,9 +67,7 @@ function positionIn(
   // Down the path for as long as the file holds it.
   for (const segment of segmentsOf(path)) {
     if (isMap(node)) {
-      const pair = node.items.find(
-        (item) => isScalar(item.key) && String(item.key.value) === segment,
-      )
+      const pair = keysOf(node).get(segment)
       if (pair === undefined) break
       at = pair.key as Node
       node = pair.value
@@ -81,4 +81,23 @@ function positionIn(
   // A path that the file holds no key of is the whole file.
   const offset = at?.range?.[0]
   return offset === undefined ? start : positionAt(lineCounter, offset)
+}
+
+// The entries of a map by their keys, made once for each map.
+// Why: a file can hold tens of thousands of keys and as many problems, and
+// scanning the map for each of them takes minutes.
+const keyIndexes = new WeakMap<YAMLMap, Map<string, Pair>>()
+
+function keysOf(map: YAMLMap): Map<string, Pair> {
+  let index = keyIndexes.get(map)
+  if (index === undefined) {
+    index = new Map()
+    for (const item of map.items) {
+      const key = isScalar(item.key) ? String(item.key.value) : undefined
+      // The first entry wins, as a scan from the top would find it.
+      if (key !== undefined && !index.has(key)) index.set(key, item)
+    }
+    keyIndexes.set(map, index)
+  }
+  return index
 }

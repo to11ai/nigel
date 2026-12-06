@@ -139,6 +139,25 @@ describe('a problem of a definition', () => {
   })
 })
 
+// Why 50,000: a file of 1 MB holds about as many keys. A lookup that scans
+// every key of a map for each problem takes minutes for them.
+test('a file of 50,000 unknown keys gives each its position in time', async () => {
+  const files = await fixture('issue-to-pr')
+  const keys = Array.from({ length: 50_000 }, (_, index) => `k${index}: 1`)
+  const project = `${files['project.yaml']}${keys.join('\n')}\n`
+  const lines = project.split('\n').length - 1
+  const { problems } = parseDefinition({ ...files, 'project.yaml': project })
+  expect(problems).toHaveLength(50_000)
+  expect(problems.at(-1)).toEqual(
+    expect.objectContaining({
+      code: 'unknown_key',
+      path: '/k49999',
+      line: lines,
+      column: 1,
+    }),
+  )
+}, 20_000)
+
 describe('the position of a path in an agent file', () => {
   const agent = `---
 harness:
