@@ -27,8 +27,6 @@ const version =
   '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?'
 const caretRange = new RegExp(`^\\^${version}$`)
 const exactVersion = new RegExp(`^${version}$`)
-// A reference to another package of the workspace, by its own version.
-const workspaceReference = /^workspace:[*^~]$/
 
 const isRecordOfText = (value: unknown): value is Record<string, string> =>
   typeof value === 'object' &&
@@ -62,7 +60,7 @@ const versionViolations = (text: string): ReadonlyArray<string> => {
             `${section}: ${name} ${spec} must be an exact version (1.2.3), so that it changes only by an edit that names it`,
           )
         }
-      } else if (!caretRange.test(spec) && !workspaceReference.test(spec)) {
+      } else if (!caretRange.test(spec)) {
         violations.push(
           `${section}: ${name} ${spec} must be a ^ range (^1.2.3); only ${exactPackages.join(', ')} keep an exact version`,
         )
@@ -73,12 +71,11 @@ const versionViolations = (text: string): ReadonlyArray<string> => {
 }
 
 describe('the matcher for the versions of dependencies', () => {
-  test('lets ^ ranges, the exact versions of the named packages and workspace references pass', () => {
+  test('lets ^ ranges and the exact versions of the named packages pass', () => {
     const manifest = {
       dependencies: {
         effect: '^4.1.7',
         pg: '^8.23.1',
-        '@nigel/kit': 'workspace:^',
       },
       devDependencies: {
         '@effect/tsgo': '0.74.1',
@@ -87,7 +84,7 @@ describe('the matcher for the versions of dependencies', () => {
         'embedded-postgres': '18.7.0-beta.19',
         typescript: '^7.0.2',
       },
-      optionalDependencies: { '@nigel/other': 'workspace:*' },
+      optionalDependencies: { 'pg-native': '^3.5.2' },
       peerDependencies: { vitest: '^5.1.2' },
     }
     expect(versionViolations(JSON.stringify(manifest))).toEqual([])
@@ -106,6 +103,9 @@ describe('the matcher for the versions of dependencies', () => {
     ['a file', 'dependencies', 'pg', 'file:../pg'],
     ['an alias', 'dependencies', 'pg', 'npm:pg@^8.23.1'],
     ['a workspace path', 'dependencies', '@nigel/kit', 'workspace:../kit'],
+    ['a workspace star', 'dependencies', '@nigel/kit', 'workspace:*'],
+    ['a workspace ^', 'devDependencies', '@nigel/kit', 'workspace:^'],
+    ['a workspace ~', 'optionalDependencies', '@nigel/kit', 'workspace:~'],
   ])('refuses %s', (_, section, name, version) => {
     const text = JSON.stringify({ [section]: { [name]: version } })
     expect(versionViolations(text)).toEqual([
