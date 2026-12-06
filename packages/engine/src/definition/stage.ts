@@ -1,4 +1,4 @@
-import { Effect, Schema, SchemaGetter, SchemaIssue } from 'effect'
+import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText } from './duration.ts'
 import { didYouMean, type UnexpectedKeyProblem } from './issues.ts'
 import { laterPlaces, severalEvents } from './later.ts'
@@ -92,28 +92,21 @@ const subjectPattern =
   /^task\.results\.([A-Za-z][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?$/u
 
 // What an approval asks about: the result of a stage, or one field of it.
-// Another form fails in the decoding, where the problem gets its own code.
-export const Subject = Schema.String.pipe(
+// Another form is a problem with its own code, and the pattern stays in the
+// published schema.
+export const Subject = Schema.String.check(
+  Schema.isPattern(subjectPattern, {
+    code: 'subject_form',
+    message:
+      'a subject names a result or one field of it, such as task.results.spec; it is not an expression',
+  }),
+).pipe(
   Schema.decodeTo(
     Schema.Struct({ stage: Text, field: Schema.optionalKey(Text) }),
     {
-      decode: SchemaGetter.transformEffect((subject: string) => {
-        const [, stage, field] = subjectPattern.exec(subject) ?? []
-        if (stage === undefined) {
-          return Effect.fail(
-            new SchemaIssue.InvalidValue(
-              {
-                code: 'subject_form',
-                message:
-                  'a subject names a result or one field of it, such as task.results.spec; it is not an expression',
-              },
-              subject,
-            ),
-          )
-        }
-        return Effect.succeed(
-          field === undefined ? { stage } : { stage, field },
-        )
+      decode: SchemaGetter.transform((subject: string) => {
+        const [, stage = '', field] = subjectPattern.exec(subject) ?? []
+        return field === undefined ? { stage } : { stage, field }
       }),
       encode: SchemaGetter.transform(
         ({

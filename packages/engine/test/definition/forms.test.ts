@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
+import { Schema } from 'effect'
 import { describe, expect, test } from 'vitest'
 import { parseDefinition } from '../../src/definition/parse.ts'
+import { Subject } from '../../src/definition/stage.ts'
 import { fixture } from '../helpers/fixtures.ts'
 
 const project = readFileSync(
@@ -149,6 +151,23 @@ describe('the subject of an approval', () => {
       expect(subject(text).problems).toEqual([])
     },
   )
+
+  // An editor checks a subject by the pattern in the published JSON Schema.
+  test('keeps its pattern in its JSON Schema', () => {
+    const { pattern } = Schema.toJsonSchemaDocument(Subject).schema
+    expect(typeof pattern).toBe('string')
+    const form = new RegExp(pattern as string, 'u')
+    expect(
+      ['task.results.plan', 'task.results.plan.steps'].filter((text) =>
+        form.test(text),
+      ),
+    ).toEqual(['task.results.plan', 'task.results.plan.steps'])
+    expect(
+      ['result.plan', 'task.title', 'task.results.plan.a.b'].filter((text) =>
+        form.test(text),
+      ),
+    ).toEqual([])
+  })
 })
 
 describe('the dialect of a result', () => {
