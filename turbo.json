@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/turbo/schema.json",
+  "remoteCache": { "enabled": false },
+  "tasks": {
+    "typecheck": {},
+    "test": {},
+    "//#lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "packages/**",
+        "!**/node_modules/**",
+        "!**/.turbo/**"
+      ]
+    }
+  }
+}
