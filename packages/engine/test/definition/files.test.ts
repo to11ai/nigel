@@ -311,11 +311,13 @@ describe('a key that its file does not have', () => {
 })
 
 describe('a YAML text of another file that is not plain data', () => {
-  const tag = (file: string, path: string) => ({
+  const tag = (file: string, path: string, line: number) => ({
     level: 'error',
     code: 'yaml_tag',
     file,
     path,
+    line,
+    column: 1,
     message:
       'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
   })
@@ -334,7 +336,7 @@ describe('a YAML text of another file that is not plain data', () => {
       'a tag',
       'image: node:24\n',
       'image: !custom node:24\ncolour: blue\n',
-      tag('environments/docker-node.yaml', '/image'),
+      tag('environments/docker-node.yaml', '/image', 2),
     ],
     [
       'a key that comes twice',
@@ -362,7 +364,7 @@ describe('a YAML text of another file that is not plain data', () => {
       'a tag',
       'environment: docker-node\n',
       'environment: !custom docker-node\ncolour: blue\n',
-      tag('agents/planner.md', '/environment'),
+      tag('agents/planner.md', '/environment', 3),
     ],
     [
       'a key that comes twice',

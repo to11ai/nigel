@@ -2,6 +2,7 @@ import { Effect, Result, Schema } from 'effect'
 import { type Agent, AgentFile, splitFrontMatter } from './agent.ts'
 import { type Environment, EnvironmentFile } from './environment.ts'
 import { problemsOf } from './issues.ts'
+import { positionsIn } from './position.ts'
 import type { Problem } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchemas } from './result.ts'
@@ -110,7 +111,14 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     skills[skill] = { ...skills[skill], [inside]: text }
   }
 
-  const found = once(problems)
+  // Every problem about a file gets its position here, whichever check found
+  // it. A problem that knows its position better than its path keeps it.
+  const positionOf = positionsIn(files)
+  const found = once(problems).map((problem) => {
+    if (problem.file === undefined || problem.line !== undefined) return problem
+    const position = positionOf(problem.file, problem.path)
+    return position === undefined ? problem : { ...problem, ...position }
+  })
   if (project === undefined || found.some(({ level }) => level === 'error')) {
     return { definition: undefined, problems: found }
   }

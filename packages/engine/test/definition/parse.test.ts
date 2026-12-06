@@ -626,6 +626,8 @@ describe('a YAML text that is not plain data', () => {
         code: 'yaml_tag',
         file: 'project.yaml',
         path: `${plan}/when`,
+        line: 17,
+        column: 13,
         message:
           'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
       },

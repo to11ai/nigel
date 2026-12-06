@@ -1,5 +1,6 @@
 import { JsonPointer, Result } from 'effect'
 import {
+  type Document,
   type ErrorCode,
   isAlias,
   isMap,
@@ -19,15 +20,7 @@ export function readYaml(
   file: string,
   text: string,
 ): Result.Result<unknown, ReadonlyArray<Problem>> {
-  const lineCounter = new LineCounter()
-  // Why the mark goes: it would count as a character of the first line.
-  // Why `core`: a `%YAML 1.1` directive would otherwise switch to the schema
-  // of YAML 1.1, in which `yes` and `on` are true.
-  const document = parseDocument(text.replace(/^\uFEFF/u, ''), {
-    schema: 'core',
-    version: '1.2',
-    lineCounter,
-  })
+  const { document, lineCounter } = parseYaml(text)
   const syntax = document.errors.filter(
     (error) => error.code !== 'DUPLICATE_KEY',
   )
@@ -63,6 +56,24 @@ export function readYaml(
     ])
   }
   return Result.succeed(document.toJS())
+}
+
+// Parses one YAML text into its document, with the lines of the text, in the
+// same way for its value and for the position of a key.
+export function parseYaml(text: string): {
+  readonly document: Document.Parsed
+  readonly lineCounter: LineCounter
+} {
+  const lineCounter = new LineCounter()
+  // Why the mark goes: it would count as a character of the first line.
+  // Why `core`: a `%YAML 1.1` directive would otherwise switch to the schema
+  // of YAML 1.1, in which `yes` and `on` are true.
+  const document = parseDocument(text.replace(/^\uFEFF/u, ''), {
+    schema: 'core',
+    version: '1.2',
+    lineCounter,
+  })
+  return { document, lineCounter }
 }
 
 interface Fault {
@@ -165,7 +176,7 @@ function scalarValue(key: unknown): unknown {
     : key
 }
 
-function positionAt(
+export function positionAt(
   lineCounter: LineCounter,
   offset: number,
 ): { readonly line: number; readonly column: number } {
