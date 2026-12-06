@@ -24,7 +24,8 @@ const silencingProxy = Effect.acquireRelease(
     const server = createServer((client) => {
       sockets.add(client)
       if (silent) return
-      const upstream = connect(Number(target.port), target.hostname)
+      // PostgreSQL listens on 5432 when the address names no port.
+      const upstream = connect(Number(target.port || 5432), target.hostname)
       sockets.add(upstream)
       client.pipe(upstream).pipe(client)
       client.on('error', () => upstream.destroy())
@@ -279,6 +280,9 @@ describe('a transaction', () => {
         const { name } = yield* testDatabase
         const proxy = yield* silencingProxy
         const url = new URL(inject('databaseOwnerAddress'))
+        // The proxy listens on the loopback address, also when the test
+        // server lies on another host.
+        url.hostname = '127.0.0.1'
         url.port = String(proxy.port)
         url.pathname = `/${name}`
         const database = yield* Database.connect(url.href)
