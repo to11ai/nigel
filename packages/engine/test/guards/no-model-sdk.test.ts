@@ -1,11 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { manifests } from './source.ts'
 
 // The engine never writes a request to a model, so no package.json of the
 // workspace depends on a model SDK (see "Code" in AGENTS.md).
-
-const root = join(import.meta.dirname, '../../../..')
 
 // @agentclientprotocol/claude-agent-acp is not in this list: it is a harness.
 const modelSdks: ReadonlyArray<string> = [
@@ -120,24 +117,16 @@ describe('the matcher for model SDKs', () => {
   })
 })
 
-// Every manifest of the workspace: the root one and each under packages/*.
-// install-rules.test.ts keeps `packages` in pnpm-workspace.yaml at packages/*.
-const manifests = (): ReadonlyArray<string> => [
-  'package.json',
-  ...readdirSync(join(root, 'packages'))
-    .map((name) => `packages/${name}/package.json`)
-    .filter((file) => existsSync(join(root, file))),
-]
-
 test('no package.json of the workspace depends on a model SDK', () => {
   const files = manifests()
-  expect(files, 'the guard reads the root manifest and the engine').toEqual(
+  expect(
+    files.map(({ path }) => path),
+    'the guard reads the root manifest and the engine',
+  ).toEqual(
     expect.arrayContaining(['package.json', 'packages/engine/package.json']),
   )
-  const violations = files.flatMap((file) =>
-    modelSdkViolations(readFileSync(join(root, file), 'utf8')).map(
-      (rule) => `${file}: ${rule}`,
-    ),
+  const violations = files.flatMap(({ path, text }) =>
+    modelSdkViolations(text).map((rule) => `${path}: ${rule}`),
   )
   expect(violations).toEqual([])
 })

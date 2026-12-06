@@ -1,12 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { manifests } from './source.ts'
 
 // A dependency is written as a `^` range. A few packages keep an exact
 // version, so that their version changes only by an edit that names it: see
 // "Versions" in docs/design/implementation.md.
-
-const root = join(import.meta.dirname, '../../../..')
 
 // The one list of packages that keep an exact version. Later issues extend
 // it: the expression library, the pattern engine and the protocol libraries.
@@ -127,30 +124,20 @@ describe('the matcher for the versions of dependencies', () => {
   })
 })
 
-// Every manifest of the workspace: the root one and each under packages/*.
-// install-rules.test.ts keeps `packages` in pnpm-workspace.yaml at packages/*.
-const manifests = (): ReadonlyArray<string> => [
-  'package.json',
-  ...readdirSync(join(root, 'packages'))
-    .map((name) => `packages/${name}/package.json`)
-    .filter((file) => existsSync(join(root, file))),
-]
-
 test('every dependency of the workspace is a ^ range or a named exact version', () => {
   const files = manifests()
-  const violations = files.flatMap((file) =>
-    versionViolations(readFileSync(join(root, file), 'utf8')).map(
-      (rule) => `${file}: ${rule}`,
-    ),
+  const violations = files.flatMap(({ path, text }) =>
+    versionViolations(text).map((rule) => `${path}: ${rule}`),
   )
   expect(violations).toEqual([])
-  const dependencies = files.flatMap((file) => {
-    const manifest: Record<string, unknown> = JSON.parse(
-      readFileSync(join(root, file), 'utf8'),
-    )
+  const dependencies = files.flatMap(({ text }) => {
+    const manifest: Record<string, unknown> = JSON.parse(text)
     return sections.flatMap((section) => Object.keys(Object(manifest[section])))
   })
-  expect(files, 'the guard reads the root manifest and the engine').toEqual(
+  expect(
+    files.map(({ path }) => path),
+    'the guard reads the root manifest and the engine',
+  ).toEqual(
     expect.arrayContaining(['package.json', 'packages/engine/package.json']),
   )
   expect(

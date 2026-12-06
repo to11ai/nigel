@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
-import { filesUnder, importsOf, isCode, root } from './source.ts'
+import { engineRoot, filesUnder, importsOf, isCode } from './source.ts'
 
 // Why the guard reads the installed Effect and keeps no list of its own:
 // Effect marks each module `@stability stable`, `unstable` or `experimental`
@@ -15,7 +15,7 @@ import { filesUnder, importsOf, isCode, root } from './source.ts'
 // - for a name that a barrel re-exports, in the doc comment before the name.
 
 const rule = 'code in src imports a module that Effect does not mark stable'
-const effect = join(root, 'node_modules/effect')
+const effect = join(engineRoot, 'node_modules/effect')
 const exportMap: Record<string, string | null> = JSON.parse(
   readFileSync(join(effect, 'package.json'), 'utf8'),
 ).exports

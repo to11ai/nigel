@@ -1,12 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { repositoryRoot } from './source.ts'
 
 // The settings of the workspace hold the rules for installs: see "Installs"
 // in docs/design/implementation.md. This guard reads pnpm-workspace.yaml as
 // text and refuses a change that weakens them.
-
-const root = join(import.meta.dirname, '../../../..')
 
 // A value as written (`raw`, so that `true` and `'true'` differ) and as read.
 interface Scalar {
@@ -447,7 +446,7 @@ describe('the matcher for the settings of the workspace', () => {
 })
 
 test('pnpm-workspace.yaml keeps the rules for installs', () => {
-  const text = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')
+  const text = readFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8')
   expect(
     settingsViolations(text).map((rule) => `pnpm-workspace.yaml: ${rule}`),
   ).toEqual([])

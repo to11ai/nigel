@@ -1,12 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { repositoryRoot } from './source.ts'
 
 // Continuous integration installs exactly what the lock file names, adds or
 // updates no package, and takes actions pinned to full commit hashes: see
 // "Installs" in docs/design/implementation.md.
-
-const root = join(import.meta.dirname, '../../../..')
 
 interface Line {
   readonly number: number
@@ -330,12 +329,14 @@ describe('the matcher for workflows', () => {
 
 // Every file under .github/workflows, at any depth.
 const workflowFiles = (): ReadonlyArray<string> =>
-  readdirSync(join(root, '.github/workflows'), {
+  readdirSync(join(repositoryRoot, '.github/workflows'), {
     recursive: true,
     withFileTypes: true,
   })
     .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1))
+    .map((entry) =>
+      join(entry.parentPath, entry.name).slice(repositoryRoot.length + 1),
+    )
     .sort()
 
 test('every workflow installs with the frozen lock file and pins its actions', () => {
@@ -345,7 +346,7 @@ test('every workflow installs with the frozen lock file and pins its actions', (
     'the guard finds workflow files to read',
   ).toBeGreaterThan(0)
   const violations = files.flatMap((file) =>
-    workflowViolations(readFileSync(join(root, file), 'utf8')).map(
+    workflowViolations(readFileSync(join(repositoryRoot, file), 'utf8')).map(
       (rule) => `${file}: ${rule}`,
     ),
   )
