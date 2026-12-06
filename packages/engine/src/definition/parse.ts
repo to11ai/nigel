@@ -51,7 +51,9 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const problems: Array<Problem> = []
 
   // The schemas under `schemas/` by name, for the stages that name one.
-  const schemas: Record<string, typeof JsonSchemaObject.Type> = {}
+  // Why Maps for what is found by a name: a name that an author writes, such
+  // as `__proto__` or `toString`, finds nothing that the map does not hold.
+  const schemas = new Map<string, typeof JsonSchemaObject.Type>()
 
   // Reads one YAML text and decodes it with the schema of its file type.
   // Every YAML text of a definition is read here. `forms` finds the faults
@@ -97,21 +99,21 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     problems.push(...fileNameForm(file, name))
     // A schema with a fault is reported with its own file. The stages that
     // name it are not told that it is missing.
-    schemas[name] = decode(ResultSchema, file, text) ?? {}
+    schemas.set(name, decode(ResultSchema, file, text) ?? {})
   }
 
   problems.push(...unexpectedFiles(files))
 
   const projectText = files['project.yaml']
   if (projectText === undefined) {
-    problems.push(projectMissing('project.yml' in files))
+    problems.push(projectMissing(Object.hasOwn(files, 'project.yml')))
   }
   const project =
     projectText === undefined
       ? undefined
       : decode(ProjectFile, 'project.yaml', projectText, projectForms)
 
-  const agents: Record<string, Agent> = {}
+  const agents = new Map<string, Agent>()
   for (const [file, name, text] of filesIn(files, 'agents/', '.md')) {
     problems.push(...fileNameForm(file, name))
     const parts = splitFrontMatter(text)
@@ -121,33 +123,33 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     }
     const agent = decode(AgentFile, file, parts.frontMatter)
     if (agent !== undefined) {
-      agents[name] = { ...agent, instructions: parts.instructions }
+      agents.set(name, { ...agent, instructions: parts.instructions })
     }
   }
 
-  const environments: Record<string, Environment> = {}
+  const environments = new Map<string, Environment>()
   for (const [file, name, text] of filesIn(files, 'environments/', '.yaml')) {
     problems.push(...fileNameForm(file, name))
     const environment = decode(EnvironmentFile, file, text, environmentForms)
-    if (environment !== undefined) environments[name] = environment
+    if (environment !== undefined) environments.set(name, environment)
   }
 
-  const signals: Record<string, Signal> = {}
+  const signals = new Map<string, Signal>()
   for (const [file, name, text] of filesIn(files, 'signals/', '.yaml')) {
     problems.push(...fileNameForm(file, name))
     const signal = decode(SignalFile, file, text)
-    if (signal !== undefined) signals[name] = signal
+    if (signal !== undefined) signals.set(name, signal)
   }
 
-  const skills: Record<string, Record<string, string>> = {}
+  const skills = new Map<string, Readonly<Record<string, string>>>()
   for (const [path, text] of Object.entries(files)) {
     const [, skill, inside] = /^skills\/([^/]+)\/(.+)$/u.exec(path) ?? []
     if (skill === undefined || inside === undefined) continue
     // A skill is named by its folder, so its name is reported once.
-    if (skills[skill] === undefined) {
+    if (!skills.has(skill)) {
       problems.push(...fileNameForm(`skills/${skill}`, skill))
     }
-    skills[skill] = { ...skills[skill], [inside]: text }
+    skills.set(skill, { ...skills.get(skill), [inside]: text })
   }
 
   problems.push(...laterFiles(Object.keys(files)))
@@ -164,7 +166,14 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     return { definition: undefined, problems: found }
   }
   return {
-    definition: { project, agents, environments, signals, skills },
+    // Why fromEntries: it makes each name a key of its own, also `__proto__`.
+    definition: {
+      project,
+      agents: Object.fromEntries(agents),
+      environments: Object.fromEntries(environments),
+      signals: Object.fromEntries(signals),
+      skills: Object.fromEntries(skills),
+    },
     problems: found,
   }
 }

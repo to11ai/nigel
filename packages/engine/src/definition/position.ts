@@ -35,7 +35,8 @@ export function positionsIn(
 ): (file: string, path: string) => Position | undefined {
   const read = new Map<string, ReturnType<typeof yamlOf>>()
   return (file, path) => {
-    const text = files[file]
+    // Why own: a name such as `toString` is a property of every object.
+    const text = Object.hasOwn(files, file) ? files[file] : undefined
     if (text === undefined) return undefined
     if (!read.has(file)) read.set(file, yamlOf(file, text))
     const yaml = read.get(file)

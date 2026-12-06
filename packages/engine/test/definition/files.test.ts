@@ -263,6 +263,22 @@ properties:
     expect(definition).toBeUndefined()
   })
 
+  // Why: these names are properties of every object of JavaScript.
+  test.each(['__proto__', 'constructor', 'toString'])(
+    'that no file has is a problem also when it is %s',
+    async (name) => {
+      const { definition, problems } = await withReview(name)
+      expect(problems).toMatchObject([
+        {
+          code: 'unknown_schema',
+          path: `${review}/result`,
+          message: `no file schemas/${name}.yaml holds a schema of this name`,
+        },
+      ])
+      expect(definition).toBeUndefined()
+    },
+  )
+
   test('of a file that holds no map is a problem of that file alone', async () => {
     const { problems } = await withReview('review', {
       'schemas/review.yaml': '- findings\n',
@@ -437,6 +453,30 @@ describe('a skill', () => {
       },
       tdd: { 'SKILL.md': 'Test first.\n' },
     })
+  })
+
+  test.each(['__proto__', 'toString'])(
+    'named %s gets the rule of a name',
+    async (name) => {
+      const { definition, problems } = parseDefinition(
+        await example({ [`skills/${name}/SKILL.md`]: 'Ask.\n' }),
+      )
+      expect(problems).toMatchObject([
+        { code: 'name_form', file: `skills/${name}`, path: '/' },
+      ])
+      expect(definition).toBeUndefined()
+    },
+  )
+
+  test('named constructor is kept as any other skill', async () => {
+    const { definition, problems } = parseDefinition(
+      await example({ 'skills/constructor/SKILL.md': 'Ask.\n' }),
+    )
+    expect(problems).toEqual([])
+    expect(definition?.skills).toEqual({
+      constructor: { 'SKILL.md': 'Ask.\n' },
+    })
+    expect(Object.hasOwn(definition?.skills ?? {}, 'constructor')).toBe(true)
   })
 })
 

@@ -10,10 +10,11 @@ import {
 import { JsonSchemaObject, Text } from './values.ts'
 
 // The schemas of the files under `schemas/`, by the name of their file, for
-// the parsing of one definition.
+// the parsing of one definition. Why a Map: a name that an author writes,
+// such as `constructor`, finds nothing that the map does not hold.
 export class ResultSchemas extends Context.Service<
   ResultSchemas,
-  Readonly<Record<string, typeof JsonSchemaObject.Type>>
+  ReadonlyMap<string, typeof JsonSchemaObject.Type>
 >()('@nigel/engine/definition/ResultSchemas') {
   // Why no function that makes it: the service is a plain map, and nothing
   // is acquired that would have to be released.
@@ -53,7 +54,7 @@ const SchemaName = Text.pipe(
   Schema.decodeTo(JsonSchemaObject, {
     decode: SchemaGetter.transformEffect((name: string) =>
       Effect.gen(function* () {
-        const schema = (yield* ResultSchemas)[name]
+        const schema = (yield* ResultSchemas).get(name)
         if (schema !== undefined) return schema
         return yield* Effect.fail(
           new SchemaIssue.InvalidValue(

@@ -46,7 +46,9 @@ function unexpectedKey(ast: SchemaAST.AST, path: ReadonlyArray<string>): Fault {
   const key = path.at(-1) ?? ''
   const later = laterKey(ast, key)
   if (later !== undefined) return { path, ...later }
-  const own = annotationsOf(ast).unexpectedKeys?.[key]
+  const keys = annotationsOf(ast).unexpectedKeys ?? {}
+  // Why own: a key such as `constructor` is a property of every object.
+  const own = Object.hasOwn(keys, key) ? keys[key] : undefined
   if (own !== undefined) {
     return {
       path,

@@ -57,6 +57,8 @@ describe('the position of a path', () => {
   test('in a file that the map does not hold is nothing', async () => {
     const files = await fixture('issue-to-pr')
     expect(positionOf(files, 'agents/reviewer.md', '/')).toBeUndefined()
+    expect(positionOf(files, 'toString', '/')).toBeUndefined()
+    expect(positionOf(files, '__proto__', '/')).toBeUndefined()
   })
 })
 

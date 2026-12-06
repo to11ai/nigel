@@ -506,6 +506,22 @@ describe('a key that its place does not have', () => {
     ])
   })
 
+  test.each(['__proto__', 'constructor', 'toString'])(
+    'names its place also when it is %s',
+    (key) => {
+      const problems = problemsOf(
+        changed('agent: planner\n', `agent: planner\n            ${key}: x\n`),
+      )
+      expect(problems).toMatchObject([
+        {
+          code: 'unknown_key',
+          path: `${plan}/${key}`,
+          message: `"${key}" is not a key of an agent stage`,
+        },
+      ])
+    },
+  )
+
   test('inside a map is placed by the key of the map', () => {
     const problems = problemsOf(
       changed('who: approver, timeout: 72h', 'who: approver, timout: 72h'),
