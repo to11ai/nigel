@@ -3,7 +3,7 @@
 // without touching the rest of the engine.
 
 import { Context, Effect, Exit, Layer, Schema } from 'effect'
-import { DatabaseError as DriverError, Pool, type PoolClient } from 'pg'
+import { Client, DatabaseError as DriverError, Pool, type PoolClient } from 'pg'
 
 /**
  * A statement failed, or the database could not be reached. `code` is the
@@ -81,7 +81,7 @@ export class Database extends Context.Service<
           (client, exit) =>
             Exit.isSuccess(exit)
               ? Effect.sync(() => client.release())
-              : cancelOnInterrupt(pool, client, exit).pipe(
+              : cancelOnInterrupt(address, client, exit).pipe(
                   Effect.andThen(run(client, 'rollback')),
                   Effect.match({
                     onSuccess: () => client.release(),
@@ -99,7 +99,7 @@ export class Database extends Context.Service<
 }
 
 const run = (
-  on: Pool | PoolClient,
+  on: Pool | PoolClient | Client,
   text: string,
   parameters?: ReadonlyArray<unknown>,
 ) =>
@@ -113,19 +113,31 @@ const backends = new WeakMap<PoolClient, number>()
 
 // Why: an interrupt does not stop a statement that the server still runs, such
 // as one that waits for a lock. The rollback would queue behind it and wait as
-// long. So the statement is cancelled from another connection first. A cancel
-// that comes when no statement runs changes nothing, and a rollback that a
-// cancel ends leaves a connection that is not given out again; the server then
-// ends its transaction.
+// long. So the statement is cancelled first, over a connection of its own and
+// not one of the pool: the pool can be full of sessions that wait for the locks
+// of this very transaction. A cancel that comes when no statement runs changes
+// nothing, and a rollback that a cancel ends leaves a connection that is not
+// given out again; the server then ends its transaction.
 const cancelOnInterrupt = (
-  pool: Pool,
+  address: string,
   client: PoolClient,
   exit: Exit.Exit<unknown, unknown>,
 ) => {
   const backend = backends.get(client)
-  return Exit.hasInterrupts(exit) && backend !== undefined
-    ? run(pool, 'select pg_cancel_backend($1)', [backend]).pipe(Effect.ignore)
-    : Effect.void
+  if (!Exit.hasInterrupts(exit) || backend === undefined) return Effect.void
+  return Effect.acquireUseRelease(
+    Effect.tryPromise({
+      try: async () => {
+        const canceller = new Client({ connectionString: address })
+        canceller.on('error', () => {})
+        await canceller.connect()
+        return canceller
+      },
+      catch: toDatabaseError,
+    }),
+    (canceller) => run(canceller, 'select pg_cancel_backend($1)', [backend]),
+    (canceller) => Effect.promise(() => canceller.end()),
+  ).pipe(Effect.ignore)
 }
 
 const checkOut = (pool: Pool) =>

@@ -233,6 +233,50 @@ describe('a transaction', () => {
       assert.deepStrictEqual(yield* waiting, [])
     }),
   )
+
+  // Live time, as above. The pool of the service holds 10 connections, the
+  // default of pg; the test takes more than that.
+  it.live('that is interrupted while the pool is full ends at once', () =>
+    Effect.gen(function* () {
+      const { name, owner } = yield* testDatabase
+      yield* owner.query('create table held (x int)')
+      const locked = yield* Deferred.make<void>()
+      const holder = yield* Effect.forkChild(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.query('lock table held')
+            yield* Deferred.succeed(locked, undefined)
+            return yield* Effect.never
+          }),
+        ),
+      )
+      yield* Deferred.await(locked)
+      // Every other connection of the pool waits for the lock of the holder.
+      const waiters = yield* Effect.forkChild(
+        Effect.forEach(
+          Array.from({ length: 12 }),
+          () => owner.transaction((tx) => tx.query('lock table held')),
+          { concurrency: 'unbounded' },
+        ),
+      )
+      // The nine other connections of the pool wait; the rest wait for one.
+      // The server is asked over a connection of its own, as the pool is full.
+      const waiting = onServer(
+        `select 1 from pg_locks
+          where not granted
+            and database = (select oid from pg_database where datname = $1)`,
+        [name],
+      )
+      while ((yield* waiting).length < 9) yield* Effect.sleep('20 millis')
+
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(holder))
+      const ended = yield* Fiber.await(interrupting).pipe(
+        Effect.timeoutOption('2 seconds'),
+      )
+      assert.isTrue(Option.isSome(ended), 'the interrupt waited for the pool')
+      yield* Fiber.join(waiters)
+    }),
+  )
 })
 
 // A database that a hook of the file takes belongs to no test. It lives until
