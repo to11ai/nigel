@@ -210,7 +210,14 @@ describe('a transaction', () => {
       const waiter = yield* Effect.forkChild(
         owner.transaction((tx) => tx.query('lock table held')),
       )
-      const waiting = owner.query('select 1 from pg_locks where not granted')
+      // Only the locks on the table of this test count: a server that
+      // NIGEL_TEST_DATABASE_URL names can have other sessions that wait.
+      const waiting = owner.query(
+        `select 1 from pg_locks
+          where not granted and relation = 'held'::regclass
+            and database = (select oid from pg_database
+                             where datname = current_database())`,
+      )
       while ((yield* waiting).length === 0) yield* Effect.sleep('20 millis')
 
       const interrupting = yield* Effect.forkChild(Fiber.interrupt(waiter))
