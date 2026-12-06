@@ -1,4 +1,11 @@
-import { Context, Effect, Schema, SchemaGetter, SchemaIssue } from 'effect'
+import {
+  Context,
+  Effect,
+  JsonSchema,
+  Schema,
+  SchemaGetter,
+  SchemaIssue,
+} from 'effect'
 import { JsonSchemaObject, Text } from './values.ts'
 
 // The schemas of the files under `schemas/`, by the name of their file, for
@@ -7,6 +14,33 @@ export class ResultSchemas extends Context.Service<
   ResultSchemas,
   Readonly<Record<string, typeof JsonSchemaObject.Type>>
 >()('@nigel/engine/definition/ResultSchemas') {}
+
+// The JSON Schema of a result, in the dialect 2020-12. A schema without
+// `$schema` is read as 2020-12.
+export const ResultSchema = JsonSchemaObject.pipe(
+  Schema.decodeTo(JsonSchemaObject, {
+    decode: SchemaGetter.transformEffect(
+      (schema: typeof JsonSchemaObject.Type) =>
+        schema.$schema === undefined ||
+        schema.$schema === JsonSchema.META_SCHEMA_URI_DRAFT_2020_12
+          ? Effect.succeed(schema)
+          : Effect.fail(
+              new SchemaIssue.Pointer(
+                ['$schema'],
+                new SchemaIssue.InvalidValue(
+                  {
+                    code: 'schema_dialect',
+                    message:
+                      'a schema of a definition is written in the dialect 2020-12 of JSON Schema',
+                  },
+                  schema.$schema,
+                ),
+              ),
+            ),
+    ),
+    encode: SchemaGetter.passthrough(),
+  }),
+)
 
 // The name of a file under `schemas/`, decoded to the schema that it holds.
 const SchemaName = Text.pipe(
@@ -34,4 +68,4 @@ const SchemaName = Text.pipe(
 
 // The result of a stage: a JSON Schema written in place, or the name of a
 // file under `schemas/`, so that several stages share one schema.
-export const StageResult = Schema.Union([JsonSchemaObject, SchemaName])
+export const StageResult = Schema.Union([ResultSchema, SchemaName])
