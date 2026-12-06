@@ -9,7 +9,6 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { parseDefinition } from '../../src/definition/parse.ts'
@@ -18,9 +17,7 @@ import {
   DefinitionReadError,
   readDefinitionDir,
 } from '../../src/definition/read.ts'
-import { fixture } from '../helpers/fixtures.ts'
-
-const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url))
+import { fixture, fixtures } from '../helpers/fixtures.ts'
 
 // A folder in a temporary place, removed when the test ends.
 const temporaryFolder = Effect.acquireRelease(
