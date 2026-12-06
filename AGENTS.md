@@ -55,7 +55,7 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 ## Effect
 
 - nigel's code is written with Effect 4 ([why](docs/adr/0001-effect-as-the-programming-model.md)).
-- In 0.1 `src/` uses the stable core of Effect only. It imports no module that Effect marks `@stability unstable`, such as `effect/sql`, `effect/http`, `effect/cli` or `effect/workflow`. A guard test enforces this.
+- In 0.1 `src/` uses the stable core of Effect only. It imports no module that the installed Effect does not mark `@stability stable`: none marked `unstable`, such as `effect/sql`, `effect/http`, `effect/cli` or `effect/workflow`, and none marked `experimental`. A guard test enforces this.
 - `src/` never imports the model abstraction that ships inside the Effect package (`effect/ai`, which also holds the MCP modules of Effect). A guard test enforces this.
 - nigel's own schemas are written with the `Schema` module of `effect`, which is stable. The modules under `effect/schema` are not.
 
