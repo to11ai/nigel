@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import pkg from '../../package.json' with { type: 'json' }
-import { filesUnder, type Import, importsOf, isCode } from './source.ts'
+import { filesUnder, importsOf, isCode } from './source.ts'
 
 // Why: a package that only another package installs can still be imported.
 // The optional harness adapter installs a model SDK in this way.
@@ -23,11 +23,16 @@ function packageOf(specifier: string): string | undefined {
   return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
 }
 
-function undeclaredImports(text: string, names: ReadonlySet<string>): Import[] {
-  return importsOf(text).filter(({ specifier }) => {
-    const name = packageOf(specifier)
-    return name !== undefined && !names.has(name)
-  })
+function undeclaredImports(
+  text: string,
+  names: ReadonlySet<string>,
+): Array<{ line: number; specifier: string }> {
+  return importsOf(text)
+    .filter(({ specifier }) => {
+      const name = packageOf(specifier)
+      return name !== undefined && !names.has(name)
+    })
+    .map(({ line, specifier }) => ({ line, specifier }))
 }
 
 test('no code in src imports a package that package.json does not name', async () => {
@@ -58,7 +63,11 @@ test('the guard reads each form of an import, with its line', () => {
     "import { i } from './i.ts'",
     'export const k = "text from \'no-import\'"',
   ].join('\n')
-  expect(importsOf(text)).toEqual([
+  const read = importsOf(text).map(({ line, specifier }) => ({
+    line,
+    specifier,
+  }))
+  expect(read).toEqual([
     { line: 1, specifier: 'pkg-a' },
     { line: 2, specifier: '@scope/pkg-b/sub/path.js' },
     { line: 5, specifier: 'pkg-c/sub' },

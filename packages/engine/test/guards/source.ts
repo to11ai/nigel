@@ -42,34 +42,49 @@ export function isCode(path: string): boolean {
 export interface Import {
   readonly line: number
   readonly specifier: string
+  // The names that `import { … }` or `export { … }` takes. Undefined when the
+  // import takes the whole module.
+  readonly names: ReadonlyArray<string> | undefined
 }
 
 const importForms = [
   // import … from 'x' and export … from 'x', also over several lines
-  /^[ \t]*(?:import|export)\b[^'"`;=()]*?\bfrom\s*['"]([^'"]+)['"]/dgm,
+  /^[ \t]*(?:import|export)\b(?<clause>[^'"`;=()]*?)\bfrom\s*['"](?<specifier>[^'"]+)['"]/dgm,
   // import 'x'
-  /^[ \t]*import\s*['"]([^'"]+)['"]/dgm,
+  /^[ \t]*import\s*['"](?<specifier>[^'"]+)['"]/dgm,
   // import('x') and require('x')
-  /\b(?:import|require)\s*\(\s*['"`]([^'"`]+)['"`]/dg,
+  /\b(?:import|require)\s*\(\s*['"`](?<specifier>[^'"`]+)['"`]/dg,
 ]
+
+function namesOf(clause: string | undefined): string[] | undefined {
+  const braces = clause
+    ?.trim()
+    .replace(/^type\s+/, '')
+    .match(/^\{([^}]*)\}$/)
+  if (braces?.[1] === undefined) return undefined
+  return braces[1]
+    .split(',')
+    .map((name) => name.trim().replace(/^type\s+/, ''))
+    .filter((name) => name !== '')
+    .map((name) => name.split(/\s+as\s+/)[0] ?? name)
+}
 
 // Each import of a text, with the line that names the specifier.
 export function importsOf(text: string): Import[] {
-  const found = new Map<number, string>()
+  const found = new Map<number, Import>()
   for (const form of importForms) {
     for (const match of text.matchAll(form)) {
-      const start = match.indices?.[1]?.[0]
-      if (start !== undefined && match[1] !== undefined) {
-        found.set(start, match[1])
-      }
+      const start = match.indices?.groups?.specifier?.[0]
+      const specifier = match.groups?.specifier
+      if (start === undefined || specifier === undefined) continue
+      found.set(start, {
+        line: text.slice(0, start).split('\n').length,
+        specifier,
+        names: namesOf(match.groups?.clause),
+      })
     }
   }
-  return [...found]
-    .sort(([a], [b]) => a - b)
-    .map(([start, specifier]) => ({
-      line: text.slice(0, start).split('\n').length,
-      specifier,
-    }))
+  return [...found].sort(([a], [b]) => a - b).map(([, found]) => found)
 }
 
 export function linesOf(
