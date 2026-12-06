@@ -1,5 +1,6 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText } from './duration.ts'
+import { didYouMean, type UnexpectedKeyProblem } from './issues.ts'
 import { definitionLimits } from './limits.ts'
 import { type ResultSchemas, StageResult } from './result.ts'
 import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
@@ -23,19 +24,44 @@ const variables = {
   env: mapOf(Text),
 }
 
+// The key that parsing adds to say what kind a map is. No author writes it.
+const parsedKind = <const Kind extends string>(kind: Kind) =>
+  Schema.Literal(kind).annotate({ parsedOnly: true })
+
 // An artifact is a link or a document, and never both.
 const ArtifactKinds = Schema.Union([
   Schema.Struct({
-    kind: Schema.Literal('url'),
+    kind: parsedKind('url'),
     url: Expression,
     title: Schema.optionalKey(Text),
-  }),
+  }).annotate({ place: 'an artifact' }),
   Schema.Struct({
-    kind: Schema.Literal('document'),
+    kind: parsedKind('document'),
     document: Expression,
     title: Text,
-  }),
+  }).annotate({ place: 'an artifact' }),
 ])
+
+// What a map that one key must say the kind of is told when it has none of
+// these keys, or more than one. A key that is near one of them was meant.
+function noKind(article: string, noun: string, keys: ReadonlyArray<string>) {
+  const what = `${article} ${noun}`
+  const list = `${keys.slice(0, -1).join(', ')} and ${keys.at(-1)}`
+  return (present: ReadonlyArray<string>, written: ReadonlyArray<string>) => {
+    if (present.length > 1) {
+      const named = present.map((key) => `"${key}"`)
+      return {
+        message: `${what} has only one of the keys ${list}, and this one has ${named.slice(0, -1).join(', ')} and ${named.at(-1)}`,
+      }
+    }
+    const message = `${what} needs one of the keys ${list}, which says what kind of ${noun} it is`
+    for (const key of written) {
+      const hint = didYouMean(key, keys)
+      if (hint !== undefined) return { message, hint }
+    }
+    return { message }
+  }
+}
 
 export const Artifact = Schema.Record(Schema.String, Schema.Unknown).pipe(
   Schema.decodeTo(
@@ -43,7 +69,7 @@ export const Artifact = Schema.Record(Schema.String, Schema.Unknown).pipe(
     kindByKey<typeof ArtifactKinds.Encoded>(
       ArtifactKinds,
       ['url', 'document'],
-      'an artifact has exactly one of the keys url and document',
+      noKind('an', 'artifact', ['url', 'document']),
     ),
   ),
 )
@@ -184,27 +210,108 @@ export const LoopStage = Schema.Struct({
   }),
 })
 
-// A parsed stage carries its kind: the key that names it.
+export const stageKinds = [
+  'agent',
+  'run',
+  'approval',
+  'signal',
+  'loop',
+] as const
+type StageKind = (typeof stageKinds)[number]
+
+// The keys of each kind of stage, and the keys of the map under the key that
+// names a gate or a loop.
+const keysOfKind: Record<StageKind, ReadonlyArray<string>> = {
+  agent: Object.keys(AgentStage.fields),
+  run: Object.keys(RunStage.fields),
+  approval: Object.keys(ApprovalStage.fields),
+  signal: Object.keys(SignalStage.fields),
+  loop: Object.keys(LoopStage.fields),
+}
+const keysUnder: Partial<Record<StageKind, ReadonlyArray<string>>> = {
+  approval: Object.keys(ApprovalStage.fields.approval.fields),
+  signal: Object.keys(SignalStage.fields.signal.fields),
+  loop: Object.keys(LoopStage.fields.loop.fields),
+}
+
+// What a key says on a stage of one kind when it is a key of another kind,
+// or a key of the map under the kind's own key: where the key belongs.
+function keysOfOtherKinds(
+  kind: StageKind,
+): Readonly<Record<string, UnexpectedKeyProblem>> {
+  const problems: Record<string, UnexpectedKeyProblem> = {}
+  const own = new Set(keysOfKind[kind])
+  for (const key of new Set(Object.values(keysOfKind).flat())) {
+    if (own.has(key)) continue
+    const kinds = stageKinds.filter((other) => keysOfKind[other].includes(key))
+    problems[key] = {
+      message: `"${key}" is for a stage with ${kinds.map((other) => `"${other}"`).join(' or ')}`,
+    }
+  }
+  for (const key of keysUnder[kind] ?? []) {
+    problems[key] = { message: `"${key}" belongs under "${kind}"` }
+  }
+  return { ...problems, ...ownWords[kind] }
+}
+
+// The keys whose place is said in other words.
+const ownWords: Partial<
+  Record<StageKind, Readonly<Record<string, UnexpectedKeyProblem>>>
+> = {
+  agent: {
+    timeout: {
+      message:
+        '"timeout" is for a stage with "run"; an agent\'s time limit is budget.duration in its agent file',
+    },
+    environment: {
+      message:
+        '"environment" is for a stage with "run"; an agent names its environment in its agent file',
+    },
+  },
+  loop: Object.fromEntries(
+    ['result', 'passes', 'stops'].map((key) => [
+      key,
+      {
+        message: `a loop has no result of its own; put "${key}" on a stage inside it`,
+      },
+    ]),
+  ),
+}
+
+// A parsed stage carries its kind: the key that names it. Each kind names
+// itself in the problems of its keys.
 const AgentKind = Schema.Struct({
-  kind: Schema.Literal('agent'),
+  kind: parsedKind('agent'),
   ...AgentStage.fields,
+}).annotate({
+  place: 'an agent stage',
+  unexpectedKeys: keysOfOtherKinds('agent'),
 })
 const RunKind = Schema.Struct({
-  kind: Schema.Literal('run'),
+  kind: parsedKind('run'),
   ...RunStage.fields,
+}).annotate({
+  place: 'an action stage',
+  unexpectedKeys: keysOfOtherKinds('run'),
 })
 const ApprovalKind = Schema.Struct({
-  kind: Schema.Literal('approval'),
+  kind: parsedKind('approval'),
   ...ApprovalStage.fields,
+}).annotate({
+  place: 'an approval gate',
+  unexpectedKeys: keysOfOtherKinds('approval'),
 })
 const SignalKind = Schema.Struct({
-  kind: Schema.Literal('signal'),
+  kind: parsedKind('signal'),
   ...SignalStage.fields,
+}).annotate({
+  place: 'a signal gate',
+  unexpectedKeys: keysOfOtherKinds('signal'),
 })
 const LoopKind = Schema.Struct({
-  kind: Schema.Literal('loop'),
+  kind: parsedKind('loop'),
   ...LoopStage.fields,
-})
+}).annotate({ place: 'a loop', unexpectedKeys: keysOfOtherKinds('loop') })
 
 export type AgentStage = typeof AgentKind.Type
 export type RunStage = typeof RunKind.Type
@@ -218,14 +325,6 @@ export type Stage =
   | ApprovalStage
   | SignalStage
   | LoopStage
-
-export const stageKinds = [
-  'agent',
-  'run',
-  'approval',
-  'signal',
-  'loop',
-] as const
 
 const Kinds = Schema.Union([
   AgentKind,
@@ -245,7 +344,7 @@ export const Stage: Schema.Codec<Stage, unknown, ResultSchemas> = Schema.Record(
     kindByKey<typeof Kinds.Encoded>(
       Kinds,
       stageKinds,
-      'a stage has exactly one of the keys agent, run, approval, signal and loop',
+      noKind('a', 'stage', stageKinds),
     ),
   ),
 )

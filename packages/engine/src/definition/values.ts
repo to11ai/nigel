@@ -46,10 +46,15 @@ export const Budget = Schema.Struct({
 // stage. The kind is chosen by that key before the map is decoded, and the
 // parsed map carries it as `kind`. Why: a union of maps that fails reports
 // the faults of every member, and an author meant one of them.
+// `noKind` says what is wrong with a map that has none of the keys or more
+// than one: it gets the keys that are present and every key of the map.
 export function kindByKey<Kinds extends { readonly kind: string }>(
   kinds: Schema.Top,
   keys: ReadonlyArray<Kinds['kind']>,
-  message: string,
+  noKind: (
+    present: ReadonlyArray<string>,
+    written: ReadonlyArray<string>,
+  ) => { readonly message: string; readonly hint?: string },
 ) {
   return {
     decode: SchemaGetter.transformEffect(
@@ -57,7 +62,12 @@ export function kindByKey<Kinds extends { readonly kind: string }>(
         const present = keys.filter((key) => Object.hasOwn(map, key))
         const [kind] = present
         if (kind === undefined || present.length > 1) {
-          return Effect.fail(new SchemaIssue.InvalidValue({ message }, map))
+          return Effect.fail(
+            new SchemaIssue.InvalidValue(
+              noKind(present, Object.keys(map)),
+              map,
+            ),
+          )
         }
         // `kind` is the parsed form's key, and no author writes it.
         if (Object.hasOwn(map, 'kind')) {

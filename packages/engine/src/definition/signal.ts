@@ -10,5 +10,5 @@ export const SignalFile = Schema.Struct({
   // The stage that the task starts at. Without it the task starts at the
   // start of the process.
   start: Schema.optionalKey(Text),
-})
+}).annotate({ place: 'a signal file' })
 export type Signal = typeof SignalFile.Type
