@@ -83,9 +83,19 @@ const commandViolations = (written: string): ReadonlyArray<string> => {
   const script = written.replace(/['"]/g, ' ')
   const code = script.replace(/(^|\s)#.*$/, '')
   const segments = (text: string) =>
-    text
-      .split(/&&|\|\||\$\(|[;|&()`]/)
-      .map((segment) => segment.trim().split(/\s+/))
+    text.split(/&&|\|\||\$\(|[;|&()`]/).map((segment) =>
+      segment
+        .trim()
+        .split(/\s+/)
+        // `--filter=x` is read as `--filter x`. A quoted value leaves
+        // `--filter=` with the value as the next word.
+        .flatMap((word) => {
+          const option = /^(--filter|--dir)=(.*)$/.exec(word)
+          return option === null
+            ? [word]
+            : [option[1] ?? '', option[2] ?? ''].filter((part) => part !== '')
+        }),
+    )
   // Each program in the command, by its name, with the words after it.
   const programs = (text: string) =>
     segments(text).flatMap((words) =>
@@ -270,6 +280,9 @@ describe('the matcher for workflows', () => {
     'pnpm install --frozen-lockfile && pnpm check',
     'pnpm check',
     'pnpm --filter @nigel/engine test',
+    'pnpm install --frozen-lockfile --filter=@nigel/engine',
+    'pnpm install --frozen-lockfile --filter="@nigel/engine"',
+    'pnpm install --frozen-lockfile --dir=packages/engine',
   ])('lets "%s" pass', (command) => {
     const text = valid.replace('pnpm install --frozen-lockfile', command)
     expect(workflowViolations(text)).toEqual([])
