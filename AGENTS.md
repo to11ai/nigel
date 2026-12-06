@@ -23,7 +23,7 @@ These rules apply to people and to agents.
 
 - A tool or dependency is added only after its issue has shown the options with data and a person has chosen. The options are judged by four criteria: documentation made for agents, output and errors that are clear and can be read by a machine, use wide enough that models know the tool, and types that catch a mistake before the code runs.
 - The tools and dependencies, the form of their versions and the rules for installs are in [Libraries](docs/design/implementation.md#libraries).
-- pnpm is the package manager, at the version that `packageManager` in the root `package.json` pins. Run its commands from the root: `pnpm install`, and `pnpm check` (see [Tests](#tests)).
+- pnpm is the package manager, at the version that `packageManager` in the root `package.json` pins. Run its commands from the root: `pnpm install`, `pnpm check` (see [Tests](#tests)), and `pnpm lint --write`, which applies the safe fixes of Biome.
 
 ## Code
 
