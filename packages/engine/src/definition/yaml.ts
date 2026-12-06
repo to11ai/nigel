@@ -38,7 +38,7 @@ export function readYaml(
         level: 'error',
         file,
         path: pointer(path),
-        ...(offset === undefined ? {} : positionAt(lineCounter, offset)),
+        ...(offset === undefined ? start : positionAt(lineCounter, offset)),
         ...fault,
       })),
     )
@@ -51,6 +51,7 @@ export function readYaml(
         code: 'empty_file',
         file,
         path: '/',
+        ...start,
         message: 'the file holds nothing',
       },
     ])
@@ -81,9 +82,12 @@ interface Fault {
   readonly code: string
   readonly message: string
   readonly hint?: string
-  // Where the fault stands, when its path alone does not find it.
+  // Where the fault stands in the text. Without it, the fault is about the
+  // whole text, at line 1 and column 1.
   readonly offset?: number
 }
+
+const start = { line: 1, column: 1 } as const
 
 // An error or a warning of the YAML library. A tag is found by walking the
 // document, which also finds a tag that the library knows and is silent about.
@@ -111,10 +115,13 @@ const syntaxMessages: Partial<Record<ErrorCode, string>> = {
 const tagMessage =
   'a value that starts with "!" must stand in quotes, as in when: "!result.ok"'
 
-// The faults of a node and of every node inside it.
+// The faults of a node and of every node inside it. `offset` is where its
+// path stands: the key of a map or the item of a list, as position.ts finds
+// a path.
 function faultsIn(
   node: Node | null,
   path: ReadonlyArray<string>,
+  offset?: number,
 ): ReadonlyArray<Fault> {
   if (node === null) return []
   // Why: a value that is written once and repeated elsewhere is no longer
@@ -126,19 +133,21 @@ function faultsIn(
         code: 'yaml_alias',
         message: `an alias repeats the value of "&${node.source}"; each value is written out where it is used`,
         hint: 'Put a shared schema into a file under schemas/ and name it in result.',
+        offset,
       },
     ]
   }
   const own: ReadonlyArray<Fault> =
     node.tag === undefined
       ? []
-      : [{ path, code: 'yaml_tag', message: tagMessage }]
+      : [{ path, code: 'yaml_tag', message: tagMessage, offset }]
   if (isMap(node)) {
     return [
       ...own,
       ...node.items.flatMap((pair, index) => {
         const key = String(scalarValue(pair.key))
         const at = [...path, key]
+        const keyOffset = (pair.key as Node | null)?.range?.[0]
         const twice = node.items
           .slice(0, index)
           .some((earlier) => String(scalarValue(earlier.key)) === key)
@@ -149,12 +158,12 @@ function faultsIn(
                   path: at,
                   code: 'yaml_duplicate_key',
                   message: `"${key}" comes twice in this map; a key stands once`,
-                  offset: (pair.key as Node).range?.[0],
+                  offset: keyOffset,
                 },
               ]
             : []),
-          ...faultsIn(pair.key as Node | null, at),
-          ...faultsIn(pair.value as Node | null, at),
+          ...faultsIn(pair.key as Node | null, at, keyOffset),
+          ...faultsIn(pair.value as Node | null, at, keyOffset),
         ]
       }),
     ]
@@ -163,7 +172,11 @@ function faultsIn(
     return [
       ...own,
       ...node.items.flatMap((item, index) =>
-        faultsIn(item as Node | null, [...path, String(index)]),
+        faultsIn(
+          item as Node | null,
+          [...path, String(index)],
+          (item as Node | null)?.range?.[0],
+        ),
       ),
     ]
   }

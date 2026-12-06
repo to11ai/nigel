@@ -40,24 +40,33 @@ describe('reading one YAML text alone', () => {
   })
 
   test.each([
-    ['a tag that YAML knows', 'a: !!str 12\n', 'yaml_tag', '/a'],
-    ['a tag on a key', '!x k: 1\n', 'yaml_tag', '/k'],
-    ['a tag in a list', 'a: [b, !x c]\n', 'yaml_tag', '/a/1'],
-    ['a tag on a map', 'a: !x { b: 1 }\n', 'yaml_tag', '/a'],
-    ['an alias', 'a: &s { b: 1 }\nc: *s\n', 'yaml_alias', '/c'],
-    ['a merge key', 'a: &s { b: 1 }\nc:\n  <<: *s\n', 'yaml_alias', '/c/<<'],
+    ['a tag that YAML knows', 'a: !!str 12\n', 'yaml_tag', '/a', 1, 1],
+    ['a tag on a key', '!x k: 1\n', 'yaml_tag', '/k', 1, 4],
+    ['a tag in a list', 'a: [b, !x c]\n', 'yaml_tag', '/a/1', 1, 11],
+    ['a tag on a map', 'a: !x { b: 1 }\n', 'yaml_tag', '/a', 1, 1],
+    ['an alias', 'a: &s { b: 1 }\nc: *s\n', 'yaml_alias', '/c', 2, 1],
+    [
+      'a merge key',
+      'a: &s { b: 1 }\nc:\n  <<: *s\n',
+      'yaml_alias',
+      '/c/<<',
+      3,
+      3,
+    ],
     [
       'a key that comes twice',
       'a: 1\nb: 2\na: 3\n',
       'yaml_duplicate_key',
       '/a',
+      3,
+      1,
     ],
-    ['a text that is no YAML', 'a: "x\n', 'yaml_syntax', '/'],
-    ['two documents', 'a: 1\n---\nb: 2\n', 'yaml_syntax', '/'],
-    ['nothing', '', 'empty_file', '/'],
+    ['a text that is no YAML', 'a: "x\n', 'yaml_syntax', '/', 2, 1],
+    ['two documents', 'a: 1\n---\nb: 2\n', 'yaml_syntax', '/', 2, 1],
+    ['nothing', '', 'empty_file', '/', 1, 1],
   ])(
-    'refuses %s with one problem for the file that the caller names',
-    (_, text, code, path) => {
+    'refuses %s with one problem for the file that the caller names, at its position',
+    (_, text, code, path, line, column) => {
       expect(readYaml('cases/a.yaml', text)).toEqual(
         Result.fail([
           expect.objectContaining({
@@ -65,6 +74,8 @@ describe('reading one YAML text alone', () => {
             code,
             file: 'cases/a.yaml',
             path,
+            line,
+            column,
           }),
         ]),
       )
@@ -79,6 +90,8 @@ describe('reading one YAML text alone', () => {
           code: 'yaml_tag',
           file: 'a.yaml',
           path: '/when',
+          line: 1,
+          column: 1,
           message:
             'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
         },
