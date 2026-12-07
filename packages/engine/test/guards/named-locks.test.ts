@@ -12,6 +12,9 @@ const folders = ['src/store', 'src/engine', 'src/runs']
 
 // For each file, one line for each statement in it that names a lock.
 const named: Readonly<Record<string, ReadonlyArray<string>>> = {
+  'src/store/migrations/0006_removal.sql': [
+    'the event of a removal, in remove_payload: a change of its task calls it',
+  ],
   'src/store/snapshots.ts': [
     'the project of an apply: an apply locks one project and no task',
   ],

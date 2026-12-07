@@ -106,6 +106,7 @@ export function removePayload(
       )
       const contents = yield* deleteUnreferenced(
         tx,
+        task,
         references.map((reference) => String(reference.digest)),
       )
 
@@ -174,7 +175,8 @@ const referencedTexts = Effect.fnUntraced(function* (
 ) {
   const rows = yield* tx.query(
     `select r.position, r.digest, c.text
-       from event_contents r join contents c on c.digest = r.digest
+       from event_contents r
+         join contents c on c.task = r.task and c.digest = r.digest
       where r.task = $1`,
     [task],
   )
