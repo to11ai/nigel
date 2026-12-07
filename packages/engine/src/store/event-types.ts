@@ -18,6 +18,11 @@ export interface EventTypeEntry {
   readonly payload: Schema.Top
   /** The members that a person, an agent or an outside system wrote. */
   readonly content: ReadonlyArray<string>
+  /**
+   * The members that hold a reference to stored content. `append` takes such
+   * a reference only from `store` of the same change.
+   */
+  readonly references?: ReadonlyArray<string>
   readonly endsAttempt: boolean
 }
 
@@ -26,6 +31,7 @@ const eventType = <P extends Schema.Top>(
   entry: EventTypeEntry & {
     readonly payload: P
     readonly content: ReadonlyArray<MemberOf<P['Type']>>
+    readonly references?: ReadonlyArray<MemberOf<P['Type']>>
   },
 ) => entry
 
@@ -74,6 +80,7 @@ export const eventTypes = {
       }),
     ]),
     content: ['title', 'url', 'document'],
+    references: ['document'],
     endsAttempt: false,
   }),
   'comment.added': eventType({
