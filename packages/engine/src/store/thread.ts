@@ -3,6 +3,7 @@
 // again (see What the thread proves in docs/design/tasks-and-process.md).
 
 import { Effect } from 'effect'
+import type { DefinitionFiles } from '../definition/parse.ts'
 import { type CursorError, positionOf } from './cursor.ts'
 import type { DatabaseError, Row, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
@@ -10,6 +11,7 @@ import type { Actor, Event, Trust } from './event.ts'
 import { eventTypeOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { NotFoundError } from './not-found.ts'
+import { snapshotDigest } from './snapshots.ts'
 
 /** The columns of an event that `eventOf` reads. */
 export const eventColumns =
@@ -116,6 +118,7 @@ export type ThreadField =
   | 'prev_hash'
   | 'hash'
   | 'stream'
+  | 'definition'
   | 'head'
 
 /**
@@ -152,9 +155,10 @@ const chainKey = (event: Event) =>
 /**
  * Reads a thread in order, in pages, and works out every hash again from what
  * the thread itself holds. The output of each attempt is checked against the
- * number and the last hash that the end of the attempt holds. With a head
- * that a person kept, it then checks that the thread holds that event with
- * that hash. A cursor of the head that this task did not give is a
+ * number and the last hash that the end of the attempt holds, and the digest
+ * of the stored snapshot of the task against the one in `task.created`. With
+ * a head that a person kept, it then checks that the thread holds that event
+ * with that hash. A cursor of the head that this task did not give is a
  * `CursorError`. A chain that lost its end still fits; only a kept head shows
  * it.
  */
@@ -182,7 +186,8 @@ export const verifyThread = Effect.fnUntraced(function* (
       const ends = eventTypeOf(event.type)?.endsAttempt === true
       const field =
         (yield* faultOf(event, before)) ??
-        (ends && !endFits(event.payload, chain) ? 'stream' : undefined)
+        (ends && !endFits(event.payload, chain) ? 'stream' : undefined) ??
+        (yield* definitionFault(on, event))
       if (field !== undefined) {
         return { fits: false, cursor: event.cursor, type: event.type, field }
       }
@@ -250,6 +255,45 @@ function endFits(payload: unknown, chain: Chain | undefined): boolean {
   ) as { readonly stream_events?: unknown; readonly stream_hash?: unknown }
   return end.stream_events === chain?.count && end.stream_hash === chain?.end
 }
+
+// `definition` when the event is the `task.created` of the thread and the
+// stored snapshot of the task gives another digest than the event holds. The
+// digest is worked out again from the stored fields, so a snapshot that was
+// changed by hand shows. The digest is structure: after a removal, the
+// payload that the removal kept holds it.
+const definitionFault = Effect.fnUntraced(function* (
+  on: Statements,
+  event: Event,
+) {
+  if (event.type !== 'task.created') return undefined
+  const [row] = yield* on.query(
+    `select definitions.project, definitions.version, definitions.files,
+            definitions.engine_version, definitions.schema_version,
+            definitions.defaults
+       from tasks join definitions
+         on definitions.project = tasks.project
+        and definitions.version = tasks.definition_version
+      where tasks.id = $1`,
+    [event.task],
+  )
+  const digest =
+    row === undefined
+      ? undefined
+      : yield* snapshotDigest({
+          project: String(row.project),
+          version: Number(row.version),
+          files: row.files as DefinitionFiles,
+          engine_version: String(row.engine_version),
+          schema_version: String(row.schema_version),
+          defaults: row.defaults,
+        }).pipe(Effect.orElseSucceed(() => undefined))
+  const payload = event.payload as {
+    readonly definition?: { readonly digest?: unknown }
+  }
+  return digest === undefined || payload.definition?.digest !== digest
+    ? ('definition' as const)
+    : undefined
+})
 
 const taskExists = Effect.fnUntraced(function* (on: Statements, task: string) {
   const rows = yield* on.query('select 1 from tasks where id = $1', [task])
