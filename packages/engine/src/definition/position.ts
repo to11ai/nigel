@@ -11,7 +11,7 @@ import {
 import { splitFrontMatter } from './agent.ts'
 import type { DefinitionFiles } from './parse.ts'
 import { segmentsOf } from './problem.ts'
-import { parseYaml, positionAt } from './yaml.ts'
+import { type ParsedYaml, parseYaml, positionAt } from './yaml.ts'
 
 // A place in a file: its line and its column, both counted from 1.
 export interface Position {
@@ -31,20 +31,57 @@ export function positionOf(
 }
 
 // Finds positions in the files of a definition, and reads each file once for
-// all the paths that are asked for in it.
+// all the paths that are asked for in it. A file whose YAML `parsed` holds is
+// not read again.
 export function positionsIn(
   files: DefinitionFiles,
+  parsed: ReadonlyMap<string, ParsedYaml> = new Map(),
 ): (file: string, path: string) => Position | undefined {
-  const read = new Map<string, ReturnType<typeof yamlOf>>()
+  const yamlIn = yamlsIn(files, parsed)
   return (file, path) => {
-    // Why own: a name such as `toString` is a property of every object.
-    const text = Object.hasOwn(files, file) ? files[file] : undefined
-    if (text === undefined) return undefined
-    if (!read.has(file)) read.set(file, yamlOf(file, text))
-    const yaml = read.get(file)
+    const yaml = yamlIn(file)
+    if (yaml === 'none') return undefined
     return yaml === undefined
       ? start
       : positionIn(yaml.document, yaml.lineCounter, path)
+  }
+}
+
+// Finds the names that the files of a definition hold at a path: the keys
+// of a map, or the indexes of a list, in the order of the file. A path
+// that the file does not hold, or that holds neither, has none. They are
+// the places below the path that `positionsIn` finds a key of.
+export function keysIn(
+  files: DefinitionFiles,
+  parsed: ReadonlyMap<string, ParsedYaml> = new Map(),
+): (file: string, path: string) => ReadonlyArray<string> {
+  const yamlIn = yamlsIn(files, parsed)
+  return (file, path) => {
+    const yaml = yamlIn(file)
+    if (yaml === 'none' || yaml === undefined) return []
+    const node = nodeAt(yaml.document, path)
+    if (isMap(node)) return [...keysOf(node).keys()]
+    if (isSeq(node)) {
+      return node.items.flatMap((item, index) =>
+        item === undefined || item === null ? [] : [String(index)],
+      )
+    }
+    return []
+  }
+}
+
+// The YAML of each file, read once. `none` for a file that is not there.
+function yamlsIn(
+  files: DefinitionFiles,
+  parsed: ReadonlyMap<string, ParsedYaml>,
+): (file: string) => ParsedYaml | undefined | 'none' {
+  const read = new Map<string, ParsedYaml | undefined>(parsed)
+  return (file) => {
+    // Why own: a name such as `toString` is a property of every object.
+    const text = Object.hasOwn(files, file) ? files[file] : undefined
+    if (text === undefined) return 'none'
+    if (!read.has(file)) read.set(file, yamlOf(file, text))
+    return read.get(file)
   }
 }
 
@@ -62,25 +99,43 @@ function positionIn(
   lineCounter: LineCounter,
   path: string,
 ): Position {
+  // A path that the file holds no key of is the whole file.
+  const offset = walk(document, path).at?.range?.[0]
+  return offset === undefined ? start : positionAt(lineCounter, offset)
+}
+
+// The value at a path, when the file holds the whole path.
+function nodeAt(document: Document.Parsed, path: string): unknown {
+  const { node, whole } = walk(document, path)
+  return whole ? node : undefined
+}
+
+// Down the path for as long as the file holds it: the last key or item
+// found, its value, and whether the whole path was found.
+function walk(
+  document: Document.Parsed,
+  path: string,
+): {
+  readonly at: Node | undefined
+  readonly node: unknown
+  readonly whole: boolean
+} {
   let node: unknown = document.contents
   let at: Node | undefined
-  // Down the path for as long as the file holds it.
   for (const segment of segmentsOf(path)) {
     if (isMap(node)) {
       const pair = keysOf(node).get(segment)
-      if (pair === undefined) break
+      if (pair === undefined) return { at, node, whole: false }
       at = pair.key as Node
       node = pair.value
     } else if (isSeq(node) && /^(0|[1-9][0-9]*)$/u.test(segment)) {
       const item = node.items[Number(segment)]
-      if (item === undefined || item === null) break
+      if (item === undefined || item === null) return { at, node, whole: false }
       at = item as Node
       node = item
-    } else break
+    } else return { at, node, whole: false }
   }
-  // A path that the file holds no key of is the whole file.
-  const offset = at?.range?.[0]
-  return offset === undefined ? start : positionAt(lineCounter, offset)
+  return { at, node, whole: true }
 }
 
 // The entries of a map by their keys, made once for each map.

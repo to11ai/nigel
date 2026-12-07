@@ -10,11 +10,12 @@ import {
 import { JsonSchemaObject, Text } from './values.ts'
 
 // The schemas of the files under `schemas/`, by the name of their file, for
-// the parsing of one definition. Why a Map: a name that an author writes,
-// such as `constructor`, finds nothing that the map does not hold.
+// the parsing of one definition. A file that could not be read is nothing.
+// Why a Map: a name that an author writes, such as `constructor`, finds
+// nothing that the map does not hold.
 export class ResultSchemas extends Context.Service<
   ResultSchemas,
-  ReadonlyMap<string, typeof JsonSchemaObject.Type>
+  ReadonlyMap<string, typeof JsonSchemaObject.Type | undefined>
 >()('@nigel/engine/definition/ResultSchemas') {
   // Why no function that makes it: the service is a plain map, and nothing
   // is acquired that would have to be released.
@@ -54,8 +55,16 @@ const SchemaName = Text.pipe(
   Schema.decodeTo(JsonSchemaObject, {
     decode: SchemaGetter.transformEffect((name: string) =>
       Effect.gen(function* () {
-        const schema = (yield* ResultSchemas).get(name)
+        const schemas = yield* ResultSchemas
+        const schema = schemas.get(name)
         if (schema !== undefined) return schema
+        // The file is there and could not be read. Its own problem says why,
+        // so the result is not read, and no second problem is given.
+        if (schemas.has(name)) {
+          return yield* Effect.fail(
+            new SchemaIssue.InvalidValue({ repeats: true }, name),
+          )
+        }
         return yield* Effect.fail(
           new SchemaIssue.InvalidValue(
             {
