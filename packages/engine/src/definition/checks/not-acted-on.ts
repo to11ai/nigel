@@ -65,7 +65,7 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
   const project = read.project
   if (project !== undefined) {
     tokens('project.yaml', project.budget)
-    if ((project.boards ?? []).length > 0) {
+    if (readItems(project.boards) > 0) {
       add(
         'warning',
         'boards_ignored',
@@ -150,8 +150,7 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
     const named = (environment.secrets ?? []).filter(
       (secret): secret is string => typeof secret === 'string',
     )
-    const setup = environment.setup ?? []
-    if (named.length > 0 && setup.length > 0) {
+    if (named.length > 0 && readItems(environment.setup) > 0) {
       const which = named.length === 1 ? 'secret' : 'secrets'
       add(
         'warning',
@@ -173,7 +172,7 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
       )
     }
     for (const key of ['setup', 'start'] as const) {
-      if ((environment[key] ?? []).length === 0) continue
+      if (readItems(environment[key]) === 0) continue
       add(
         'unchecked',
         'command_unchecked',
@@ -195,4 +194,10 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
     )
   }
   return problems
+}
+
+// The number of items of a list that were read. An item that was not read
+// stands as `undefined` in its place, and its fault was reported.
+function readItems(list: ReadonlyArray<unknown> | undefined): number {
+  return (list ?? []).filter((item) => item !== undefined).length
 }
