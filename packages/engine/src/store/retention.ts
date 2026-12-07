@@ -118,7 +118,7 @@ const retainTask = (task: string, keepMillis: number) =>
           ),
         )
       }
-      yield* deleteUnreferenced(tx, digests)
+      yield* deleteUnreferenced(tx, task, digests)
       return true
     }),
   )

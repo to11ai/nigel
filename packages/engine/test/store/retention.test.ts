@@ -375,9 +375,9 @@ describe('retention', () => {
           const only = 'a'.repeat(64)
           const shared = 'b'.repeat(64)
           yield* database.owner.query(
-            `insert into contents (digest, size, text) values
-               ($1, 4, 'only'), ($2, 6, 'shared')`,
-            [only, shared],
+            `insert into contents (task, digest, size, text) values
+               ($1, $2, 4, 'only'), ($1, $3, 6, 'shared')`,
+            [task, only, shared],
           )
           for (const [cursor, digest] of [
             [one?.cursor, only],
