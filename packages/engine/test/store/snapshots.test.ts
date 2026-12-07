@@ -11,6 +11,7 @@ import {
   loadDefinition,
 } from '../../src/store/snapshots.ts'
 import { findTask } from '../../src/store/task.ts'
+import { verifyThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
 import { testDatabase } from '../helpers/database.ts'
@@ -18,9 +19,10 @@ import {
   applyFiles,
   applyFixture,
   fixtureFiles,
+  insertStartedTask,
   named,
 } from '../helpers/snapshots.ts'
-import { alice, ids, insertTask, withStore } from '../helpers/store.ts'
+import { alice, comment, ids, insertTask, withStore } from '../helpers/store.ts'
 
 describe('applying a definition', () => {
   it.effect(
@@ -285,6 +287,53 @@ describe('loading a definition', () => {
             yield* activeDefinition(app, 'prj_01m8xj3jm0ebsacsd61g9d528s'),
             undefined,
           )
+        }),
+      ),
+  )
+})
+
+describe('the check of a thread', () => {
+  it.effect(
+    'names task.created when the stored files of the snapshot were changed by hand',
+    () =>
+      withStore((database) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFixture()
+          const { task, created } = yield* insertStartedTask(database, project)
+          yield* comment('first', task)
+          assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+            fits: true,
+            events: 2,
+          })
+
+          yield* database.owner.query(
+            `update definitions
+                set files = jsonb_set(files, '{agents/planner.md}', '"changed"')
+              where project = $1 and version = 1`,
+            [project],
+          )
+          assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+            fits: false,
+            cursor: created.cursor,
+            type: 'task.created',
+            field: 'definition',
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'does not check the snapshot of a thread without task.created',
+    () =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          // The snapshot of the store's project holds no files, and its digest
+          // is not that of its fields.
+          yield* comment('first')
+          assert.deepStrictEqual(yield* verifyThread(app, ids.task), {
+            fits: true,
+            events: 1,
+          })
         }),
       ),
   )
