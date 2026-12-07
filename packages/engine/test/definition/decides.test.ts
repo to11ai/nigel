@@ -193,6 +193,24 @@ describe('own_report', () => {
     ])
   })
 
+  test('an approval inside a loop that needs a stage outside the loop gets none', async () => {
+    // `need_outside_loop` is the notice: the approval has no subject stage.
+    const { problems } = validateDefinition(
+      await changes(
+        afterCheck(`          ship:
+            needs: plan
+            when: 'task.results.plan.plan != ""'
+            approval: { who: approver, timeout: 72h }
+`),
+      ),
+    )
+    expect(
+      problems
+        .filter(({ code }) => /^(need_outside_loop|own_report)$/u.test(code))
+        .map(({ code, path }) => `${code} ${path}`),
+    ).toEqual([`need_outside_loop ${build}/ship/needs`])
+  })
+
   test('the when of a loop gets none', async () => {
     expect(
       found(

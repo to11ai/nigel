@@ -1,51 +1,18 @@
-import type { ReadDefinition } from '../parse.ts'
 import type { Problem } from '../problem.ts'
 import { quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
-import { type GraphStage, processGraph } from './graph.ts'
+import type { GraphStage } from './graph.ts'
 import {
   expressionNames,
   type NamedExpression,
   type NamedRead,
 } from './names.ts'
+import { subjectOf } from './subject.ts'
 
 // Who decides at an approval: two warnings name an approval at which a
 // person decides less than the definition seems to say.
 
 const file = 'project.yaml'
-
-// What an approval asks about: the subject stage, and the field of its
-// result when the subject names one.
-interface Asked {
-  readonly stage: GraphStage
-  readonly field: string | undefined
-}
-
-// The subject stage of an approval: the stage that its `subject` names, or
-// else the one stage that it needs. Nothing when it is not known.
-function askedAbout(
-  read: ReadDefinition,
-  approval: GraphStage,
-): Asked | undefined {
-  const graph = processGraph(read)
-  const at = `${approval.path}/approval/subject`
-  if (read.notRead(file, at)) return undefined
-  const { stage } = approval
-  if (stage.kind !== 'approval') return undefined
-  const subject = stage.approval?.subject
-  if (subject !== undefined) {
-    if (typeof subject.stage !== 'string') return undefined
-    const named = graph.stage(subject.stage)
-    if (named === undefined) return undefined
-    return {
-      stage: named,
-      field: typeof subject.field === 'string' ? subject.field : undefined,
-    }
-  }
-  const [need, ...more] = approval.needs ?? []
-  if (need?.stage === undefined || more.length > 0) return undefined
-  return { stage: need.stage, field: undefined }
-}
 
 // The name of the field that a read takes from the result of `stage`, or
 // nothing when it reads no field of it. `has(task.results.<stage>)` reads
@@ -79,11 +46,6 @@ function decisionOf(
 export const decides: CrossCheck = ({ read }) => {
   const { expressions } = expressionNames(read)
   const problems: Array<Problem> = []
-  const asked = new Map<GraphStage, Asked | undefined>()
-  const subjectOf = (approval: GraphStage) => {
-    if (!asked.has(approval)) asked.set(approval, askedAbout(read, approval))
-    return asked.get(approval)
-  }
 
   for (const expression of expressions) {
     // An expression with a name that got an error says nothing more.
@@ -94,7 +56,7 @@ export const decides: CrossCheck = ({ read }) => {
     // stage reads a field of that result and nothing else. The `when` of a
     // loop is not covered.
     if (key === 'when' && reader?.stage.kind === 'approval') {
-      const subject = subjectOf(reader)
+      const subject = subjectOf(read, reader)
       if (
         subject?.stage.stage.kind === 'agent' &&
         reads.every((each) => each.stage === subject.stage) &&
@@ -117,7 +79,7 @@ export const decides: CrossCheck = ({ read }) => {
     for (const decision of reads) {
       const gate = decisionOf(expression, decision)
       if (gate === undefined) continue
-      const subject = subjectOf(gate)
+      const subject = subjectOf(read, gate)
       // A subject that is a whole result holds every field.
       if (subject?.field === undefined) continue
       const shown = `task.results.${subject.stage.name}.${subject.field}`

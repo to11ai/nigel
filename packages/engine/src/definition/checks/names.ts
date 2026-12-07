@@ -18,6 +18,7 @@ import {
 } from './expressions.ts'
 import { type GraphStage, processGraph } from './graph.ts'
 import { declaredResults } from './schemas.ts'
+import { writtenSubject } from './subject.ts'
 
 // The names that expressions and subjects read are declared: a variable of
 // the key, a stage, and a field of `result` or of `task.results.<stage>`.
@@ -419,23 +420,21 @@ function analysed(read: ReadDefinition): Analysis {
   // A subject names a stage of the process, and a field that the result of
   // that stage declares.
   for (const approval of graph.stages) {
-    const { stage, path } = approval
-    if (stage.kind !== 'approval') continue
-    const subject = stage.approval?.subject
-    if (typeof subject?.stage !== 'string') continue
-    const at = `${path}/approval/subject`
-    const named = firstOf.get(subject.stage)
+    const subject = writtenSubject(approval)
+    if (subject === undefined) continue
+    const { at } = subject
+    const named = firstOf.get(subject.name)
     const fault = (message: string, hint: string | undefined) =>
       withHint(
         { level: 'error', code: 'unknown_subject', file, path: at, message },
         hint,
       )
     if (named === undefined) {
-      if (!mayStandUnread(subject.stage)) {
+      if (!mayStandUnread(subject.name)) {
         problems.push(
           fault(
-            `the subject names the stage ${quoted(subject.stage)}, and no stage has this name`,
-            didYouMean(subject.stage, resultNames),
+            `the subject names the stage ${quoted(subject.name)}, and no stage has this name`,
+            didYouMean(subject.name, resultNames),
           ),
         )
       }
