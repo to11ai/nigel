@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "state": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed",
+        "cancelled"
+      ],
+      "description": "The state in which the run ended."
+    },
+    "result": {
+      "description": "The result of the run: a JSON value or a reference."
+    },
+    "stream_events": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "The number of the stream events of the attempt."
+    },
+    "stream_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The hash of the last stream event of the attempt, or of its run.started event when it has none."
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "additionalProperties": false
+}

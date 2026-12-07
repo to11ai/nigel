@@ -7,6 +7,7 @@ import { type CursorError, positionOf } from './cursor.ts'
 import type { DatabaseError, Row, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
+import { eventTypeOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { NotFoundError } from './not-found.ts'
 
@@ -110,7 +111,12 @@ export const threadHead = Effect.fnUntraced(function* (
 })
 
 /** The check of a thread that fails for an event, or for a kept head. */
-export type ThreadField = 'payload_hash' | 'prev_hash' | 'hash' | 'head'
+export type ThreadField =
+  | 'payload_hash'
+  | 'prev_hash'
+  | 'hash'
+  | 'stream'
+  | 'head'
 
 /**
  * What the check of a thread gives: the number of its events, or the first
@@ -129,12 +135,28 @@ export type Verdict =
 // The hash before the first process event of a thread.
 const zeros = '0'.repeat(64)
 
+// The stream chain of an attempt as the thread holds it: the hash of its last
+// event and the number of its stream events.
+interface Chain {
+  readonly end: string
+  readonly count: number
+}
+
+// The key of the chain of an event's attempt, or nothing for an event that
+// names no run and attempt.
+const chainKey = (event: Event) =>
+  event.run === undefined || event.attempt === undefined
+    ? undefined
+    : `${event.run}:${event.attempt}`
+
 /**
  * Reads a thread in order, in pages, and works out every hash again from what
- * the thread itself holds. With a head that a person kept, it then checks
- * that the thread holds that event with that hash. A cursor of the head that
- * this task did not give is a `CursorError`. A chain that lost its end still
- * fits; only a kept head shows it.
+ * the thread itself holds. The output of each attempt is checked against the
+ * number and the last hash that the end of the attempt holds. With a head
+ * that a person kept, it then checks that the thread holds that event with
+ * that hash. A cursor of the head that this task did not give is a
+ * `CursorError`. A chain that lost its end still fits; only a kept head shows
+ * it.
  */
 export const verifyThread = Effect.fnUntraced(function* (
   on: Statements,
@@ -148,15 +170,32 @@ export const verifyThread = Effect.fnUntraced(function* (
   let after = 0
   // The hash of the newest process event so far.
   let process = zeros
+  // The open stream chain of each attempt so far.
+  const chains = new Map<string, Chain>()
   for (;;) {
     const rows = yield* rowsAfter(on, task, after, {})
     for (const row of rows) {
       const event = eventOf(row)
-      const field = yield* faultOf(event, process)
+      const key = chainKey(event)
+      const chain = key === undefined ? undefined : chains.get(key)
+      const before = event.class === 'process' ? process : chain?.end
+      const ends = eventTypeOf(event.type)?.endsAttempt === true
+      const field =
+        (yield* faultOf(event, before)) ??
+        (ends && !endFits(event.payload, chain) ? 'stream' : undefined)
       if (field !== undefined) {
         return { fits: false, cursor: event.cursor, type: event.type, field }
       }
       if (event.class === 'process') process = event.hash
+      if (key !== undefined) {
+        if (event.type === 'run.started') {
+          chains.set(key, { end: event.hash, count: 0 })
+        } else if (event.class === 'stream' && chain !== undefined) {
+          chains.set(key, { end: event.hash, count: chain.count + 1 })
+        } else if (ends) {
+          chains.delete(key)
+        }
+      }
       events += 1
     }
     const last = rows.at(-1)
@@ -181,8 +220,12 @@ export const verifyThread = Effect.fnUntraced(function* (
 })
 
 // The field of the first check that an event fails, or nothing when it fits.
-// `process` is the hash of the process event before it.
-const faultOf = Effect.fnUntraced(function* (event: Event, process: string) {
+// `before` is the hash of the event before it in its chain, or nothing for a
+// stream event whose attempt has no open chain.
+const faultOf = Effect.fnUntraced(function* (
+  event: Event,
+  before: string | undefined,
+) {
   const payload =
     event.salt === undefined
       ? undefined
@@ -190,10 +233,7 @@ const faultOf = Effect.fnUntraced(function* (event: Event, process: string) {
           Effect.orElseSucceed(() => undefined),
         )
   if (payload !== event.payload_hash) return 'payload_hash'
-  // This engine knows the chain of the process events alone.
-  if (event.class !== 'process' || event.prev_hash !== process) {
-    return 'prev_hash'
-  }
+  if (event.prev_hash !== before) return 'prev_hash'
   const hash =
     event.hash_v === 1
       ? yield* eventHash(event).pipe(Effect.orElseSucceed(() => undefined))
@@ -201,6 +241,15 @@ const faultOf = Effect.fnUntraced(function* (event: Event, process: string) {
   if (hash !== event.hash) return 'hash'
   return undefined
 })
+
+// Whether the end of an attempt holds the number and the last hash of the
+// stream chain of its attempt. An end without an open chain holds neither.
+function endFits(payload: unknown, chain: Chain | undefined): boolean {
+  const end = (
+    typeof payload === 'object' && payload !== null ? payload : {}
+  ) as { readonly stream_events?: unknown; readonly stream_hash?: unknown }
+  return end.stream_events === chain?.count && end.stream_hash === chain?.end
+}
 
 const taskExists = Effect.fnUntraced(function* (on: Statements, task: string) {
   const rows = yield* on.query('select 1 from tasks where id = $1', [task])
