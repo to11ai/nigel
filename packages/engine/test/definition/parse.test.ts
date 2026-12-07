@@ -621,7 +621,7 @@ describe('the problems of a file', () => {
 })
 
 describe('a YAML text that is not plain data', () => {
-  test('with a tag is one problem with the code yaml_tag at the place of the tag', () => {
+  test('with a tag is a problem with the code yaml_tag at the place of the tag, and a fault beside it is reported', () => {
     const { definition, problems } = parseProject(
       changed(
         'agent: planner\n',
@@ -639,6 +639,7 @@ describe('a YAML text that is not plain data', () => {
         message:
           'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
       },
+      expect.objectContaining({ code: 'unknown_key', path: `${plan}/promt` }),
     ])
     expect(definition).toBeUndefined()
   })
@@ -662,7 +663,7 @@ describe('a YAML text that is not plain data', () => {
     expect(definition).toBeUndefined()
   })
 
-  test('with a key that comes twice in one map is one problem with the code yaml_duplicate_key at the second key', () => {
+  test('with a key that comes twice in one map is a problem with the code yaml_duplicate_key at the second key, and a fault beside it is reported', () => {
     const { definition, problems } = parseProject(
       changed(
         'agent: planner\n',
@@ -678,12 +679,13 @@ describe('a YAML text that is not plain data', () => {
         line: 17,
         column: 13,
       },
+      { code: 'unknown_key', path: `${plan}/promt` },
     ])
-    expect(problems).toHaveLength(1)
+    expect(problems).toHaveLength(2)
     expect(definition).toBeUndefined()
   })
 
-  test('that is no YAML is a problem with the code yaml_syntax where the fault stands', () => {
+  test('that is no YAML is a problem with the code yaml_syntax where the fault stands, and the file is not checked', () => {
     const { definition, problems } = parseProject(
       changed('  start: planning\n', '  start: planning\n\tpromt: x\n'),
     )
@@ -696,14 +698,16 @@ describe('a YAML text that is not plain data', () => {
         line: 11,
         column: 1,
       },
+      { level: 'unchecked', code: 'file_unchecked', path: '/' },
     ])
     expect(definition).toBeUndefined()
   })
 
-  test('that the YAML library warns about is a problem with the code yaml_syntax', () => {
+  test('that the YAML library warns about is a problem with the code yaml_syntax, and the file is not checked', () => {
     const { definition, problems } = parseProject(`%FOO bar\n---\n${project}`)
     expect(problems).toMatchObject([
       { level: 'error', code: 'yaml_syntax', file: 'project.yaml', path: '/' },
+      { level: 'unchecked', code: 'file_unchecked', path: '/' },
     ])
     expect(definition).toBeUndefined()
   })
@@ -713,11 +717,12 @@ describe('a YAML text that is not plain data', () => {
     ['only a comment', '# a project\n'],
     ['only the start of a document', '---\n'],
   ])(
-    'that holds %s is one problem at / with the code empty_file',
+    'that holds %s is a problem at / with the code empty_file, and the file is not checked',
     (_, text) => {
       const { definition, problems } = parseProject(text)
       expect(problems).toMatchObject([
         { level: 'error', code: 'empty_file', file: 'project.yaml', path: '/' },
+        { level: 'unchecked', code: 'file_unchecked', path: '/' },
       ])
       expect(definition).toBeUndefined()
     },

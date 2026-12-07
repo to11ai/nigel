@@ -1,18 +1,19 @@
 import { Buffer } from 'node:buffer'
-import { Effect, Result, Schema } from 'effect'
+import type { Schema } from 'effect'
 import { type Agent, AgentFile, splitFrontMatter } from './agent.ts'
+import { decodeKeyByKey } from './decode.ts'
 import { type Environment, EnvironmentFile } from './environment.ts'
 import { environmentForms, fileNameForm, projectForms } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
 import { definitionLimits, limitPassed } from './limits.ts'
-import { positionsIn } from './position.ts'
-import type { Problem } from './problem.ts'
+import { type Position, positionsIn } from './position.ts'
+import { type Problem, pointer } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
-import { ResultSchema, ResultSchemas } from './result.ts'
+import { ResultSchema, type ResultSchemas } from './result.ts'
 import { type Signal, SignalFile } from './signal.ts'
 import type { JsonSchemaObject } from './values.ts'
-import { readYaml } from './yaml.ts'
+import { type ParsedYaml, readYaml } from './yaml.ts'
 
 // The files of a definition: the path of each file in the folder, and its text.
 export type DefinitionFiles = Readonly<Record<string, string>>
@@ -31,67 +32,127 @@ export interface ParsedDefinition {
   // No definition is returned when any problem is an error.
   readonly definition: Definition | undefined
   readonly problems: ReadonlyArray<Problem>
+  // What the parser read, also when a problem is an error. The checks that
+  // follow parsing read this and no file.
+  readonly read: ReadDefinition
 }
 
-// Every fault of a file in one pass, and a key that its place does not have
-// is a fault. A fault keeps the value that did not fit, so that its message
-// can name what was written and a list under `on` is told apart from other
-// values (later.ts).
-const options = {
-  errors: 'all',
-  onExcessProperty: 'error',
-  reportInput: true,
-} as const
+// What the parser read of a definition, and where. A fault costs the
+// smallest part around it, and that part is missing from what was read:
+// a key that its place does not have, the value of a key that does not fit,
+// a required key that is missing, and the kind of a stage or of an artifact
+// that has two keys that name a kind, or none, with the keys that only a
+// kind has. A file that cannot be read gives an empty map.
+export interface ReadDefinition {
+  // Nothing when the definition has no `project.yaml`.
+  readonly project: Partly<Project> | undefined
+  // One entry for each file of the folder, also for a file that could not
+  // be read: `agents/planner.md` is the agent `planner`.
+  readonly agents: Readonly<Record<string, Partly<Agent>>>
+  readonly environments: Readonly<Record<string, Partly<Environment>>>
+  readonly signals: Readonly<Record<string, Partly<Signal>>>
+  readonly skills: Readonly<Record<string, Readonly<Record<string, string>>>>
+  // Whether the parser left the value at `path`, a JSON pointer, of `file`
+  // unread, or a value above it, because of a fault. It is false for a
+  // place that the file does not hold and for a file that is not there.
+  readonly notRead: (file: string, path: string) => boolean
+  // The position of a path in a file, as a problem has it: the key that the
+  // path names, or the nearest key above it that the file holds.
+  readonly positionOf: (file: string, path: string) => Position | undefined
+}
+
+// A value as far as it was read: a key of a map may be missing, and an item
+// of a list that was not read is nothing in its place.
+export type Partly<T> = T extends string | number | boolean | null | undefined
+  ? T
+  : T extends ReadonlyArray<infer Item>
+    ? ReadonlyArray<Partly<Item> | undefined>
+    : { readonly [Key in keyof T]?: Partly<T[Key]> }
 
 export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   // A definition that passes a limit on its files is not read further.
   const limits = limitsPassed(files)
-  if (limits.length > 0) return { definition: undefined, problems: limits }
+  if (limits.length > 0) {
+    return {
+      definition: undefined,
+      problems: limits,
+      read: {
+        agents: {},
+        environments: {},
+        signals: {},
+        skills: {},
+        project: undefined,
+        notRead: (file) => Object.hasOwn(files, file),
+        positionOf: positionsIn(files),
+      },
+    }
+  }
 
   const problems: Array<Problem> = []
+
+  // The places that were not read, by file, as JSON pointers.
+  const unread = new Map<string, Set<string>>()
+  const notReadAt = (file: string, path: ReadonlyArray<string>) => {
+    const places = unread.get(file) ?? new Set()
+    places.add(pointer(path))
+    unread.set(file, places)
+  }
+  // The YAML of each file, read once.
+  const parsed = new Map<string, ParsedYaml>()
 
   // The schemas under `schemas/` by name, for the stages that name one.
   // Why Maps for what is found by a name: a name that an author writes, such
   // as `__proto__` or `toString`, finds nothing that the map does not hold.
   const schemas = new Map<string, typeof JsonSchemaObject.Type>()
 
-  // Reads one YAML text and decodes it with the schema of its file type.
+  // Reads one YAML text with the schema of its file type, key by key.
   // Every YAML text of a definition is read here. `forms` finds the faults
-  // that the schema cannot say alone.
+  // that the schema cannot say alone. A text that cannot be read gives
+  // nothing.
   const decode = <T>(
     schema: Schema.Decoder<T, ResultSchemas>,
     file: string,
     text: string,
     forms?: (file: string, value: unknown) => ReadonlyArray<Problem>,
-  ): T | undefined => {
-    // A file whose text is not plain data is not decoded further.
-    const value = readYaml(file, text)
-    if (Result.isFailure(value)) {
-      problems.push(...value.failure)
+  ): Partly<T> | undefined => {
+    const yaml = readYaml(file, text)
+    parsed.set(file, yaml.parsed)
+    problems.push(...yaml.problems)
+    for (const path of yaml.unread) notReadAt(file, path)
+    if (yaml.value === undefined) {
+      fileNotRead(file, yaml.problems[0]?.code ?? 'yaml_syntax')
       return undefined
     }
-    const own = forms?.(file, value.success) ?? []
-    problems.push(...own)
-    const decoded = Schema.decodeUnknownEffect(schema)(
-      value.success,
-      options,
-    ).pipe(
-      Effect.provide(ResultSchemas.layer(schemas)),
-      Effect.result,
-      Effect.runSync,
+    // A form of a value that is not read gives no problem.
+    const skipped = new Set(yaml.unread.map(pointer))
+    const own = (forms?.(file, yaml.value) ?? []).filter(
+      ({ path }) => !atOrBelow(path, skipped),
     )
-    if (Result.isSuccess(decoded)) return decoded.success
+    problems.push(...own)
+    const decoded = decodeKeyByKey(schema, yaml.value, schemas, (path) =>
+      skipped.has(pointer(path)),
+    )
+    for (const path of decoded.unread) notReadAt(file, path)
     // A fault that `forms` found is reported in its words, and not again in
     // those of the schema.
     problems.push(
-      ...problemsOf(file, decoded.failure.issue).filter(
-        (problem) =>
-          !own.some(
-            ({ code, path }) => code === problem.code && path === problem.path,
-          ),
-      ),
+      ...decoded.issues
+        .flatMap((issue) => problemsOf(file, issue))
+        .filter(
+          (problem) =>
+            !own.some(
+              ({ code, path }) =>
+                code === problem.code && path === problem.path,
+            ),
+        ),
     )
-    return undefined
+    return decoded.value as Partly<T> | undefined
+  }
+
+  // A file that could not be read is not checked, and that is said.
+  const fileNotRead = (file: string, error: string) => {
+    notReadAt(file, [])
+    problems.push(fileUnchecked(file, error))
   }
 
   // The schemas come first, because a stage can name one as its result.
@@ -99,7 +160,11 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     problems.push(...fileNameForm(file, name))
     // A schema with a fault is reported with its own file. The stages that
     // name it are not told that it is missing.
-    schemas.set(name, decode(ResultSchema, file, text) ?? {})
+    const schema = decode(ResultSchema, file, text)
+    schemas.set(
+      name,
+      notRead(file, '/') ? {} : (schema as typeof JsonSchemaObject.Type),
+    )
   }
 
   problems.push(...unexpectedFiles(files))
@@ -111,34 +176,35 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const project =
     projectText === undefined
       ? undefined
-      : decode(ProjectFile, 'project.yaml', projectText, projectForms)
+      : (decode(ProjectFile, 'project.yaml', projectText, projectForms) ?? {})
 
-  const agents = new Map<string, Agent>()
+  const agents = new Map<string, Partly<Agent>>()
   for (const [file, name, text] of filesIn(files, 'agents/', '.md')) {
     problems.push(...fileNameForm(file, name))
     const parts = splitFrontMatter(text)
     if (parts === undefined) {
       problems.push(noFrontMatter(file))
+      fileNotRead(file, 'front_matter')
+      agents.set(name, {})
       continue
     }
     const agent = decode(AgentFile, file, parts.frontMatter)
-    if (agent !== undefined) {
-      agents.set(name, { ...agent, instructions: parts.instructions })
-    }
+    agents.set(name, { ...agent, instructions: parts.instructions })
   }
 
-  const environments = new Map<string, Environment>()
+  const environments = new Map<string, Partly<Environment>>()
   for (const [file, name, text] of filesIn(files, 'environments/', '.yaml')) {
     problems.push(...fileNameForm(file, name))
-    const environment = decode(EnvironmentFile, file, text, environmentForms)
-    if (environment !== undefined) environments.set(name, environment)
+    environments.set(
+      name,
+      decode(EnvironmentFile, file, text, environmentForms) ?? {},
+    )
   }
 
-  const signals = new Map<string, Signal>()
+  const signals = new Map<string, Partly<Signal>>()
   for (const [file, name, text] of filesIn(files, 'signals/', '.yaml')) {
     problems.push(...fileNameForm(file, name))
-    const signal = decode(SignalFile, file, text)
-    if (signal !== undefined) signals.set(name, signal)
+    signals.set(name, decode(SignalFile, file, text) ?? {})
   }
 
   const skills = new Map<string, Readonly<Record<string, string>>>()
@@ -156,26 +222,55 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
 
   // Every problem about a file gets its position here, whichever check found
   // it. A problem that knows its position better than its path keeps it.
-  const positionOf = positionsIn(files)
+  const positionOf = positionsIn(files, parsed)
   const found = once(problems).map((problem) => {
     if (problem.file === undefined || problem.line !== undefined) return problem
     const position = positionOf(problem.file, problem.path)
     return position === undefined ? problem : { ...problem, ...position }
   })
+
+  function notRead(file: string, path: string): boolean {
+    const places = unread.get(file)
+    return places !== undefined && atOrBelow(path, places)
+  }
+
+  // Why fromEntries: it makes each name a key of its own, also `__proto__`.
+  const read: ReadDefinition = {
+    project,
+    agents: Object.fromEntries(agents),
+    environments: Object.fromEntries(environments),
+    signals: Object.fromEntries(signals),
+    skills: Object.fromEntries(skills),
+    notRead,
+    positionOf,
+  }
+  // Without an error, every part of every file was read, and what was read
+  // is the definition.
   if (project === undefined || found.some(({ level }) => level === 'error')) {
-    return { definition: undefined, problems: found }
+    return { definition: undefined, problems: found, read }
   }
   return {
-    // Why fromEntries: it makes each name a key of its own, also `__proto__`.
     definition: {
-      project,
-      agents: Object.fromEntries(agents),
-      environments: Object.fromEntries(environments),
-      signals: Object.fromEntries(signals),
-      skills: Object.fromEntries(skills),
+      project: project as Project,
+      agents: read.agents as Definition['agents'],
+      environments: read.environments as Definition['environments'],
+      signals: read.signals as Definition['signals'],
+      skills: read.skills,
     },
     problems: found,
+    read,
   }
+}
+
+// Whether a path, a JSON pointer, is one of the places or lies below one.
+function atOrBelow(path: string, places: ReadonlySet<string>): boolean {
+  if (places.has('/')) return true
+  let at = ''
+  for (const segment of path.slice(1).split('/')) {
+    at = `${at}/${segment}`
+    if (places.has(at)) return true
+  }
+  return false
 }
 
 // The files directly in a folder that have its ending, each with its name:
@@ -258,6 +353,24 @@ function projectMissing(withYml: boolean): Problem {
     ...problem,
     message: `${problem.message}; project.yml is there, and nigel reads only the ending .yaml`,
     hint: 'Rename project.yml to project.yaml.',
+  }
+}
+
+// What a file that could not be read keeps from being checked. `error` is
+// the code of the problem that stands in the way.
+function fileUnchecked(file: string, error: string): Problem {
+  const what =
+    file === 'project.yaml'
+      ? 'the process was not checked, nor anything else in project.yaml'
+      : 'nothing in this file was checked'
+  return {
+    level: 'unchecked',
+    code: 'file_unchecked',
+    file,
+    path: '/',
+    line: 1,
+    column: 1,
+    message: `${what}, because of the error ${error}; run again when it is gone`,
   }
 }
 
