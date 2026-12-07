@@ -1,0 +1,108 @@
+import { describe, expect, test } from 'vitest'
+import {
+  checkValue,
+  compileSchema,
+  type DeclaredSchema,
+} from '../../src/definition/declared-schema.ts'
+
+// Checking a value against a declared schema: the one function that judges
+// a result, at validation and when a run hands one in.
+
+const declared = (schema: unknown): DeclaredSchema => {
+  const { schema: compiled, findings } = compileSchema(schema)
+  if (compiled === undefined) {
+    throw new Error(`the schema does not compile: ${JSON.stringify(findings)}`)
+  }
+  return compiled
+}
+
+const text = (more: Record<string, unknown>) => ({
+  type: 'object',
+  properties: { x: { type: 'string', ...more } },
+})
+
+describe('a value checked against a declared schema', () => {
+  test('that fits gives nothing', () => {
+    expect(
+      checkValue(declared(text({ maxLength: 3 })), { x: 'abc' }),
+    ).toBeUndefined()
+  })
+
+  test('that does not fit gives the first part that does not fit, with its path and a message', () => {
+    expect(
+      checkValue(
+        declared({
+          type: 'object',
+          required: ['x'],
+          properties: { x: { type: 'integer' } },
+        }),
+        { x: 'two' },
+      ),
+    ).toEqual({ path: '/x', message: 'must be integer' })
+  })
+
+  test('that misses a required field is refused at the whole value', () => {
+    expect(
+      checkValue(declared({ type: 'object', required: ['x'] }), {}),
+    ).toEqual({ path: '/', message: "must have required property 'x'" })
+  })
+
+  test('stops at the first error: a text that is too long and does not fit its pattern gives the length only', () => {
+    expect(
+      checkValue(declared(text({ maxLength: 3, pattern: '^b+$' })), {
+        x: 'aaaa',
+      }),
+    ).toEqual({ path: '/x', message: 'must NOT have more than 3 characters' })
+  })
+
+  test('runs ^(a|aa)*$ next to maxLength 1000 on 1,000 characters that do not fit in milliseconds', () => {
+    const schema = declared(text({ maxLength: 1000, pattern: '^(a|aa)*$' }))
+    const started = performance.now()
+    const mismatch = checkValue(schema, { x: `${'a'.repeat(999)}b` })
+    expect(performance.now() - started).toBeLessThan(100)
+    expect(mismatch).toMatchObject({ path: '/x' })
+    expect(checkValue(schema, { x: 'a'.repeat(1000) })).toBeUndefined()
+  })
+
+  test('runs two patterns of one schema each as itself', () => {
+    const schema = declared({
+      type: 'object',
+      properties: {
+        a: { type: 'string', maxLength: 10, pattern: '^a+$' },
+        b: { type: 'string', maxLength: 10, pattern: '^b+$' },
+      },
+    })
+    expect(checkValue(schema, { a: 'aaa', b: 'aaa' })).toMatchObject({
+      path: '/b',
+    })
+    expect(checkValue(schema, { a: 'aaa', b: 'bbb' })).toBeUndefined()
+  })
+
+  test('finds a pattern somewhere in the text, as the dialect has it', () => {
+    const schema = declared(text({ maxLength: 10, pattern: 'b+' }))
+    expect(checkValue(schema, { x: 'abbc' })).toBeUndefined()
+  })
+
+  test('lets every value pass a format', () => {
+    expect(
+      checkValue(declared(text({ format: 'email' })), { x: 'no address' }),
+    ).toBeUndefined()
+  })
+})
+
+describe('a declared schema that does not compile', () => {
+  test('gives no schema to check with, and says why', () => {
+    const { schema, findings } = compileSchema({
+      type: 'object',
+      properties: { x: { type: 'strnig' } },
+    })
+    expect(schema).toBeUndefined()
+    expect(findings).toMatchObject([
+      {
+        level: 'error',
+        code: 'result_schema',
+        path: ['properties', 'x', 'type'],
+      },
+    ])
+  })
+})

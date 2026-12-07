@@ -8,7 +8,7 @@ import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
 import { definitionLimits, limitPassed } from './limits.ts'
 import { type Position, positionsIn } from './position.ts'
-import { once, type Problem, pointer } from './problem.ts'
+import { once, type Problem, pointer, segmentsOf } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchema, type ResultSchemas } from './result.ts'
 import { type Signal, SignalFile } from './signal.ts'
@@ -52,6 +52,17 @@ export interface ReadDefinition {
   readonly environments: Readonly<Record<string, Partly<Environment>>>
   readonly signals: Readonly<Record<string, Partly<Signal>>>
   readonly skills: Readonly<Record<string, Readonly<Record<string, string>>>>
+  // The schema of each file under `schemas/` by its name, as it was read:
+  // `schemas/report.yaml` is the schema `report`. A file that could not be
+  // read is nothing.
+  readonly schemas: Readonly<
+    Record<string, typeof JsonSchemaObject.Type | undefined>
+  >
+  // Where the author wrote the `result` of the stage at `stage`, a JSON
+  // pointer in project.yaml: the key `result` itself for a schema written in
+  // place, or the file under `schemas/` that it names, at `/`. Nothing when
+  // the stage has no key `result`. A name that no file has stands at the key.
+  readonly resultFrom: (stage: string) => ResultPlace | undefined
   // Whether the parser left the value at `path`, a JSON pointer, of `file`
   // unread, or a value above it, because of a fault. It is false for a
   // place that the file does not hold and for a file that is not there.
@@ -59,6 +70,13 @@ export interface ReadDefinition {
   // The position of a path in a file, as a problem has it: the key that the
   // path names, or the nearest key above it that the file holds.
   readonly positionOf: (file: string, path: string) => Position | undefined
+}
+
+// A place in a file of a definition.
+export interface ResultPlace {
+  readonly file: string
+  // A JSON pointer.
+  readonly path: string
 }
 
 // A value as far as it was read: a key of a map may be missing, and an item
@@ -81,6 +99,8 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
         environments: {},
         signals: {},
         skills: {},
+        schemas: {},
+        resultFrom: () => undefined,
         project: undefined,
         notRead: (file) => Object.hasOwn(files, file),
         positionOf: positionsIn(files),
@@ -103,7 +123,10 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   // The schemas under `schemas/` by name, for the stages that name one.
   // Why Maps for what is found by a name: a name that an author writes, such
   // as `__proto__` or `toString`, finds nothing that the map does not hold.
-  const schemas = new Map<string, typeof JsonSchemaObject.Type>()
+  const schemas = new Map<string, typeof JsonSchemaObject.Type | undefined>()
+  // The value of each YAML text as YAML read it, for where a result came
+  // from.
+  const values = new Map<string, unknown>()
 
   // Reads one YAML text with the schema of its file type, key by key.
   // Every YAML text of a definition is read here. `forms` finds the faults
@@ -117,6 +140,7 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   ): Partly<T> | undefined => {
     const yaml = readYaml(file, text)
     parsed.set(file, yaml.parsed)
+    values.set(file, yaml.value)
     problems.push(...yaml.problems)
     for (const path of yaml.unread) notReadAt(file, path)
     if (yaml.value === undefined) {
@@ -129,9 +153,7 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
       ({ path }) => !atOrBelow(path, skipped),
     )
     problems.push(...own)
-    const decoded = decodeKeyByKey(schema, yaml.value, schemas, (path) =>
-      skipped.has(pointer(path)),
-    )
+    const decoded = decodeKeyByKey(schema, yaml.value, schemas, skipped)
     for (const path of decoded.unread) notReadAt(file, path)
     // A fault that `forms` found is reported in its words, and not again in
     // those of the schema.
@@ -158,12 +180,13 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   // The schemas come first, because a stage can name one as its result.
   for (const [file, name, text] of filesIn(files, 'schemas/', '.yaml')) {
     problems.push(...fileNameForm(file, name))
-    // A schema with a fault is reported with its own file. The stages that
-    // name it are not told that it is missing.
+    // A schema with a fault is reported with its own file. The result of a
+    // stage that names it is not read, and the stage is not told that the
+    // schema is missing.
     const schema = decode(ResultSchema, file, text)
     schemas.set(
       name,
-      notRead(file, '/') ? {} : (schema as typeof JsonSchemaObject.Type),
+      notRead(file, '/') ? undefined : (schema as typeof JsonSchemaObject.Type),
     )
   }
 
@@ -234,6 +257,19 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     return places !== undefined && atOrBelow(path, places)
   }
 
+  function resultFrom(stage: string): ResultPlace | undefined {
+    const path = [...segmentsOf(stage), 'result']
+    let written: unknown = values.get('project.yaml')
+    for (const key of path) {
+      if (typeof written !== 'object' || written === null) return undefined
+      if (!Object.hasOwn(written, key)) return undefined
+      written = (written as { readonly [key: string]: unknown })[key]
+    }
+    return typeof written === 'string' && schemas.has(written)
+      ? { file: `schemas/${written}.yaml`, path: '/' }
+      : { file: 'project.yaml', path: pointer(path) }
+  }
+
   // Why fromEntries: it makes each name a key of its own, also `__proto__`.
   const read: ReadDefinition = {
     project,
@@ -241,6 +277,8 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     environments: Object.fromEntries(environments),
     signals: Object.fromEntries(signals),
     skills: Object.fromEntries(skills),
+    schemas: Object.fromEntries(schemas),
+    resultFrom,
     notRead,
     positionOf,
   }
