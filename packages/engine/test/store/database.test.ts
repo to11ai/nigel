@@ -27,7 +27,8 @@ const silencingProxy = Effect.acquireRelease(
       // PostgreSQL listens on 5432 when the address names no port.
       const upstream = connect(Number(target.port || 5432), target.hostname)
       sockets.add(upstream)
-      client.pipe(upstream).pipe(client)
+      client.pipe(upstream)
+      upstream.pipe(client)
       client.on('error', () => upstream.destroy())
       upstream.on('error', () => client.destroy())
     })
