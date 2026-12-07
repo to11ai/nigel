@@ -9,7 +9,7 @@ import {
 import type { ReadDefinition, ResultPlace } from '../parse.ts'
 import type { Problem } from '../problem.ts'
 import { quoted } from '../words.ts'
-import type { CrossCheck } from './check.ts'
+import { type CrossCheck, oncePerDefinition } from './check.ts'
 import { everyStage } from './stages.ts'
 
 // Each declared schema compiles and keeps its limits. A schema is checked
@@ -63,19 +63,17 @@ interface Compiled {
   readonly declared: DeclaredShape | undefined
 }
 
-const analyses = new WeakMap<ReadDefinition, Analysis>()
-
 // The declared result of each stage, made once for each read definition.
 // The checks of names and types (#65) read it, and no check calls another.
+const analysed = oncePerDefinition(analyse)
+
 export function declaredResults(read: ReadDefinition): DeclaredResults {
   return analysed(read)
 }
 
 export const schemas: CrossCheck = ({ read }) => analysed(read).problems
 
-function analysed(read: ReadDefinition): Analysis {
-  const known = analyses.get(read)
-  if (known !== undefined) return known
+function analyse(read: ReadDefinition): Analysis {
   const problems: Array<Problem> = []
 
   // Compiles the schema written at a place, and reports what it found
@@ -112,12 +110,7 @@ function analysed(read: ReadDefinition): Analysis {
     results.set(path, declaredResult(read, stage, path, compile, problems))
   }
 
-  const analysis: Analysis = {
-    problems,
-    ofStage: (stage) => results.get(stage),
-  }
-  analyses.set(read, analysis)
-  return analysis
+  return { problems, ofStage: (stage) => results.get(stage) }
 }
 
 function declaredResult(

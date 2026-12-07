@@ -10,7 +10,7 @@ import { laterMilestone } from '../later.ts'
 import type { ReadDefinition, ResultPlace } from '../parse.ts'
 import { type Problem, withHint } from '../problem.ts'
 import { didYouMean, listed, quoted } from '../words.ts'
-import type { CrossCheck } from './check.ts'
+import { type CrossCheck, oncePerDefinition } from './check.ts'
 import {
   type ExpressionKey,
   everyExpression,
@@ -97,9 +97,9 @@ interface Analysis extends ExpressionNames {
   readonly problems: ReadonlyArray<Problem>
 }
 
-const analyses = new WeakMap<ReadDefinition, Analysis>()
-
 // What expressions read, made once for each read definition.
+const analysed = oncePerDefinition(analyse)
+
 export function expressionNames(read: ReadDefinition): ExpressionNames {
   return analysed(read)
 }
@@ -113,9 +113,7 @@ const boolean: ValueShape = { type: 'boolean' }
 const object = (fields: ReadonlyArray<readonly [string, ValueShape]>) =>
   ({ type: 'object', fields: new Map(fields) }) as const
 
-function analysed(read: ReadDefinition): Analysis {
-  const known = analyses.get(read)
-  if (known !== undefined) return known
+function analyse(read: ReadDefinition): Analysis {
   const graph = processGraph(read)
   const declared = declaredResults(read)
   const problems: Array<Problem> = []
@@ -459,9 +457,7 @@ function analysed(read: ReadDefinition): Analysis {
     }
   }
 
-  const analysis: Analysis = { problems, expressions, resultOf, task }
-  analyses.set(read, analysis)
-  return analysis
+  return { problems, expressions, resultOf, task }
 }
 
 // The result of a stage as an expression reads it: what the engine sets

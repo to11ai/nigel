@@ -1,4 +1,5 @@
 import type { ReadDefinition } from '../parse.ts'
+import { oncePerDefinition } from './check.ts'
 import { type GraphStage, processGraph } from './graph.ts'
 
 // The subject of an approval: the result that a person is asked about. The
@@ -50,10 +51,14 @@ export function writtenSubject(
   }
 }
 
-const subjects = new WeakMap<
-  ReadDefinition,
-  Map<GraphStage, Subject | undefined>
->()
+// The subject stage of every stage of the process, made once for each read
+// definition.
+const subjects = oncePerDefinition(
+  (read) =>
+    new Map(
+      processGraph(read).stages.map((stage) => [stage, find(read, stage)]),
+    ),
+)
 
 // The subject stage of an approval: the stage that its `subject` names, or
 // else the one stage of its own level that it needs. Nothing when the stage
@@ -63,13 +68,7 @@ export function subjectOf(
   read: ReadDefinition,
   approval: GraphStage,
 ): Subject | undefined {
-  let known = subjects.get(read)
-  if (known === undefined) {
-    known = new Map()
-    subjects.set(read, known)
-  }
-  if (!known.has(approval)) known.set(approval, find(read, approval))
-  return known.get(approval)
+  return subjects(read).get(approval)
 }
 
 function find(read: ReadDefinition, approval: GraphStage): Subject | undefined {

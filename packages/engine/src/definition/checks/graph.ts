@@ -1,6 +1,7 @@
 import { JsonPointer } from 'effect'
 import type { Partly, ReadDefinition } from '../parse.ts'
 import type { Stage } from '../stage.ts'
+import { oncePerDefinition } from './check.ts'
 import { everyStage } from './stages.ts'
 
 // The graph of the process as far as it was read: its levels, what each
@@ -112,17 +113,10 @@ export interface ProcessGraph {
   ) => boolean | undefined
 }
 
-const graphs = new WeakMap<ReadDefinition, ProcessGraph>()
-
 // The graph of the process that the parser read, built once for each read
 // definition.
-export function processGraph(read: ReadDefinition): ProcessGraph {
-  const known = graphs.get(read)
-  if (known !== undefined) return known
-  const graph = build(read)
-  graphs.set(read, graph)
-  return graph
-}
+export const processGraph: (read: ReadDefinition) => ProcessGraph =
+  oncePerDefinition((read) => build(read))
 
 const file = 'project.yaml'
 const top = '/process/stages'
