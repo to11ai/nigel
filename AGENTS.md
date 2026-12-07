@@ -7,7 +7,7 @@ These rules apply to people and to agents.
 - [README.md](README.md) says what nigel is, why it exists, what it must be best at, what it must also do well and what it must never become.
 - The design is in [docs/design](docs/design/). Read [Overview](docs/design/overview.md) and the document for the part you change before you change code. [Implementation](docs/design/implementation.md) has the layout, the libraries, the form of the ids, the states and events, and the default numbers.
 - [docs/roadmap.md](docs/roadmap.md) says what each milestone builds.
-- Work is tracked in GitHub issues. One issue is one pull request.
+- Work is tracked in GitHub issues. One issue is one pull request. A large piece of work is a spec: a parent issue whose tickets are its sub-issues, linked by the issues that block them.
 
 ## Documents
 
@@ -34,21 +34,24 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - No `Bun.*` API in `src/`.
 - The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It must not mention git, GitHub, repositories or pull requests. A guard test enforces this.
 - The engine never writes a request to a model. The relay forwards requests that a harness wrote. No code in `src/` builds the body of a model request, and no `package.json` of the workspace depends on a model SDK, the provider packages of Effect included. Guard tests enforce both.
-- Every change to a task happens inside `withTask` and appends at least one event.
+- Every change to a task happens inside `withTask` and appends at least one event. A body that saves the task and appends nothing fails with a defect.
 - A change to a task, its events and every intention that follows from it commit in one transaction. An intention is a run to queue, a gate to open, a timer or a message to an outside system. No code acts first and records afterwards.
 - Every background action is a row that a worker claims. Before it acts, the worker checks under the lock of the task that the action is still wanted. Every such action can run twice without harm.
 - Everything outside Postgres happens at least once. A call to an outside system carries an idempotency key.
-- No input or output happens while the lock of a task is held. Inside `withTask`, code reads and writes the database and computes. It calls no outside system, reads no file and calls no plug-in function that can wait.
+- No input or output happens while the lock of a task is held. Inside `withTask`, code reads and writes the database and computes. It calls no outside system, reads no file and calls no plug-in function that can wait. The body of `withTask` takes no service, so the type check refuses such a call, and a guard test over the imports is the second line.
 - No code updates or deletes an event. A payload is removed, and the stream events of a task that has ended are deleted, only through the two database functions for it.
 - Every event type has a class, a version and a payload schema in `schemas/events`. A payload that changes gets a new version.
+- An event type ships with the issue that first writes it: an entry in the registry in `src/store/event-types.ts` and the schema file that the code generates. Until 0.1 is released, every version stays 1.
+- A column or a table that keeps text or a value from a payload is emptied by `removePayload`, and the test in `test/store/removal.test.ts` that no table holds a removed text names it. Taking content out of a thread is a removal, never an erasure.
+- A table, a column or a grant comes from a migration file in `src/store/migrations/`. A migration file that was merged is never edited; a change is a new file. No migration holds a sequence, a `serial` or identity column or `nextval`, and no column has a default that reads a clock. Guard tests enforce the counters, and `migrate` refuses an applied file that changed.
 - An event's `actor` is set by the control plane. It is never taken from agent input.
 - An event's trust level is set by the control plane from who wrote the text. It is never taken from the writer, and the default is `external`.
 - The control plane makes the id of a project, a task and a run, in the form that `docs/design/implementation.md` gives. No id comes from a counter of the database.
 - Nothing leaves the runner without the one step that makes text safe to store and masks secrets.
-- A write for a run names its attempt. It checks, in the transaction that writes and under the lock of the task, that the attempt is the current one. The task is locked first, then the run.
+- A write for a run names its attempt. It checks, in the transaction that writes and under the lock of the task, that the attempt is the current one. The task is locked first, then the run, then stored contents in the order of their digests.
 - A transaction that needs the locks of several tasks takes them in the order of their ids. Unblocking a task is a change under the lock of that task alone, done by a claimed row.
 - A process that a run starts gets a written-out environment. Nothing passes on the environment of the runner.
-- `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken, with `clock_timestamp()` and never with `now()`. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.
+- `src/store`, `src/engine` and `src/runs` take time only from the service `TransactionClock`, inside the transaction that uses it, after the lock is taken. In production it reads the database's time with `clock_timestamp()` and never with `now()`. No code there reads the `Clock` of Effect or `Date` without arguments, and no statement calls `now()` or `current_timestamp`. Tests provide `testTransactionClock` and move the `TestClock`. A guard test enforces this ([Time](docs/design/implementation.md#how-the-code-uses-effect)).
 - No type of an outside protocol or library, Effect included, appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
 - A default number changes in the table of `docs/design/implementation.md` and in the code together.
 
@@ -71,7 +74,8 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 ## Commits and pull requests
 
 - Commit message: `<type>(<scope>): <summary in imperative mood, max 60 chars>`, a blank line, then why the change was needed. `type` is one of feat, fix, docs, refactor, test, chore. `scope` is the top-level folder or package.
-- A pull request names the issue it closes.
+- A pull request names the issue it closes. A ticket of a spec also names the spec with `Part of #<spec>`.
+- Tickets that build on each other are stacked pull requests: each is based on the branch of the ticket before it and names that pull request. When the one below merges, the next is based on `main`. Each merges in the order of the stack.
 - An agent does not merge a pull request and does not force-push.
 - Never commit a secret, a token or a private name.
 
