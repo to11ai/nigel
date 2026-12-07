@@ -61,7 +61,7 @@ The engine is the coordinator. It decides what happens next, and each agent is a
 2. **Triage** decides whether the signal starts a **task** or belongs to a task that exists.
 3. The task moves through a **process** that the project declares in files: stages, typed results, conditions and gates.
 4. Each stage is a **run**. A **runner** claims it, starts a **sandbox** and drives a **harness** that works in it. A stage can also be a plain command, which costs no tokens.
-5. Everything that happens is an event in the task's **thread**. People read it on a **board**, answer questions, approve and steer.
+5. Everything that happens is an event in the task's **thread**. People and Agents read it on a **board**, answer questions, approve and steer.
 6. The engine checks the result of each stage and decides what comes next. Order, approvals and budgets do not depend on an agent behaving well.
 
 [Overview](docs/design/overview.md) defines each term, shows the full flow and says how [the engine coordinates the work](docs/design/overview.md#the-engine-coordinates-the-work).
@@ -78,7 +78,7 @@ A project declares its process in files. The process is a graph: each stage name
 | `build` | A loop around `implement` and `check` | Starts only when `planning` has passed. Repeats the two stages until the tests pass, three rounds at most. |
 | `implement` | An agent | The agent pushes a branch and opens a pull request. |
 | `check` | A command, without a model | Runs the tests. When they fail, the next round starts at `implement`. |
-| `merged` | A person | Starts only when `build` has passed. Ends the task when the pull request was merged. |
+| `merged` | A person or an Agent | Starts only when `build` has passed. Ends the task when the pull request was merged. |
 
 When a stage does not pass and no loop can repeat it, for example after the third failed round of `build` or when the pull request was closed without a merge, the task waits for a decision from a person.
 
