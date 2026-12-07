@@ -81,14 +81,14 @@ A tool or dependency is chosen as [AGENTS.md](../../AGENTS.md#dependencies) says
 | Database driver | `pg` | A client for PostgreSQL in plain JavaScript, with pooling, parameterized queries, transactions and `LISTEN`/`NOTIFY`. It lies behind a database service that nigel owns, and no other code sees a type of it, so it can be replaced. |
 | Test server, later the database of `nigel up` | `embedded-postgres` with PostgreSQL 18 | A Node.js package that starts a real PostgreSQL server from binaries that its packages for each platform hold, so a test needs no container runtime and no database installed on the machine. Its version names the version of PostgreSQL. 18.7 is the current minor release of 18, which the PostgreSQL project supports until November 2030. Its install script is denied: the option `autoRehydrateSymlinks` makes the links that the script would make. |
 | Types for development | `@types/node` on line 24, `@types/pg` | `pg` ships no types of its own. Line 24 of `@types/node` is the line of the oldest Node.js that nigel runs on. |
+| CEL expressions | `@marcbachmann/cel-js`, exactly 8.0.0 | Checked on 2026-12-07 against its documentation and by trial. It has no dependency and no install script. It parses with a limit on the depth: a limit of 33 takes 32 pairs of parentheses and refuses 33. It takes a function of nigel's own, and an operator registered for `int == string` holds for the other order and for `!=`. Its checker of names and types names the unknown key and the two types. It reads every JavaScript number as a number with a fraction and answers `false` for unlike types that it meets at run time, so [`src/definition/expression.ts`](../../packages/engine/src/definition/expression.ts), the one module that imports it (a guard test fails when another file does), hands it whole numbers as integers. The library takes no operator of nigel's own in place of its `==` for a list or a map, so before an evaluation that module writes each `==`, `!=` and `in` as a call of its own comparison, which fails for unlike types, also inside a list or a map. The types of an expression are checked on the text as written, in a second environment without that comparison. It limits no list that a macro walks through, and it has no deadline: that module walks the lists that an expression reads first, and it runs an evaluation as a script of `node:vm` with a timeout. Its releases carry no proof of origin, so nothing but the registry vouches for its builds, and the lock file fixes what an install takes. The options with data are in #3. |
+| JSON Schema | `ajv`, `^` range from 8.20.0, its class for the dialect 2020-12 | Checked on 2026-12-07 against its documentation, its source and by trial. It has four dependencies and no install script. It takes another pattern engine through its setting `code.regExp`, a function that compiles a pattern and carries a name in `code`, which must not be `new RegExp`. It tells compiled patterns apart by their text form: with a pattern object that had no text form of its own, it ran every pattern of a schema as the first one. It stops a check at the first error unless it is asked for all of them, and it does not check a format when its setting says so; without that setting it refuses a schema that names a format. In strict mode it refuses a keyword that the dialect does not know, and also `$anchor` of the core vocabulary, whose references it resolves; nigel declares `$anchor` to it as a keyword. [`src/definition/declared-schema.ts`](../../packages/engine/src/definition/declared-schema.ts) is the one module that imports it, and a guard test fails when another file does: it compiles a declared schema on one instance, removes what each compile added, and checks a value with one function. An instance keeps the code of every schema and pattern that it compiled for its whole life, so after 1,000 compiles a new instance takes its place. Its releases carry no proof of origin, so nothing but the registry vouches for its builds, and the lock file fixes what an install takes. The options with data are in #3. |
+| Patterns | `re2js`, exactly 2.10.0 | Checked on 2026-12-07 against its documentation and by trial. It is a port of RE2 to plain JavaScript, with no dependency and no install script, and its releases carry a proof of origin. It runs a pattern in a time that grows only with the length of the text: `^(a|aa)+$` on a text of 1,000 characters that does not fit ends in a few milliseconds. It refuses a back-reference, a look-ahead, a look-behind and a repeat count above 1,000, each with a message that names the part. [`src/definition/pattern.ts`](../../packages/engine/src/definition/pattern.ts) is the one module that imports it, and a guard test fails when another file does. A pattern that it does not take is a `PatternError` with its message, and a compiled pattern gives its source as its text form. The options with data are in #3. |
 
 A library that a later issue uses first is chosen when that issue starts, from options with current data:
 
 | For | Chosen by | Version |
 | --- | --- | --- |
-| JSON Schema | #3 | `^` range |
-| CEL expressions | #3 | exact |
-| Patterns in expressions and schemas | #3 | exact |
 | HTTP server | #15, or #13 if it starts first, because it serves the engine tools over HTTP | `^` range |
 | Engine tools for agents over MCP | #13, which also chooses the line of the library | `^` range |
 | ACP client | #14, which also chooses the version of the protocol | exact |
@@ -97,12 +97,12 @@ A library that a later issue uses first is chosen when that issue starts, from o
 
 nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
 
-- **Patterns.** The pattern engine runs a pattern in a time that grows only with the length of the text, in the way of RE2. The schema library takes it as its pattern engine through a setting. A CEL library can run its own `text.matches(pattern)` on the engine of the runtime. So nigel registers a function `matches(text, pattern)` of its own, which runs on the pattern engine, and `nigel validate` refuses the form of the library. No library is patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
+- **Patterns.** The pattern engine runs a pattern in a time that grows only with the length of the text, in the way of RE2. The schema library takes it as its pattern engine through a setting, so a pattern of a declared schema that the engine does not take fails the compile of the schema with the message of the engine. A CEL library can run its own `text.matches(pattern)` on the engine of the runtime. So nigel registers a function `matches(text, pattern)` of its own, which runs on the pattern engine, and `nigel validate` refuses the form of the library. No library is patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
 - **Versions.** A dependency is written as a `^` range. The lock file fixes what an install takes, so a range moves nothing until a person updates the lock file. A few packages keep an exact version, so that their version changes only by an edit that names it:
   - `embedded-postgres`, because its version names the version of PostgreSQL that the tests run on.
   - `@effect/tsgo`, because each of its releases ships builds for the versions of TypeScript that it names, so it moves together with `typescript`.
   - `@effect/vitest`, because Effect releases it together with `effect` under one version number, and its modules are marked `@stability unstable`, so a minor release can break them.
-  - Later the CEL library, the pattern engine, the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
+  - The CEL library, the pattern engine, and later the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
 - **Installs.** nigel holds the credentials of its deployment. What gets installed, and when, counts for that.
   - An install takes exactly what the committed lock file names. Continuous integration installs with the frozen lock file, and a change of a dependency carries its change of the lock file in the same commit.
   - A new version of a dependency, also deep in the tree, is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). `minimumReleaseAge` in `pnpm-workspace.yaml` holds the same number. An exception names one package at one exact version, and a person approves it. pnpm also takes an exception for a whole package; nigel does not. **Why.** A dependency that was published an hour ago has been read by nobody.
@@ -299,7 +299,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Output of one run | 1 MB: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
-| One value of `with` | 32 KB; a longer one fails as an expression that passed a limit |
+| One value of `with`, and any text that an evaluation gives | 32 KB, counted as the bytes of its UTF-8 form; a longer one fails as an expression that passed a limit, and is never cut |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
 | One update, one question or one agent message | 64 KB |
@@ -312,12 +312,13 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Items of a list that an expression walks through | 1,000 |
 | Text that `matches` reads | 1,000 characters |
 | `maxLength` next to a `pattern` in a declared schema | 1,000 characters at most |
-| Time for one evaluation, where the runtime can stop one | 1 s |
+| Time for one evaluation | 1 s |
 | A new version of a dependency is taken after it has been public for | 7 d; `minimumReleaseAge` in `pnpm-workspace.yaml` holds it as 10080 minutes |
 | Files of one definition | 1,000 |
 | One file of a definition | 1 MB |
 | All files of one definition | 16 MB |
 | Maps and lists inside one another in one file of a definition | 64 levels |
+| Stages of one process, a loop and each stage inside it counted | 1,000 |
 | Folders and links that reading one definition passes through | 10,000 |
 | Stream events and raw transcripts of a task that has ended | kept, until the project sets `retention.stream` |
 | A live reader that takes nothing is cut off after | 60 s |

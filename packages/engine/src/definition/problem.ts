@@ -21,6 +21,11 @@ export const Problem = Schema.Struct({
 })
 export type Problem = typeof Problem.Type
 
+// The problem with its hint, or as it is when there is no hint.
+export function withHint(problem: Problem, hint: string | undefined): Problem {
+  return hint === undefined ? problem : { ...problem, hint }
+}
+
 // A problem that a check found inside one file, before it names the file:
 // its path is the list of keys down to the value.
 export interface Fault {
@@ -40,4 +45,20 @@ export function segmentsOf(path: string): ReadonlyArray<string> {
   return path === '/'
     ? []
     : path.slice(1).split('/').map(JsonPointer.unescapeToken)
+}
+
+// The same file, path, code and message is reported once.
+export function once(problems: ReadonlyArray<Problem>): ReadonlyArray<Problem> {
+  const seen = new Set<string>()
+  return problems.filter((problem) => {
+    const key = JSON.stringify([
+      problem.file,
+      problem.path,
+      problem.code,
+      problem.message,
+    ])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
