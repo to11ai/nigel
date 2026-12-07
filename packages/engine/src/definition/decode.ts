@@ -223,8 +223,13 @@ function innerOf(
   | undefined {
   const links = ast.encoding ?? []
   const last = links.at(-1)
+  // The default of a key is a last link whose encoded side is optional and
+  // whose decoded side is not. Why the decoded side: `optionalKey` makes
+  // both sides optional, and its last link is a transformation of its own.
   const own =
-    last !== undefined && SchemaAST.isOptional(last.to)
+    last !== undefined &&
+    SchemaAST.isOptional(last.to) &&
+    !SchemaAST.isOptional(ast)
       ? links.slice(0, -1)
       : links
   if (SchemaAST.isSuspend(ast) && own.length === 0) {

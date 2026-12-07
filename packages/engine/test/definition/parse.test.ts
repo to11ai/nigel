@@ -494,6 +494,11 @@ describe('the subject of an approval', () => {
     })
   })
 
+  test('written as a map is no subject, and is not read', () => {
+    const { problems } = subject('{ stage: plan, field: plan }')
+    expect(codesAndPaths(problems)).toEqual([['schema', `${approval}/subject`]])
+  })
+
   test('is no expression', () => {
     const { problems } = subject('result.plan')
     expect(codesAndPaths(problems)).toEqual([
