@@ -84,7 +84,7 @@ connector ──► signal ──► triage ──► task ──► stage ─�
                                                            │
    thread (ordered events) ◄───────────────────────────────┘
         │
-        ├─► process engine: evaluates gates and transitions, enters the next stage
+        ├─► process engine: judges whether a stage passed, enters the next stages
         ├─► connectors: milestones, questions and approval requests go out
         └─► API and CLI: live stream and replay
 ```
@@ -100,7 +100,7 @@ There are three kinds of process:
 nigel is an orchestrator. One coordinator decides what happens next, and the agents are workers.
 
 - **The engine is the only coordinator.** It decides which stage a task enters, when a run is queued and when a task waits for a person. It decides from the declared process and from the typed result of each stage (see [The process](tasks-and-process.md#the-process)).
-- **The coordinator is not a model.** The engine never calls one. Coordination is therefore predictable, and it costs no tokens. A judge step, which is planned for 0.5, lets one transition read one answer of a model. A plug-in makes that call as a claimed row, outside the lock of the task, and the engine reads a typed value (see [The process](tasks-and-process.md#the-process)).
+- **The coordinator is not a model.** The engine never calls one. Coordination is therefore predictable, and it costs no tokens. A judge step, which is planned for 0.5, lets one condition read one answer of a model. A plug-in makes that call as a claimed row, outside the lock of the task, and the engine reads a typed value (see [The process](tasks-and-process.md#the-process)).
 - **An agent is a worker.** It does one stage and hands in a result. It never starts another agent. It can create another task within a limit, and the engine runs that task through the process like any other (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
 - **Agents do not talk to each other.** What one agent needs from another comes from the results of earlier stages and from the thread.
 

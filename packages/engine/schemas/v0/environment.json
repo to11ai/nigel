@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "sandbox": {
+      "type": "string",
+      "description": "The sandbox provider, as text, such as docker."
+    },
+    "image": {
+      "type": "string",
+      "description": "The image that the sandbox starts from, as text, such as node:24."
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The names of the secrets that reach the commands of setup only, as text."
+    },
+    "setup": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Commands that prepare what does not depend on the task, each as text that is run as it stands. The result may be reused."
+    },
+    "start": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Commands that run at the start of every run, each as text that is run as it stands."
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Variables of every run by name. Each value is text used as it stands, not an expression; quote a number or true."
+    },
+    "warm": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
+      "description": "How long a session stays open after a question, a duration such as 30m. Without it the default of the provider holds."
+    }
+  },
+  "required": [
+    "sandbox"
+  ],
+  "additionalProperties": false
+}
