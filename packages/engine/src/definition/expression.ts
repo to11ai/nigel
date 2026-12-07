@@ -569,13 +569,11 @@ export function checkTypes(
   // Why a second check: the library gives an object with fields no `size`,
   // no `in`, no macro and no `==`, which a map has at run time. Where the
   // fault names an object, the same expression is checked with each object
-  // as a map whose values are not known.
+  // as a map whose values are not known. The type that it gives is the type
+  // of the whole.
   const maps = checkIn(parsed.text, variables, 'maps')
-  if (
-    maps.valid ||
-    maps.error instanceof ParseError ||
-    isNameFault(maps.error)
-  ) {
+  if (maps.valid) return Result.succeed(typeOfWhole(maps.type))
+  if (maps.error instanceof ParseError || isNameFault(maps.error)) {
     return Result.succeed(unknownType)
   }
   return Result.fail(typeFault(maps.error))

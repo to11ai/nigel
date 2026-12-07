@@ -85,6 +85,12 @@ export const reads: CrossCheck = ({ read }) => {
     }
   }
 
+  // The `when` of each stage that parsed, by the path of the stage.
+  const whens = new Map(
+    expressions.flatMap((expression) =>
+      expression.key === 'when' ? [[expression.stage.path, expression]] : [],
+    ),
+  )
   // A subject is a read of the approval, which cannot hold `has()`: the
   // own `when` of the approval guards it.
   for (const approval of graph.stages) {
@@ -104,10 +110,7 @@ export const reads: CrossCheck = ({ read }) => {
     const by = skippedBy(read, stage, approval)
     if (by === undefined || by === 'unknown') continue
     if (typeof approval.stage.when === 'string') {
-      const when = expressions.find(
-        (expression) =>
-          expression.key === 'when' && expression.stage.path === approval.path,
-      )
+      const when = whens.get(approval.path)
       // A `when` that does not parse has its error, and nothing is known.
       if (when === undefined || readIn(when).guarded.has(stage)) continue
     } else if (read.notRead(file, `${approval.path}/when`)) continue

@@ -1,4 +1,4 @@
-import { JsonPointer, Result } from 'effect'
+import { Result } from 'effect'
 import type { ValueShape } from '../declared-schema.ts'
 import {
   type ExpressionRead,
@@ -9,7 +9,7 @@ import {
 import { laterMilestone } from '../later.ts'
 import type { ReadDefinition, ResultPlace } from '../parse.ts'
 import { type Problem, withHint } from '../problem.ts'
-import { didYouMean, listed, quoted } from '../words.ts'
+import { didYouMean, listed, nearWords, quoted } from '../words.ts'
 import { type CrossCheck, oncePerDefinition } from './check.ts'
 import {
   type ExpressionKey,
@@ -139,6 +139,19 @@ function analyse(read: ReadDefinition): Analysis {
   const resultNames = [...firstOf.values()]
     .filter(({ stage }) => stage.kind !== 'loop')
     .map(({ name }) => name)
+  // The hints for a name, each made once: of a stage, of a stage with a
+  // result, and of a field of each object.
+  const nearStage = nearWords(stageNames)
+  const nearResult = nearWords(resultNames)
+  const nearFields = new WeakMap<
+    ValueShape,
+    (given: string) => string | undefined
+  >()
+  const nearField = (shape: ValueShape & { type: 'object' }, given: string) => {
+    const near = nearFields.get(shape) ?? nearWords([...shape.fields.keys()])
+    nearFields.set(shape, near)
+    return near(given)
+  }
 
   const task: ValueShape = object([
     ['labels', { type: 'list', items: text }],
@@ -159,29 +172,21 @@ function analyse(read: ReadDefinition): Analysis {
 
   // A name that no stage that was read has, while a stage of that name may
   // stand in a part that was not read. Its error is the notice.
-  const places = [
-    '/process/stages',
-    ...graph.stages.map(({ path }) => `${path}/loop/stages`),
-  ]
-  const mayStandUnread = (name: string) =>
-    places.some((place) => {
-      const at = `${place}/${JsonPointer.escapeToken(name)}`
-      const here = read.positionOf(file, at)
-      const above = read.positionOf(file, place)
-      return (
-        read.notRead(file, at) &&
-        (here?.line !== above?.line || here?.column !== above?.column)
-      )
-    })
+  const { mayStandUnread } = graph
 
-  // The stages inside a loop that have a result, for the hint of
+  // The stages inside each loop that have a result, for the hint of
   // `loop_result`.
+  const insideLoops = new Map<GraphStage, Array<string>>()
+  for (const { name, loops, stage } of graph.stages) {
+    if (stage.kind === 'loop') continue
+    for (const loop of loops) {
+      const inside = insideLoops.get(loop) ?? []
+      inside.push(quoted(name))
+      insideLoops.set(loop, inside)
+    }
+  }
   const loopResult = (loop: GraphStage, path: string): Problem => {
-    const inside = graph.stages
-      .filter(
-        ({ loops, stage }) => loops.includes(loop) && stage.kind !== 'loop',
-      )
-      .map(({ name }) => quoted(name))
+    const inside = insideLoops.get(loop) ?? []
     return withHint(
       {
         level: 'error',
@@ -265,7 +270,7 @@ function analyse(read: ReadDefinition): Analysis {
               path,
               message: `${whose} declares no field ${quoted(step.name)}`,
             },
-            didYouMean(step.name, [...at.fields.keys()]),
+            nearField(at, step.name),
           )
         }
         at = field
@@ -364,12 +369,12 @@ function analyse(read: ReadDefinition): Analysis {
         const stage = firstOf.get(second.name)
         if (stage === undefined) {
           if (mayStandUnread(second.name)) return none
-          const near = first.name === 'visits' ? stageNames : resultNames
+          const near = first.name === 'visits' ? nearStage : nearResult
           return {
             ...none,
             problem: fault(
               `${quoted(name)} names no stage: no stage has the name ${quoted(second.name)}`,
-              didYouMean(second.name, near),
+              near(second.name),
             ),
           }
         }
@@ -441,7 +446,7 @@ function analyse(read: ReadDefinition): Analysis {
         problems.push(
           fault(
             `the subject names the stage ${quoted(subject.name)}, and no stage has this name`,
-            didYouMean(subject.name, resultNames),
+            nearResult(subject.name),
           ),
         )
       }
@@ -460,7 +465,7 @@ function analyse(read: ReadDefinition): Analysis {
       problems.push(
         fault(
           `the subject names the field ${quoted(subject.field)}, and the result of ${quoted(named.name)} declares no field of this name`,
-          didYouMean(subject.field, [...result.shape.fields.keys()]),
+          nearField(result.shape, subject.field),
         ),
       )
     }

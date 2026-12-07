@@ -220,6 +220,20 @@ describe('the whole type of a key', () => {
     },
   )
 
+  test('a when that is the size of a result is type_mismatch at the when', async () => {
+    const problems = typeProblems(
+      await changes([checkWhen('size(task.results.plan)')]),
+    )
+    expect(problems).toEqual([
+      expect.objectContaining({
+        level: 'error',
+        code: 'type_mismatch',
+        path: `${check}/when`,
+        message: expect.stringContaining('a whole number'),
+      }),
+    ])
+  })
+
   test('a passes that is a number is type_mismatch at the passes', async () => {
     const files = await changes([
       planFields('                score: { type: integer }\n'),
