@@ -1,6 +1,16 @@
 import type { ReadDefinition } from '../parse.ts'
 import { type Problem, withHint } from '../problem.ts'
 import { didYouMean, listed, quoted } from '../words.ts'
+import {
+  addBit,
+  type Bits,
+  eachBit,
+  firstBit,
+  firstCommonBit,
+  hasBit,
+  noBits,
+  sameBits,
+} from './bits.ts'
 import type { CrossCheck } from './check.ts'
 import {
   type GraphStage,
@@ -143,7 +153,7 @@ export const shape: CrossCheck = ({ read }) => {
 
   for (const level of graph.levels) {
     if (level.unchecked === undefined) {
-      problems.push(...order(graph, level))
+      problems.push(...order(level))
     }
   }
 
@@ -193,61 +203,123 @@ function shapeUnchecked(level: Level): Problem {
 // the process a task has one start, so no stage follows from two stages
 // that need nothing, and every pair of the stages that follow from one of
 // them is in order. Inside a loop every pair is in order.
-function order(graph: ProcessGraph, level: Level): ReadonlyArray<Problem> {
-  const problems: Array<Problem> = []
-  const before = (later: GraphStage, earlier: GraphStage) =>
-    later === earlier || graph.followsFrom(later, earlier) === true
-  const groups: Array<ReadonlyArray<GraphStage>> = []
-  if (level.loop === undefined) {
-    const roots = level.stages.filter(({ needs }) => needs?.length === 0)
-    for (const [index, one] of roots.entries()) {
-      for (const two of roots.slice(index + 1)) {
-        for (const stage of level.stages) {
-          const meets = (at: GraphStage) => before(at, one) && before(at, two)
-          if (!meets(stage)) continue
-          // The first stage in which the two meet: none that it needs
-          // follows from both.
-          const earlier = (stage.needs ?? []).some(
-            (need) => need.stage !== undefined && meets(need.stage),
-          )
-          if (earlier) continue
-          problems.push({
-            level: 'error',
-            code: 'needs_other_start',
-            file,
-            path: `${stage.path}/needs`,
-            message: `${quoted(stage.name)} follows from ${quoted(one.name)} and from ${quoted(two.name)}, which both need nothing; a task has one start and never runs both`,
-          })
+// Why bits: comparing each pair of stages, for each pair of starts, takes
+// hours for a file of 1 MB.
+function order(level: Level): ReadonlyArray<Problem> {
+  const { stages } = level
+  const follows = level.follows ?? []
+  const leadsTo = level.leadsTo ?? []
+  const size = stages.length
+  const top = level.loop === undefined
+  // The stages that need nothing, which a task can start at.
+  const roots = noBits(size)
+  if (top) {
+    for (const stage of stages) {
+      if (stage.needs?.length === 0) addBit(roots, stage.index)
+    }
+  }
+  // The roots that a stage is or follows from.
+  const rootsOf = (stage: GraphStage): Bits => {
+    const own = follows[stage.index] ?? noBits(size)
+    const found = own.map((word, index) => word & (roots[index] ?? 0))
+    if (hasBit(roots, stage.index)) addBit(found, stage.index)
+    return found
+  }
+
+  // Where two roots meet first: a stage that follows from both, none of
+  // whose needs follows from both. Each pair of roots once at each such
+  // stage, in the order of the roots, and then of the stages.
+  const meetings: Array<readonly [GraphStage, GraphStage, GraphStage]> = []
+  for (const stage of top ? stages : []) {
+    const needed = (stage.needs ?? []).flatMap(({ stage: need }) =>
+      need === undefined ? [] : [rootsOf(need)],
+    )
+    if (needed.length < 2) continue
+    const all = rootsOf(stage)
+    if (needed.some((each) => sameBits(each, all))) continue
+    // The roots, grouped by the needs that follow from each. Two roots meet
+    // here when no need follows from both.
+    const groups = new Map<string, { needs: Set<number>; roots: number[] }>()
+    for (const root of eachBit(all)) {
+      const from = needed.flatMap((each, index) =>
+        hasBit(each, root) ? [index] : [],
+      )
+      const key = from.join(',')
+      const group = groups.get(key) ?? { needs: new Set(from), roots: [] }
+      group.roots.push(root)
+      groups.set(key, group)
+    }
+    const list = [...groups.values()]
+    for (const [index, one] of list.entries()) {
+      for (const two of list.slice(index + 1)) {
+        if ([...one.needs].some((need) => two.needs.has(need))) continue
+        for (const a of one.roots) {
+          for (const b of two.roots) {
+            const [first, second] = a < b ? [a, b] : [b, a]
+            meetings.push([
+              stages[first] as GraphStage,
+              stages[second] as GraphStage,
+              stage,
+            ])
+          }
         }
       }
     }
-    for (const root of roots) {
-      groups.push(level.stages.filter((stage) => before(stage, root)))
-    }
-  } else {
-    groups.push(level.stages)
   }
+  meetings.sort(
+    ([a1, a2, a3], [b1, b2, b3]) =>
+      a1.index - b1.index || a2.index - b2.index || a3.index - b3.index,
+  )
+  const problems: Array<Problem> = meetings.map(([one, two, stage]) => ({
+    level: 'error',
+    code: 'needs_other_start',
+    file,
+    path: `${stage.path}/needs`,
+    message: `${quoted(stage.name)} follows from ${quoted(one.name)} and from ${quoted(two.name)}, which both need nothing; a task has one start and never runs both`,
+  }))
 
   // One problem at each stage that nothing orders with an earlier one of
-  // the file.
-  const reported = new Set<GraphStage>()
-  for (const group of groups) {
-    for (const [index, stage] of group.entries()) {
-      if (reported.has(stage)) continue
-      const apart = group
-        .slice(0, index)
-        .find((earlier) => !before(stage, earlier) && !before(earlier, stage))
-      if (apart === undefined) continue
-      reported.add(stage)
-      problems.push({
-        level: 'error',
-        code: 'parallel_stages',
-        file,
-        path: stage.path,
-        message: `nothing orders ${quoted(stage.name)} and ${quoted(apart.name)}, and 0.1 runs one stage of a task at a time`,
-        hint: `Add ${quoted(apart.name)} to the "needs" of ${quoted(stage.name)}, or ${quoted(stage.name)} to the "needs" of ${quoted(apart.name)}.`,
-      })
+  // the file, which it names. The stages are taken in groups: on the top of
+  // the process those that are or follow from one root, in the order of
+  // the roots, and inside a loop all of them. A stage is told in the first
+  // group in which it has such an earlier one, and that is the first one of
+  // the file there.
+  const apart: Array<readonly [number, GraphStage, GraphStage]> = []
+  for (const stage of stages) {
+    // The earlier stages of the file that nothing orders with it.
+    const unordered = noBits(stage.index)
+    const before = follows[stage.index]
+    const after = leadsTo[stage.index]
+    for (let word = 0; word < unordered.length; word++) {
+      const earlier =
+        word === unordered.length - 1 && stage.index % 32 !== 0
+          ? (1 << (stage.index % 32)) - 1
+          : -1
+      unordered[word] = earlier & ~(before?.[word] ?? 0) & ~(after?.[word] ?? 0)
     }
+    if (!top) {
+      const first = firstBit(unordered)
+      if (first !== -1) apart.push([0, stage, stages[first] as GraphStage])
+      continue
+    }
+    // A root is no such stage: it is this one or it comes before it.
+    for (const root of eachBit(rootsOf(stage))) {
+      const first = firstCommonBit(unordered, leadsTo[root] ?? noBits(size))
+      if (first === -1) continue
+      apart.push([root, stage, stages[first] as GraphStage])
+      break
+    }
+  }
+  apart.sort(([a, one], [b, two]) => a - b || one.index - two.index)
+  for (const [, stage, earlier] of apart) {
+    problems.push({
+      level: 'error',
+      code: 'parallel_stages',
+      file,
+      path: stage.path,
+      message: `nothing orders ${quoted(stage.name)} and ${quoted(earlier.name)}, and 0.1 runs one stage of a task at a time`,
+      hint: `Add ${quoted(earlier.name)} to the "needs" of ${quoted(stage.name)}, or ${quoted(stage.name)} to the "needs" of ${quoted(earlier.name)}.`,
+    })
   }
   return problems
 }

@@ -7,9 +7,10 @@ import { fixture } from '../helpers/fixtures.ts'
 // project.yaml near the limit of 1 MB of one file.
 
 const fileBytes = 1024 * 1024
-// Why generous: reading a file of 1 MB alone takes about two seconds, and
-// the faults that these tests guard against take minutes or crash.
-const bound = 6_000
+// Why generous: reading a file of 1 MB alone takes two to three seconds,
+// more while other tests run, and the faults that these tests guard
+// against take minutes or hours, or crash.
+const bound = 10_000
 
 // One run stage, with more keys.
 const stage = (name: string, more = '') =>
@@ -48,6 +49,25 @@ describe('a process near the limit of a file', () => {
         code: 'parallel_stages',
         path: '/process/stages/apart',
         message: expect.stringContaining('"apart" and "s0"'),
+      }),
+    ])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('13,000 stages that need nothing, two of which meet', async () => {
+    const count = 13_000
+    const roots = Array.from({ length: count }, (_, index) =>
+      stage(`s${index}`),
+    ).join('')
+    const { problems, took } = await validated(
+      's0',
+      `${roots}${stage('meet', '      needs: [s0, s1]\n')}`,
+    )
+    expect(problems.filter(({ code }) => shapeCodes.test(code))).toEqual([
+      expect.objectContaining({
+        code: 'needs_other_start',
+        path: '/process/stages/meet/needs',
+        message: expect.stringContaining('from "s0" and from "s1"'),
       }),
     ])
     expect(took).toBeLessThan(bound)

@@ -25,3 +25,41 @@ export function addBits(into: Bits, from: Bits): void {
     into[word] = (into[word] ?? 0) | (from[word] ?? 0)
   }
 }
+// The smallest number of the set, or -1 when it is empty.
+export function firstBit(bits: Bits): number {
+  for (let word = 0; word < bits.length; word++) {
+    const value = bits[word] ?? 0
+    if (value !== 0) return word * 32 + (31 - Math.clz32(value & -value))
+  }
+  return -1
+}
+
+// Every number of the set, the smallest first.
+export function* eachBit(bits: Bits): Generator<number> {
+  for (let word = 0; word < bits.length; word++) {
+    let value = bits[word] ?? 0
+    while (value !== 0) {
+      const low = value & -value
+      yield word * 32 + (31 - Math.clz32(low))
+      value ^= low
+    }
+  }
+}
+
+// The smallest number that both sets hold, or -1 when they share none.
+export function firstCommonBit(a: Bits, b: Bits): number {
+  const words = Math.min(a.length, b.length)
+  for (let word = 0; word < words; word++) {
+    const value = (a[word] ?? 0) & (b[word] ?? 0)
+    if (value !== 0) return word * 32 + (31 - Math.clz32(value & -value))
+  }
+  return -1
+}
+
+export function sameBits(a: Bits, b: Bits): boolean {
+  if (a.length !== b.length) return false
+  for (let word = 0; word < a.length; word++) {
+    if (a[word] !== b[word]) return false
+  }
+  return true
+}

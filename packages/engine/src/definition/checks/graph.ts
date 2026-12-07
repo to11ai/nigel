@@ -29,6 +29,10 @@ export interface Level {
   // indexes of the stages that it needs, directly or through other stages.
   // Nothing when its order is not known.
   readonly follows: ReadonlyArray<Bits> | undefined
+  // What follows from each of its stages, by the index of the stage: the
+  // indexes of the stages that need it, directly or through other stages.
+  // Nothing when its order is not known.
+  readonly leadsTo: ReadonlyArray<Bits> | undefined
 }
 
 // The first fault, in the order of the file, that keeps the order of a
@@ -140,6 +144,7 @@ function build(read: ReadDefinition): ProcessGraph {
       unchecked: Unchecked | undefined
       cycles: Array<ReadonlyArray<GraphStage>>
       follows: ReadonlyArray<Bits> | undefined
+      leadsTo: ReadonlyArray<Bits> | undefined
     }
   >()
   if (isMap(process?.stages)) {
@@ -150,6 +155,7 @@ function build(read: ReadDefinition): ProcessGraph {
       unchecked: undefined,
       cycles: [],
       follows: undefined,
+      leadsTo: undefined,
     })
   }
   const byPath = new Map<string, GraphStage>()
@@ -182,6 +188,7 @@ function build(read: ReadDefinition): ProcessGraph {
         unchecked: undefined,
         cycles: [],
         follows: undefined,
+        leadsTo: undefined,
       })
     }
   }
@@ -243,7 +250,11 @@ function build(read: ReadDefinition): ProcessGraph {
   for (const level of levels.values()) {
     level.cycles = cyclesOf(level.stages)
     level.unchecked = uncheckedOf(level.stages, level.cycles)
-    if (level.unchecked === undefined) level.follows = followsIn(level.stages)
+    if (level.unchecked === undefined) {
+      const { follows, leadsTo } = orderIn(level.stages)
+      level.follows = follows
+      level.leadsTo = leadsTo
+    }
   }
 
   const followsFrom = (later: GraphStage, earlier: GraphStage) => {
@@ -333,12 +344,17 @@ function neededIn(stage: GraphStage): ReadonlyArray<GraphStage> {
   )
 }
 
-// What each stage of a level without a cycle follows from, by its index.
-// The walk takes each stage after every stage that it needs, so it adds
-// what each of those follows from once. Why no recursion: a chain of
-// stages as long as a file allows would overflow the stack.
-function followsIn(stages: ReadonlyArray<GraphStage>): ReadonlyArray<Bits> {
+// What each stage of a level without a cycle follows from, and what
+// follows from it, by its index. The walk takes each stage after every
+// stage that it needs, so it adds what each of those follows from once, and
+// then goes back the same way for what follows. Why no recursion: a chain
+// of stages as long as a file allows would overflow the stack.
+function orderIn(stages: ReadonlyArray<GraphStage>): {
+  readonly follows: ReadonlyArray<Bits>
+  readonly leadsTo: ReadonlyArray<Bits>
+} {
   const follows = stages.map(() => noBits(stages.length))
+  const leadsTo = stages.map(() => noBits(stages.length))
   const waiting = stages.map((stage) => neededIn(stage).length)
   const dependents = stages.map((): Array<GraphStage> => [])
   for (const stage of stages) {
@@ -358,7 +374,15 @@ function followsIn(stages: ReadonlyArray<GraphStage>): ReadonlyArray<Bits> {
       if (left === 0) ready.push(later)
     }
   }
-  return follows
+  for (let next = ready.length - 1; next >= 0; next--) {
+    const stage = ready[next] as GraphStage
+    const all = leadsTo[stage.index] as Bits
+    for (const later of dependents[stage.index] ?? []) {
+      addBit(all, later.index)
+      addBits(all, leadsTo[later.index] as Bits)
+    }
+  }
+  return { follows, leadsTo }
 }
 
 // The groups of stages of one level whose `needs` form a cycle, a stage
