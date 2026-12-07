@@ -45,14 +45,20 @@ export function decodeKeyByKey(
   const unread: Array<Path> = []
 
   const skipped = (path: Path) => skippedPlaces.has(pointer(path))
-  const skippedInside = (path: Path) => {
-    const at = pointer(path)
-    const below = at === '/' ? at : `${at}/`
-    for (const place of skippedPlaces) {
-      if (place !== at && place.startsWith(below)) return true
+  // Every place that holds a skipped place below it, found once. Why: asking
+  // each place for every skipped place takes time that grows with their
+  // product, and a file can hold tens of thousands of both.
+  const holders = new Set<string>()
+  for (const place of skippedPlaces) {
+    if (place === '/') continue
+    let at = place
+    while (at !== '/') {
+      at = at.slice(0, at.lastIndexOf('/')) || '/'
+      if (holders.has(at)) break
+      holders.add(at)
     }
-    return false
   }
+  const skippedInside = (path: Path) => holders.has(pointer(path))
 
   const notRead = (path: Path, issue?: SchemaIssue.Issue) => {
     if (issue !== undefined) issues.push(new SchemaIssue.Pointer(path, issue))
