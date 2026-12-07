@@ -233,7 +233,12 @@ describe('matches in an expression', () => {
     [
       'a back-reference',
       'matches(task.labels[0], "(a)\\\\1")',
-      'the pattern "(a)\\1" of matches holds a back-reference, which the pattern engine does not take',
+      'the pattern "(a)\\\\1" of matches holds a back-reference, which the pattern engine does not take',
+    ],
+    [
+      'a back-reference after a control character, which the message escapes',
+      'matches(task.labels[0], "\\x1b(a)\\\\1")',
+      'the pattern "\\u001b(a)\\\\1" of matches holds a back-reference, which the pattern engine does not take',
     ],
     [
       'a look-ahead, with the message of the engine',

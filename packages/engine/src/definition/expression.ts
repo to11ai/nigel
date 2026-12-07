@@ -10,7 +10,7 @@ import { Effect, Result, Schema } from 'effect'
 import type { ValueShape } from './declared-schema.ts'
 import { expressionLimits } from './limits.ts'
 import { compilePattern } from './pattern.ts'
-import { counted, kilobytes, seconds } from './words.ts'
+import { counted, kilobytes, quoted, seconds } from './words.ts'
 
 // Expressions: parsing one with its limits, and evaluating one. This is the
 // one module that names the CEL library, so the rest of nigel sees only the
@@ -732,14 +732,14 @@ function refusedPattern(
   const source = pattern.args
   const read = readPattern(source)
   if (read.backReference) {
-    return `the pattern "${source}" of matches holds a back-reference, which the pattern engine does not take`
+    return `the pattern ${quoted(source)} of matches holds a back-reference, which the pattern engine does not take`
   }
   const compiled = compilePattern(source)
   if (Result.isFailure(compiled)) {
-    return `the pattern "${source}" of matches is not taken by the pattern engine: ${compiled.failure.message}`
+    return `the pattern ${quoted(source)} of matches is not taken by the pattern engine: ${compiled.failure.message}`
   }
   if (read.repetitionInsideRepetition) {
-    return `the pattern "${source}" of matches holds a repetition inside a repetition: a group that holds *, + or {n,} is itself followed by *, + or {n,}`
+    return `the pattern ${quoted(source)} of matches holds a repetition inside a repetition: a group that holds *, + or {n,} is itself followed by *, + or {n,}`
   }
   return undefined
 }
