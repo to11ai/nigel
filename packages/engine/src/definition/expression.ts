@@ -75,6 +75,154 @@ export function parseExpression(
   return Result.map(compile(text), ({ ast }) => ({ text, tree: ast }))
 }
 
+// One step of a read below its variable.
+export type ReadStep =
+  // A field, written `.name` or `["name"]`.
+  | { readonly kind: 'field'; readonly name: string }
+  // An item of a list, or the value of a map, at an index that is not a
+  // literal name, such as `[0]` or `[x]`.
+  | { readonly kind: 'index' }
+  // What a macro such as `exists` or `map` walks through: an item of a list,
+  // or a key of a map.
+  | { readonly kind: 'each' }
+
+// A value that an expression reads: a variable and the steps below it, as
+// far as they are written as one chain, such as `task.results.plan.plan`.
+// A variable of a macro is replaced by what it walks through, so `i.name`
+// inside `result.items.exists(i, ...)` reads `result` with the steps
+// `items`, each, `name`.
+export interface ExpressionRead {
+  // The name at the root, also one that no key has, such as `gates`.
+  readonly variable: string
+  readonly steps: ReadonlyArray<ReadStep>
+  // True when the read is the argument of `has()`, which asks whether the
+  // last field is there.
+  readonly guarded: boolean
+}
+
+// Every value that a parsed expression reads, in the order of the text,
+// the names inside `has()` and inside macros included. A read that is part
+// of a longer chain is not listed apart: `task.results.plan.plan` is one
+// read. A chain whose root is no variable, such as `string(x).y`, is no
+// read.
+export function readsOf(
+  parsed: ParsedExpression,
+): ReadonlyArray<ExpressionRead> {
+  const reads: Array<ExpressionRead> = []
+  // What each variable of a macro stands for: the chain that it walks, or
+  // nothing when it walks a value that no variable holds.
+  type Bound = ReadonlyMap<string, Chain | undefined>
+  interface Chain {
+    readonly variable: string
+    readonly steps: ReadonlyArray<ReadStep>
+  }
+  const chainOf = (node: ExpressionTree, bound: Bound): Chain | undefined => {
+    if (node.op === 'id') {
+      if (bound.has(node.args)) return bound.get(node.args)
+      return { variable: node.args, steps: [] }
+    }
+    if (node.op === '.') {
+      const below = chainOf(node.args[0], bound)
+      return below === undefined
+        ? undefined
+        : {
+            ...below,
+            steps: [...below.steps, { kind: 'field', name: node.args[1] }],
+          }
+    }
+    if (node.op === '[]') {
+      const below = chainOf(node.args[0], bound)
+      const index = node.args[1]
+      const step: ReadStep =
+        index.op === 'value' && typeof index.args === 'string'
+          ? { kind: 'field', name: index.args }
+          : { kind: 'index' }
+      return below === undefined
+        ? undefined
+        : { ...below, steps: [...below.steps, step] }
+    }
+    return undefined
+  }
+  // The parts of a chain that are expressions of their own: the indexes,
+  // and the value at its root when that is no variable, as in
+  // `string(x).y`.
+  const insideChain = (node: ExpressionTree, bound: Bound): void => {
+    if (node.op === '.') {
+      insideChain(node.args[0], bound)
+    } else if (node.op === '[]') {
+      insideChain(node.args[0], bound)
+      visit(node.args[1], bound, false)
+    } else if (node.op !== 'id') {
+      visit(node, bound, false)
+    }
+  }
+  const isChain = (node: ExpressionTree) =>
+    node.op === 'id' || node.op === '.' || node.op === '[]'
+  const visit = (part: unknown, bound: Bound, guarded: boolean): void => {
+    if (Array.isArray(part)) {
+      for (const item of part) visit(item, bound, false)
+      return
+    }
+    if (!isNode(part)) return
+    if (isChain(part)) {
+      // A variable of a macro that walks a value that no variable holds
+      // reads nothing.
+      const chain = chainOf(part, bound)
+      if (chain !== undefined) reads.push({ ...chain, guarded })
+      insideChain(part, bound)
+      return
+    }
+    if (part.op === 'call' && part.args[0] === 'has') {
+      for (const argument of part.args[1]) visit(argument, bound, true)
+      return
+    }
+    if (part.op === 'rcall') {
+      const [name, receiver, args] = part.args
+      if (name === 'bind' && receiver.op === 'id' && receiver.args === 'cel') {
+        const [variable, value, body] = args
+        visit(value, bound, false)
+        if (variable?.op === 'id' && value !== undefined) {
+          const inner = new Map(bound)
+          inner.set(
+            variable.args,
+            isChain(value) ? chainOf(value, bound) : undefined,
+          )
+          visit(body, inner, false)
+        }
+        return
+      }
+      visit(receiver, bound, false)
+      const [variable, ...rest] = args
+      if (macros.has(name) && variable?.op === 'id' && rest.length > 0) {
+        const walked = isChain(receiver) ? chainOf(receiver, bound) : undefined
+        const inner = new Map(bound)
+        inner.set(
+          variable.args,
+          walked === undefined
+            ? undefined
+            : { ...walked, steps: [...walked.steps, { kind: 'each' }] },
+        )
+        visit(rest, inner, false)
+        return
+      }
+      visit(args, bound, false)
+      return
+    }
+    visit(part.args, bound, false)
+  }
+  visit(parsed.tree, new Map(), false)
+  return reads
+}
+
+// The macros that bind a variable to each item of what they walk.
+const macros: ReadonlySet<string> = new Set([
+  'all',
+  'exists',
+  'exists_one',
+  'map',
+  'filter',
+])
+
 // Evaluates a condition: an expression whose value is true or false. Any
 // other value fails, so a fault is never read as false.
 export const evaluateCondition = (

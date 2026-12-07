@@ -1,0 +1,4 @@
+connector: github
+event: issue.labeled
+filter: { repo: [acme/api], label: [agent] }
+start: planning

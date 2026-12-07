@@ -243,9 +243,35 @@ A stage can declare what it **reads** (from 0.3): `reads: [plan, implement]` nam
 - When the text is still too long, the engine cuts the lowest trust level first. It never cuts the text of a person or a subject that was approved, and it says what it cut.
 - **Why.** A stage that judges should not get the words of the agent that it judges, or outside text that the task collected on its way. This narrows one way in. The work under review can still carry the same line (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
-**Expressions** are written in CEL ([Definition files](definitions.md#definition-files) lists the keys that hold one). They can read `result` (the result of the stage itself, in `passes` and `stops`), `task.labels`, `task.visits` and `task.results.<stage>` (the latest result of a stage, a gate included). From 0.3 they also read `task.inputs`, and from 0.4 `item` in a stage with `for_each` and `inputs` inside a sub-process. Evaluation costs nothing and is recorded in the thread with the values it read. A stage can be entered at most five times per task by default; after that the task needs a decision.
+**Expressions** are written in CEL ([Definition files](definitions.md#definition-files) lists the keys that hold one). They can read `result` (the result of the stage itself, in `passes`, `stops` and an artifact), `task.labels`, `task.visits` and `task.results.<stage>` (the latest result of a stage, a gate included). From 0.3 they also read `task.inputs`, and from 0.4 `item` in a stage with `for_each` and `inputs` inside a sub-process. Evaluation costs nothing and is recorded in the thread with the values it read. A stage can be entered at most five times per task by default; after that the task needs a decision.
 
-**Names are checked before a task runs.** `nigel validate` compares every name that an expression reads with the definition: a stage, and a field of `result` or of `task.results.<stage>`. A name that nothing declares is an error that names the file and the path. A misspelled field is therefore found when the definition is checked, not hours into a task. For this reason an action stage declares every field that an expression reads from its result. A part of a result that allows additional properties is not checked.
+**What each key reads.** Each key has a fixed set of variables.
+
+| Key | Variables | Why |
+| --- | --- | --- |
+| `when` | `task` | it is read before the stage runs |
+| `passes`, `stops` | `result`, `task` | they judge the result of their own stage |
+| a value of `with` | `task` | it is read before the run starts |
+| `url`, `document` of an artifact | `result`, `task` | an artifact comes from the result |
+
+- `task` holds `labels` (a list of texts), `visits` and `results`. `visits` has a whole number for every stage of the process, a gate and a loop included, at every depth; for a loop it counts the entries of the loop and not its rounds. `results` has an entry for every stage but a loop.
+- `task.inputs` comes with 0.3, and 0.1 refuses it with `later_milestone`. `task.id` and `task.title` do not exist: a run gets the id of its task as a variable of the run. There is no variable `gates`.
+- The result of each kind of stage, as an expression reads it:
+
+  | Kind | Result |
+  | --- | --- |
+  | Agent stage | what its `result` schema declares; no field without `result` |
+  | Action stage | `ok` (true or false) and `exit_code` (a whole number), and what its `result` schema declares |
+  | Approval | `approved` and `rejected`, each true or false |
+  | Signal gate | `payload`, of which nothing is known in 0.1 |
+  | Loop | none: a read of `task.results.<loop>` is an error with the code `loop_result`, and the hint names the stages inside it |
+
+**Names are checked before a task runs.** `nigel validate` compares every name that an expression reads with the definition: a variable of its key, a stage, and a field of `result` or of `task.results.<stage>`, also of an item of a list that a macro such as `exists` walks. A name that nothing declares is an error with the code `unknown_name`; its message holds the name, and the hint names the nearest one that exists. A misspelled field is therefore found when the definition is checked, not hours into a task. For this reason an action stage declares every field that an expression reads from its result.
+
+- The names inside `has()` are checked in the same way. **Why.** The checker of the CEL library does not look inside `has()`, so `has(task.results.pln)` would be false for ever.
+- A `subject` is checked as a read: it names a stage and a field that the result of that stage declares, or it is an error with the code `unknown_subject`. A `subject` that names a loop gets `loop_result`.
+- A part of a result of which nothing is known accepts every name below it: a number, a schema without one `type`, a part under `oneOf`, `anyOf`, `allOf` or `$ref`, an object without `properties`, and an object that allows additional properties. Each such part of a result is a problem with the level `unchecked` and the code `schema_part_unchecked`, which names the keyword that stands in the way.
+- When the result of a stage is not known, because its `result` was not read or does not compile, or because the kind of the stage is not known, the names that read it are not checked. The stage gets one problem with the level `unchecked` and the code `result_unchecked`, which names the error. An expression that does not parse gets `expression` and no second problem.
 
 **The shape of a process is checked as well.** A **level** is the top of the process or the inside of one loop, and a loop counts as one stage of its level. A stage **follows from** another stage of its level when it needs it, directly or through other stages. A start is `process.start` or the `start` of a signal file. `nigel validate` refuses:
 
