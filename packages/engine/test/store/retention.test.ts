@@ -806,6 +806,85 @@ describe('the check of a thread after retention', () => {
         }),
       ),
   )
+  // Why: retention.applied says how many stream events retention deleted.
+  // Output that went before retention ran is not in that number, and the
+  // ends of the attempts still hold it.
+  it.effect(
+    'does not fit when output went before retention ran: the ends hold more events than retention.applied says it deleted',
+    () =>
+      withDatabase((database) =>
+        Effect.gen(function* () {
+          const project = yield* applyProject()
+          const { task, run } = yield* taskWithOutput(database, project, {
+            messages: 3,
+          })
+          const second = { actor: engine, run, attempt: 2 } as const
+          yield* withTask(task, ({ append }) =>
+            append({ type: 'run.started', payload: {}, ...second }),
+          )
+          yield* withTask(task, ({ append }) =>
+            append({
+              type: 'agent.message',
+              payload: { text: 'the output that stays' },
+              ...second,
+              actor: planner,
+              trust: 'agent',
+            }),
+          )
+          yield* withTask(task, ({ append }) =>
+            append({
+              type: 'run.ended',
+              payload: { state: 'succeeded' },
+              ...second,
+            }),
+          )
+          yield* end(task)
+          // The whole output of the first attempt goes by hand.
+          yield* database.owner.query(
+            `delete from events
+              where task = $1 and class = 'stream' and attempt = 1`,
+            [task],
+          )
+          yield* TestClock.adjust(90 * day)
+          assert.strictEqual(yield* applyRetention(), 1)
+          const applied = (yield* readThread(database.app, task)).at(-1)
+          if (applied?.type !== 'retention.applied') {
+            return assert.fail('the thread does not end with retention.applied')
+          }
+          // What retention counted: the one event that was still there.
+          assert.deepInclude(applied.payload, {
+            deleted: { stream_events: 1, transcripts: 2 },
+          })
+          assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+            fits: false,
+            cursor: applied.cursor,
+            type: 'retention.applied',
+            field: 'stream',
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'does not fit when retention.applied says that it deleted more events than the ends hold',
+    () =>
+      withDatabase((database) =>
+        Effect.gen(function* () {
+          const project = yield* applyProject()
+          const { task } = yield* taskWithOutput(database, project)
+          yield* end(task)
+          const applied = yield* appendApplied(task, 5)
+          yield* deleteStreamEvents(database.app, task)
+          assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+            fits: false,
+            cursor: applied.cursor,
+            type: 'retention.applied',
+            field: 'stream',
+          })
+        }),
+      ),
+  )
+
   // Why: retention.applied allows the output that was there before it, and
   // not the output of an attempt that started later.
   it.effect(

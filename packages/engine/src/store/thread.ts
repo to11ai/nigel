@@ -197,11 +197,14 @@ const chainKey = (event: Event) =>
  * its structure, which its removal event kept. A mark fails with `removed`
  * when it names no later removal event of its cursor, or another time or
  * actor than that event has. Output that retention deleted fits, and the
- * result names its attempts. With a head that a person kept, it then checks
- * that the thread holds that event with that hash. A cursor of the head that
- * this task did not give is a `CursorError`. A chain that lost its end still
- * fits; only a kept head shows it. The check takes no lock: when it does not
- * fit and the thread got an event meanwhile, it reads the thread again.
+ * result names its attempts. The numbers that the ends of those attempts
+ * hold add up to the number that `retention.applied` says it deleted, or
+ * that event fails with `stream`. With a head that a person kept, it then
+ * checks that the thread holds that event with that hash. A cursor of the
+ * head that this task did not give is a `CursorError`. A chain that lost its
+ * end still fits; only a kept head shows it. The check takes no lock: when it
+ * does not fit and the thread got an event meanwhile, it reads the thread
+ * again.
  */
 export const verifyThread = Effect.fnUntraced(function* (
   on: Statements,
@@ -263,6 +266,11 @@ const verifyOnce = Effect.fnUntraced(function* (
   )
   const appliedAt = applied === undefined ? undefined : Number(applied.position)
   const deleted: Array<DeletedOutput> = []
+  // The event of retention as the walk reads it: its cursor and the number
+  // of the stream events that it says retention deleted.
+  let retention:
+    | { readonly cursor: string; readonly deleted: unknown }
+    | undefined
   let events = 0
   let after = 0
   // The hash of the newest process event so far.
@@ -342,6 +350,9 @@ const verifyOnce = Effect.fnUntraced(function* (
           stream_events: end,
         })
       }
+      if (Number(row.position) === appliedAt) {
+        retention = { cursor: event.cursor, deleted: deletedBy(structure) }
+      }
       if (event.class === 'process') process = event.hash
       if (key !== undefined) {
         if (event.type === 'run.started') {
@@ -361,6 +372,22 @@ const verifyOnce = Effect.fnUntraced(function* (
     const last = rows.at(-1)
     if (last === undefined || rows.length < defaults.thread.page) break
     after = Number(last.position)
+  }
+  // Why the numbers are compared: retention counts the stream events that it
+  // deletes, and each end holds the number that its attempt wrote. Output
+  // that went before retention ran is in the second number and not in the
+  // first, and without this check it would pass as deleted by retention.
+  if (
+    retention !== undefined &&
+    retention.deleted !==
+      deleted.reduce((sum, output) => sum + output.stream_events, 0)
+  ) {
+    return {
+      fits: false,
+      cursor: retention.cursor,
+      type: 'retention.applied',
+      field: 'stream',
+    }
   }
   if (head !== undefined) {
     const [row] = yield* on.query(
@@ -439,6 +466,15 @@ function endFits(
     ? end.stream_events
     : 'differs'
 }
+
+// The number of the stream events that a `retention.applied` event says
+// retention deleted, or nothing when its payload holds none.
+const deletedBy = (payload: unknown) =>
+  (
+    (typeof payload === 'object' && payload !== null ? payload : {}) as {
+      readonly deleted?: { readonly stream_events?: unknown }
+    }
+  ).deleted?.stream_events
 
 // `definition` when the event is the `task.created` of the thread and the
 // stored snapshot of the task gives another digest than the event holds. The
