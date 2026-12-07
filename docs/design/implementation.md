@@ -286,7 +286,6 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Events in one page of a thread | 500 |
 | The payload of one event | 2 MB, counted as the bytes of its canonical form; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | One stored content | 16 MB, counted as the bytes of its text in UTF-8; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
-| Parsed definitions that the control plane keeps in memory | 32; the one that was used longest ago is dropped and parsed again from its stored files when it is needed |
 | A runner repeats a call that the control plane did not answer | after 1 s, then after twice the pause before, 15 s at most |
 | A run that could not run is tried again | after 10 s, then after twice the pause before, 5 min at most, for 30 min |
 | A queued run that no runner can execute: the thread says why after (from 0.2) | 1 min |

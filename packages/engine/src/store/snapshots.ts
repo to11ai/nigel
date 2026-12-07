@@ -11,6 +11,7 @@ import {
 } from '../definition/parse.ts'
 import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
+import { validateDefinition } from '../definition/validate.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
 import { Database, type DatabaseError, type Statements } from './database.ts'
 import { defaults } from './defaults.ts'
@@ -112,9 +113,8 @@ export const applyDefinition = Effect.fnUntraced(function* (
   CanonicalError | NotFoundError | DatabaseError,
   Database | TransactionClock
 > {
-  // The check that reads every file. The check with expressions and the
-  // checks across files take its place when they come.
-  const { definition, problems } = parseDefinition(files)
+  // The whole check: every file, and how the files fit together.
+  const { definition, problems } = validateDefinition(files)
   if (definition === undefined) return { applied: false, problems }
   const name = definition.project.name
   const database = yield* Database
@@ -388,7 +388,9 @@ export const loadDefinition = Effect.fnUntraced(function* (
 // changes, and two databases can hold the same project id and version. Why a
 // limit: every apply makes a version, and a definition can hold 16 MB of
 // files. A version that was dropped is parsed again from its stored files.
-const parsed = recentlyUsed<string, Definition>(defaults.snapshots.parsed)
+// The limit is a number of the code and no default number of the design:
+// nobody who writes a definition meets it.
+const parsed = recentlyUsed<string, Definition>(32)
 
 /** The active snapshot of a project that its id or its name names. */
 export const activeDefinition = Effect.fnUntraced(function* (

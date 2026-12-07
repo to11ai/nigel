@@ -107,16 +107,18 @@ describe('applying a definition', () => {
           ])
           assert.deepStrictEqual((yield* applyFiles(files)).changed, [])
 
-          const { 'agents/builder.md': builder, ...rest } = files
+          // A file that goes, one that changes and one that is new. No stage
+          // names the signal file or the new agent.
+          const { 'signals/labeled-issue.yaml': _, ...rest } = files
           const next = yield* applyFiles({
             ...rest,
             'agents/planner.md': `${files['agents/planner.md']}\nBe brief.\n`,
-            'agents/reviewer.md': builder ?? '',
+            'agents/reviewer.md': files['agents/builder.md'] ?? '',
           })
           assert.deepStrictEqual(next.changed, [
-            'agents/builder.md',
             'agents/planner.md',
             'agents/reviewer.md',
+            'signals/labeled-issue.yaml',
           ])
         }),
       ),
@@ -150,6 +152,21 @@ describe('applying a definition', () => {
           )
           assert.strictEqual((yield* applyFiles(files)).version, 2)
 
+          // Nor is a definition applied whose files do not fit together.
+          const { 'agents/builder.md': _, ...withoutAgent } = files
+          const unfit = yield* applyDefinition(withoutAgent, alice)
+          assert.strictEqual(unfit.applied, false)
+          assert.deepStrictEqual(
+            unfit.problems
+              .filter(({ level }) => level === 'error')
+              .map(({ code }) => code),
+            ['unknown_agent'],
+          )
+          assert.strictEqual(
+            (yield* activeDefinition(app, first.project))?.version,
+            2,
+          )
+
           // Nor does it create a project.
           const other = yield* applyDefinition(named(broken, 'web'), alice)
           assert.strictEqual(other.applied, false)
@@ -174,10 +191,9 @@ describe('a snapshot', () => {
             snapshot.defaults,
             JSON.parse(JSON.stringify(defaults)),
           )
-          assert.strictEqual(
-            (snapshot.defaults as typeof defaults).thread.page,
-            500,
-          )
+          const recorded = snapshot.defaults as typeof defaults
+          assert.strictEqual(recorded.thread.page, 500)
+          assert.strictEqual(recorded.expression.characters, 2000)
         }),
       ),
   )
@@ -425,13 +441,15 @@ describe('an apply with a target', () => {
           })
           assert.strictEqual(reply.applied, false)
           assert.deepStrictEqual(
-            reply.problems.map(({ level, code, file, path, line }) => ({
-              level,
-              code,
-              file,
-              path,
-              line,
-            })),
+            reply.problems
+              .filter(({ level }) => level === 'error')
+              .map(({ level, code, file, path, line }) => ({
+                level,
+                code,
+                file,
+                path,
+                line,
+              })),
             [
               {
                 level: 'error',
@@ -486,11 +504,9 @@ describe('an apply with a target', () => {
           const reply = yield* Fiber.join(renaming)
           assert.strictEqual(reply.applied, false)
           assert.deepStrictEqual(
-            reply.problems.map(({ level, code, path }) => ({
-              level,
-              code,
-              path,
-            })),
+            reply.problems
+              .filter(({ level }) => level === 'error')
+              .map(({ level, code, path }) => ({ level, code, path })),
             [{ level: 'error', code: 'project_name_taken', path: '/name' }],
           )
           const stays = yield* activeDefinition(app, 'web')
