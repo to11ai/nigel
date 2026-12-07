@@ -213,6 +213,28 @@ describe('a loop that was not read', () => {
   })
 })
 
+describe('a stage of its own level that was not read', () => {
+  test('is what a needs names, and no stage of another level with that name', async () => {
+    const validated = validateDefinition(
+      await changed('project.yaml', [
+        [
+          '    merged:\n      needs: build\n',
+          '    plan: 5\n    merged:\n      needs: plan\n',
+        ],
+      ]),
+    )
+    expect(
+      validated.problems
+        .filter(({ code }) =>
+          ['need_outside_loop', 'unknown_stage', 'shape_unchecked'].includes(
+            code,
+          ),
+        )
+        .map(({ code, path }) => `${code} ${path}`),
+    ).toEqual([`shape_unchecked ${stages}`])
+  })
+})
+
 describe('need_outside_loop', () => {
   test('a needs from outside a loop into it is an error with a hint to need the loop', async () => {
     const validated = validateDefinition(

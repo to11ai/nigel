@@ -191,21 +191,27 @@ function build(read: ReadDefinition): ProcessGraph {
   // Why: `notRead` is true below every place that was not read, so a loop
   // that was not read would otherwise hold every name.
   const places = [top, ...stages.map(({ path }) => `${path}/loop/stages`)]
+  const unreadAt = (place: string, name: string) => {
+    const at = `${place}/${JsonPointer.escapeToken(name)}`
+    return (
+      read.notRead(file, at) &&
+      !samePlace(read.positionOf(file, at), read.positionOf(file, place))
+    )
+  }
+  // A stage of the own level comes first, also one that was not read, so a
+  // name does not bind to a stage of the same name in another level.
   const named = (name: string, level: string | undefined) => {
     const own =
       level === undefined
         ? undefined
         : levels.get(level)?.stages.find((stage) => stage.name === name)
-    const stage = own ?? first.get(name)
+    if (own !== undefined) return { stage: own, notRead: false }
+    if (level !== undefined && unreadAt(level, name)) {
+      return { stage: undefined, notRead: true }
+    }
+    const stage = first.get(name)
     const notRead =
-      stage === undefined &&
-      places.some((place) => {
-        const at = `${place}/${JsonPointer.escapeToken(name)}`
-        return (
-          read.notRead(file, at) &&
-          !samePlace(read.positionOf(file, at), read.positionOf(file, place))
-        )
-      })
+      stage === undefined && places.some((place) => unreadAt(place, name))
     return { stage, notRead }
   }
 
