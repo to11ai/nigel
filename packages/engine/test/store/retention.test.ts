@@ -568,6 +568,86 @@ describe('retention', () => {
       ),
   )
 
+  // Why: a round reads the time that a project keeps output before it waits
+  // for the lock of a task, and an apply can change that time meanwhile.
+  it.effect(
+    'leaves a task whose project stopped retention while a round waited for its lock',
+    () =>
+      withDatabase((database) =>
+        Effect.gen(function* () {
+          const project = yield* applyProject()
+          const { task } = yield* taskWithOutput(database, project)
+          yield* end(task)
+          yield* TestClock.adjust(90 * day)
+          const locked = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const holding = yield* Effect.forkChild(
+            withTask(task, () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(locked, undefined)
+                yield* Deferred.await(release)
+              }),
+            ),
+          )
+          yield* Deferred.await(locked)
+          const round = yield* Effect.forkChild(applyRetention())
+          yield* untilWaiting(database.owner, 1)
+          yield* applyProject({ stream: null })
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(holding)
+          assert.strictEqual(yield* Fiber.join(round), 0)
+          assert.lengthOf(yield* streamOf(database.app, task), 2)
+        }),
+      ),
+  )
+
+  // Why: an open attempt has no end that holds the number and the last hash
+  // of its output, so the thread could not say what was deleted.
+  it.effect(
+    'leaves a task while one of its attempts is open, and deletes once the attempt has ended',
+    () =>
+      withDatabase((database) =>
+        Effect.gen(function* () {
+          const project = yield* applyProject()
+          const { task, run } = yield* taskWithOutput(database, project)
+          const second = { actor: engine, run, attempt: 2 } as const
+          yield* withTask(task, ({ append }) =>
+            append({ type: 'run.started', payload: {}, ...second }),
+          )
+          yield* withTask(task, ({ append }) =>
+            append({
+              type: 'agent.message',
+              payload: { text: 'still at work' },
+              ...second,
+              actor: planner,
+              trust: 'agent',
+            }),
+          )
+          yield* end(task)
+          yield* TestClock.adjust(90 * day)
+          assert.strictEqual(yield* applyRetention(), 0)
+          assert.lengthOf(yield* streamOf(database.app, task), 3)
+          yield* withTask(task, ({ append }) =>
+            append({
+              type: 'run.ended',
+              payload: { state: 'failed' },
+              ...second,
+            }),
+          )
+          assert.strictEqual(yield* applyRetention(), 1)
+          assert.lengthOf(yield* streamOf(database.app, task), 0)
+          assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+            fits: true,
+            events: 7,
+            retention: [
+              { run, attempt: 1, stream_events: 2 },
+              { run, attempt: 2, stream_events: 1 },
+            ],
+          })
+        }),
+      ),
+  )
+
   it.effect(
     'dies and commits nothing when the function deletes another number of events than was counted',
     () =>
@@ -681,6 +761,62 @@ describe('the check of a thread after retention', () => {
           yield* database.owner.query(
             'delete from events where task = $1 and cursor = $2',
             [task, messages[1]?.cursor],
+          )
+          assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+            fits: false,
+            cursor: ended.cursor,
+            type: 'run.ended',
+            field: 'stream',
+          })
+        }),
+      ),
+  )
+  // Why: retention.applied allows the output that was there before it, and
+  // not the output of an attempt that started later.
+  it.effect(
+    'does not fit output that is missing from an attempt that started after retention.applied',
+    () =>
+      withDatabase((database) =>
+        Effect.gen(function* () {
+          const project = yield* applyProject()
+          const { task, run } = yield* taskWithOutput(database, project)
+          yield* end(task)
+          yield* TestClock.adjust(90 * day)
+          assert.strictEqual(yield* applyRetention(), 1)
+          // A task that is at work again, by hand: nothing opens a task
+          // again in 0.1.
+          yield* database.owner.query(
+            `update tasks set state = 'open' where id = $1`,
+            [task],
+          )
+          const later = { actor: engine, run, attempt: 2 } as const
+          yield* withTask(task, ({ append }) =>
+            append({ type: 'run.started', payload: {}, ...later }),
+          )
+          yield* withTask(task, ({ append }) =>
+            append({
+              type: 'agent.message',
+              payload: { text: 'later output' },
+              ...later,
+              actor: planner,
+              trust: 'agent',
+            }),
+          )
+          const ended = yield* withTask(task, ({ append }) =>
+            append({
+              type: 'run.ended',
+              payload: { state: 'succeeded' },
+              ...later,
+            }),
+          )
+          assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+            fits: true,
+            events: 8,
+            retention: [{ run, attempt: 1, stream_events: 2 }],
+          })
+          yield* database.owner.query(
+            `delete from events where task = $1 and class = 'stream'`,
+            [task],
           )
           assert.deepStrictEqual(yield* verifyThread(database.app, task), {
             fits: false,

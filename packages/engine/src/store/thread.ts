@@ -176,6 +176,8 @@ const zeros = '0'.repeat(64)
 interface Chain {
   readonly end: string
   readonly count: number
+  /** The place of the `run.started` event of the attempt. */
+  readonly start: number
 }
 
 // The key of the chain of an event's attempt, or nothing for an event that
@@ -208,13 +210,16 @@ export const verifyThread = Effect.fnUntraced(function* (
   yield* taskExists(on, task)
   const headPosition =
     head === undefined ? undefined : yield* positionOf(task, head.cursor)
-  // Whether retention deleted output of the thread. Output that is missing
-  // fits only then.
+  // The place of the event of retention, when retention deleted output of
+  // the thread. Output that is missing fits only for an attempt that started
+  // before it.
   const [applied] = yield* on.query(
-    `select 1 from events where task = $1 and type = 'retention.applied'
-      limit 1`,
+    `select position from events
+      where task = $1 and type = 'retention.applied'
+      order by position desc limit 1`,
     [task],
   )
+  const appliedAt = applied === undefined ? undefined : Number(applied.position)
   const deleted: Array<DeletedOutput> = []
   let events = 0
   let after = 0
@@ -260,7 +265,13 @@ export const verifyThread = Effect.fnUntraced(function* (
       const before = event.class === 'process' ? process : chain?.end
       const ends = eventTypeOf(event.type)?.endsAttempt === true
       const end = ends
-        ? endFits(structure, chain, applied !== undefined)
+        ? endFits(
+            structure,
+            chain,
+            appliedAt !== undefined &&
+              chain !== undefined &&
+              chain.start < appliedAt,
+          )
         : 'fits'
       // Why the place is checked: the hashes cover the cursor and not the
       // place of the row, and a client reads on after a cursor.
@@ -292,9 +303,13 @@ export const verifyThread = Effect.fnUntraced(function* (
       if (event.class === 'process') process = event.hash
       if (key !== undefined) {
         if (event.type === 'run.started') {
-          chains.set(key, { end: event.hash, count: 0 })
+          chains.set(key, {
+            end: event.hash,
+            count: 0,
+            start: Number(row.position),
+          })
         } else if (event.class === 'stream' && chain !== undefined) {
-          chains.set(key, { end: event.hash, count: chain.count + 1 })
+          chains.set(key, { ...chain, end: event.hash, count: chain.count + 1 })
         } else if (ends) {
           chains.delete(key)
         }
@@ -362,7 +377,8 @@ const faultOf = Effect.fnUntraced(function* (
 // stream chain of its attempt. An end without an open chain holds neither.
 // One case fits that the thread cannot count: the end holds a number above
 // 0, the thread holds no stream event of the attempt, and `retention` says
-// that the thread holds `retention.applied`. It gives that number then.
+// that the attempt started before a `retention.applied` event of the thread.
+// It gives that number then.
 function endFits(
   payload: unknown,
   chain: Chain | undefined,

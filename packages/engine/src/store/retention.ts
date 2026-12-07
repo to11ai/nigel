@@ -62,21 +62,35 @@ export const applyRetention = Effect.fnUntraced(function* (): Effect.fn.Return<
       }),
     )
     for (const task of due) {
-      if (yield* retainTask(String(task.id), keepMillis)) applied += 1
+      if (yield* retainTask(String(task.id))) applied += 1
     }
   }
   return applied
 })
 
 // Deletes the output of one task in a change of its own, when under its lock
-// it has still ended, its output was not deleted and the time has passed.
-// Gives whether it deleted.
-const retainTask = (task: string, keepMillis: number) =>
+// it has still ended, none of its attempts is open, its output was not
+// deleted and the time has passed that its project sets by then. Gives
+// whether it deleted.
+const retainTask = (task: string) =>
   withTask(task, ({ tx, task: current, at, append }) =>
     Effect.gen(function* () {
       if (current.state !== 'finished' && current.state !== 'cancelled') {
         return false
       }
+      // Why the time is read again: an apply can stop retention or set a
+      // longer time while the round waits for the lock of the task. Reading
+      // a snapshot reads the database alone.
+      const snapshot = yield* activeDefinition(tx, current.project)
+      const keepMillis = snapshot?.definition.project.retention.stream
+      if (keepMillis === undefined) return false
+      // Why: an open attempt has no end that holds the number and the last
+      // hash of its output, so the thread could not say what was deleted.
+      const open = yield* tx.query(
+        'select 1 from runs where task = $1 and stream_open limit 1',
+        [task],
+      )
+      if (open.length > 0) return false
       const [row] = yield* tx.query(
         `select stream_deleted_at,
                 (select max(at) from events
