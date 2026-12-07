@@ -181,8 +181,17 @@ describe('the chains of a thread', () => {
       withStore(({ owner }) =>
         Effect.gen(function* () {
           yield* insertRun(owner)
-          const end = yield* ended(1)
-          assert.deepStrictEqual(end.payload, { state: 'succeeded' })
+          // It names its run and no attempt: none has started.
+          const end = yield* withTask(ids.task, ({ append }) =>
+            append({
+              type: 'run.ended',
+              payload: { state: 'cancelled' },
+              actor: engine,
+              run: ids.run,
+            }),
+          )
+          assert.deepStrictEqual(end.payload, { state: 'cancelled' })
+          assert.strictEqual(end.attempt, undefined)
         }),
       ),
   )
@@ -262,6 +271,25 @@ describe('the chains of a thread', () => {
         )
       }),
     ),
+  )
+
+  // Why: such an end would put an attempt into the thread that no
+  // run.started event started.
+  it.effect(
+    'refuses an end that names an attempt of a run that never started, with a defect',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          yield* insertRun(owner)
+          const defect = yield* defectOf(lost({ run: ids.run, attempt: 1 }))
+          assert.include(defect, 'attempt.lost')
+          assert.deepStrictEqual(yield* thread, [])
+          // The end of such a run names the run alone.
+          const end = yield* lost({ run: ids.run })
+          assert.strictEqual(end.run, ids.run)
+          assert.strictEqual(end.attempt, undefined)
+        }),
+      ),
   )
 
   it.effect.each([

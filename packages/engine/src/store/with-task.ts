@@ -263,15 +263,17 @@ const append = Effect.fnUntraced(function* (
     }
   }
   // An event that ends an attempt names a run of the task and its newest
-  // attempt. A run that was never started has no attempt yet, and its end
-  // holds neither member of the chain.
+  // attempt. A run that was never started has no attempt yet: its end names
+  // none, and it holds neither member of the chain.
   if (type.endsAttempt) {
     const fault =
       run === undefined
         ? `names no run of the task ${change.task}`
-        : run.attempt !== undefined && run.attempt !== attempt
-          ? `is not of the newest attempt of the run ${run.id}`
-          : undefined
+        : run.attempt === undefined && attempt !== undefined
+          ? `names the attempt ${attempt} of the run ${run.id}, which never started`
+          : run.attempt !== attempt
+            ? `is not of the newest attempt of the run ${run.id}`
+            : undefined
     if (fault !== undefined) {
       return yield* Effect.die(
         new Error(`the end of an attempt ${event.type} ${fault}`),
