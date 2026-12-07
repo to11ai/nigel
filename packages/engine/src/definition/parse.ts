@@ -8,7 +8,7 @@ import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
 import { definitionLimits, limitPassed } from './limits.ts'
 import { type Position, positionsIn } from './position.ts'
-import { type Problem, pointer } from './problem.ts'
+import { once, type Problem, pointer } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchema, type ResultSchemas } from './result.ts'
 import { type Signal, SignalFile } from './signal.ts'
@@ -383,15 +383,4 @@ function noFrontMatter(file: string): Problem {
     message:
       'an agent file starts with front matter: its configuration between two lines "---", then its instructions',
   }
-}
-
-// The same file, path and message is reported once.
-function once(problems: ReadonlyArray<Problem>): ReadonlyArray<Problem> {
-  const seen = new Set<string>()
-  return problems.filter((problem) => {
-    const key = JSON.stringify([problem.file, problem.path, problem.message])
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
 }

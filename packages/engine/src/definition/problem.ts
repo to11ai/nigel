@@ -41,3 +41,19 @@ export function segmentsOf(path: string): ReadonlyArray<string> {
     ? []
     : path.slice(1).split('/').map(JsonPointer.unescapeToken)
 }
+
+// The same file, path, code and message is reported once.
+export function once(problems: ReadonlyArray<Problem>): ReadonlyArray<Problem> {
+  const seen = new Set<string>()
+  return problems.filter((problem) => {
+    const key = JSON.stringify([
+      problem.file,
+      problem.path,
+      problem.code,
+      problem.message,
+    ])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
