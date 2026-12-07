@@ -17,7 +17,7 @@ const file = 'project.yaml'
 // itself, or a loop around it that does not hold the reader and is not the
 // reader. Nothing when none can. `unknown` when a `when` that decides it
 // was not read.
-export function skippedBy(
+function skippedBy(
   read: ReadDefinition,
   stage: GraphStage,
   reader: GraphStage,
@@ -43,11 +43,9 @@ export const reads: CrossCheck = ({ read }) => {
   const readIn = (expression: NamedExpression) => {
     const read = new Set<GraphStage>()
     const guarded = new Set<GraphStage>()
-    for (const { variable, steps, stage, guarded: inHas } of expression.reads) {
-      const [first] = steps
-      if (variable !== 'task' || stage === undefined) continue
-      if (first?.kind !== 'field' || first.name !== 'results') continue
-      if (inHas && steps.length === 2) guarded.add(stage)
+    for (const { stage, through, field, guarded: inHas } of expression.reads) {
+      if (stage === undefined || through !== 'task.results') continue
+      if (inHas && field.length === 0) guarded.add(stage)
       else read.add(stage)
     }
     return { read, guarded }

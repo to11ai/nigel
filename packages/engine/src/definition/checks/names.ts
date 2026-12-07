@@ -47,6 +47,9 @@ export interface NamedRead extends ExpressionRead {
   // stage of the expression for `result...`. Nothing for every other read,
   // and for a name that no stage has.
   readonly stage: GraphStage | undefined
+  // How it reads the result of `stage`: as `task.results.<stage>`, or as
+  // `result`. Nothing when it reads no result.
+  readonly through: 'task.results' | 'result' | undefined
   // The steps below that result: `[plan]` for `task.results.plan.plan`.
   readonly field: ReadonlyArray<ReadStep>
   // True when the read got an error of this check.
@@ -403,7 +406,13 @@ function analyse(read: ReadDefinition): Analysis {
     const reads = readsOf(parsed).map((each): NamedRead => {
       const { problem, stage, field } = check(expression, reader, each)
       if (problem !== undefined) problems.push(problem)
-      return { ...each, stage, field, faulty: problem !== undefined }
+      const through =
+        stage === undefined
+          ? undefined
+          : each.variable === 'result'
+            ? 'result'
+            : 'task.results'
+      return { ...each, stage, through, field, faulty: problem !== undefined }
     })
     expressions.push({
       ...expression,
