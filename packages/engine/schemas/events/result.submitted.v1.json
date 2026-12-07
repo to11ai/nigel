@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "stage": {
+      "type": "string",
+      "description": "The stage whose result it is."
+    },
+    "result": {
+      "description": "The result: a JSON value or a reference."
+    }
+  },
+  "required": [
+    "stage",
+    "result"
+  ],
+  "additionalProperties": false
+}
