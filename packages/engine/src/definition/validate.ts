@@ -1,0 +1,40 @@
+import { crossChecks } from './checks/index.ts'
+import {
+  type Definition,
+  type DefinitionFiles,
+  parseDefinition,
+} from './parse.ts'
+import { once, type Problem } from './problem.ts'
+
+export interface ValidatedDefinition {
+  // True when no problem is an error. A warning and a part that was not
+  // checked are no fault.
+  readonly ok: boolean
+  readonly problems: ReadonlyArray<Problem>
+  // Nothing while any problem is an error.
+  readonly definition: Definition | undefined
+}
+
+// Validates the files of a definition as a whole: the parser reads every
+// file to its end, and the cross-checks then check how the files fit
+// together, in the same pass. The command line and `nigel apply` ask this
+// one question. It does not throw.
+export function validateDefinition(
+  files: DefinitionFiles,
+): ValidatedDefinition {
+  const { definition, problems, read } = parseDefinition(files)
+  // A problem of a cross-check gets the position of its key, or of the
+  // nearest key above it that the file holds.
+  const crossProblems = crossChecks
+    .flatMap((check) => check({ read }))
+    .map((problem) => {
+      if (problem.file === undefined || problem.line !== undefined) {
+        return problem
+      }
+      const position = read.positionOf(problem.file, problem.path)
+      return position === undefined ? problem : { ...problem, ...position }
+    })
+  const all = once([...problems, ...crossProblems])
+  const ok = !all.some(({ level }) => level === 'error')
+  return { ok, problems: all, definition: ok ? definition : undefined }
+}
