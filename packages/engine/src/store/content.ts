@@ -94,7 +94,9 @@ export const writeReferences = (
     { discard: true },
   )
 
-// The stored texts that a payload refers to, each once.
+// The stored texts that a payload refers to, each once, in the order of
+// their digests. Why that order: `deleteUnreferenced` locks content rows in
+// it, so two transactions never take them in opposite orders.
 function referencedIn(
   payload: unknown,
   stored: ReadonlyMap<string, StoredText>,
@@ -109,7 +111,9 @@ function referencedIn(
     for (const inner of Object.values(value)) visit(inner)
   }
   visit(payload)
-  return [...found.values()]
+  return [...found.values()].sort((a, b) =>
+    a.digest < b.digest ? -1 : a.digest > b.digest ? 1 : 0,
+  )
 }
 
 /**

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Exit, Fiber } from 'effect'
 import {
   deleteUnreferenced,
   readContent,
@@ -281,6 +281,68 @@ describe('a new reference and the delete step', () => {
             yield* readContent(database, ids.task, digest),
             text,
           )
+        }),
+      ),
+  )
+})
+
+describe('the content rows of an event', () => {
+  it.effect(
+    'are locked in the order of their digests, whatever order the payload holds',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          // Two texts, the one with the higher digest first in the payload.
+          const [low, high] = ['one', 'two'].sort((a, b) =>
+            createHash('sha256')
+              .update(a)
+              .digest('hex')
+              .localeCompare(createHash('sha256').update(b).digest('hex')),
+          ) as [string, string]
+          const submit = withTask(ids.task, ({ store, append }) =>
+            Effect.gen(function* () {
+              const first = yield* store(high)
+              const second = yield* store(low)
+              yield* append({
+                type: 'result.submitted',
+                payload: { stage: 'build', result: { first, second } },
+                actor: alice,
+              })
+              return { high: first.digest, low: second.digest }
+            }),
+          )
+          const digests = yield* submit
+          // A transaction holds the row of the lower digest.
+          const locked = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const holder = yield* Effect.forkChild(
+            owner.transaction((tx) =>
+              tx
+                .query('select 1 from contents where digest = $1 for update', [
+                  digests.low,
+                ])
+                .pipe(
+                  Effect.andThen(Deferred.succeed(locked, undefined)),
+                  Effect.andThen(Deferred.await(release)),
+                ),
+            ),
+          )
+          yield* Deferred.await(locked)
+          const writer = yield* Effect.forkChild(submit)
+          yield* untilWaitingForLock(owner)
+          // The writer waits for the lower digest and holds no higher one.
+          const probe = yield* Effect.exit(
+            owner.transaction((tx) =>
+              tx.query(
+                'select 1 from contents where digest = $1 for update nowait',
+                [digests.high],
+              ),
+            ),
+          )
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(holder)
+          yield* Fiber.join(writer)
+          assert.isTrue(Exit.isSuccess(probe))
         }),
       ),
   )
