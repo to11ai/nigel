@@ -651,6 +651,48 @@ describe('a removal deletes stored content', () => {
       ),
   )
 
+  // Why: output of an agent that repeats a text word for word holds the
+  // same content, and an owner who follows `same` must reach it.
+  it.effect(
+    'and names a stream event that holds the same text, and no other one',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = 'the token is 1234'
+          const held = yield* comment(secret)
+          yield* insertRun(owner)
+          const { message } = yield* attempt(ids.run, 1)
+          yield* appendOne({
+            type: 'run.started',
+            payload: {},
+            actor: engine,
+            run: ids.run,
+            attempt: 2,
+          })
+          const repeated = yield* appendOne({
+            type: 'agent.message',
+            payload: { text: secret },
+            actor: planner,
+            trust: 'agent',
+            run: ids.run,
+            attempt: 2,
+          })
+          const again = yield* comment(secret)
+          const reply = yield* remove(held.cursor)
+          // In the order of the thread, and without the other message.
+          assert.deepStrictEqual(reply.removed && reply.same, [
+            { cursor: repeated.cursor, type: 'agent.message' },
+            { cursor: again.cursor, type: 'comment.added' },
+          ])
+          assert.notStrictEqual(message.cursor, repeated.cursor)
+          const second = yield* remove(repeated.cursor)
+          assert.deepStrictEqual(second.removed && second.same, [
+            { cursor: again.cursor, type: 'comment.added' },
+          ])
+        }),
+      ),
+  )
+
   it.effect(
     'and after every event that held a text is removed, no table holds it',
     () =>
