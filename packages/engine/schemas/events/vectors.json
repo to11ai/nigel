@@ -1,0 +1,78 @@
+{
+  "canonical": [
+    {
+      "value": { "b": [3, { "z": null, "a": 1.5 }], "a": "x" },
+      "canonical": "{\"a\":\"x\",\"b\":[3,{\"a\":1.5,\"z\":null}]}"
+    },
+    {
+      "value": { "€": "é\n\"", "a": [true, false, null], "A": -7 },
+      "canonical": "{\"A\":-7,\"a\":[true,false,null],\"€\":\"é\\n\\\"\"}"
+    }
+  ],
+  "payload_hash": [
+    {
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "payload": { "text": "x" },
+      "payload_hash": "f88da2334636ce18918dd75f76ca074287c35785aa4fc800b4f6ec7795312547"
+    },
+    {
+      "salt": "ffeeddccbbaa99887766554433221100",
+      "payload": { "number": 1, "answer": "yes" },
+      "payload_hash": "809af25af402e08b50852a6701f3f9497c287acc43d5fe6fbdc5751f46f25bfb"
+    }
+  ],
+  "hash": [
+    {
+      "event": {
+        "hash_v": 1,
+        "task": "tsk_01m904g9m0fparxt416r4hcvvb",
+        "cursor": "e1.d127d3b8",
+        "class": "process",
+        "type": "comment.added",
+        "v": 1,
+        "actor": { "kind": "user", "id": "alice", "name": "alice" },
+        "trust": "person",
+        "payload_hash": "f88da2334636ce18918dd75f76ca074287c35785aa4fc800b4f6ec7795312547",
+        "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "at": "2026-01-01T00:00:00.000Z"
+      },
+      "hash": "cc3ae60580a7dcef3de07ed9f3cad8c942f19a06582fe06d40ff13c0be006965"
+    },
+    {
+      "event": {
+        "hash_v": 1,
+        "task": "tsk_01m904g9m0fparxt416r4hcvvb",
+        "cursor": "e2.a80a2346",
+        "class": "process",
+        "type": "run.started",
+        "v": 1,
+        "run": "run_01m904j938e4ysf3bc1z9s07zj",
+        "attempt": 1,
+        "actor": { "kind": "engine", "id": "engine" },
+        "trust": "external",
+        "payload_hash": "5c66f48e5a1ccbb011bc4ac001717b6a51d757453070bf44ed9c7431dd68799c",
+        "prev_hash": "cc3ae60580a7dcef3de07ed9f3cad8c942f19a06582fe06d40ff13c0be006965",
+        "at": "2026-01-01T00:00:01.000Z"
+      },
+      "hash": "e3dae999302afedfc7ae23326becf3aaad78ca838a3fb77d4cb134657be9145a"
+    },
+    {
+      "event": {
+        "hash_v": 1,
+        "task": "tsk_01m904g9m0fparxt416r4hcvvb",
+        "cursor": "e3.21022b5a",
+        "class": "stream",
+        "type": "agent.message",
+        "v": 1,
+        "run": "run_01m904j938e4ysf3bc1z9s07zj",
+        "attempt": 1,
+        "actor": { "kind": "agent", "id": "planner" },
+        "trust": "agent",
+        "payload_hash": "f88da2334636ce18918dd75f76ca074287c35785aa4fc800b4f6ec7795312547",
+        "prev_hash": "e3dae999302afedfc7ae23326becf3aaad78ca838a3fb77d4cb134657be9145a",
+        "at": "2026-01-01T00:00:02.000Z"
+      },
+      "hash": "ce8ed0419ed1fb7afd3f635b18358ef2914178f6e08faef81d993c4772f190ef"
+    }
+  ]
+}

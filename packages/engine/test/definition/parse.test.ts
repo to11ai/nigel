@@ -20,7 +20,7 @@ describe('parsing the project file of the example', () => {
   test('gives the normal form: kinds, lists, milliseconds and defaults', () => {
     const { definition } = parseDefinition({ 'project.yaml': project })
     expect(definition?.project).toEqual({
-      schema: 'v0',
+      schema: 'v1',
       name: 'issue-to-pr',
       description:
         'Takes a labelled issue of acme/api to a merged pull request.',
@@ -127,7 +127,7 @@ const plan = '/process/stages/planning/loop/stages/plan'
 
 // A project whose process holds the given stages, written in YAML.
 function withStages(stages: string): string {
-  return `schema: v0
+  return `schema: v1
 name: acme
 process:
   start: spec
@@ -494,6 +494,11 @@ describe('the subject of an approval', () => {
     })
   })
 
+  test('written as a map is no subject, and is not read', () => {
+    const { problems } = subject('{ stage: plan, field: plan }')
+    expect(codesAndPaths(problems)).toEqual([['schema', `${approval}/subject`]])
+  })
+
   test('is no expression', () => {
     const { problems } = subject('result.plan')
     expect(codesAndPaths(problems)).toEqual([
@@ -511,7 +516,7 @@ describe('the project file', () => {
     )
     expect(problems).toEqual([])
     expect(definition?.project).toMatchObject({
-      schema: 'v0',
+      schema: 'v1',
       name: 'acme',
       budget: {},
       retention: {},
@@ -520,10 +525,15 @@ describe('the project file', () => {
     expect(definition?.project).not.toHaveProperty('description')
   })
 
-  test('names version v0 of the language', () => {
-    const { problems } = parseProject(changed('schema: v0', 'schema: v1'))
-    expect(codesAndPaths(problems)).toEqual([['schema', '/schema']])
-  })
+  test.each(['v0', 'v2', '1'])(
+    'names version v1 of the language and not %s',
+    (version) => {
+      const { problems } = parseProject(
+        changed('schema: v1', `schema: ${version}`),
+      )
+      expect(codesAndPaths(problems)).toEqual([['schema', '/schema']])
+    },
+  )
 
   test('has retention with stream and no other key', () => {
     const { problems } = parseProject(
@@ -554,6 +564,8 @@ describe('the default numbers', () => {
       totalBytes: 16 * 1024 * 1024,
       nesting: 64,
       foldersAndLinks: 10_000,
+      patternLength: 1_000,
+      stages: 1_000,
     })
   })
 
@@ -581,6 +593,69 @@ describe('the default numbers', () => {
         stages: { check: { timeout: definitionLimits.actionTimeout } },
       },
     })
+  })
+})
+
+describe('the limit on the stages of a process', () => {
+  // Run stages in YAML, each needing the one before it.
+  const chain = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, index) =>
+        `s${index}:\n${index > 0 ? `  needs: s${index - 1}\n` : ''}  run: x\n  environment: docker-node`,
+    ).join('\n')
+  // A loop of that name that holds two stages.
+  const loop = (name: string) =>
+    `${name}:\n  loop:\n    stages:\n      ${name}a:\n        run: x\n        environment: docker-node\n      ${name}b:\n        needs: ${name}a\n        run: x\n        environment: docker-node`
+  const refused = [
+    {
+      level: 'error',
+      code: 'limit',
+      file: 'project.yaml',
+      path: '/process/stages',
+      line: 5,
+      column: 3,
+      message:
+        'a process holds at most 1,000 stages, the stages inside its loops included',
+    },
+    {
+      level: 'unchecked',
+      code: 'file_unchecked',
+      file: 'project.yaml',
+      path: '/',
+      line: 1,
+      column: 1,
+      message:
+        'the process was not checked, nor anything else in project.yaml, because of the error limit; run again when it is gone',
+    },
+  ]
+
+  test('a process of 1,000 stages is read', () => {
+    const { definition, problems } = parseProject(withStages(chain(1_000)))
+    expect(problems).toEqual([])
+    expect(Object.keys(definition?.project.process.stages ?? {})).toHaveLength(
+      1_000,
+    )
+  })
+
+  test('a process of 1,001 stages is one problem with the code limit at its stages, and the file is not checked', () => {
+    const { definition, problems } = parseProject(withStages(chain(1_001)))
+    expect(problems).toEqual(refused)
+    expect(definition).toBeUndefined()
+  })
+
+  test('a loop counts as a stage, and so does each stage inside it', () => {
+    const atLimit = parseProject(withStages(`${chain(997)}\n${loop('l')}`))
+    expect(atLimit.problems).toEqual([])
+    const above = parseProject(withStages(`${chain(998)}\n${loop('l')}`))
+    expect(above.problems).toEqual(refused)
+  })
+
+  test('nothing in a project file above the limit is reported but the limit', () => {
+    const { problems } = parseProject(
+      withStages(`${chain(1_001)}\nbroken:\n  promt: x`),
+    )
+    expect(problems).toEqual(refused)
   })
 })
 
@@ -621,7 +696,7 @@ describe('the problems of a file', () => {
 })
 
 describe('a YAML text that is not plain data', () => {
-  test('with a tag is one problem with the code yaml_tag at the place of the tag', () => {
+  test('with a tag is a problem with the code yaml_tag at the place of the tag, and a fault beside it is reported', () => {
     const { definition, problems } = parseProject(
       changed(
         'agent: planner\n',
@@ -639,6 +714,7 @@ describe('a YAML text that is not plain data', () => {
         message:
           'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
       },
+      expect.objectContaining({ code: 'unknown_key', path: `${plan}/promt` }),
     ])
     expect(definition).toBeUndefined()
   })
@@ -662,7 +738,7 @@ describe('a YAML text that is not plain data', () => {
     expect(definition).toBeUndefined()
   })
 
-  test('with a key that comes twice in one map is one problem with the code yaml_duplicate_key at the second key', () => {
+  test('with a key that comes twice in one map is a problem with the code yaml_duplicate_key at the second key, and a fault beside it is reported', () => {
     const { definition, problems } = parseProject(
       changed(
         'agent: planner\n',
@@ -678,12 +754,13 @@ describe('a YAML text that is not plain data', () => {
         line: 17,
         column: 13,
       },
+      { code: 'unknown_key', path: `${plan}/promt` },
     ])
-    expect(problems).toHaveLength(1)
+    expect(problems).toHaveLength(2)
     expect(definition).toBeUndefined()
   })
 
-  test('that is no YAML is a problem with the code yaml_syntax where the fault stands', () => {
+  test('that is no YAML is a problem with the code yaml_syntax where the fault stands, and the file is not checked', () => {
     const { definition, problems } = parseProject(
       changed('  start: planning\n', '  start: planning\n\tpromt: x\n'),
     )
@@ -696,14 +773,16 @@ describe('a YAML text that is not plain data', () => {
         line: 11,
         column: 1,
       },
+      { level: 'unchecked', code: 'file_unchecked', path: '/' },
     ])
     expect(definition).toBeUndefined()
   })
 
-  test('that the YAML library warns about is a problem with the code yaml_syntax', () => {
+  test('that the YAML library warns about is a problem with the code yaml_syntax, and the file is not checked', () => {
     const { definition, problems } = parseProject(`%FOO bar\n---\n${project}`)
     expect(problems).toMatchObject([
       { level: 'error', code: 'yaml_syntax', file: 'project.yaml', path: '/' },
+      { level: 'unchecked', code: 'file_unchecked', path: '/' },
     ])
     expect(definition).toBeUndefined()
   })
@@ -713,11 +792,12 @@ describe('a YAML text that is not plain data', () => {
     ['only a comment', '# a project\n'],
     ['only the start of a document', '---\n'],
   ])(
-    'that holds %s is one problem at / with the code empty_file',
+    'that holds %s is a problem at / with the code empty_file, and the file is not checked',
     (_, text) => {
       const { definition, problems } = parseProject(text)
       expect(problems).toMatchObject([
         { level: 'error', code: 'empty_file', file: 'project.yaml', path: '/' },
+        { level: 'unchecked', code: 'file_unchecked', path: '/' },
       ])
       expect(definition).toBeUndefined()
     },

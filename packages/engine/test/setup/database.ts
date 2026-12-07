@@ -124,6 +124,11 @@ export async function startServer(
       'listen_addresses=127.0.0.1',
       '-c',
       'unix_socket_directories=',
+      // Why: the server looks for a deadlock only after this time, one
+      // second by default, and the helper for tests makes a deadlock a
+      // defect. A test that causes one then fails at once.
+      '-c',
+      'deadlock_timeout=50ms',
     ],
     onLog: (message) => {
       if (print) process.stderr.write(message)

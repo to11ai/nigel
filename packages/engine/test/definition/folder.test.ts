@@ -85,7 +85,7 @@ describe('the limits on the files', () => {
 
   // Why up to 450: loops nested 300 deep and more made the reading run out
   // of stack, after a few files had been read.
-  test('refuse loops nested past 64 levels of maps with one problem, also when they are nested 450 deep', () => {
+  test('refuse loops nested past 64 levels of maps with one problem, and the file is not checked, also when they are nested 450 deep', () => {
     // The top map, process and stages are three levels, and each loop adds
     // three more: the stage, loop and stages. The 65th level is the map
     // under loop of s20.
@@ -94,7 +94,7 @@ describe('the limits on the files', () => {
       path.push(`s${level}`, 'loop', ...(level < 20 ? ['stages'] : []))
     }
     for (const loops of [25, 100, 200, 300, 350, 400, 450]) {
-      let text = 'schema: v0\nname: deep\nprocess:\n  start: s0\n  stages:\n'
+      let text = 'schema: v1\nname: deep\nprocess:\n  start: s0\n  stages:\n'
       for (let level = 0; level < loops; level++) {
         const indent = ' '.repeat(4 + 3 * level)
         text += `${indent}s${level}:\n${indent} loop:\n${indent}  stages:\n`
@@ -112,12 +112,18 @@ describe('the limits on the files', () => {
           message:
             'a file of a definition nests maps and lists at most 64 deep',
         },
+        expect.objectContaining({
+          level: 'unchecked',
+          code: 'file_unchecked',
+          file: 'project.yaml',
+          path: '/',
+        }),
       ])
       expect(definition).toBeUndefined()
     }
   })
 
-  test('refuse front matter nested past 64 levels', async () => {
+  test('refuse front matter nested past 64 levels, and the file is not checked', async () => {
     const levels = Array.from(
       { length: 70 },
       (_, index) => `${' '.repeat(index)}k:`,
@@ -132,6 +138,10 @@ describe('the limits on the files', () => {
         code: 'limit',
         file: 'agents/deep.md',
         line: 65,
+      }),
+      expect.objectContaining({
+        code: 'file_unchecked',
+        file: 'agents/deep.md',
       }),
     ])
   })

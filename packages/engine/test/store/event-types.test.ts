@@ -1,0 +1,200 @@
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { Exit, Schema } from 'effect'
+import { describe, expect, test } from 'vitest'
+import { eventTypes } from '../../src/store/event-types.ts'
+import { publishedPayloadSchemas } from '../../src/store/json-schema.ts'
+import { engineRoot } from '../guards/source.ts'
+
+// The JSON Schemas of the payloads are committed under schemas/events, one
+// file for each type and version. Run the tests in update mode
+// (`pnpm --filter @nigel/engine test -u`) to write them again from the code.
+const registered = Object.entries(eventTypes).map(([type, entry]) => ({
+  type,
+  entry,
+  file: `${type}.v${entry.v}.json`,
+}))
+
+type JsonObject = { readonly [keyword: string]: unknown }
+
+describe('the registry of event types', () => {
+  test('holds comment.added, a process event whose text is content', () => {
+    const { payload: _, ...entry } = eventTypes['comment.added']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+  })
+
+  test('holds artifact.added: a link that can have a title, or a document that has one', () => {
+    const { payload, ...entry } = eventTypes['artifact.added']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['title', 'url', 'document'],
+      references: ['document'],
+      endsAttempt: false,
+    })
+    const document = {
+      digest:
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      size: 0,
+    }
+    const fits = Schema.is(payload)
+    expect(fits({ url: 'https://example.com/acme/api/pull/1' })).toBe(true)
+    expect(
+      fits({ title: 'PR', url: 'https://example.com/acme/api/pull/1' }),
+    ).toBe(true)
+    // A link is an `http` or `https` address without white space, so no
+    // board gets a link that runs a script when a person follows it.
+    expect(fits({ url: 'http://example.com' })).toBe(true)
+    for (const url of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://example.com/plan',
+      ' https://example.com',
+      'https:/example.com',
+      'https://',
+      'https://example.com/a b',
+      'https://example.com\njavascript:alert(1)',
+    ]) {
+      expect(fits({ url }), url).toBe(false)
+    }
+    expect(fits({ title: 'Plan', document })).toBe(true)
+    expect(fits({ document })).toBe(false)
+    expect(fits({ title: 'Plan' })).toBe(false)
+    expect(fits({ document: { digest: 'x', size: 0 } })).toBe(false)
+    expect(fits({ document: { ...document, size: -1 } })).toBe(false)
+  })
+
+  test.each([
+    {
+      type: 'run.started',
+      class: 'process',
+      content: [],
+      endsAttempt: false,
+    },
+    {
+      type: 'run.ended',
+      class: 'process',
+      content: ['result'],
+      endsAttempt: true,
+    },
+    {
+      type: 'agent.message',
+      class: 'stream',
+      content: ['text'],
+      endsAttempt: false,
+    },
+  ] as const)('holds $type, a $class event', ({ type, ...expected }) => {
+    const { payload: _, ...entry } = eventTypes[type]
+    expect(entry).toEqual({ ...expected, v: 1 })
+  })
+
+  test('holds task.created, a process event whose title and body are content', () => {
+    const { payload, ...entry } = eventTypes['task.created']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['title', 'body'],
+      endsAttempt: false,
+    })
+    const created = {
+      title: 'Add a health check',
+      body: 'GET /health answers 200.',
+      labels: ['agent'],
+      needs: ['tsk_01m904g9m0fparxt416r4hcvvb'],
+      number: 2,
+      definition: { version: 1, digest: 'a'.repeat(64) },
+    }
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    expect(Exit.isSuccess(decode(created))).toBe(true)
+    expect(Exit.isSuccess(decode({ ...created, stage: 'plan' }))).toBe(false)
+    expect(
+      Exit.isSuccess(
+        decode({ ...created, definition: { version: 1, digest: 'a' } }),
+      ),
+    ).toBe(false)
+  })
+
+  test.each(registered)('$type has a class and a version', ({ entry }) => {
+    expect(['process', 'stream']).toContain(entry.class)
+    expect(Number.isSafeInteger(entry.v) && entry.v >= 1).toBe(true)
+  })
+
+  test.each(registered)(
+    'every content member of $type is a member of its schema',
+    ({ file, entry }) => {
+      const schema = publishedPayloadSchemas[file] as JsonObject
+      const shapes = (schema.anyOf as ReadonlyArray<JsonObject>) ?? [schema]
+      const members = shapes.flatMap((shape) =>
+        Object.keys((shape.properties as object) ?? {}),
+      )
+      expect(entry.content.filter((name) => !members.includes(name))).toEqual(
+        [],
+      )
+    },
+  )
+})
+
+describe('the published JSON Schemas of the payloads', () => {
+  test.each(registered)(
+    'the committed schema of $type is the one the code generates',
+    async ({ file }) => {
+      await expect(
+        `${JSON.stringify(publishedPayloadSchemas[file], null, 2)}\n`,
+      ).toMatchFileSnapshot(`../../schemas/events/${file}`)
+    },
+  )
+
+  test('there is no committed schema of a type that is not registered', () => {
+    const committed = readdirSync(join(engineRoot, 'schemas/events')).filter(
+      (name) => name !== 'vectors.json',
+    )
+    expect(committed.sort()).toEqual(registered.map(({ file }) => file).sort())
+  })
+
+  test.each(registered)(
+    'the schema of $type names the dialect 2020-12 and has no $id',
+    ({ file }) => {
+      const schema = publishedPayloadSchemas[file]
+      expect(schema?.$schema).toBe(
+        'https://json-schema.org/draft/2020-12/schema',
+      )
+      expect(schema).not.toHaveProperty('$id')
+    },
+  )
+
+  test.each(registered)(
+    'the schema of $type refuses an unknown member',
+    ({ file }) => {
+      const open = mapsIn(publishedPayloadSchemas[file])
+        .filter(({ schema }) => schema.additionalProperties !== false)
+        .map(({ at }) => at)
+      expect(open).toEqual([])
+      expect(mapsIn(publishedPayloadSchemas[file])).not.toEqual([])
+    },
+  )
+})
+
+interface Found {
+  // Where the schema lies in the published file, as a JSON pointer.
+  readonly at: string
+  readonly schema: JsonObject
+}
+
+// Every schema inside a JSON Schema that names the members of an object, or
+// that is an object without members, as a payload without members is.
+function mapsIn(schema: unknown, at = ''): ReadonlyArray<Found> {
+  if (typeof schema !== 'object' || schema === null) return []
+  const inner = Object.entries(schema).flatMap(([keyword, value]) =>
+    mapsIn(value, `${at}/${keyword}`),
+  )
+  const map =
+    'properties' in schema || ('type' in schema && schema.type === 'object')
+  return map ? [{ at, schema }, ...inner] : inner
+}

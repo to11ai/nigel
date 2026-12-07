@@ -1,0 +1,176 @@
+// The registry of event types. Each type has its class, the version of its
+// payload, the schema of its payload, its content members and whether it ends
+// an attempt. `append` refuses a type that the registry lacks, so a type that
+// no code writes yet needs no list of its own. A type is added here by the
+// issue that first writes it, in the order of the names.
+
+import { Schema } from 'effect'
+import { ContentReference } from './content.ts'
+
+// A member of any of the shapes that a payload can take.
+type MemberOf<T> = T extends unknown ? keyof T & string : never
+
+export interface EventTypeEntry {
+  readonly class: 'process' | 'stream'
+  /** The version of the payload. It stays 1 until 0.1 is released. */
+  readonly v: number
+  /** A payload is checked by it, with an unknown member as a fault. */
+  readonly payload: Schema.Top
+  /** The members that a person, an agent or an outside system wrote. */
+  readonly content: ReadonlyArray<string>
+  /**
+   * The members that hold a reference to stored content. `append` takes such
+   * a reference only from `store` of the same change.
+   */
+  readonly references?: ReadonlyArray<string>
+  readonly endsAttempt: boolean
+}
+
+// Why a function: it ties the content members to the members of the schema.
+const eventType = <P extends Schema.Top>(
+  entry: EventTypeEntry & {
+    readonly payload: P
+    readonly content: ReadonlyArray<MemberOf<P['Type']>>
+    readonly references?: ReadonlyArray<MemberOf<P['Type']>>
+  },
+) => entry
+
+// The hash of an event: 32 bytes in hex. Why the flag `u`: without it the
+// published schema holds no pattern.
+const hash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))
+
+// The title of an artifact. A link can have one, and a document has one.
+const artifactTitle = Schema.String.annotate({
+  description: 'The title of the artifact.',
+})
+
+export const eventTypes = {
+  'agent.message': eventType({
+    class: 'stream',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'A whole message of the agent.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
+  'artifact.added': eventType({
+    class: 'process',
+    v: 1,
+    // A link or a document, and never both.
+    payload: Schema.Union([
+      Schema.Struct({
+        title: Schema.optionalKey(artifactTitle),
+        // Why the pattern: a board shows a link so that a person can
+        // follow it, and a `javascript:` or `data:` link would run there.
+        url: Schema.String.check(
+          Schema.isPattern(/^https?:\/\/\S+$/u),
+        ).annotate({
+          description:
+            'The link: an http or https address without white space.',
+        }),
+      }),
+      Schema.Struct({
+        title: artifactTitle,
+        document: ContentReference.annotate({
+          description: 'The text of the document, stored once for its task.',
+        }),
+      }),
+    ]),
+    content: ['title', 'url', 'document'],
+    references: ['document'],
+    endsAttempt: false,
+  }),
+  'comment.added': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({ description: 'The text of the comment.' }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
+  'run.ended': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      state: Schema.Literals(['succeeded', 'failed', 'cancelled']).annotate({
+        description: 'The state in which the run ended.',
+      }),
+      result: Schema.optionalKey(
+        Schema.Json.annotate({
+          description: 'The result of the run: a JSON value or a reference.',
+        }),
+      ),
+      // `append` adds these two when the chain of the attempt is open.
+      stream_events: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description: 'The number of the stream events of the attempt.',
+        }),
+      ),
+      stream_hash: Schema.optionalKey(
+        hash.annotate({
+          description:
+            'The hash of the last stream event of the attempt, or of its run.started event when it has none.',
+        }),
+      ),
+    }),
+    content: ['result'],
+    endsAttempt: true,
+  }),
+  'run.started': eventType({
+    class: 'process',
+    v: 1,
+    // No member.
+    payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'task.created': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      title: Schema.String.annotate({ description: 'The title of the task.' }),
+      body: Schema.String.annotate({
+        description: 'The body of the task. It can be empty.',
+      }),
+      labels: Schema.Array(Schema.String).annotate({
+        description: 'The labels of the task.',
+      }),
+      needs: Schema.Array(
+        Schema.String.check(Schema.isPattern(/^tsk_[0-9a-hjkmnp-tv-z]{26}$/u)),
+      ).annotate({
+        description: 'The ids of the tasks of the project that it needs.',
+      }),
+      number: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description: 'The number of the task within its project.',
+      }),
+      definition: Schema.Struct({
+        version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+          description: 'The version of the definition snapshot.',
+        }),
+        digest: Schema.String.check(
+          Schema.isPattern(/^[0-9a-f]{64}$/u),
+        ).annotate({ description: 'The digest of the definition snapshot.' }),
+      }).annotate({
+        description: 'The definition snapshot that the task started with.',
+      }),
+    }),
+    content: ['title', 'body'],
+    endsAttempt: false,
+  }),
+}
+
+export type EventType = keyof typeof eventTypes
+
+/** The payload of an event type, as `append` takes it. */
+export type PayloadOf<T extends EventType> =
+  (typeof eventTypes)[T]['payload']['Type']
+
+/** The entry of a type, or nothing for a type that is not registered. */
+export function eventTypeOf(type: string): EventTypeEntry | undefined {
+  const registered: Readonly<Record<string, EventTypeEntry>> = eventTypes
+  return Object.hasOwn(registered, type) ? registered[type] : undefined
+}

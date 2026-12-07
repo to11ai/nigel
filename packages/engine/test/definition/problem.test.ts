@@ -1,7 +1,7 @@
 import { Schema } from 'effect'
 import { describe, expect, test } from 'vitest'
 import { parseDefinition } from '../../src/definition/parse.ts'
-import { Problem } from '../../src/definition/problem.ts'
+import { once, Problem } from '../../src/definition/problem.ts'
 
 const problem = {
   level: 'error',
@@ -15,7 +15,7 @@ const decode = Schema.decodeUnknownResult(Problem)
 describe('a problem', () => {
   test('of a parse is plain data that comes back the same from JSON', () => {
     const { problems } = parseDefinition({
-      'project.yaml': 'schema: v1\nname: [acme]\nowner: alice\n',
+      'project.yaml': 'schema: v2\nname: [acme]\nowner: alice\n',
     })
     expect(problems.length).toBe(4)
     const json = JSON.stringify(
@@ -52,5 +52,26 @@ describe('a problem', () => {
     expect(decode({ ...problem, code: 'schema', level: 'fatal' })._tag).toBe(
       'Failure',
     )
+  })
+})
+
+describe('once', () => {
+  const unknownKey = {
+    level: 'error',
+    code: 'unknown_key',
+    file: 'project.yaml',
+    path: '/colour',
+    message: '"colour" is not a key of a project',
+  } as const
+
+  test('reports the same file, path, code and message once', () => {
+    expect(once([unknownKey, { ...unknownKey, line: 2, column: 1 }])).toEqual([
+      unknownKey,
+    ])
+  })
+
+  test('keeps two problems that differ in their code only', () => {
+    const other = { ...unknownKey, code: 'later_milestone' }
+    expect(once([unknownKey, other])).toEqual([unknownKey, other])
   })
 })

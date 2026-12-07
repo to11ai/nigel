@@ -57,6 +57,15 @@ _Avoid_: back, return, retry
 One pass through the stages of a loop.
 _Avoid_: iteration
 
+**Start**:
+A stage at which a task can begin. It stands at the top level of the process and needs nothing.
+
+**Result**:
+The typed value that a stage ends with. Expressions read it. A loop has none.
+
+**Subject**:
+What a person is asked to approve at an approval: the result of a stage, or one field of it.
+
 ### Tasks and the thread
 
 **Signal**:
@@ -73,6 +82,13 @@ The ordered history of one task. It is made of events.
 
 **Event**:
 One thing that happened to a task. It is recorded in the thread with who caused it, as a process event or a stream event (see [The event contract](docs/design/tasks-and-process.md#the-event-contract)).
+
+**Payload**:
+What an event holds besides who caused it and when, in the form that its type gives. It is made of content and structure.
+
+**Cursor**:
+A string that names a place in the thread of one task. A client gets it from the engine, keeps it and sends it back, and never interprets or makes one.
+_Avoid_: position, offset, sequence number
 
 **Head**:
 The task, the cursor and the hash of the newest process event of a thread. A person keeps it to see later that nothing is missing at the end.

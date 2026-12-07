@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { Context, Effect, Layer } from 'effect'
 import { inject, type ProvidedContext } from 'vitest'
-import { Database } from '../../src/store/database.ts'
+import { Database, DatabaseError } from '../../src/store/database.ts'
+import { migrate, readMigrations } from '../../src/store/migrate.ts'
 
 export interface TestDatabaseService {
   readonly name: string
@@ -12,9 +13,10 @@ export interface TestDatabaseService {
 }
 
 /**
- * A fresh database with a random name. It is dropped, with its connections,
- * when the scope closes: at the end of the test for `it.effect`, and at the
- * end of the block for `layer(TestDatabase.layer)`.
+ * A fresh database with a random name, on which the migrations that ship have
+ * run with the owner role. It is dropped, with its connections, when the
+ * scope closes: at the end of the test for `it.effect`, and at the end of the
+ * block for `layer(TestDatabase.layer)`.
  */
 export const testDatabase = Effect.gen(function* () {
   // The name is hex behind a fixed prefix, so it needs no quoting.
@@ -23,15 +25,46 @@ export const testDatabase = Effect.gen(function* () {
   // reverse order, so the forced drop runs first and ends a statement that
   // still hangs, which closing the connections would wait for. The
   // connections open only with their first statement.
-  const owner = yield* Database.connect(
-    inDatabase('databaseOwnerAddress', name),
+  const owner = deadlockIsDefect(
+    yield* Database.connect(inDatabase('databaseOwnerAddress', name)),
   )
-  const app = yield* Database.connect(inDatabase('databaseAppAddress', name))
+  const app = deadlockIsDefect(
+    yield* Database.connect(inDatabase('databaseAppAddress', name)),
+  )
   yield* Effect.acquireRelease(onServer(`create database ${name}`), () =>
     onServer(`drop database ${name} with (force)`).pipe(Effect.orDie),
   )
+  yield* migrate(yield* readMigrations).pipe(
+    Effect.provideService(Database, owner),
+  )
   return { name, owner, app } satisfies TestDatabaseService
 })
+
+// Why: a change waits for the lock of its own task alone, so two changes can
+// never wait for each other. A deadlock that the server reports (40P01) is
+// therefore a fault of the engine. In a test it is a defect, so no test can
+// expect it or pass over it.
+const deadlockIsDefect = (database: Database['Service']) =>
+  Database.of({
+    query: (text, parameters) =>
+      dieOnDeadlock(database.query(text, parameters)),
+    transaction: (body) =>
+      dieOnDeadlock(
+        database.transaction((tx) =>
+          body({
+            query: (text, parameters) =>
+              dieOnDeadlock(tx.query(text, parameters)),
+          }),
+        ),
+      ),
+  })
+
+const dieOnDeadlock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.catchIf(
+    effect,
+    (error) => error instanceof DatabaseError && error.code === '40P01',
+    (error) => Effect.die(error),
+  )
 
 /** One test database for the tests of a block that `layer` opens. */
 export class TestDatabase extends Context.Service<

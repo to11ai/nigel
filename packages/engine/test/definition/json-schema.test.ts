@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { publishedSchemas } from '../../src/definition/json-schema.ts'
 import { stageKinds } from '../../src/definition/stage.ts'
 
-// The JSON Schemas that an editor reads are committed under schemas/v0. Run
+// The JSON Schemas that an editor reads are committed under schemas/v1. Run
 // the tests in update mode (`pnpm --filter @nigel/engine test -u`) to write
 // them again from the code.
 const names = ['project', 'agent', 'environment', 'signal'] as const
@@ -13,7 +13,7 @@ describe('the published JSON Schemas', () => {
     async (name) => {
       await expect(
         `${JSON.stringify(publishedSchemas[name], null, 2)}\n`,
-      ).toMatchFileSnapshot(`../../schemas/v0/${name}.json`)
+      ).toMatchFileSnapshot(`../../schemas/v1/${name}.json`)
     },
   )
 
@@ -45,6 +45,15 @@ describe('the published JSON Schemas', () => {
         .map(([key]) => `${at}/properties/${key}`),
     )
     expect(bare).toEqual([])
+  })
+
+  test('the key schema of the project schema takes v1 and tells the author to write it', () => {
+    expect(
+      schemaAt(publishedSchemas.project, '/properties/schema'),
+    ).toMatchObject({
+      enum: ['v1'],
+      description: 'The version of the definition language. Write v1.',
+    })
   })
 
   test.each([
