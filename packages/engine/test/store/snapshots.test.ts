@@ -1,5 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Deferred, Effect, Fiber } from 'effect'
+import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { canonical } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -512,6 +513,72 @@ describe('an apply with a target', () => {
           const stays = yield* activeDefinition(app, 'web')
           assert.strictEqual(stays?.project, web.project)
           assert.strictEqual(stays?.version, 1)
+        }),
+      ),
+  )
+
+  // Why: an apply that finds its name taken reads the project of the name
+  // next, and a rename in between leaves no project of that name to read.
+  it.effect(
+    'creates the project when a rename frees the name after another apply took it',
+    () =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          const files = yield* fixtureFiles
+          // Another apply, with the plain connection of the control plane.
+          const meanwhile = (other: DefinitionFiles, target?: string) =>
+            applyFiles(other, { project: target }).pipe(
+              Effect.provideService(Database, app),
+              Effect.provide(testTransactionClock),
+              Effect.orDie,
+            )
+          // The apply under test runs on a connection that lets the two
+          // other applies in between its statements: one creates the
+          // project of the name just before this apply writes the name, and
+          // one renames that project just before this apply reads it.
+          let taken: string | undefined
+          let freed = false
+          const between: Database['Service'] = {
+            ...app,
+            transaction: (body) =>
+              app.transaction((tx) =>
+                body({
+                  query: (text, parameters) =>
+                    Effect.gen(function* () {
+                      if (/^\s*insert into projects/u.test(text)) {
+                        if (taken === undefined) {
+                          taken = (yield* meanwhile(files)).project
+                        }
+                      } else if (
+                        /from projects where name = \$1 for update/u.test(
+                          text,
+                        ) &&
+                        taken !== undefined &&
+                        !freed
+                      ) {
+                        freed = true
+                        yield* meanwhile(named(files, 'web'), taken)
+                      }
+                      return yield* tx.query(text, parameters)
+                    }),
+                }),
+              ),
+          }
+          const reply = yield* applyFiles(files).pipe(
+            Effect.provideService(Database, between),
+          )
+          assert.isTrue(freed)
+          assert.strictEqual(reply.created, true)
+          assert.strictEqual(reply.version, 1)
+          assert.notStrictEqual(reply.project, taken)
+          assert.strictEqual(
+            (yield* activeDefinition(app, 'issue-to-pr'))?.project,
+            reply.project,
+          )
+          assert.strictEqual(
+            (yield* activeDefinition(app, 'web'))?.project,
+            taken,
+          )
         }),
       ),
   )
