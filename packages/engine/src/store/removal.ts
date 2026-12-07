@@ -97,18 +97,18 @@ export function removePayload(
         texts,
       )
 
-      // 3. The references of the event, and every content that no other
-      // event refers to.
-      const references = yield* tx.query(
-        `delete from event_contents where task = $1 and position = $2
-         returning digest`,
+      // 3. The contents that only this event refers to. They are deleted
+      // after step 7, in which the database takes the references of the
+      // event away: the role of the control plane deletes no reference.
+      const only = yield* tx.query(
+        `select distinct r.digest from event_contents r
+          where r.task = $1 and r.position = $2
+            and not exists (select 1 from event_contents o
+                             where o.task = r.task and o.digest = r.digest
+                               and o.position <> r.position)`,
         [task, position],
       )
-      const contents = yield* deleteUnreferenced(
-        tx,
-        task,
-        references.map((reference) => String(reference.digest)),
-      )
+      const digests = only.map((row) => String(row.digest))
 
       // 4. The copies that the state of the task keeps.
       const emptied = yield* emptyCopies(tx, task, type, run, payload)
@@ -139,7 +139,7 @@ export function removePayload(
       const kept = Object.fromEntries(
         Object.entries(payload).filter(([member]) => !content.includes(member)),
       )
-      const deleted = { contents, transcripts }
+      const deleted = { contents: digests.length, transcripts }
       yield* append({
         type: 'payload.removed',
         payload: {
@@ -158,8 +158,17 @@ export function removePayload(
         Effect.catchTag('CanonicalError', (error) => Effect.die(error)),
       )
 
-      // 7. The mark, which the removal event allows.
+      // 7. The mark, which the removal event allows, and the contents of
+      // step 3, to which nothing refers any more.
       yield* tx.query('select remove_payload($1, $2)', [task, position])
+      const gone = yield* deleteUnreferenced(tx, task, digests)
+      if (gone !== digests.length) {
+        return yield* Effect.die(
+          new Error(
+            `the removal of ${cursor} deleted ${gone} contents, and its event says ${digests.length}`,
+          ),
+        )
+      }
 
       // 8. The reply.
       return { removed: true, emptied, deleted, same } as const
@@ -185,31 +194,51 @@ const referencedTexts = Effect.fnUntraced(function* (
   )
 })
 
-// The value of a content member, with a reference of the event followed to
-// its text.
+// The value of a content member, with each reference of the event followed
+// to its text, at any depth. `found` takes the text of each reference.
 function resolved(
   value: unknown,
   position: unknown,
   texts: ReadonlyMap<string, string>,
+  found: Array<string>,
 ): unknown {
-  if (!isObject(value) || typeof value.digest !== 'string') return value
-  return texts.get(`${position}:${value.digest}`) ?? value
+  if (Array.isArray(value)) {
+    return value.map((item) => resolved(item, position, texts, found))
+  }
+  if (!isObject(value)) return value
+  const text =
+    typeof value.digest === 'string'
+      ? texts.get(`${position}:${value.digest}`)
+      : undefined
+  if (text !== undefined) {
+    found.push(text)
+    return text
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([name, inner]) => [
+      name,
+      resolved(inner, position, texts, found),
+    ]),
+  )
 }
 
-// The canonical forms of the content members of a payload. Why an empty
+// The canonical forms of the content members of a payload, and of each text
+// that a reference inside one of them leads to. Why the texts too: a result
+// can hold a reference among other members, and it then holds the same
+// content as an event whose member is that reference alone. Why an empty
 // text is left out: it holds no text, and every empty body would match it.
 const contentForms = (
   payload: Members,
   content: ReadonlyArray<string>,
   position: unknown,
   texts: ReadonlyMap<string, string>,
-) =>
-  Effect.forEach(
-    content.filter((member) => Object.hasOwn(payload, member)),
-    (member) =>
-      canonical(resolved(payload[member], position, texts)).pipe(
-        Effect.orElseSucceed(() => undefined),
-      ),
+) => {
+  const found: Array<string> = []
+  const values = content
+    .filter((member) => Object.hasOwn(payload, member))
+    .map((member) => resolved(payload[member], position, texts, found))
+  return Effect.forEach([...values, ...found], (value) =>
+    canonical(value).pipe(Effect.orElseSucceed(() => undefined)),
   ).pipe(
     Effect.map(
       (forms) =>
@@ -220,6 +249,7 @@ const contentForms = (
         ),
     ),
   )
+}
 
 // Every other process event of the task that is not removed and whose
 // payload holds the same value in a content member, in the order of the

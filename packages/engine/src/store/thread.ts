@@ -4,7 +4,8 @@
 
 import { Effect } from 'effect'
 import type { DefinitionFiles } from '../definition/parse.ts'
-import { type CursorError, positionOf } from './cursor.ts'
+import { canonical } from './canonical.ts'
+import { type CursorError, cursorOf, positionOf } from './cursor.ts'
 import type { DatabaseError, Row, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
@@ -12,7 +13,11 @@ import { eventTypeOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { NotFoundError } from './not-found.ts'
 import { snapshotDigest } from './snapshots.ts'
-import { isRemovalMark, keptByCursor } from './structure.ts'
+import {
+  allowingRemoval,
+  isRemovalMark,
+  removalsByCursor,
+} from './structure.ts'
 
 /** The columns of an event that `eventOf` reads. */
 export const eventColumns =
@@ -48,20 +53,30 @@ export interface ReadOptions {
   readonly after?: string | undefined
   /** One class alone. */
   readonly class?: Event['class'] | undefined
-  /** The events of one page. */
+  /** The events of one page: a whole number from 1 to the default. */
   readonly limit?: number | undefined
 }
 
 /**
  * One page of a thread, oldest first, from its start or after a cursor. A
  * cursor that this task did not give is a `CursorError`. A client reads on
- * after the cursor of the last event of a page.
+ * after the cursor of the last event of a page. A page of another size than
+ * a whole number from 1 to the default is a fault of the caller, which
+ * checks what a client sent.
  */
 export const readThread = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
   options: ReadOptions = {},
 ) {
+  const limit = options.limit ?? defaults.thread.page
+  if (!Number.isInteger(limit) || limit < 1 || limit > defaults.thread.page) {
+    return yield* Effect.die(
+      new Error(
+        `a page of a thread holds from 1 to ${defaults.thread.page} events, and not ${limit}`,
+      ),
+    )
+  }
   yield* taskExists(on, task)
   const after =
     options.after === undefined ? 0 : yield* positionOf(task, options.after)
@@ -115,6 +130,7 @@ export const threadHead = Effect.fnUntraced(function* (
 
 /** The check of a thread that fails for an event, or for a kept head. */
 export type ThreadField =
+  | 'cursor'
   | 'payload_hash'
   | 'prev_hash'
   | 'hash'
@@ -156,15 +172,16 @@ const chainKey = (event: Event) =>
 
 /**
  * Reads a thread in order, in pages, and works out every hash again from what
- * the thread itself holds. The output of each attempt is checked against the
- * number and the last hash that the end of the attempt holds, and the digest
- * of the stored snapshot of the task against the one in `task.created`. A
- * removed payload is not hashed again, and the check reads its structure,
- * which its removal event kept; a mark that no removal event names fails
- * with `removed`. With
- * a head that a person kept, it then checks that the thread holds that event
- * with that hash. A cursor of the head that this task did not give is a
- * `CursorError`. A chain that lost its end still fits; only a kept head shows
+ * the thread itself holds. An event that does not lie at the place that its
+ * cursor names fails with `cursor`. The output of each attempt is checked
+ * against the number and the last hash that the end of the attempt holds, and
+ * the digest of the stored snapshot of the task against the one in
+ * `task.created`. A removed payload is not hashed again, and the check reads
+ * its structure, which its removal event kept. A mark fails with `removed`
+ * when it names no later removal event of its cursor, or another time or
+ * actor than that event has. With a head that a person kept, it then checks
+ * that the thread holds that event with that hash. A cursor of the head that
+ * this task did not give is a `CursorError`. A chain that lost its end still fits; only a kept head shows
  * it.
  */
 export const verifyThread = Effect.fnUntraced(function* (
@@ -181,14 +198,18 @@ export const verifyThread = Effect.fnUntraced(function* (
   let process = zeros
   // The open stream chain of each attempt so far.
   const chains = new Map<string, Chain>()
-  // The kept members of each removed event. Why the removal events are read
-  // first: the removal event that names a mark comes later in the thread.
+  // The removal events, by their own cursor, with their places. Why they are
+  // read first: the removal event that a mark names comes later in the
+  // thread.
   const removals = yield* on.query(
     `select ${eventColumns} from events
       where task = $1 and type = 'payload.removed' order by position`,
     [task],
   )
-  const kept = keptByCursor(removals.map(eventOf))
+  const allowed = removalsByCursor(removals.map(eventOf))
+  const places = new Map(
+    removals.map((row) => [String(row.cursor), Number(row.position)]),
+  )
   for (;;) {
     const rows = yield* rowsAfter(on, task, after, {})
     for (const row of rows) {
@@ -196,20 +217,35 @@ export const verifyThread = Effect.fnUntraced(function* (
       // A removed payload is the mark. What the check reads besides the
       // hashes is its structure: the members that its removal event kept.
       const marked = isRemovalMark(event.payload)
-      const members = marked ? kept.get(event.cursor) : undefined
+      const allowing = marked ? allowingRemoval(event, allowed) : undefined
       const structure =
-        members === undefined
+        allowing === undefined
           ? event.payload
-          : { ...members, ...(event.payload as object) }
+          : { ...allowing.kept, ...(event.payload as object) }
+      // Why the mark is compared: no hash covers it. The hash of the removal
+      // event covers its time and its actor, and its payload names the
+      // event that it removed.
+      const markFits =
+        isRemovalMark(event.payload) &&
+        allowing !== undefined &&
+        (places.get(allowing.event.cursor) ?? 0) > Number(row.position) &&
+        event.payload.removed.at === allowing.event.at &&
+        (yield* sameValue(event.payload.removed.by, allowing.event.actor))
       const key = chainKey(event)
       const chain = key === undefined ? undefined : chains.get(key)
       const before = event.class === 'process' ? process : chain?.end
       const ends = eventTypeOf(event.type)?.endsAttempt === true
+      // Why the place is checked: the hashes cover the cursor and not the
+      // place of the row, and a client reads on after a cursor.
       const field =
-        (yield* faultOf(event, before, marked)) ??
-        (ends && !endFits(structure, chain) ? 'stream' : undefined) ??
-        (marked && members === undefined ? 'removed' : undefined) ??
-        (yield* definitionFault(on, event.task, event.type, structure))
+        cursorOf(task, Number(row.position)) !== event.cursor
+          ? 'cursor'
+          : ((yield* faultOf(event, before, marked)) ??
+            // Before `stream`: a mark that nothing allows gives the end of
+            // an attempt no structure, and the fault is the mark.
+            (marked && !markFits ? 'removed' : undefined) ??
+            (ends && !endFits(structure, chain) ? 'stream' : undefined) ??
+            (yield* definitionFault(on, event.task, event.type, structure)))
       if (field !== undefined) {
         return { fits: false, cursor: event.cursor, type: event.type, field }
       }
@@ -245,6 +281,14 @@ export const verifyThread = Effect.fnUntraced(function* (
   }
   return { fits: true, events }
 })
+
+// Whether two values have the same canonical form. A value that the form
+// refuses is the same as none.
+const sameValue = (a: unknown, b: unknown) =>
+  Effect.all([canonical(a), canonical(b)]).pipe(
+    Effect.map(([one, other]) => one === other),
+    Effect.orElseSucceed(() => false),
+  )
 
 // The field of the first check that an event fails, or nothing when it fits.
 // `before` is the hash of the event before it in its chain, or nothing for a

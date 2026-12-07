@@ -105,12 +105,40 @@ describe('a test database', () => {
       assert.strictEqual(error.code, '42501')
     }),
   )
+
+  it.effect('names the constraint that a statement broke', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      yield* owner.query('create table pair (id int primary key)')
+      yield* owner.query('insert into pair values (1)')
+      const error = yield* Effect.flip(
+        owner.query('insert into pair values (1)'),
+      )
+      // 23505 is unique_violation.
+      assert.strictEqual(error.code, '23505')
+      assert.strictEqual(error.constraint, 'pair_pkey')
+      // A fault without a constraint names none.
+      const other = yield* Effect.flip(owner.query('select 1 / 0'))
+      assert.strictEqual(other.constraint, undefined)
+    }),
+  )
 })
 
 // A server that NIGEL_TEST_DATABASE_URL names decides its own logins.
 describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))(
   'the test server',
   () => {
+    // Why the short time: the server looks for a deadlock only after it,
+    // and a test shall not wait a second to show one.
+    it.effect('looks for a deadlock after 50 ms', () =>
+      Effect.gen(function* () {
+        const { owner } = yield* testDatabase
+        assert.deepStrictEqual(yield* owner.query('show deadlock_timeout'), [
+          { deadlock_timeout: '50ms' },
+        ])
+      }),
+    )
+
     // embedded-postgres starts a server with the user `postgres` and the
     // password `password` unless it is told otherwise.
     //
@@ -170,7 +198,7 @@ describe('a deadlock', () => {
   // Why: a change waits for the lock of its own task alone, so two changes
   // can never wait for each other. A deadlock that the server reports is a
   // fault of the engine, and no test can expect it or pass over it.
-  it.effect('is a defect in a test, and the server finds it at once', () =>
+  it.effect('is a defect in a test', () =>
     Effect.gen(function* () {
       const { owner } = yield* testDatabase
       yield* owner.query('create table pair (id int primary key)')
@@ -215,11 +243,6 @@ describe('a deadlock', () => {
         assert.instanceOf(defect, DatabaseError)
         assert.strictEqual(defect.code, '40P01')
       }
-      // Why the short time: the server looks for a deadlock only after it,
-      // and a test shall not wait a second to show one.
-      assert.deepStrictEqual(yield* owner.query('show deadlock_timeout'), [
-        { deadlock_timeout: '50ms' },
-      ])
     }),
   )
 })

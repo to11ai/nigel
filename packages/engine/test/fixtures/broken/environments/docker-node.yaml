@@ -1,0 +1,9 @@
+sandbox: docker
+image: node:24
+secrets: [GITHUB_TOKEN]
+setup:
+  - git clone "https://x-access-token:$GITHUB_TOKEN@github.com/acme/api.git" .
+  - npm ci
+start:
+  - git fetch origin
+  - git checkout "task/$NIGEL_TASK_ID" 2>/dev/null || git checkout -b "task/$NIGEL_TASK_ID"

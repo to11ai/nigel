@@ -57,6 +57,15 @@ _Avoid_: back, return, retry
 One pass through the stages of a loop.
 _Avoid_: iteration
 
+**Start**:
+A stage at which a task can begin. It stands at the top level of the process and needs nothing.
+
+**Result**:
+The typed value that a stage ends with. Expressions read it. A loop has none.
+
+**Subject**:
+What a person is asked to approve at an approval: the result of a stage, or one field of it.
+
 ### Tasks and the thread
 
 **Signal**:
@@ -84,7 +93,7 @@ The part of a payload that a person, an agent or an outside system wrote: a text
 The part of a payload that the engine made: a stage, a number, a state, a digest. The state of a task is told again from it.
 
 **Removal**:
-Taking the content of one event out of the thread for good. A mark stays in its place that says when, by whom and why, and the structure stays.
+Taking the content of one event out of the thread for good. A mark stays in its place that says when and by whom and names the removal event, which says why, and the structure stays.
 _Avoid_: erase, erasure, redact, delete
 
 **Cursor**:

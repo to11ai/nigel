@@ -1,5 +1,6 @@
 import type { Milliseconds } from './duration.ts'
 import type { Problem } from './problem.ts'
+import { counted, megabytes } from './words.ts'
 
 // The default numbers of a definition. No other code of a definition holds
 // one of them. The table of default numbers in docs/design/implementation.md
@@ -27,6 +28,52 @@ export const definitionLimits = {
   // links that each point to the next folder twice make a walk that visits
   // a folder millions of times without reading a file.
   foldersAndLinks: 10_000,
+  // The most characters that a `maxLength` next to a pattern of a declared
+  // schema allows, for `pattern` and for the `propertyNames` next to
+  // `patternProperties`. Why: the length is checked before the pattern
+  // runs, so it bounds what a pattern reads.
+  patternLength: 1_000,
+  // The stages of one process, a loop and each stage inside it counted.
+  // Why: the check of the shape keeps, for each stage, which stages of its
+  // level it follows from and which follow from it, one bit each, so its
+  // memory grows with the square of the stages: 250 KB for 1,000 and more
+  // than 1 GB for the 70,000 that a file of 1 MB can hold.
+  stages: 1_000,
+} as const
+
+// The default numbers of expressions. No other code holds one of them. The
+// table of default numbers in docs/design/implementation.md holds the same
+// numbers.
+export const expressionLimits = {
+  // The characters of one expression, counted as code points.
+  characters: 2_000,
+  // The levels of one expression, as the parser of the CEL library counts
+  // them below the whole expression: each pair of parentheses, each `.` or
+  // `[]`, each call and each list or map adds one.
+  depth: 32,
+  // The items of a list in a value that an expression reads.
+  listItems: 1_000,
+  // The characters of a text that `matches` reads, counted as code points.
+  matchesCharacters: 1_000,
+  // The bytes of a text that an evaluation gives, such as a value of
+  // `with`, in its UTF-8 form. A KB is 1024 bytes, as the limits of a
+  // definition count it.
+  textBytes: 32 * 1024,
+  // The time that one evaluation may take. A second line: every other limit
+  // holds on its own.
+  deadline: 1_000 as Milliseconds,
+} as const
+
+// Numbers of the code that are no default numbers of the design: nobody
+// who writes a definition meets them, so the table of default numbers does
+// not hold them.
+export const codeLimits = {
+  // The schemas that one instance of the schema library compiles before a
+  // new instance takes its place. Why: an instance keeps the code of every
+  // schema that it compiled, and of every pattern, for its whole life,
+  // about 12 KB for a schema with one pattern, and a process that validates
+  // definitions lives long. A new instance takes about 10 ms.
+  schemasPerLibrary: 1_000,
 } as const
 
 // A definition that passes a limit on its files. The limit on one file names
@@ -46,14 +93,45 @@ export function limitPassed(
   return file === undefined ? problem : { ...problem, file, line: 1, column: 1 }
 }
 
+// The problem of a project file, as YAML read it, whose process holds more
+// stages than its limit, or nothing. The stages are counted whether a
+// schema would read them or not: the keys of the map of stages, and those
+// of the map of stages of each loop, at every depth. The problem stands at
+// the map of the stages of the process.
+export function stagesPassed(
+  file: string,
+  project: unknown,
+): Problem | undefined {
+  let count = 0
+  // Stops counting above the limit.
+  const walk = (stages: unknown) => {
+    if (!isMap(stages)) return
+    for (const stage of Object.values(stages)) {
+      count++
+      if (count > definitionLimits.stages) return
+      if (isMap(stage) && isMap(stage.loop)) walk(stage.loop.stages)
+    }
+  }
+  if (isMap(project) && isMap(project.process)) walk(project.process.stages)
+  if (count <= definitionLimits.stages) return undefined
+  return {
+    level: 'error',
+    code: 'limit',
+    file,
+    path: '/process/stages',
+    message: limitMessages.stages,
+  }
+}
+
+function isMap(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 export const limitMessages = {
   nesting: `a file of a definition nests maps and lists at most ${definitionLimits.nesting} deep`,
-  files: `a definition holds at most ${definitionLimits.files.toLocaleString('en-US')} files`,
+  files: `a definition holds at most ${counted(definitionLimits.files)} files`,
   fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
-  foldersAndLinks: `reading a definition passes through at most ${definitionLimits.foldersAndLinks.toLocaleString('en-US')} folders and links`,
+  foldersAndLinks: `reading a definition passes through at most ${counted(definitionLimits.foldersAndLinks)} folders and links`,
+  stages: `a process holds at most ${counted(definitionLimits.stages)} stages, the stages inside its loops included`,
 } as const
-
-function megabytes(bytes: number): string {
-  return `${bytes / (1024 * 1024)} MB`
-}

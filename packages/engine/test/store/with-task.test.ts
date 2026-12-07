@@ -3,6 +3,7 @@ import { Cause, DateTime, Deferred, Effect, Exit, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import { CanonicalError } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { newId } from '../../src/store/ids.ts'
 import { NotFoundError } from '../../src/store/not-found.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -257,6 +258,42 @@ describe('append', () => {
           const error = yield* Effect.flip(comment('half of a pair: \uD800'))
           assert.instanceOf(error, CanonicalError)
           assert.strictEqual(error.at, '/text')
+          assert.deepStrictEqual(yield* thread, [])
+        }),
+      ),
+  )
+
+  // `{"text":""}` around the text of a comment, in bytes.
+  const around = 11
+
+  it.effect('takes a payload whose canonical form is at the limit', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const text = 'x'.repeat(defaults.thread.payload - around)
+        const event = yield* comment(text)
+        assert.deepStrictEqual(event.payload, { text })
+      }),
+    ),
+  )
+
+  it.effect.each([
+    {
+      what: 'by one byte',
+      text: 'x'.repeat(defaults.thread.payload - around + 1),
+    },
+    // Half as many characters as the limit has bytes, of two bytes each.
+    {
+      what: 'in bytes, with fewer characters',
+      text: 'é'.repeat(defaults.thread.payload / 2),
+    },
+  ])(
+    'refuses a payload above the limit $what, with a defect that names the limit',
+    ({ text }) =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const message = yield* defectOf(comment(text))
+          assert.include(message, 'comment.added')
+          assert.include(message, `${defaults.thread.payload} bytes`)
           assert.deepStrictEqual(yield* thread, [])
         }),
       ),

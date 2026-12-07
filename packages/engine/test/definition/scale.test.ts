@@ -1,0 +1,183 @@
+import { describe, expect, test } from 'vitest'
+import { validateDefinition } from '../../src/definition/validate.ts'
+import { fixture } from '../helpers/fixtures.ts'
+
+// A definition that keeps its limits validates in bounded time and does not
+// throw, whatever the shape of its process. Each test writes a project.yaml
+// at the limit of 1,000 stages of one process, or above it near the limit
+// of 1 MB of one file.
+
+const fileBytes = 1024 * 1024
+const limit = 1_000
+// Why generous: other tests run at the same time, and the faults that these
+// tests guard against take minutes or hours, or crash.
+const bound = 10_000
+
+// One run stage, with more keys.
+const stage = (name: string, more = '') =>
+  `    ${name}:\n      run: x\n      environment: docker-node\n      repeatable: true\n${more}`
+
+// The example with its project.yaml replaced by a process of these stages,
+// the problems that validating it gives, and the time that it takes.
+async function validated(start: string, stages: string) {
+  const text = `schema: v1\nname: acme\nprocess:\n  start: ${start}\n  stages:\n${stages}`
+  const files = { ...(await fixture('issue-to-pr')), 'project.yaml': text }
+  const began = performance.now()
+  const { problems } = validateDefinition(files)
+  return { problems, took: performance.now() - began, bytes: text.length }
+}
+
+const shapeCodes = /^(needs_cycle|needs_other_start|parallel_stages)$/u
+
+describe('a process at the limit of its stages', () => {
+  test('a chain of 999 stages, each needing the one written after it', async () => {
+    const count = limit - 1
+    const chain = Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        index < count - 1 ? `      needs: s${index + 1}\n` : '',
+      ),
+    ).join('')
+    const last = `s${count - 1}`
+    const { problems, took } = await validated(
+      last,
+      `${chain}${stage('apart', `      needs: ${last}\n`)}`,
+    )
+    expect(problems.filter(({ code }) => shapeCodes.test(code))).toEqual([
+      expect.objectContaining({
+        code: 'parallel_stages',
+        path: '/process/stages/apart',
+        message: expect.stringContaining('"apart" and "s0"'),
+      }),
+    ])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('999 stages that need nothing, two of which meet', async () => {
+    const count = limit - 1
+    const roots = Array.from({ length: count }, (_, index) =>
+      stage(`s${index}`),
+    ).join('')
+    const { problems, took } = await validated(
+      's0',
+      `${roots}${stage('meet', '      needs: [s0, s1]\n')}`,
+    )
+    expect(problems.filter(({ code }) => shapeCodes.test(code))).toEqual([
+      expect.objectContaining({
+        code: 'needs_other_start',
+        path: '/process/stages/meet/needs',
+        message: expect.stringContaining('from "s0" and from "s1"'),
+      }),
+    ])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('999 stages that need nothing, all of which meet at one stage, give one problem', async () => {
+    const count = limit - 1
+    const names = Array.from({ length: count }, (_, index) => `s${index}`)
+    const { problems, took } = await validated(
+      's0',
+      `${names.map((name) => stage(name)).join('')}${stage('meet', `      needs: [${names.join(', ')}]\n`)}`,
+    )
+    const meetings = problems.filter(({ code }) => code === 'needs_other_start')
+    expect(meetings).toHaveLength(1)
+    expect(meetings[0]?.path).toBe('/process/stages/meet/needs')
+    // It names each of them once.
+    expect(meetings[0]?.message.match(/"s\d+"/gu)).toEqual(
+      names.map((name) => `"${name}"`),
+    )
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('500 stages that need nothing, each of which meets the ones before it at a stage of its own', async () => {
+    const count = limit / 2
+    // "m1" needs "r0" and "r1", and each later "m" the "m" before it and
+    // its own "r".
+    const stages = Array.from({ length: count }, (_, index) =>
+      index === 0
+        ? stage('r0')
+        : `${stage(`r${index}`)}${stage(`m${index}`, `      needs: [${index === 1 ? 'r0' : `m${index - 1}`}, r${index}]\n`)}`,
+    ).join('')
+    const { problems, took } = await validated('r0', stages)
+    const meetings = problems.filter(({ code }) => code === 'needs_other_start')
+    expect(meetings.map(({ path }) => path)).toEqual(
+      Array.from(
+        { length: count - 1 },
+        (_, index) => `/process/stages/m${index + 1}/needs`,
+      ),
+    )
+    // The last one names every one of the 500.
+    expect(meetings.at(-1)?.message.match(/"r\d+"/gu)).toHaveLength(count)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('1,000 stages, each reading the result of a stage that no stage is', async () => {
+    const count = limit
+    const chain = Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        `${index > 0 ? `      needs: s${index - 1}\n` : ''}      when: 'has(task.results.nosuch${index})'\n`,
+      ),
+    ).join('')
+    const { problems, took } = await validated('s0', chain)
+    const unknown = problems.filter(({ code }) => code === 'unknown_name')
+    expect(unknown).toHaveLength(count)
+    expect(unknown[1]).toMatchObject({
+      path: '/process/stages/s1/when',
+      message:
+        '"task.results.nosuch1" names no stage: no stage has the name "nosuch1"',
+    })
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
+describe('a process above the limit of its stages', () => {
+  test('70,000 stages in a file near 1 MB are refused without building the order of the process', async () => {
+    const count = 70_000
+    const stages = Array.from(
+      { length: count },
+      (_, index) => `    s${index}: {}\n`,
+    ).join('')
+    const before = process.memoryUsage().arrayBuffers
+    const { problems, took, bytes } = await validated('s0', stages)
+    const grew = process.memoryUsage().arrayBuffers - before
+    expect(bytes).toBeGreaterThan(fileBytes * 0.85)
+    expect(bytes).toBeLessThan(fileBytes)
+    expect(
+      problems
+        .filter(({ file }) => file === 'project.yaml')
+        .map(({ code, path }) => `${code} ${path}`),
+    ).toEqual(['limit /process/stages', 'file_unchecked /'])
+    // The order of 70,000 stages takes more than 1 GB.
+    expect(grew).toBeLessThan(16 * 1024 * 1024)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
+describe('the whole of task.results', () => {
+  test('read by 1,000 stages', async () => {
+    const count = limit
+    const chain = Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        `${index > 0 ? `      needs: s${index - 1}\n` : ''}      when: 'size(task.results) > 0'\n`,
+      ),
+    ).join('')
+    const { problems, took } = await validated('s0', chain)
+    expect(problems.filter(({ code }) => code === 'type_mismatch')).toEqual([])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
+describe('the hint for a name', () => {
+  test('near a long name keeps a few numbers for each letter, not a row as long as the name', async () => {
+    const { didYouMean } = await import('../../src/definition/words.ts')
+    const name = 'a'.repeat(5_000)
+    const before = process.memoryUsage().arrayBuffers
+    const hint = didYouMean(name.slice(1), [name, 'b'])
+    const grew = process.memoryUsage().arrayBuffers - before
+    expect(hint).toBe(`Did you mean "${name}"?`)
+    // A row as long as the name for each of its letters is 100 MB here.
+    expect(grew).toBeLessThan(1024 * 1024)
+  })
+})

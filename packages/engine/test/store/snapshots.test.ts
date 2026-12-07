@@ -1,7 +1,8 @@
 import { assert, describe, it } from '@effect/vitest'
-import { DateTime, Effect } from 'effect'
+import { DateTime, Deferred, Effect, Fiber } from 'effect'
 import { canonical } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { sha256 } from '../../src/store/hash.ts'
 import { decodeId, newId } from '../../src/store/ids.ts'
 import { NotFoundError } from '../../src/store/not-found.ts'
@@ -23,6 +24,20 @@ import {
   named,
 } from '../helpers/snapshots.ts'
 import { alice, comment, ids, insertTask, withStore } from '../helpers/store.ts'
+
+// Returns once a session of this database waits for a lock.
+const untilWaitingForLock = (owner: Database['Service']) =>
+  Effect.gen(function* () {
+    for (;;) {
+      const [row] = yield* owner.query(
+        `select count(*)::int as n from pg_locks l
+           join pg_stat_activity a using (pid)
+          where not l.granted and a.datname = current_database()`,
+      )
+      if (Number(row?.n) > 0) return
+      yield* Effect.yieldNow
+    }
+  })
 
 describe('applying a definition', () => {
   it.effect(
@@ -92,16 +107,18 @@ describe('applying a definition', () => {
           ])
           assert.deepStrictEqual((yield* applyFiles(files)).changed, [])
 
-          const { 'agents/builder.md': builder, ...rest } = files
+          // A file that goes, one that changes and one that is new. No stage
+          // names the signal file or the new agent.
+          const { 'signals/labeled-issue.yaml': _, ...rest } = files
           const next = yield* applyFiles({
             ...rest,
             'agents/planner.md': `${files['agents/planner.md']}\nBe brief.\n`,
-            'agents/reviewer.md': builder ?? '',
+            'agents/reviewer.md': files['agents/builder.md'] ?? '',
           })
           assert.deepStrictEqual(next.changed, [
-            'agents/builder.md',
             'agents/planner.md',
             'agents/reviewer.md',
+            'signals/labeled-issue.yaml',
           ])
         }),
       ),
@@ -135,6 +152,21 @@ describe('applying a definition', () => {
           )
           assert.strictEqual((yield* applyFiles(files)).version, 2)
 
+          // Nor is a definition applied whose files do not fit together.
+          const { 'agents/builder.md': _, ...withoutAgent } = files
+          const unfit = yield* applyDefinition(withoutAgent, alice)
+          assert.strictEqual(unfit.applied, false)
+          assert.deepStrictEqual(
+            unfit.problems
+              .filter(({ level }) => level === 'error')
+              .map(({ code }) => code),
+            ['unknown_agent'],
+          )
+          assert.strictEqual(
+            (yield* activeDefinition(app, first.project))?.version,
+            2,
+          )
+
           // Nor does it create a project.
           const other = yield* applyDefinition(named(broken, 'web'), alice)
           assert.strictEqual(other.applied, false)
@@ -154,19 +186,14 @@ describe('a snapshot', () => {
           const snapshot = yield* loadDefinition(app, project, 1)
           assert.strictEqual(snapshot.engine_version, '0.1.0')
           assert.strictEqual(snapshot.schema_version, 'v1')
-          assert.deepStrictEqual(snapshot.defaults, {
-            thread: { page: 500 },
-            definition: {
-              actionTimeout: 1_800_000,
-              gateTimeout: 604_800_000,
-              loopRounds: 3,
-              files: 1000,
-              fileBytes: 1_048_576,
-              totalBytes: 16_777_216,
-              nesting: 64,
-              foldersAndLinks: 10_000,
-            },
-          })
+          // The numbers that the code has, as JSON holds them.
+          assert.deepStrictEqual(
+            snapshot.defaults,
+            JSON.parse(JSON.stringify(defaults)),
+          )
+          const recorded = snapshot.defaults as typeof defaults
+          assert.strictEqual(recorded.thread.page, 500)
+          assert.strictEqual(recorded.expression.characters, 2000)
         }),
       ),
   )
@@ -414,13 +441,15 @@ describe('an apply with a target', () => {
           })
           assert.strictEqual(reply.applied, false)
           assert.deepStrictEqual(
-            reply.problems.map(({ level, code, file, path, line }) => ({
-              level,
-              code,
-              file,
-              path,
-              line,
-            })),
+            reply.problems
+              .filter(({ level }) => level === 'error')
+              .map(({ level, code, file, path, line }) => ({
+                level,
+                code,
+                file,
+                path,
+                line,
+              })),
             [
               {
                 level: 'error',
@@ -437,6 +466,52 @@ describe('an apply with a target', () => {
           const taken = yield* activeDefinition(app, 'issue-to-pr')
           assert.strictEqual(taken?.project, other.project)
           assert.strictEqual(taken?.version, 1)
+        }),
+      ),
+  )
+
+  // Why: each apply locks its own project, so two renames to one free name
+  // both pass the check, and the second one meets the name at its write.
+  it.effect(
+    'refuses a name that another apply takes at the same moment, and nothing changes',
+    () =>
+      withStore(({ owner, app }) =>
+        Effect.gen(function* () {
+          const files = yield* fixtureFiles
+          const web = yield* applyFiles(named(files, 'web'))
+          // The other apply: it has written the name and has not committed.
+          const written = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const other = yield* Effect.forkChild(
+            owner.transaction((tx) =>
+              Effect.gen(function* () {
+                yield* tx.query(
+                  'insert into projects (id, name) values ($1, $2)',
+                  ['prj_01m8xj3jm0ebsacsd61g9d528s', 'issue-to-pr'],
+                )
+                yield* Deferred.succeed(written, undefined)
+                yield* Deferred.await(release)
+              }),
+            ),
+          )
+          yield* Deferred.await(written)
+          const renaming = yield* Effect.forkChild(
+            applyDefinition(files, alice, { project: web.project }),
+          )
+          yield* untilWaitingForLock(owner)
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(other)
+          const reply = yield* Fiber.join(renaming)
+          assert.strictEqual(reply.applied, false)
+          assert.deepStrictEqual(
+            reply.problems
+              .filter(({ level }) => level === 'error')
+              .map(({ level, code, path }) => ({ level, code, path })),
+            [{ level: 'error', code: 'project_name_taken', path: '/name' }],
+          )
+          const stays = yield* activeDefinition(app, 'web')
+          assert.strictEqual(stays?.project, web.project)
+          assert.strictEqual(stays?.version, 1)
         }),
       ),
   )

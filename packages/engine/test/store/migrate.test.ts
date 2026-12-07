@@ -73,6 +73,29 @@ describe('migrations', () => {
       ),
   )
 
+  it.effect('apply each file once when two runs come at the same moment', () =>
+    asOwner(
+      Effect.gen(function* () {
+        const database = yield* Database
+        // The first file takes long enough that the second run reads the
+        // applied files before the first run has recorded one.
+        const slow: Migration = {
+          name: first.name,
+          text: `${first.text}select pg_sleep(0.3);\n`,
+        }
+        const applied = yield* Effect.all(
+          [migrate([slow, second]), migrate([slow, second])],
+          { concurrency: 2 },
+        )
+        assert.deepStrictEqual(applied.flat().sort(), [first.name, second.name])
+        assert.deepStrictEqual(
+          yield* database.query('select n from log order by n'),
+          [{ n: 1 }, { n: 2 }],
+        )
+      }),
+    ),
+  )
+
   it.effect('apply each file in a transaction of its own', () =>
     asOwner(
       Effect.gen(function* () {

@@ -10,7 +10,8 @@
         },
         "url": {
           "type": "string",
-          "description": "The link."
+          "pattern": "^https?:\\/\\/\\S+$",
+          "description": "The link: an http or https address without white space."
         }
       },
       "required": [
@@ -45,10 +46,11 @@
             "size"
           ],
           "additionalProperties": false,
-          "description": "The text of the document, stored once."
+          "description": "The text of the document, stored once for its task."
         }
       },
       "required": [
+        "title",
         "document"
       ],
       "additionalProperties": false
