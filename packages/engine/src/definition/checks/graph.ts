@@ -1,6 +1,7 @@
 import { JsonPointer } from 'effect'
 import type { Partly, ReadDefinition } from '../parse.ts'
 import type { Stage } from '../stage.ts'
+import { addBit, addBits, type Bits, hasBit, noBits } from './bits.ts'
 import { oncePerDefinition } from './check.ts'
 import { everyStage } from './stages.ts'
 
@@ -24,6 +25,10 @@ export interface Level {
   // The groups of its stages whose `needs` form a cycle, each in the order
   // of the file.
   readonly cycles: ReadonlyArray<ReadonlyArray<GraphStage>>
+  // What each of its stages follows from, by the index of the stage: the
+  // indexes of the stages that it needs, directly or through other stages.
+  // Nothing when its order is not known.
+  readonly follows: ReadonlyArray<Bits> | undefined
 }
 
 // The first fault, in the order of the file, that keeps the order of a
@@ -47,6 +52,8 @@ export interface GraphStage {
   // The JSON pointer of the stage in project.yaml.
   readonly path: string
   readonly level: Level
+  // Its place in the stages of its level, counted from 0.
+  readonly index: number
   // The loops that hold it, the nearest first.
   readonly loops: ReadonlyArray<GraphStage>
   // What it needs, in the order that it names them. Nothing when its
@@ -132,6 +139,7 @@ function build(read: ReadDefinition): ProcessGraph {
       stages: Array<GraphStage>
       unchecked: Unchecked | undefined
       cycles: Array<ReadonlyArray<GraphStage>>
+      follows: ReadonlyArray<Bits> | undefined
     }
   >()
   if (isMap(process?.stages)) {
@@ -141,6 +149,7 @@ function build(read: ReadDefinition): ProcessGraph {
       stages: [],
       unchecked: undefined,
       cycles: [],
+      follows: undefined,
     })
   }
   const byPath = new Map<string, GraphStage>()
@@ -156,6 +165,7 @@ function build(read: ReadDefinition): ProcessGraph {
       stage,
       path,
       level,
+      index: level.stages.length,
       loops,
       needs: undefined,
     }
@@ -171,13 +181,19 @@ function build(read: ReadDefinition): ProcessGraph {
         stages: [],
         unchecked: undefined,
         cycles: [],
+        follows: undefined,
       })
     }
   }
 
   const first = new Map<string, GraphStage>()
+  // The first stage of each name in each level, by the path of the level.
+  const firstIn = new Map<string, Map<string, GraphStage>>()
   for (const stage of stages) {
     if (!first.has(stage.name)) first.set(stage.name, stage)
+    const own = firstIn.get(stage.level.path) ?? new Map()
+    if (!own.has(stage.name)) own.set(stage.name, stage)
+    firstIn.set(stage.level.path, own)
   }
   // The places where a stage may stand that the parser did not read: the
   // maps of stages, and the inside of each stage that may be a loop. A name
@@ -195,10 +211,7 @@ function build(read: ReadDefinition): ProcessGraph {
   // A stage of the own level comes first, also one that was not read, so a
   // name does not bind to a stage of the same name in another level.
   const named = (name: string, level: string | undefined) => {
-    const own =
-      level === undefined
-        ? undefined
-        : levels.get(level)?.stages.find((stage) => stage.name === name)
+    const own = level === undefined ? undefined : firstIn.get(level)?.get(name)
     if (own !== undefined) return { stage: own, notRead: false }
     if (level !== undefined && unreadAt(level, name)) {
       return { stage: undefined, notRead: true }
@@ -227,30 +240,16 @@ function build(read: ReadDefinition): ProcessGraph {
     )
   }
 
-  // What each stage follows from, in a level whose order is known.
-  const follows = new Map<GraphStage, ReadonlySet<GraphStage>>()
   for (const level of levels.values()) {
     level.cycles = cyclesOf(level.stages)
     level.unchecked = uncheckedOf(level.stages, level.cycles)
-    if (level.unchecked !== undefined) continue
-    const visit = (stage: GraphStage): ReadonlySet<GraphStage> => {
-      const known = follows.get(stage)
-      if (known !== undefined) return known
-      const all = new Set<GraphStage>()
-      for (const { stage: earlier } of stage.needs ?? []) {
-        if (earlier === undefined) continue
-        all.add(earlier)
-        for (const before of visit(earlier)) all.add(before)
-      }
-      follows.set(stage, all)
-      return all
-    }
-    for (const stage of level.stages) visit(stage)
+    if (level.unchecked === undefined) level.follows = followsIn(level.stages)
   }
 
   const followsFrom = (later: GraphStage, earlier: GraphStage) => {
-    if (later.level !== earlier.level) return undefined
-    return follows.get(later)?.has(earlier)
+    const follows = later.level.follows?.[later.index]
+    if (later.level !== earlier.level || follows === undefined) return undefined
+    return hasBit(follows, earlier.index)
   }
 
   const starts: Array<Start> = []
@@ -327,56 +326,101 @@ function uncheckedOf(
   return undefined
 }
 
+// The stages of one level that it needs, in the order that it names them.
+function neededIn(stage: GraphStage): ReadonlyArray<GraphStage> {
+  return (stage.needs ?? []).flatMap(({ stage: needed }) =>
+    needed !== undefined && needed.level === stage.level ? [needed] : [],
+  )
+}
+
+// What each stage of a level without a cycle follows from, by its index.
+// The walk takes each stage after every stage that it needs, so it adds
+// what each of those follows from once. Why no recursion: a chain of
+// stages as long as a file allows would overflow the stack.
+function followsIn(stages: ReadonlyArray<GraphStage>): ReadonlyArray<Bits> {
+  const follows = stages.map(() => noBits(stages.length))
+  const waiting = stages.map((stage) => neededIn(stage).length)
+  const dependents = stages.map((): Array<GraphStage> => [])
+  for (const stage of stages) {
+    for (const needed of neededIn(stage)) dependents[needed.index]?.push(stage)
+  }
+  const ready = stages.filter(({ index }) => waiting[index] === 0)
+  for (let next = 0; next < ready.length; next++) {
+    const stage = ready[next] as GraphStage
+    const all = follows[stage.index] as Bits
+    for (const needed of neededIn(stage)) {
+      addBit(all, needed.index)
+      addBits(all, follows[needed.index] as Bits)
+    }
+    for (const later of dependents[stage.index] ?? []) {
+      const left = (waiting[later.index] ?? 0) - 1
+      waiting[later.index] = left
+      if (left === 0) ready.push(later)
+    }
+  }
+  return follows
+}
+
 // The groups of stages of one level whose `needs` form a cycle, a stage
 // that needs itself included, each in the order of the file. Tarjan's
-// algorithm for the strongly connected parts of a graph.
+// algorithm for the strongly connected parts of a graph, with its own stack
+// of the stages that it walks down: a chain of stages as long as a file
+// allows would overflow the stack of calls.
 function cyclesOf(
   stages: ReadonlyArray<GraphStage>,
 ): Array<ReadonlyArray<GraphStage>> {
-  const order = new Map(stages.map((stage, index) => [stage, index]))
-  const edges = (stage: GraphStage) =>
-    (stage.needs ?? []).flatMap(({ stage: needed }) =>
-      needed !== undefined && needed.level === stage.level ? [needed] : [],
-    )
   const index = new Map<GraphStage, number>()
   const low = new Map<GraphStage, number>()
   const stack: Array<GraphStage> = []
   const onStack = new Set<GraphStage>()
   const cycles: Array<ReadonlyArray<GraphStage>> = []
-  const connect = (stage: GraphStage) => {
+  // The stages that the walk is inside, each with what it needs and how
+  // many of those it has walked.
+  const path: Array<{
+    readonly stage: GraphStage
+    readonly needed: ReadonlyArray<GraphStage>
+    next: number
+  }> = []
+  const enter = (stage: GraphStage) => {
     index.set(stage, index.size)
-    low.set(stage, index.get(stage) ?? 0)
+    low.set(stage, index.size - 1)
     stack.push(stage)
     onStack.add(stage)
-    for (const needed of edges(stage)) {
-      if (!index.has(needed)) {
-        connect(needed)
-        low.set(stage, Math.min(low.get(stage) ?? 0, low.get(needed) ?? 0))
-      } else if (onStack.has(needed)) {
-        low.set(stage, Math.min(low.get(stage) ?? 0, index.get(needed) ?? 0))
+    path.push({ stage, needed: neededIn(stage), next: 0 })
+  }
+  const lower = (stage: GraphStage, to: number) =>
+    low.set(stage, Math.min(low.get(stage) ?? 0, to))
+  for (const start of stages) {
+    if (index.has(start)) continue
+    enter(start)
+    while (path.length > 0) {
+      const at = path[path.length - 1] as (typeof path)[number]
+      const needed = at.needed[at.next]
+      if (needed !== undefined) {
+        at.next++
+        if (!index.has(needed)) enter(needed)
+        else if (onStack.has(needed)) lower(at.stage, index.get(needed) ?? 0)
+        continue
+      }
+      path.pop()
+      const { stage } = at
+      const parent = path[path.length - 1]
+      if (parent !== undefined) lower(parent.stage, low.get(stage) ?? 0)
+      if (low.get(stage) !== index.get(stage)) continue
+      const part: Array<GraphStage> = []
+      for (;;) {
+        const member = stack.pop()
+        if (member === undefined) break
+        onStack.delete(member)
+        part.push(member)
+        if (member === stage) break
+      }
+      if (part.length > 1 || at.needed.includes(stage)) {
+        cycles.push(part.sort((a, b) => a.index - b.index))
       }
     }
-    if (low.get(stage) !== index.get(stage)) return
-    const part: Array<GraphStage> = []
-    for (;;) {
-      const member = stack.pop()
-      if (member === undefined) break
-      onStack.delete(member)
-      part.push(member)
-      if (member === stage) break
-    }
-    if (part.length > 1 || edges(stage).includes(stage)) {
-      cycles.push(
-        part.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)),
-      )
-    }
   }
-  for (const stage of stages) if (!index.has(stage)) connect(stage)
-  return cycles.sort(
-    (a, b) =>
-      (order.get(a[0] as GraphStage) ?? 0) -
-      (order.get(b[0] as GraphStage) ?? 0),
-  )
+  return cycles.sort((a, b) => (a[0]?.index ?? 0) - (b[0]?.index ?? 0))
 }
 
 function isMap(value: unknown): value is object {
