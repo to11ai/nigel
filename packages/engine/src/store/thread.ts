@@ -1,0 +1,214 @@
+// Reading a thread and checking it. A client reads a thread from a cursor, and
+// an event that is read holds no position. The check works out every hash
+// again (see What the thread proves in docs/design/tasks-and-process.md).
+
+import { Effect } from 'effect'
+import { type CursorError, positionOf } from './cursor.ts'
+import type { DatabaseError, Row, Statements } from './database.ts'
+import { defaults } from './defaults.ts'
+import type { Actor, Event, Trust } from './event.ts'
+import { eventHash, payloadHash } from './hash.ts'
+import { NotFoundError } from './not-found.ts'
+
+/** The columns of an event that `eventOf` reads. */
+export const eventColumns =
+  'task, position, cursor, class, type, v, actor, trust, run, attempt, payload, salt, payload_hash, prev_hash, hash_v, hash, at'
+
+/**
+ * An event as a client reads it. It leaves out the run, the attempt and the
+ * salt when it has none.
+ */
+export function eventOf(row: Row): Event {
+  return {
+    hash_v: Number(row.hash_v),
+    task: String(row.task),
+    cursor: String(row.cursor),
+    class: row.class as Event['class'],
+    type: String(row.type),
+    v: Number(row.v),
+    ...(row.run === null ? {} : { run: String(row.run) }),
+    ...(row.attempt === null ? {} : { attempt: Number(row.attempt) }),
+    actor: row.actor as Actor,
+    trust: row.trust as Trust,
+    payload: row.payload,
+    ...(row.salt === null ? {} : { salt: String(row.salt) }),
+    payload_hash: String(row.payload_hash),
+    prev_hash: String(row.prev_hash),
+    hash: String(row.hash),
+    at: (row.at as Date).toISOString(),
+  }
+}
+
+export interface ReadOptions {
+  /** A cursor that this task gave. The page starts after its event. */
+  readonly after?: string | undefined
+  /** One class alone. */
+  readonly class?: Event['class'] | undefined
+  /** The events of one page. */
+  readonly limit?: number | undefined
+}
+
+/**
+ * One page of a thread, oldest first, from its start or after a cursor. A
+ * cursor that this task did not give is a `CursorError`. A client reads on
+ * after the cursor of the last event of a page.
+ */
+export const readThread = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+  options: ReadOptions = {},
+) {
+  yield* taskExists(on, task)
+  const after =
+    options.after === undefined ? 0 : yield* positionOf(task, options.after)
+  const rows = yield* rowsAfter(on, task, after, options)
+  return rows.map(eventOf)
+})
+
+// The rows of one page of a thread, after a position, with their positions.
+const rowsAfter = (
+  on: Statements,
+  task: string,
+  after: number,
+  options: ReadOptions,
+) =>
+  on.query(
+    `select ${eventColumns} from events
+      where task = $1 and position > $2 and ($3::text is null or class = $3)
+      order by position limit $4`,
+    [task, after, options.class ?? null, options.limit ?? defaults.thread.page],
+  )
+
+/**
+ * The head of a thread: the task, the cursor and the hash of its newest
+ * process event. A person keeps it to see later that nothing is missing at
+ * the end of the thread.
+ */
+export interface Head {
+  readonly task: string
+  readonly cursor: string
+  readonly hash: string
+}
+
+/**
+ * The head of a thread, or nothing for a thread without a process event. On
+ * the connection of a transaction it sees the events of that transaction.
+ */
+export const threadHead = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+): Effect.fn.Return<Head | undefined, NotFoundError | DatabaseError> {
+  yield* taskExists(on, task)
+  const [row] = yield* on.query(
+    `select cursor, hash from events where task = $1 and class = 'process'
+      order by position desc limit 1`,
+    [task],
+  )
+  return row === undefined
+    ? undefined
+    : { task, cursor: String(row.cursor), hash: String(row.hash) }
+})
+
+/** The check of a thread that fails for an event, or for a kept head. */
+export type ThreadField = 'payload_hash' | 'prev_hash' | 'hash' | 'head'
+
+/**
+ * What the check of a thread gives: the number of its events, or the first
+ * event that does not fit with its cursor, its type and the field. A head
+ * whose event is gone names no type.
+ */
+export type Verdict =
+  | { readonly fits: true; readonly events: number }
+  | {
+      readonly fits: false
+      readonly cursor: string
+      readonly type?: string
+      readonly field: ThreadField
+    }
+
+// The hash before the first process event of a thread.
+const zeros = '0'.repeat(64)
+
+/**
+ * Reads a thread in order, in pages, and works out every hash again from what
+ * the thread itself holds. With a head that a person kept, it then checks
+ * that the thread holds that event with that hash. A cursor of the head that
+ * this task did not give is a `CursorError`. A chain that lost its end still
+ * fits; only a kept head shows it.
+ */
+export const verifyThread = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+  head?: { readonly cursor: string; readonly hash: string },
+): Effect.fn.Return<Verdict, CursorError | NotFoundError | DatabaseError> {
+  yield* taskExists(on, task)
+  const headPosition =
+    head === undefined ? undefined : yield* positionOf(task, head.cursor)
+  let events = 0
+  let after = 0
+  // The hash of the newest process event so far.
+  let process = zeros
+  for (;;) {
+    const rows = yield* rowsAfter(on, task, after, {})
+    for (const row of rows) {
+      const event = eventOf(row)
+      const field = yield* faultOf(event, process)
+      if (field !== undefined) {
+        return { fits: false, cursor: event.cursor, type: event.type, field }
+      }
+      if (event.class === 'process') process = event.hash
+      events += 1
+    }
+    const last = rows.at(-1)
+    if (last === undefined || rows.length < defaults.thread.page) break
+    after = Number(last.position)
+  }
+  if (head !== undefined) {
+    const [row] = yield* on.query(
+      'select type, hash from events where task = $1 and position = $2',
+      [task, headPosition],
+    )
+    if (row?.hash !== head.hash) {
+      return {
+        fits: false,
+        cursor: head.cursor,
+        ...(row === undefined ? {} : { type: String(row.type) }),
+        field: 'head',
+      }
+    }
+  }
+  return { fits: true, events }
+})
+
+// The field of the first check that an event fails, or nothing when it fits.
+// `process` is the hash of the process event before it.
+const faultOf = Effect.fnUntraced(function* (event: Event, process: string) {
+  const payload =
+    event.salt === undefined
+      ? undefined
+      : yield* payloadHash(event.salt, event.payload).pipe(
+          Effect.orElseSucceed(() => undefined),
+        )
+  if (payload !== event.payload_hash) return 'payload_hash'
+  // This engine knows the chain of the process events alone.
+  if (event.class !== 'process' || event.prev_hash !== process) {
+    return 'prev_hash'
+  }
+  const hash =
+    event.hash_v === 1
+      ? yield* eventHash(event).pipe(Effect.orElseSucceed(() => undefined))
+      : undefined
+  if (hash !== event.hash) return 'hash'
+  return undefined
+})
+
+const taskExists = Effect.fnUntraced(function* (on: Statements, task: string) {
+  const rows = yield* on.query('select 1 from tasks where id = $1', [task])
+  if (rows.length === 0) {
+    return yield* new NotFoundError({
+      what: 'task',
+      id: task,
+      message: `no task has the id ${task}`,
+    })
+  }
+})
