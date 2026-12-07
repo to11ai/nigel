@@ -6,11 +6,12 @@ import { manifests } from './source.ts'
 // "Versions" in docs/design/implementation.md.
 
 // The one list of packages that keep an exact version. Later issues extend
-// it: the expression library, the pattern engine and the protocol libraries.
+// it: the pattern engine and the protocol libraries.
 const exactPackages: ReadonlyArray<string> = [
   'embedded-postgres',
   '@effect/tsgo',
   '@effect/vitest',
+  '@marcbachmann/cel-js',
 ]
 
 const sections = [

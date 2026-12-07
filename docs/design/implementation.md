@@ -81,13 +81,13 @@ A tool or dependency is chosen as [AGENTS.md](../../AGENTS.md#dependencies) says
 | Database driver | `pg` | A client for PostgreSQL in plain JavaScript, with pooling, parameterized queries, transactions and `LISTEN`/`NOTIFY`. It lies behind a database service that nigel owns, and no other code sees a type of it, so it can be replaced. |
 | Test server, later the database of `nigel up` | `embedded-postgres` with PostgreSQL 18 | A Node.js package that starts a real PostgreSQL server from binaries that its packages for each platform hold, so a test needs no container runtime and no database installed on the machine. Its version names the version of PostgreSQL. 18.7 is the current minor release of 18, which the PostgreSQL project supports until November 2030. Its install script is denied: the option `autoRehydrateSymlinks` makes the links that the script would make. |
 | Types for development | `@types/node` on line 24, `@types/pg` | `pg` ships no types of its own. Line 24 of `@types/node` is the line of the oldest Node.js that nigel runs on. |
+| CEL expressions | `@marcbachmann/cel-js`, exactly 8.0.0 | Checked on 2026-12-07 against its documentation and by trial. It has no dependency and no install script. It parses with a limit on the depth: a limit of 33 takes 32 pairs of parentheses and refuses 33. It takes a function of nigel's own, and an operator registered for `int == string` holds for the other order and for `!=`. Its checker of names and types names the unknown key and the two types. It reads every JavaScript number as a number with a fraction and answers `false` for unlike types that it meets at run time, so [`src/definition/expression.ts`](../../packages/engine/src/definition/expression.ts), the one module that imports it, hands it whole numbers as integers and registers `==` for unlike types as a failure. It limits no list that a macro walks through, and it has no deadline: that module walks the lists that an expression reads first, and it runs an evaluation as a script of `node:vm` with a timeout. Its releases carry no proof of origin, so nothing but the registry vouches for its builds, and the lock file fixes what an install takes. The options with data are in #3. |
 
 A library that a later issue uses first is chosen when that issue starts, from options with current data:
 
 | For | Chosen by | Version |
 | --- | --- | --- |
 | JSON Schema | #3 | `^` range |
-| CEL expressions | #3 | exact |
 | Patterns in expressions and schemas | #3 | exact |
 | HTTP server | #15, or #13 if it starts first, because it serves the engine tools over HTTP | `^` range |
 | Engine tools for agents over MCP | #13, which also chooses the line of the library | `^` range |
@@ -102,7 +102,7 @@ nigel installs and runs without the Claude Code adapter. No library that calls a
   - `embedded-postgres`, because its version names the version of PostgreSQL that the tests run on.
   - `@effect/tsgo`, because each of its releases ships builds for the versions of TypeScript that it names, so it moves together with `typescript`.
   - `@effect/vitest`, because Effect releases it together with `effect` under one version number, and its modules are marked `@stability unstable`, so a minor release can break them.
-  - Later the CEL library, the pattern engine, the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
+  - The CEL library, and later the pattern engine, the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
 - **Installs.** nigel holds the credentials of its deployment. What gets installed, and when, counts for that.
   - An install takes exactly what the committed lock file names. Continuous integration installs with the frozen lock file, and a change of a dependency carries its change of the lock file in the same commit.
   - A new version of a dependency, also deep in the tree, is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). `minimumReleaseAge` in `pnpm-workspace.yaml` holds the same number. An exception names one package at one exact version, and a person approves it. pnpm also takes an exception for a whole package; nigel does not. **Why.** A dependency that was published an hour ago has been read by nobody.
@@ -312,7 +312,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Items of a list that an expression walks through | 1,000 |
 | Text that `matches` reads | 1,000 characters |
 | `maxLength` next to a `pattern` in a declared schema | 1,000 characters at most |
-| Time for one evaluation, where the runtime can stop one | 1 s |
+| Time for one evaluation | 1 s |
 | A new version of a dependency is taken after it has been public for | 7 d; `minimumReleaseAge` in `pnpm-workspace.yaml` holds it as 10080 minutes |
 | Files of one definition | 1,000 |
 | One file of a definition | 1 MB |
