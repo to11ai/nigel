@@ -194,7 +194,11 @@ const apply = (
       let at = yield* clock.time(tx)
       let found = target
       let created = false
-      if (found === undefined) {
+      // Why more than one round: another apply can take the name between
+      // the read above and the write, and a rename can free the name again
+      // before the project of the name is read. Each further round needs
+      // two more applies in those same places.
+      for (let round = 0; found === undefined && round < nameRounds; round++) {
         const id = yield* newId('prj', at)
         const inserted = yield* tx.query(
           `insert into projects (id, name) values ($1, $2)
@@ -213,7 +217,9 @@ const apply = (
       }
       if (found === undefined) {
         return yield* Effect.die(
-          new Error(`the project ${name} is neither there nor new`),
+          new Error(
+            `the project ${name} is neither there nor new after ${nameRounds} rounds`,
+          ),
         )
       }
       const project = found.id
@@ -277,6 +283,10 @@ const apply = (
     }),
   )
 }
+
+// The rounds in which an apply writes the name of a new project or reads
+// the project that holds it. A number of the code, which nobody meets.
+const nameRounds = 3
 
 interface LockedProject {
   readonly id: string
