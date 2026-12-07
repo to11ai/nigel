@@ -6,8 +6,8 @@ import { Budget, listOf, Text } from './values.ts'
 
 // `project.yaml`.
 export const ProjectFile = Schema.Struct({
-  schema: Schema.Literal('v0').annotate({
-    description: 'The version of the definition language. Write v0.',
+  schema: Schema.Literal('v1').annotate({
+    description: 'The version of the definition language. Write v1.',
   }),
   name: Text.annotate({
     description:

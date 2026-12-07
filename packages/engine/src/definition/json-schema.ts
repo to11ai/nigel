@@ -68,7 +68,7 @@ function published(schema: Schema.Top): JsonSchema.JsonSchema {
 }
 
 // The JSON Schemas of the files of a definition, generated from the schemas
-// that read them. The files under `schemas/v0` hold the same text.
+// that read them. The files under `schemas/v1` hold the same text.
 export const publishedSchemas = {
   project: published(ProjectFile),
   agent: published(AgentFile),
