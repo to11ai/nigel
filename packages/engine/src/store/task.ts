@@ -35,6 +35,9 @@ export interface Task {
   readonly updatedAt: DateTime.Utc
 }
 
+// The highest number of a task: what the column of the number holds.
+const highestNumber = 2_147_483_647
+
 /** The columns of a task that `taskOf` reads. */
 export const taskColumns =
   'id, project, number, definition_version, title, inputs, state, created_at, updated_at'
@@ -49,11 +52,12 @@ export const findTask = Effect.fnUntraced(function* (
   on: Statements,
   text: string,
 ) {
-  const short = /^(.+)#([1-9][0-9]{0,8})$/u.exec(text)
-  // Why at most 9 digits: the column of the number holds no more.
+  const short = /^(.+)#([1-9][0-9]{0,9})$/u.exec(text)
   const rows = isId('tsk', text)
     ? yield* on.query('select id from tasks where id = $1', [text])
-    : short === null
+    : // Why the limit: the column of the number holds no higher one, and
+      // the database would answer a higher one with an error.
+      short === null || Number(short[2]) > highestNumber
       ? []
       : yield* on.query(
           `select tasks.id from tasks join projects on projects.id = tasks.project
