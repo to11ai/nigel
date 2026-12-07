@@ -8,8 +8,9 @@ import { canonicalLimits } from './canonical.ts'
 export const defaults = {
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
-  // The events in one page of a thread.
-  thread: { page: 500 },
+  // The events in one page of a thread, and the bytes of the canonical form
+  // of the payload of one event.
+  thread: { page: 500, payload: 2 * 1024 * 1024 },
   // The limits of a definition.
   definition: definitionLimits,
 } as const

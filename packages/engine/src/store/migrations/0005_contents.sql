@@ -12,7 +12,20 @@ create table contents (
   -- The 16 random bytes of a salted content as 32 hex characters, null for a
   -- content that is not salted.
   salt text check (salt ~ '^[0-9a-f]{32}$'),
-  primary key (task, digest)
+  primary key (task, digest),
+  -- The digest names the text: it is the SHA-256 of the bytes of the salt,
+  -- when there is one, followed by the UTF-8 bytes of the text. Why here: the
+  -- hash of an event covers the digest in its payload and not the stored
+  -- text, so no role can write another text under a digest.
+  check (
+    digest = encode(
+      sha256(
+        coalesce(decode(salt, 'hex'), ''::bytea) || convert_to(text, 'UTF8')
+      ),
+      'hex'
+    )
+  ),
+  check (size = octet_length(convert_to(text, 'UTF8')))
 );
 
 create table event_contents (

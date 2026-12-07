@@ -46,6 +46,21 @@ describe('the registry of event types', () => {
     expect(
       fits({ title: 'PR', url: 'https://example.com/acme/api/pull/1' }),
     ).toBe(true)
+    // A link is an `http` or `https` address without white space, so no
+    // board gets a link that runs a script when a person follows it.
+    expect(fits({ url: 'http://example.com' })).toBe(true)
+    for (const url of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://example.com/plan',
+      ' https://example.com',
+      'https:/example.com',
+      'https://',
+      'https://example.com/a b',
+      'https://example.com\njavascript:alert(1)',
+    ]) {
+      expect(fits({ url }), url).toBe(false)
+    }
     expect(fits({ title: 'Plan', document })).toBe(true)
     expect(fits({ document })).toBe(false)
     expect(fits({ title: 'Plan' })).toBe(false)

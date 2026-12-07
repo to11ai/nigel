@@ -57,7 +57,14 @@ export const eventTypes = {
     payload: Schema.Union([
       Schema.Struct({
         title: Schema.optionalKey(artifactTitle),
-        url: Schema.String.annotate({ description: 'The link.' }),
+        // Why the pattern: a board shows a link so that a person can
+        // follow it, and a `javascript:` or `data:` link would run there.
+        url: Schema.String.check(
+          Schema.isPattern(/^https?:\/\/\S+$/u),
+        ).annotate({
+          description:
+            'The link: an http or https address without white space.',
+        }),
       }),
       Schema.Struct({
         title: artifactTitle,
