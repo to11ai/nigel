@@ -63,22 +63,23 @@ export function nearWords(
   }
   const sorted = [...places.keys()].sort()
   // The rows of the table, one for each letter of a word, kept for the
-  // next given word.
+  // next given word. A row holds only the cells near its diagonal (see
+  // `band`). Why: a row as long as the given word for each letter of a
+  // long name takes gigabytes.
   const rows: Array<Int32Array> = []
   return (given) => {
     const lower = given.toLowerCase()
-    const size = lower.length + 1
     const row = (depth: number) => {
       let at = rows[depth]
-      if (at === undefined || at.length < size) {
-        at = new Int32Array(size)
+      if (at === undefined) {
+        at = new Int32Array(band)
         rows[depth] = at
       }
       return at
     }
     const top = row(0)
-    for (let column = 0; column < size; column++) {
-      top[column] = Math.min(column, far)
+    for (let column = 0; column <= Math.min(near, lower.length); column++) {
+      top[column + near] = Math.min(column, far)
     }
     let nearest = -1
     let best = near
@@ -102,7 +103,7 @@ export function nearWords(
       const distance =
         Math.abs(word.length - lower.length) > near
           ? far
-          : (row(word.length)[lower.length] ?? far)
+          : (row(word.length)[lower.length - word.length + near] ?? far)
       const place = places.get(word) ?? index
       if (
         distance < best ||
@@ -124,6 +125,10 @@ export function nearWords(
 // stands for anything further.
 const near = 2
 const far = near + 1
+// The cells of a row of the table that can be `near` or less: the columns
+// at most `near` from its diagonal. The cell of `column` in the row for
+// `line` letters stands at `column - line + near`.
+const band = 2 * near + 1
 
 // The row of the table for the first `depth + 1` letters of `word` from
 // the row for its first `depth` letters: the number of letters to add,
@@ -141,7 +146,7 @@ function step(
   const letter = word[depth]
   const line = depth + 1
   const cell = (row: Int32Array, at: number, column: number) =>
-    Math.abs(at - column) > near ? far : (row[column] ?? far)
+    Math.abs(at - column) > near ? far : (row[column - at + near] ?? far)
   let least = far
   const from = Math.max(0, line - near)
   const to = Math.min(given.length, line + near)
@@ -156,7 +161,7 @@ function step(
               (given[column - 1] === letter ? 0 : 1),
             far,
           )
-    into[column] = value
+    into[column - line + near] = value
     least = Math.min(least, value)
   }
   return least

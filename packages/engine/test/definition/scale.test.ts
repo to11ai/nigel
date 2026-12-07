@@ -106,3 +106,16 @@ describe('a process near the limit of a file', () => {
     expect(took).toBeLessThan(bound)
   }, 60_000)
 })
+
+describe('the hint for a name', () => {
+  test('near a long name keeps a few numbers for each letter, not a row as long as the name', async () => {
+    const { didYouMean } = await import('../../src/definition/words.ts')
+    const name = 'a'.repeat(5_000)
+    const before = process.memoryUsage().arrayBuffers
+    const hint = didYouMean(name.slice(1), [name, 'b'])
+    const grew = process.memoryUsage().arrayBuffers - before
+    expect(hint).toBe(`Did you mean "${name}"?`)
+    // A row as long as the name for each of its letters is 100 MB here.
+    expect(grew).toBeLessThan(1024 * 1024)
+  })
+})
