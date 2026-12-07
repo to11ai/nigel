@@ -4,7 +4,7 @@ import {
   type ValidateFunction,
 } from 'ajv/dist/2020.js'
 import { Result } from 'effect'
-import { definitionLimits } from './limits.ts'
+import { codeLimits, definitionLimits } from './limits.ts'
 import { compilePattern } from './pattern.ts'
 import { type Fault, pointer } from './problem.ts'
 import { didYouMean, listed, quoted } from './words.ts'
@@ -53,22 +53,27 @@ const patternEngine = Object.assign(
   { code: 'compilePattern' },
 )
 
-// One instance for every schema. Why one: making an instance compiles the
-// meta-schemas, which takes several milliseconds. What a compile adds to it
-// is removed after each compile, so one definition never sees a schema of
-// another.
-const library = new Ajv2020({
-  allErrors: false,
-  validateFormats: false,
-  addUsedSchema: false,
-  strictSchema: true,
-  strictNumbers: true,
-  strictTypes: false,
-  strictTuples: false,
-  strictRequired: false,
-  logger: false,
-  code: { regExp: patternEngine },
-})
+// One instance for many schemas. Why: making an instance compiles the
+// meta-schemas, which takes several milliseconds. The schema that a compile
+// adds to it is removed after each compile, so one definition never sees a
+// schema of another. The instance still keeps the code of every schema that
+// it compiled, so after a number of them a new instance takes its place. A
+// schema compiled before still checks values with the code of its own.
+const newLibrary = () =>
+  new Ajv2020({
+    allErrors: false,
+    validateFormats: false,
+    addUsedSchema: false,
+    strictSchema: true,
+    strictNumbers: true,
+    strictTypes: false,
+    strictTuples: false,
+    strictRequired: false,
+    logger: false,
+    code: { regExp: patternEngine },
+  })
+let library = newLibrary()
+let compiled = 0
 
 // Compiles a declared schema and checks its limits. It does not throw.
 export function compileSchema(schema: unknown): CompiledSchema {
@@ -90,6 +95,11 @@ export function compileSchema(schema: unknown): CompiledSchema {
   if (findings.some(({ code }) => code === 'result_schema')) {
     return { schema: undefined, findings }
   }
+  if (compiled >= codeLimits.schemasPerLibrary) {
+    library = newLibrary()
+    compiled = 0
+  }
+  compiled++
   try {
     return { schema: { validate: library.compile(schema as object) }, findings }
   } catch (error) {

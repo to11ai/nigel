@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, test } from 'vitest'
 import {
   checkValue,
@@ -104,5 +106,38 @@ describe('a declared schema that does not compile', () => {
         path: ['properties', 'x', 'type'],
       },
     ])
+  })
+})
+
+describe('compiling many schemas', () => {
+  // A schema with a pattern of its own, as one definition after another
+  // brings them to a process that lives long.
+  const withPattern = (index: number) =>
+    text({ maxLength: 100, pattern: `^a${index}$` })
+
+  test('keeps no more memory after thousands of schemas, each with a pattern of its own', () => {
+    setFlagsFromString('--expose-gc')
+    const gc = runInNewContext('gc') as () => void
+    const heap = () => {
+      gc()
+      gc()
+      return process.memoryUsage().heapUsed
+    }
+    for (let index = 0; index < 500; index++) compileSchema(withPattern(index))
+    const before = heap()
+    for (let index = 500; index < 3_500; index++) {
+      compileSchema(withPattern(index))
+    }
+    // Each compile keeps about 12 KB while the library holds it.
+    expect((heap() - before) / (1024 * 1024)).toBeLessThan(20)
+  })
+
+  test('a schema compiled before thousands of others still checks a value', () => {
+    const first = declared(withPattern(0))
+    for (let index = 1; index < 2_500; index++)
+      compileSchema(withPattern(index))
+    expect(checkValue(first, { x: 'a0' })).toBeUndefined()
+    expect(checkValue(first, { x: 'a1' })).toMatchObject({ path: '/x' })
+    expect(checkValue(declared(withPattern(1)), { x: 'a1' })).toBeUndefined()
   })
 })
