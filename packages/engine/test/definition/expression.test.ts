@@ -187,6 +187,64 @@ describe('a fault is never read as false', () => {
       }),
   )
 
+  it.effect(
+    '== and != between a list or a map that holds a whole number and one that holds a text fail with type_mismatch',
+    () =>
+      Effect.gen(function* () {
+        const task = variables({ result: { l: [2], m: { a: 2 } } })
+        for (const text of [
+          'result.l == ["2"]',
+          'result.l != ["2"]',
+          '["2"] == result.l',
+          'result.m == {"a": "2"}',
+          'result.m != {"a": "2"}',
+          '[result.l] == [["2"]]',
+        ]) {
+          const error = yield* Effect.flip(evaluateCondition(text, task))
+          assert.strictEqual(error.code, 'type_mismatch', text)
+          assert.include(error.message, 'a whole number', text)
+          assert.include(error.message, 'a text', text)
+        }
+      }),
+  )
+
+  it.effect(
+    'in between a text and a list of whole numbers fails with type_mismatch',
+    () =>
+      Effect.gen(function* () {
+        const task = variables({ result: { l: [2], m: { a: 2 } } })
+        for (const text of ['"2" in result.l', '["2"] in [result.l]']) {
+          const error = yield* Effect.flip(evaluateCondition(text, task))
+          assert.strictEqual(error.code, 'type_mismatch', text)
+        }
+      }),
+  )
+
+  it.effect(
+    'inside a list or a map, numbers compare by value and null compares with every type',
+    () =>
+      Effect.gen(function* () {
+        const task = variables({
+          result: { l: [2], m: { a: 2 }, n: [null], labels: ['bug'] },
+        })
+        for (const [text, value] of [
+          ['result.l == [2.0]', true],
+          ['result.m == {"a": 2.0}', true],
+          ['result.l == [3]', false],
+          ['result.l != [2, 3]', true],
+          ['2.0 in result.l', true],
+          ['"a" in result.m', true],
+          ['"b" in result.m', false],
+          ['result.n == ["x"]', false],
+          ['null in result.l', false],
+          ['"bug" in result.labels', true],
+          ['result.l == []', false],
+        ] as const) {
+          assert.strictEqual(yield* evaluateCondition(text, task), value, text)
+        }
+      }),
+  )
+
   it.effect('null compares with a text', () =>
     Effect.gen(function* () {
       const task = variables({ result: { note: null } })

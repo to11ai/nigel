@@ -285,39 +285,6 @@ class Fault extends Error {
   }
 }
 
-// `==` and `!=` between two values of unlike types fail. Why: the library
-// answers false for unlike types that it meets at run time, so
-// `result.count == '2'` would be false in silence. A whole number and a
-// number with a fraction are both numbers and compare by value, and `null`
-// compares with every type. An operator for one order holds for the other
-// as well, and the one for `==` holds for `!=`.
-const comparedTypes = [
-  'int',
-  'uint',
-  'double',
-  'string',
-  'bool',
-  'bytes',
-  'list',
-  'map',
-  'type',
-] as const
-const numbers: ReadonlyArray<string> = ['int', 'uint', 'double']
-for (const [index, left] of comparedTypes.entries()) {
-  for (const right of comparedTypes.slice(index + 1)) {
-    if (numbers.includes(left) && numbers.includes(right)) continue
-    environment.registerOperator(
-      `${left} == ${right}`,
-      (a: unknown, b: unknown) => {
-        throw new Fault(
-          'type_mismatch',
-          `== and != compare two values of one type, and this compares ${kindOf(a)} with ${kindOf(b)}`,
-        )
-      },
-    )
-  }
-}
-
 // `matches(text, pattern)` is true when the pattern is found somewhere in
 // the text. It runs on the pattern engine of nigel, whose time grows only
 // with the length of the text, and it reads a text of at most the limit.
@@ -338,11 +305,227 @@ function matches(text: string, source: string): boolean {
 }
 environment.registerFunction(matchesSignature, matches)
 
-// The environment that checks types, without the `==` above for unlike
-// types. Why a second one: with those operators the checker of the library
-// accepts `int == string`. A whole number and a number with a fraction
-// compare by value, as at run time. Each check takes a copy and declares
-// its variables there.
+// `==`, `!=` and `in` between two values of unlike types fail, also between
+// two items of a list or two values of a map that they compare. Why: the
+// library answers false for unlike types that it meets at run time, so
+// `result.count == '2'` would be false in silence. A whole number and a
+// number with a fraction are both numbers and compare by value, and `null`
+// compares with every type. The library takes no operator of nigel's own in
+// place of its `==` for a list or a map, so before an evaluation each `==`,
+// `!=` and `in` of the expression is written as a call of a function below
+// (see `withOwnComparisons`).
+const equalsFunction = 'nigel_equals'
+const inFunction = 'nigel_in'
+
+// The environment that evaluates an expression written with those calls. A
+// call adds a level where the operator added none, so its limit on depth is
+// that of the longest expression; the expression as written was held to its
+// limit when it was parsed.
+const runtime = environment
+  .clone({
+    limits: {
+      maxDepth: expressionLimits.depth + 1 + expressionLimits.characters,
+    },
+  })
+  .registerFunction(
+    `${equalsFunction}(dyn, dyn): bool`,
+    (a: unknown, b: unknown) => sameValue(a, b, '=='),
+  )
+  .registerFunction(`${inFunction}(dyn, dyn): bool`, isIn)
+
+// The `==` and the `in` of the library: `==` for two values of one sort
+// that are no list and no map, and `in` for a container that is no list.
+const library = new Environment()
+  .registerVariable('a', 'dyn')
+  .registerVariable('b', 'dyn')
+const libraryEquals = library.parse('a == b')
+const libraryIn = library.parse('a in b')
+
+// Whether two values are equal, as `==` of nigel: two values of unlike
+// types fail, item by item inside a list and value by value inside a map.
+// Each item is compared, so a fault is found also after an unequal item.
+function sameValue(a: unknown, b: unknown, operator: '==' | 'in'): boolean {
+  if (a === null || b === null) return a === b
+  const sort = sortOf(a)
+  if (sort !== sortOf(b)) {
+    throw new Fault(
+      'type_mismatch',
+      operator === '=='
+        ? `== and != compare two values of one type, also inside a list or a map, and this compares ${kindOf(a)} with ${kindOf(b)}`
+        : `in compares a value with the items of a list, which are of its type, and this compares ${kindOf(a)} with ${kindOf(b)}`,
+    )
+  }
+  if (sort === 'list') {
+    const [left, right] = [
+      [...(a as Iterable<unknown>)],
+      [...(b as Iterable<unknown>)],
+    ]
+    let equal = left.length === right.length
+    for (const [index, item] of left.slice(0, right.length).entries()) {
+      if (!sameValue(item, right[index], operator)) equal = false
+    }
+    return equal
+  }
+  if (sort === 'map') {
+    // The keys of a map compare by their text, as the library holds them:
+    // a map written in an expression has text keys at run time as well.
+    const left = entriesOf(a)
+    const right = new Map(
+      entriesOf(b).map(([key, item]) => [String(key), item]),
+    )
+    let equal = left.length === right.size
+    for (const [key, item] of left) {
+      const other = right.get(String(key))
+      if (!right.has(String(key)) || !sameValue(item, other, operator)) {
+        equal = false
+      }
+    }
+    return equal
+  }
+  return libraryEquals({ a, b }) === true
+}
+
+// `value in container`: the value is an item of a list, compared with each
+// item as `==` compares. Any other container is the library's: the keys of
+// a map, as the library holds them.
+function isIn(value: unknown, container: unknown): boolean {
+  if (container === null || sortOf(container) !== 'list') {
+    return libraryIn({ a: value, b: container }) === true
+  }
+  let found = false
+  for (const item of container as Iterable<unknown>) {
+    if (sameValue(value, item, 'in')) found = true
+  }
+  return found
+}
+
+// The sort of a value for a comparison: all numbers are one sort. The
+// library gives an unsigned whole number as an object of its class
+// `UnsignedInt`, which it does not export.
+function sortOf(value: unknown): string {
+  if (typeof value === 'bigint' || typeof value === 'number') return 'number'
+  if (value instanceof Uint8Array) return 'bytes'
+  if (Array.isArray(value) || value instanceof Set) return 'list'
+  if (value instanceof Map || isPlainObject(value)) return 'map'
+  if (typeof value === 'object' && value !== null) {
+    const name = value.constructor?.name ?? 'object'
+    return name === 'UnsignedInt' ? 'number' : name
+  }
+  return typeof value
+}
+
+function entriesOf(map: unknown): ReadonlyArray<readonly [unknown, unknown]> {
+  return map instanceof Map ? [...map] : Object.entries(map as object)
+}
+
+// The text of a parsed expression in which each `==`, `!=` and `in` is a
+// call of nigel's own comparison. A literal keeps the text that the author
+// wrote, and a part is put in parentheses only where the order of the
+// operators asks for it.
+function withOwnComparisons(text: string, tree: ExpressionTree): string {
+  // How tightly each operator binds, as the parser of the library reads
+  // them: a higher number binds tighter.
+  const ternary = 1
+  const unary = 8
+  const atom = 9
+  const binding: Readonly<Record<string, number>> = {
+    '||': 2,
+    '&&': 3,
+    '<': 5,
+    '<=': 5,
+    '>': 5,
+    '>=': 5,
+    '+': 6,
+    '-': 6,
+    '*': 7,
+    '/': 7,
+    '%': 7,
+  }
+  const wrapped = (
+    [part, tightness]: readonly [string, number],
+    below: number,
+  ) => (tightness < below ? `(${part})` : part)
+  const all = (parts: ReadonlyArray<ExpressionTree>) =>
+    parts.map((part) => print(part)[0]).join(', ')
+  // A receiver of `.`, `[]` or a method; a literal there is put in
+  // parentheses, so that `1.5` and `.` are never read as one number.
+  const receiver = (node: ExpressionTree) =>
+    node.op === 'value' ? `(${print(node)[0]})` : wrapped(print(node), atom)
+  const print = (node: ExpressionTree): readonly [string, number] => {
+    switch (node.op) {
+      case 'value':
+        return [text.slice(node.start, node.end), atom]
+      case 'id':
+        return [node.args, atom]
+      case '==':
+        return [`${equalsFunction}(${all(node.args)})`, atom]
+      case '!=':
+        return [`!${equalsFunction}(${all(node.args)})`, unary]
+      case 'in':
+        return [`${inFunction}(${all(node.args)})`, atom]
+      case '!_':
+      case '-_': {
+        const operand = wrapped(print(node.args), unary)
+        const sign = node.op === '!_' ? '!' : '-'
+        return [
+          `${sign}${operand.startsWith(sign) ? ' ' : ''}${operand}`,
+          unary,
+        ]
+      }
+      case '.':
+      case '.?':
+        return [`${receiver(node.args[0])}${node.op}${node.args[1]}`, atom]
+      case '[]':
+      case '[?]': {
+        const open = node.op === '[]' ? '[' : '[?'
+        return [
+          `${receiver(node.args[0])}${open}${print(node.args[1])[0]}]`,
+          atom,
+        ]
+      }
+      case 'call':
+        return [`${node.args[0]}(${all(node.args[1])})`, atom]
+      case 'rcall':
+        return [
+          `${receiver(node.args[1])}.${node.args[0]}(${all(node.args[2])})`,
+          atom,
+        ]
+      case 'list':
+        return [`[${all(node.args)}]`, atom]
+      case 'map':
+        return [
+          `{${node.args.map(([key, value]) => `${print(key)[0]}: ${print(value)[0]}`).join(', ')}}`,
+          atom,
+        ]
+      case '?:': {
+        const [condition, then, otherwise] = node.args
+        return [
+          `${wrapped(print(condition), ternary + 1)} ? ${print(then)[0]} : ${print(otherwise)[0]}`,
+          ternary,
+        ]
+      }
+      default: {
+        // Every other operator takes two operands and reads from the left.
+        const tightness = binding[node.op] ?? atom
+        const [left, right] = node.args as readonly [
+          ExpressionTree,
+          ExpressionTree,
+        ]
+        return [
+          `${wrapped(print(left), tightness)} ${node.op} ${wrapped(print(right), tightness + 1)}`,
+          tightness,
+        ]
+      }
+    }
+  }
+  return print(tree)[0]
+}
+
+// The environment that checks types. It has no function above, and so it
+// refuses a comparison of two types that can never be equal, such as
+// `int == string`. A whole number and a number with a fraction compare by
+// value, as at run time. Each check takes a copy and declares its variables
+// there.
 const checker = new Environment({
   limits: { maxDepth: expressionLimits.depth + 1 },
 }).registerFunction(matchesSignature, matches)
@@ -692,6 +875,7 @@ const evaluate = (
     return Effect.try({
       try: () =>
         withinDeadline(() => {
+          const run = runtime.parse(withOwnComparisons(text, program.ast))
           for (const [name, value] of valuesRead(program.ast, variables)) {
             limitLists(name, value)
           }
@@ -701,7 +885,7 @@ const evaluate = (
           if (variables.result !== undefined) {
             context.result = toLibrary(variables.result)
           }
-          const value = program(context)
+          const value = run(context)
           limitTexts(value)
           return value
         }),
