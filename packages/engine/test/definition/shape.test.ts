@@ -1,6 +1,21 @@
 import { describe, expect, test } from 'vitest'
-import { validateDefinition } from '../../src/definition/validate.ts'
+import { validateDefinition as validateAll } from '../../src/definition/validate.ts'
 import { fixture } from '../helpers/fixtures.ts'
+
+// The codes of the warnings and notices of what 0.1 does not act on, which
+// the example reports at many places. The tests of the shape leave them out.
+const notActedOn =
+  /^(tokens_not_enforced|ask_is_deny|signals_ignored|boards_ignored|gate_on_by_hand|no_model_credential|not_run_again|setup_secret|image_tag|secret_not_stored|command_unchecked)$/u
+
+// The definition validated, with the problems of the shape and of the other
+// cross-checks, but none of what 0.1 does not act on.
+function validateDefinition(files: Record<string, string>) {
+  const validated = validateAll(files)
+  return {
+    ...validated,
+    problems: validated.problems.filter(({ code }) => !notActedOn.test(code)),
+  }
+}
 
 // The shape of the process is checked: every `needs` names a stage of its
 // own level, nothing forms a cycle, every stage can start, and no two
@@ -415,16 +430,6 @@ function approval(name: string, needs?: string, more = '') {
   return `    ${name}:\n${needs === undefined ? '' : `      needs: ${needs}\n`}      approval: { who: approver${more} }\n`
 }
 
-// Each problem of the shape, as its level, code, file and path, sorted.
-function shapeOf(problems: Parameters<typeof found>[0]) {
-  return found(problems).filter(
-    (line) =>
-      !/ (tokens_not_enforced|boards_ignored|signals_ignored|gate_on_by_hand|setup_secret|image_tag|not_run_again|command_unchecked) /u.test(
-        line,
-      ),
-  )
-}
-
 const other = {
   'signals/other.yaml': 'connector: github\nevent: issue.opened\nstart: c\n',
 }
@@ -483,7 +488,7 @@ describe('needs_other_start', () => {
         `  start: a\n  stages:\n${action('a')}${action('b')}${action('c', '[a, b]')}${action('d', 'c')}`,
       ),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error needs_other_start project.yaml ${stages}/c/needs`,
       `warning start_by_hand project.yaml ${stages}/b`,
     ])
@@ -505,7 +510,7 @@ describe('needs_other_start', () => {
       ...other,
     })
     expect(validated.ok).toBe(true)
-    expect(shapeOf(validated.problems)).toEqual([])
+    expect(found(validated.problems)).toEqual([])
   })
 })
 
@@ -516,7 +521,7 @@ describe('parallel_stages', () => {
         `  start: a\n  stages:\n${action('a')}${action('b', 'a')}${action('c', 'a')}`,
       ),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error parallel_stages project.yaml ${stages}/c`,
     ])
     expect(
@@ -534,7 +539,7 @@ describe('parallel_stages', () => {
         `  start: a\n  stages:\n${action('a')}${action('b', 'a')}${action('c', 'b')}`,
       ),
     )
-    expect(shapeOf(validated.problems)).toEqual([])
+    expect(found(validated.problems)).toEqual([])
   })
 
   test('a chain of stages with when is valid', async () => {
@@ -543,14 +548,14 @@ describe('parallel_stages', () => {
         `  start: a\n  stages:\n${action('a')}${action('b', 'a', '      when: "\'big\' in task.labels"\n')}${action('c', 'b', '      when: "\'small\' in task.labels"\n')}`,
       ),
     )
-    expect(shapeOf(validated.problems)).toEqual([])
+    expect(found(validated.problems)).toEqual([])
   })
 
   test('a loop with two stages that need nothing is refused', async () => {
     const validated = validateDefinition(
       await changed('project.yaml', [['            needs: implement\n', '']]),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error parallel_stages project.yaml ${check}`,
     ])
     expect(validated.problems[0]?.message).toBe(
@@ -566,7 +571,7 @@ describe('approval_needs', () => {
         `  start: a\n  stages:\n${action('a')}${action('b', 'a')}${approval('g', '[a, b]')}`,
       ),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error approval_needs project.yaml ${stages}/g/needs`,
     ])
     expect(validated.problems[0]).toMatchObject({
@@ -582,7 +587,7 @@ describe('approval_needs', () => {
         `  start: g\n  stages:\n${approval('g')}${action('a', 'g')}`,
       ),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error approval_needs project.yaml ${stages}/g/needs`,
     ])
     expect(validated.problems[0]?.message).toBe(
@@ -596,7 +601,7 @@ describe('approval_needs', () => {
     const validated = validateDefinition(
       await withProcess(`${loop}${approval('g', 'l')}`),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error approval_needs project.yaml ${stages}/g/needs`,
     ])
     expect(validated.problems[0]).toMatchObject({
@@ -612,7 +617,7 @@ describe('approval_needs', () => {
         `${loop}${approval('g', 'l', ', subject: task.results.c')}`,
       ),
     )
-    expect(shapeOf(validated.problems)).toEqual([])
+    expect(found(validated.problems)).toEqual([])
   })
 })
 
@@ -621,7 +626,7 @@ describe('start_by_hand', () => {
     const validated = validateDefinition(
       await withProcess(`  start: a\n  stages:\n${action('a')}${action('c')}`),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `warning start_by_hand project.yaml ${stages}/c`,
     ])
     expect(
@@ -641,7 +646,7 @@ describe('start_by_hand', () => {
       )),
       ...other,
     })
-    expect(shapeOf(validated.problems)).toEqual([])
+    expect(found(validated.problems)).toEqual([])
   })
 })
 
@@ -653,7 +658,7 @@ describe('a stage named end', () => {
       ),
     )
     expect(validated.ok).toBe(true)
-    expect(shapeOf(validated.problems)).toEqual([])
+    expect(found(validated.problems)).toEqual([])
   })
 })
 
@@ -668,7 +673,7 @@ describe('shape_unchecked', () => {
         ['needs: build\n', 'needs: planning\n'],
       ]),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error needs_cycle project.yaml ${build}/implement/needs`,
       `error parallel_stages project.yaml ${stages}/merged`,
       `unchecked shape_unchecked project.yaml ${build}`,
@@ -682,7 +687,7 @@ describe('shape_unchecked', () => {
         ['    merged:\n', `${action('two', 'build')}    merged:\n`],
       ]),
     )
-    expect(shapeOf(validated.problems)).toEqual([
+    expect(found(validated.problems)).toEqual([
       `error parallel_stages project.yaml ${stages}/merged`,
       `error schema project.yaml ${check}/needs`,
       `unchecked shape_unchecked project.yaml ${build}`,
