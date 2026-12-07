@@ -76,7 +76,7 @@ const artifacts = (
         const document = yield* store(body)
         yield* append({
           type: 'artifact.added',
-          payload: { document },
+          payload: { title: 'Plan', document },
           actor: alice,
         })
       }),
@@ -95,7 +95,7 @@ const document = (
       const document = yield* store(body, options)
       yield* append({
         type: 'artifact.added',
-        payload: { document },
+        payload: { title: 'Plan', document },
         actor: alice,
       })
       return document

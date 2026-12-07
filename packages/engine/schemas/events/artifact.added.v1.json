@@ -45,10 +45,11 @@
             "size"
           ],
           "additionalProperties": false,
-          "description": "The text of the document, stored once."
+          "description": "The text of the document, stored once for its task."
         }
       },
       "required": [
+        "title",
         "document"
       ],
       "additionalProperties": false

@@ -25,3 +25,11 @@ test('the page of a thread is the one of the table of default numbers', () => {
     `${defaults.thread.page}`,
   )
 })
+
+test('the nesting of a canonical value is the one of the table of default numbers', () => {
+  expect(
+    defaultOf(
+      'Maps and lists inside one another in a value that is written in the canonical form',
+    ),
+  ).toBe(`${defaults.canonical.nesting} levels`)
+})

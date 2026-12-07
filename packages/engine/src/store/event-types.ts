@@ -33,10 +33,10 @@ const eventType = <P extends Schema.Top>(
 // published schema holds no pattern.
 const hash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))
 
-// The title of an artifact, for a link and for a document.
-const artifactTitle = Schema.optionalKey(
-  Schema.String.annotate({ description: 'The title of the artifact.' }),
-)
+// The title of an artifact. A link can have one, and a document has one.
+const artifactTitle = Schema.String.annotate({
+  description: 'The title of the artifact.',
+})
 
 export const eventTypes = {
   'agent.message': eventType({
@@ -56,13 +56,13 @@ export const eventTypes = {
     // A link or a document, and never both.
     payload: Schema.Union([
       Schema.Struct({
-        title: artifactTitle,
+        title: Schema.optionalKey(artifactTitle),
         url: Schema.String.annotate({ description: 'The link.' }),
       }),
       Schema.Struct({
         title: artifactTitle,
         document: ContentReference.annotate({
-          description: 'The text of the document, stored once.',
+          description: 'The text of the document, stored once for its task.',
         }),
       }),
     ]),
