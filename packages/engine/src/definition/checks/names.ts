@@ -8,7 +8,7 @@ import {
 } from '../expression.ts'
 import { laterMilestone } from '../later.ts'
 import type { ReadDefinition, ResultPlace } from '../parse.ts'
-import type { Problem } from '../problem.ts'
+import { type Problem, withHint } from '../problem.ts'
 import { didYouMean, listed, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
 import {
@@ -550,8 +550,4 @@ function unknownVariable(
       ? 'A gate has a result like every stage: read it as task.results.<gate>.'
       : didYouMean(variable, own),
   )
-}
-
-function withHint(problem: Problem, hint: string | undefined): Problem {
-  return hint === undefined ? problem : { ...problem, hint }
 }

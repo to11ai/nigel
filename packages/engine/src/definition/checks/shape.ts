@@ -1,5 +1,5 @@
 import type { ReadDefinition } from '../parse.ts'
-import type { Problem } from '../problem.ts'
+import { type Problem, withHint } from '../problem.ts'
 import { didYouMean, listed, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
 import {
@@ -336,8 +336,4 @@ function levelName(level: Level): string {
   return level.loop === undefined
     ? 'the process'
     : `the loop ${quoted(level.loop.name)}`
-}
-
-function withHint(problem: Problem, hint: string | undefined): Problem {
-  return hint === undefined ? problem : { ...problem, hint }
 }
