@@ -49,6 +49,30 @@ describe('the registry of event types', () => {
     expect(fits({ document: { ...document, size: -1 } })).toBe(false)
   })
 
+  test.each([
+    {
+      type: 'run.started',
+      class: 'process',
+      content: [],
+      endsAttempt: false,
+    },
+    {
+      type: 'run.ended',
+      class: 'process',
+      content: ['result'],
+      endsAttempt: true,
+    },
+    {
+      type: 'agent.message',
+      class: 'stream',
+      content: ['text'],
+      endsAttempt: false,
+    },
+  ] as const)('holds $type, a $class event', ({ type, ...expected }) => {
+    const { payload: _, ...entry } = eventTypes[type]
+    expect(entry).toEqual({ ...expected, v: 1 })
+  })
+
   test.each(registered)('$type has a class and a version', ({ entry }) => {
     expect(['process', 'stream']).toContain(entry.class)
     expect(Number.isSafeInteger(entry.v) && entry.v >= 1).toBe(true)
@@ -115,11 +139,14 @@ interface Found {
   readonly schema: JsonObject
 }
 
-// Every schema inside a JSON Schema that names the members of an object.
+// Every schema inside a JSON Schema that names the members of an object, or
+// that is an object without members, as a payload without members is.
 function mapsIn(schema: unknown, at = ''): ReadonlyArray<Found> {
   if (typeof schema !== 'object' || schema === null) return []
   const inner = Object.entries(schema).flatMap(([keyword, value]) =>
     mapsIn(value, `${at}/${keyword}`),
   )
-  return 'properties' in schema ? [{ at, schema }, ...inner] : inner
+  const map =
+    'properties' in schema || ('type' in schema && schema.type === 'object')
+  return map ? [{ at, schema }, ...inner] : inner
 }

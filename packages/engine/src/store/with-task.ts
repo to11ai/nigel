@@ -195,7 +195,55 @@ const append = Effect.fnUntraced(function* (
       new Error(`the event type ${event.type} is not registered`),
     )
   }
-  const payload: unknown = event.payload
+  // The run of an event that opens, continues or ends a stream chain, locked
+  // after the task.
+  const opens = event.type === 'run.started'
+  const run =
+    opens || type.class === 'stream' || type.endsAttempt
+      ? yield* lockRun(tx, change.task, event.run)
+      : undefined
+  const attempt = event.attempt
+  if (
+    opens &&
+    (run === undefined ||
+      attempt === undefined ||
+      (run.attempt !== undefined && attempt <= run.attempt))
+  ) {
+    return yield* Effect.die(
+      new Error(
+        `the run.started event of the attempt ${attempt} of the run ${event.run} does not start the newest attempt of a run of the task ${change.task}`,
+      ),
+    )
+  }
+  if (type.class === 'stream') {
+    const fault =
+      run === undefined
+        ? `names no run of the task ${change.task}`
+        : run.attempt !== attempt
+          ? `is not of the newest attempt of the run ${run.id}`
+          : !run.open
+            ? `of the attempt ${attempt} of the run ${run.id} has no open chain`
+            : undefined
+    if (fault !== undefined) {
+      return yield* Effect.die(
+        new Error(`the stream event ${event.type} ${fault}`),
+      )
+    }
+  }
+  // An event that ends an attempt whose chain is open holds the number of
+  // the stream events of the attempt and the end of its chain.
+  const ends =
+    type.endsAttempt && run?.open === true && run.attempt === attempt
+      ? run
+      : undefined
+  const payload: unknown =
+    ends === undefined
+      ? event.payload
+      : {
+          ...(event.payload as object),
+          stream_events: ends.count,
+          stream_hash: ends.end,
+        }
 
   // The payload fits the schema of its type, and an unknown member is a
   // fault of the engine.
@@ -217,13 +265,10 @@ const append = Effect.fnUntraced(function* (
   const salt = yield* newSalt
   const payload_hash = yield* payloadHash(salt, payload)
   // The event before it in its chain. A process event names the newest
-  // process event of the task.
-  if (type.class !== 'process') {
-    return yield* Effect.die(
-      new Error(`no chain takes the stream event ${event.type}`),
-    )
-  }
-  const prev_hash = change.processHash
+  // process event of the task, and a stream event the end of the chain of
+  // its attempt.
+  const prev_hash =
+    type.class === 'stream' && run !== undefined ? run.end : change.processHash
   const hashed: HashedEvent = {
     hash_v: 1,
     task: change.task,
@@ -271,8 +316,32 @@ const append = Effect.fnUntraced(function* (
   // Each reference of the payload to a text that `store` gave.
   yield* writeReferences(tx, change.task, position, payload, change.stored)
   change.nextPosition = position + 1
-  change.processHash = hash
+  if (type.class === 'process') change.processHash = hash
   change.appended += 1
+  // The new end of the stream chain. Nothing but `append` writes it.
+  if (opens) {
+    yield* tx.query(
+      `update runs set attempt = $2, stream_hash = $3, stream_events = 0,
+              stream_open = true
+        where id = $1`,
+      [event.run, attempt, hash],
+    )
+    yield* tx.query(
+      `insert into transcripts (run, attempt, task, state)
+       values ($1, $2, $3, 'stored')`,
+      [event.run, attempt, change.task],
+    )
+  } else if (type.class === 'stream') {
+    yield* tx.query(
+      `update runs set stream_hash = $2, stream_events = stream_events + 1
+        where id = $1`,
+      [event.run, hash],
+    )
+  } else if (ends !== undefined) {
+    yield* tx.query('update runs set stream_open = false where id = $1', [
+      ends.id,
+    ])
+  }
   yield* tx.query(
     `update tasks set next_position = $2, process_hash = $3, updated_at = $4
       where id = $1`,
@@ -284,4 +353,37 @@ const append = Effect.fnUntraced(function* (
     ],
   )
   return { ...hashed, payload, salt, hash } satisfies Event
+})
+
+// The stream chain of the newest attempt of a run.
+interface RunChain {
+  readonly id: string
+  /** The newest attempt, or nothing before the first one started. */
+  readonly attempt: number | undefined
+  readonly end: string
+  readonly count: number
+  readonly open: boolean
+}
+
+// Locks the row of a run of the task, which the caller locked before, and
+// gives its chain. A run that is not there, or of another task, gives none.
+const lockRun = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  run: string | undefined,
+) {
+  if (run === undefined) return undefined
+  const [row] = yield* tx.query(
+    `select attempt, stream_hash, stream_events, stream_open from runs
+      where id = $1 and task = $2 for update`,
+    [run, task],
+  )
+  if (row === undefined) return undefined
+  return {
+    id: run,
+    attempt: row.attempt === null ? undefined : Number(row.attempt),
+    end: String(row.stream_hash),
+    count: Number(row.stream_events),
+    open: row.stream_open === true,
+  } satisfies RunChain
 })
