@@ -68,21 +68,43 @@ describe('the function remove_payload', () => {
         Effect.gen(function* () {
           const target = yield* comment('the token is 1234')
           yield* TestClock.adjust('1 minute')
-          yield* allowRemoval(target.cursor)
+          const allowing = yield* allowRemoval(target.cursor)
           const before = yield* stored(owner, target.cursor)
           yield* removePayloadOf(app, target.cursor)
+          // Why no reason: the reason is content of the removal event, and
+          // the mark would keep a copy that a removal of that event misses.
           assert.deepStrictEqual(yield* stored(owner, target.cursor), {
             ...before,
             payload: {
               removed: {
                 at: '1970-01-01T00:01:00.000Z',
                 by: bob,
-                reason: 'A secret leaked.',
+                cursor: allowing.cursor,
               },
             },
             salt: null,
             removed: true,
           })
+        }),
+      ),
+  )
+
+  it.effect(
+    'takes the references of the event away, and of no other event',
+    () =>
+      withStore(({ app, owner }) =>
+        Effect.gen(function* () {
+          const target = yield* documentOf('a plan that two events hold')
+          const other = yield* documentOf('a plan that two events hold')
+          yield* allowRemoval(target.cursor, 'artifact.added')
+          yield* removePayloadOf(app, target.cursor)
+          assert.deepStrictEqual(
+            yield* owner.query(
+              `select e.cursor from event_contents r
+                 join events e on e.task = r.task and e.position = r.position`,
+            ),
+            [{ cursor: other.cursor }],
+          )
         }),
       ),
   )
@@ -201,7 +223,7 @@ describe('removePayload', () => {
               removed: {
                 at: '1970-01-01T00:01:00.000Z',
                 by: bob,
-                reason: 'A secret leaked.',
+                cursor: (yield* thread).at(-1)?.cursor,
               },
             },
           })
@@ -356,11 +378,17 @@ const attempt = (
     return { message, end }
   })
 
-// Stores a text and appends an artifact whose document it is.
+// Stores a text and appends an artifact whose document it is. The title
+// differs with the text, so two artifacts hold the same content only when
+// they hold the same text.
 const documentOf = (text: string) =>
   withTask(ids.task, ({ store, append }) =>
     Effect.flatMap(store(text), (document) =>
-      append({ type: 'artifact.added', payload: { document }, actor: alice }),
+      append({
+        type: 'artifact.added',
+        payload: { title: `The title of: ${text}`, document },
+        actor: alice,
+      }),
     ),
   )
 
@@ -591,6 +619,39 @@ describe('a removal deletes stored content', () => {
   )
 
   it.effect(
+    'and names an event that refers to the same content inside a result',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = 'a plan that a result and an artifact hold'
+          const artifact = yield* documentOf(plan)
+          const submitted = yield* withTask(ids.task, ({ store, append }) =>
+            Effect.flatMap(store(plan), (reference) =>
+              append({
+                type: 'result.submitted',
+                payload: {
+                  stage: 'planning',
+                  result: { plans: [{ plan: reference }] },
+                },
+                actor: engine,
+              }),
+            ),
+          )
+          yield* comment('another text')
+          const first = yield* remove(artifact.cursor)
+          assert.deepStrictEqual(first.removed && first.same, [
+            { cursor: submitted.cursor, type: 'result.submitted' },
+          ])
+          assert.deepStrictEqual(first.removed && first.deleted.contents, 0)
+          const second = yield* remove(submitted.cursor)
+          assert.deepStrictEqual(second.removed && second.same, [])
+          assert.deepStrictEqual(second.removed && second.deleted.contents, 1)
+          assert.deepStrictEqual(yield* verify, { fits: true, events: 5 })
+        }),
+      ),
+  )
+
+  it.effect(
     'and after every event that held a text is removed, no table holds it',
     () =>
       withStore(({ owner }) =>
@@ -691,6 +752,7 @@ describe('withStructure', () => {
           assert.isDefined(removal)
           yield* TestClock.adjust('1 minute')
           yield* remove(removal?.cursor ?? '', 'second')
+          const second = (yield* thread).at(-1)
           const events = withStructure(yield* thread)
           const at = (cursor: string | undefined) =>
             events.find((event) => event.cursor === cursor)?.payload
@@ -698,10 +760,11 @@ describe('withStructure', () => {
             state: 'failed',
             stream_events: 1,
             stream_hash: (end.payload as Members).stream_hash,
+            // Its removal event was removed, and the reason went with it.
             removed: {
               at: '1970-01-01T00:01:00.000Z',
               by: bob,
-              reason: 'first',
+              cursor: removal?.cursor,
             },
           })
           assert.deepStrictEqual(at(removal?.cursor), {
@@ -717,17 +780,34 @@ describe('withStructure', () => {
               contents: 0,
               transcripts: [{ run: ids.run, attempt: 1 }],
             },
+            // The reason comes from the removal event, which still holds it.
             removed: {
               at: '1970-01-01T00:02:00.000Z',
               by: bob,
+              cursor: second?.cursor,
               reason: 'second',
             },
           })
           assert.deepStrictEqual(yield* verify, { fits: true, events: 5 })
+          // The reason of a removal that was removed is in no table.
+          assert.deepStrictEqual(yield* tablesHolding(owner, 'first'), [])
         }),
       ),
   )
 })
+
+// Replaces the payload of the event of a cursor by a mark, by hand as the
+// owner, as someone who changes stored rows would.
+const markByHand = (
+  owner: Statements,
+  cursor: string,
+  removed: Readonly<Record<string, unknown>>,
+) =>
+  owner.query(
+    `update events set payload = $3::jsonb, salt = null, removed = true
+      where task = $1 and cursor = $2`,
+    [ids.task, cursor, JSON.stringify({ removed })],
+  )
 
 describe('the check of a thread after removals', () => {
   it.effect('holds for definition after task.created was removed', () =>
@@ -754,14 +834,12 @@ describe('the check of a thread after removals', () => {
       Effect.gen(function* () {
         yield* comment('first')
         const second = yield* comment('second')
-        yield* comment('third')
-        yield* owner.query(
-          `update events
-              set payload = '{"removed":{"at":"1970-01-01T00:00:00.000Z","by":{"kind":"user","id":"bob"},"reason":"x"}}',
-                  salt = null, removed = true
-            where task = $1 and cursor = $2`,
-          [ids.task, second.cursor],
-        )
+        const third = yield* comment('third')
+        yield* markByHand(owner, second.cursor, {
+          at: '1970-01-01T00:00:00.000Z',
+          by: bob,
+          cursor: third.cursor,
+        })
         assert.deepStrictEqual(yield* verify, {
           fits: false,
           cursor: second.cursor,
@@ -770,6 +848,77 @@ describe('the check of a thread after removals', () => {
         })
       }),
     ),
+  )
+
+  it.effect(
+    'names a mark without a removal event on the end of an attempt as removed, and not as stream',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          yield* insertRun(owner)
+          const { end } = yield* attempt(ids.run, 1)
+          yield* markByHand(owner, end.cursor, {
+            at: '1970-01-01T00:00:00.000Z',
+            by: bob,
+            cursor: end.cursor,
+          })
+          assert.deepStrictEqual(yield* verify, {
+            fits: false,
+            cursor: end.cursor,
+            type: 'run.ended',
+            field: 'removed',
+          })
+        }),
+      ),
+  )
+
+  // Why: no hash covers the mark. The check compares it with the removal
+  // event that it names, whose time and actor the hash of that event covers.
+  it.effect.each([
+    { what: 'time', member: 'at', value: '"1970-01-01T00:05:00.000Z"' },
+    {
+      what: 'actor',
+      member: 'by',
+      value: '{"kind":"user","id":"alice","name":"alice"}',
+    },
+    { what: 'removal event', member: 'cursor', value: undefined },
+  ] as const)(
+    'names a mark whose $what was changed by hand, also after its removal event was removed',
+    ({ member, value }) =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const target = yield* comment('the token is 1234')
+          const other = yield* comment('another token')
+          yield* TestClock.adjust('1 minute')
+          yield* remove(target.cursor)
+          const removal = (yield* thread).at(-1)
+          // A second removal, whose event the changed mark can name.
+          yield* remove(other.cursor)
+          const second = (yield* thread).at(-1)
+          const change = owner.query(
+            `update events
+                set payload = jsonb_set(payload, $3::text[], $4::jsonb)
+              where task = $1 and cursor = $2`,
+            [
+              ids.task,
+              target.cursor,
+              `{removed,${member}}`,
+              value ?? JSON.stringify(second?.cursor),
+            ],
+          )
+          const changed = {
+            fits: false,
+            cursor: target.cursor,
+            type: 'comment.added',
+            field: 'removed',
+          } as const
+          assert.deepStrictEqual(yield* verify, { fits: true, events: 4 })
+          yield* remove(removal?.cursor ?? '')
+          assert.deepStrictEqual(yield* verify, { fits: true, events: 5 })
+          yield* change
+          assert.deepStrictEqual(yield* verify, changed)
+        }),
+      ),
   )
 
   it.effect('names a removal event whose kept was changed by hand', () =>

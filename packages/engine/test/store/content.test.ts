@@ -7,9 +7,16 @@ import {
   type StoreOptions,
 } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { NotFoundError } from '../../src/store/not-found.ts'
 import { type TaskContext, withTask } from '../../src/store/with-task.ts'
-import { alice, ids, insertTask, withStore } from '../helpers/store.ts'
+import {
+  alice,
+  defectOf,
+  ids,
+  insertTask,
+  withStore,
+} from '../helpers/store.ts'
 
 // A text of 8 characters and 12 bytes in UTF-8, and its SHA-256, worked out
 // with `printf 'Grüße, €' | sha256sum`.
@@ -76,7 +83,7 @@ const artifacts = (
         const document = yield* store(body)
         yield* append({
           type: 'artifact.added',
-          payload: { document },
+          payload: { title: 'Plan', document },
           actor: alice,
         })
       }),
@@ -95,7 +102,7 @@ const document = (
       const document = yield* store(body, options)
       yield* append({
         type: 'artifact.added',
-        payload: { document },
+        payload: { title: 'Plan', document },
         actor: alice,
       })
       return document
@@ -143,6 +150,75 @@ describe('store', () => {
         assert.deepStrictEqual(yield* references(owner), [
           { task: ids.task, digest },
         ])
+      }),
+    ),
+  )
+
+  // Why: an event whose reference has no row of its own would lose its
+  // text when the events that brought the content are removed.
+  it.effect.each([
+    { what: 'an earlier change of the task gave', from: 'earlier' },
+    { what: 'another task holds', from: 'other' },
+    { what: 'nothing holds', from: 'nothing' },
+    { what: 'has another size than the stored text', from: 'size' },
+  ] as const)(
+    'append refuses a reference that $what, with a defect that names the member',
+    ({ from }) =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          yield* insertTask(owner, { id: other, number: 2 })
+          const earlier = yield* document(text)
+          const elsewhere = yield* document(
+            'a plan of the other task',
+            {},
+            other,
+          )
+          const message = yield* defectOf(
+            withTask(ids.task, ({ store, append }) =>
+              Effect.gen(function* () {
+                const stored = yield* store('a review')
+                const reference = {
+                  earlier,
+                  other: elsewhere,
+                  nothing: { digest: 'f'.repeat(64), size: 0 },
+                  size: { ...stored, size: stored.size + 1 },
+                }[from]
+                yield* append({
+                  type: 'artifact.added',
+                  payload: { title: 'Plan', document: reference },
+                  actor: alice,
+                })
+              }),
+            ),
+          )
+          assert.include(message, 'artifact.added')
+          assert.include(message, 'document')
+          assert.deepStrictEqual(yield* references(owner), [
+            { task: ids.task, digest },
+            { task: other, digest: elsewhere.digest },
+          ])
+        }),
+      ),
+  )
+
+  it.effect('takes a text of the limit, and refuses a longer one', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const limit = defaults.content.bytes
+        const reference = yield* withTask(ids.task, ({ store }) =>
+          store('x'.repeat(limit)),
+        )
+        assert.strictEqual(reference.size, limit)
+        for (const long of [
+          'x'.repeat(limit + 1),
+          // Half as many characters as the limit has bytes, and one more.
+          'é'.repeat(limit / 2 + 1),
+        ]) {
+          const message = yield* defectOf(
+            withTask(ids.task, ({ store }) => store(long)),
+          )
+          assert.include(message, `${limit} bytes`)
+        }
       }),
     ),
   )
@@ -230,6 +306,72 @@ describe('a content', () => {
           ])
         }),
       ),
+  )
+  // Why: the hash of an event covers the digest in its payload and not the
+  // row of the reference. A role that could delete that row could take the
+  // text of an event away, and no check of the thread would show it.
+  it.effect(
+    'keeps its references, and itself while an event refers to it, from the role of the control plane',
+    () =>
+      withStore(({ owner, app }) =>
+        Effect.gen(function* () {
+          yield* document(text)
+          for (const statement of [
+            'delete from event_contents',
+            `update event_contents set digest = '${'f'.repeat(64)}'`,
+            'truncate event_contents',
+            `update contents set text = 'another text'`,
+            'truncate contents',
+          ]) {
+            const error = yield* Effect.flip(app.query(statement))
+            // 42501 is insufficient_privilege.
+            assert.strictEqual(error.code, '42501', statement)
+          }
+          const referred = yield* Effect.flip(app.query('delete from contents'))
+          // 23503 is foreign_key_violation.
+          assert.strictEqual(referred.code, '23503')
+          assert.deepStrictEqual(yield* contents(owner), [
+            { task: ids.task, digest, size: 12, text, salt: null },
+          ])
+          assert.deepStrictEqual(yield* references(owner), [
+            { task: ids.task, digest },
+          ])
+        }),
+      ),
+  )
+
+  // Why the database checks it: the hash of an event covers the digest in
+  // its payload and not the stored text. A role that can delete a content
+  // could otherwise write another text under the same digest.
+  it.effect.each([
+    {
+      what: 'another text than its digest names',
+      row: { digest, size: 12, text: 'another text', salt: null },
+    },
+    {
+      what: 'another size than its text has',
+      row: { digest, size: 8, text, salt: null },
+    },
+    {
+      what: 'a salt that its digest does not hold',
+      row: { digest, size: 12, text, salt: '00'.repeat(16) },
+    },
+  ])('cannot be written with $what, by either role', ({ row }) =>
+    withStore(({ owner, app }) =>
+      Effect.gen(function* () {
+        for (const role of [owner, app]) {
+          const error = yield* Effect.flip(
+            role.query(
+              `insert into contents (task, digest, size, text, salt)
+               values ($1, $2, $3, $4, $5)`,
+              [ids.task, row.digest, row.size, row.text, row.salt],
+            ),
+          )
+          assert.strictEqual(error.code, '23514')
+        }
+        assert.deepStrictEqual(yield* contents(owner), [])
+      }),
+    ),
   )
 })
 

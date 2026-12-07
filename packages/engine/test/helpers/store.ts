@@ -1,4 +1,4 @@
-import { Effect, type Layer } from 'effect'
+import { Cause, Effect, Exit, type Layer } from 'effect'
 import { Database, type Statements } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
@@ -130,3 +130,12 @@ export const comment = (text: string, task: string = ids.task) =>
   withTask(task, ({ append }) =>
     append({ type: 'comment.added', payload: { text }, actor: alice }),
   )
+
+/** The message of the defect that an effect died with. */
+export const defectOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.exit(effect), (exit) => {
+    if (Exit.isSuccess(exit) || !Cause.hasDies(exit.cause)) {
+      return 'the effect did not die'
+    }
+    return String((Cause.squash(exit.cause) as Error).message)
+  })

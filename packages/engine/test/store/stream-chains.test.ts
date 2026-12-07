@@ -238,7 +238,11 @@ describe('the chains of a thread', () => {
     },
     {
       what: 'whose attempt is not the newest of its run',
-      write: () => Effect.andThen(started(2), message('x', 1)),
+      write: () =>
+        ended(1).pipe(
+          Effect.andThen(started(2)),
+          Effect.andThen(message('x', 1)),
+        ),
     },
     {
       what: 'after the end of its attempt',
@@ -272,8 +276,12 @@ describe('the chains of a thread', () => {
     { what: 'that names no attempt', write: () => lost({ run: ids.run }) },
     {
       what: 'whose attempt is not the newest of its run',
+      // The first attempt ends, so that the second one can start.
       write: () =>
-        Effect.andThen(started(2), lost({ run: ids.run, attempt: 1 })),
+        ended(1).pipe(
+          Effect.andThen(started(2)),
+          Effect.andThen(lost({ run: ids.run, attempt: 1 })),
+        ),
     },
   ])('refuses an end of an attempt $what with a defect', ({ write }) =>
     withStore(({ owner }) =>
@@ -343,6 +351,81 @@ describe('the chains of a thread', () => {
         assert.deepStrictEqual(yield* thread, [start, one, later])
       }),
     ),
+  )
+
+  // Why: the run holds the chain of one attempt. A new attempt would take
+  // its place, and the end of the attempt before would then hold neither
+  // member, which the check of the thread does not take.
+  it.effect(
+    'refuses a run.started while the attempt before it is open, and keeps its chain',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          yield* insertRun(owner)
+          const start = yield* started(1)
+          const one = yield* message('one')
+          const refused = yield* defectOf(started(2))
+          assert.include(refused, 'run.started')
+          assert.include(refused, 'open')
+          const end = yield* ended(1)
+          assert.deepStrictEqual(end.payload, {
+            state: 'succeeded',
+            stream_events: 1,
+            stream_hash: one.hash,
+          })
+          const events = yield* thread
+          assert.deepStrictEqual(
+            events.map((event) => event.cursor),
+            [start.cursor, one.cursor, end.cursor],
+          )
+          const database = yield* Database
+          assert.deepStrictEqual(yield* verifyThread(database, ids.task), {
+            fits: true,
+            events: 3,
+          })
+        }),
+      ),
+  )
+
+  // Why: `append` alone writes the two members of the chain. An end that
+  // brought its own would be stored where no chain is open, and the check of
+  // the thread would then refuse the thread.
+  it.effect.each([
+    { what: 'of an open attempt', before: () => started(1) },
+    { what: 'of a run that was never started', before: () => Effect.void },
+    {
+      what: 'of an attempt that has ended',
+      before: () => Effect.andThen(started(1), ended(1)),
+    },
+  ])(
+    'refuses an end $what whose caller gives a member of the chain',
+    ({ before }) =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          yield* insertRun(owner)
+          yield* before()
+          const count = (yield* thread).length
+          for (const member of [
+            { stream_events: 0 },
+            { stream_hash: '0'.repeat(64) },
+          ]) {
+            const refused = yield* defectOf(
+              withTask(ids.task, ({ append }) =>
+                append({
+                  type: 'run.ended',
+                  payload: { state: 'succeeded', ...member },
+                  actor: engine,
+                  run: ids.run,
+                  attempt: 1,
+                }),
+              ),
+            )
+            assert.include(refused, 'run.ended')
+            assert.include(refused, Object.keys(member)[0] ?? '')
+          }
+          assert.strictEqual((yield* thread).length, count)
+        }),
+      ),
   )
 
   it.effect('run.started writes one raw transcript row for each attempt', () =>

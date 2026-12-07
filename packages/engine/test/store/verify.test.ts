@@ -116,6 +116,28 @@ describe('the check of a thread', () => {
     ),
   )
 
+  // Why: the hashes cover the cursor of an event and not the place of its
+  // row. A row that was moved would pass every hash, and a client that reads
+  // on after its cursor would get the same event again.
+  it.effect('names an event that was moved to another place', () =>
+    withStore(({ app, owner }) =>
+      Effect.gen(function* () {
+        const [, , third] = yield* threeComments
+        yield* byHand(
+          owner,
+          'update events set position = position + 1',
+          third.cursor,
+        )
+        assert.deepStrictEqual(yield* verifyThread(app, ids.task), {
+          fits: false,
+          cursor: third.cursor,
+          type: 'comment.added',
+          field: 'cursor',
+        })
+      }),
+    ),
+  )
+
   it.effect('names an event whose actor was changed', () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {

@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
+import { sha256 } from '../../src/store/hash.ts'
 import { newId } from '../../src/store/ids.ts'
 import { applyRetention } from '../../src/store/retention.ts'
 import { readThread, verifyThread } from '../../src/store/thread.ts'
@@ -372,8 +373,9 @@ describe('retention', () => {
           // No stream type of this issue holds a reference, so the owner
           // writes the references by hand.
           const [one, two] = messages
-          const only = 'a'.repeat(64)
-          const shared = 'b'.repeat(64)
+          // The database takes a content only under the digest of its text.
+          const only = sha256('only')
+          const shared = sha256('shared')
           yield* database.owner.query(
             `insert into contents (task, digest, size, text) values
                ($1, $2, 4, 'only'), ($1, $3, 6, 'shared')`,

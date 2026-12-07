@@ -11,6 +11,7 @@ import {
 } from '../definition/parse.ts'
 import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
+import { validateDefinition } from '../definition/validate.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
 import { Database, type DatabaseError, type Statements } from './database.ts'
 import { defaults } from './defaults.ts'
@@ -18,6 +19,7 @@ import type { Actor } from './event.ts'
 import { sha256 } from './hash.ts'
 import { isId, newId } from './ids.ts'
 import { NotFoundError } from './not-found.ts'
+import { recentlyUsed } from './recent.ts'
 import { TransactionClock } from './transaction-clock.ts'
 
 /** The version of the engine that a snapshot records. */
@@ -111,14 +113,54 @@ export const applyDefinition = Effect.fnUntraced(function* (
   CanonicalError | NotFoundError | DatabaseError,
   Database | TransactionClock
 > {
-  // The check that reads every file. The check with expressions and the
-  // checks across files take its place when they come.
-  const { definition, problems } = parseDefinition(files)
+  // The whole check: every file, and how the files fit together.
+  const { definition, problems } = validateDefinition(files)
   if (definition === undefined) return { applied: false, problems }
   const name = definition.project.name
   const database = yield* Database
   const clock = yield* TransactionClock
-  return yield* database.transaction((tx) =>
+  return yield* apply(
+    database,
+    clock,
+    files,
+    definition,
+    problems,
+    actor,
+    options,
+  ).pipe(
+    // Why: each apply locks its own project, so two applies that give two
+    // projects one free name both pass the check of the name. The second
+    // one then breaks the constraint of the name when it writes, and its
+    // transaction has rolled back by here.
+    Effect.catchIf(
+      (error) =>
+        error._tag === 'DatabaseError' &&
+        error.code === '23505' &&
+        error.constraint === 'projects_name_key',
+      () =>
+        Effect.succeed({
+          applied: false,
+          problems: [...problems, nameTaken(files, name)],
+        } satisfies ApplyReply),
+    ),
+  )
+})
+
+// The transaction of an apply, under the lock of its project.
+const apply = (
+  database: Database['Service'],
+  clock: TransactionClock['Service'],
+  files: DefinitionFiles,
+  definition: Definition,
+  problems: ReadonlyArray<Problem>,
+  actor: Actor,
+  options: ApplyOptions,
+): Effect.Effect<
+  ApplyReply,
+  CanonicalError | NotFoundError | DatabaseError
+> => {
+  const name = definition.project.name
+  return database.transaction((tx) =>
     Effect.gen(function* () {
       // The project, locked: the target, or the project of the name.
       const target =
@@ -152,7 +194,11 @@ export const applyDefinition = Effect.fnUntraced(function* (
       let at = yield* clock.time(tx)
       let found = target
       let created = false
-      if (found === undefined) {
+      // Why more than one round: another apply can take the name between
+      // the read above and the write, and a rename can free the name again
+      // before the project of the name is read. Each further round needs
+      // two more applies in those same places.
+      for (let round = 0; found === undefined && round < nameRounds; round++) {
         const id = yield* newId('prj', at)
         const inserted = yield* tx.query(
           `insert into projects (id, name) values ($1, $2)
@@ -171,7 +217,9 @@ export const applyDefinition = Effect.fnUntraced(function* (
       }
       if (found === undefined) {
         return yield* Effect.die(
-          new Error(`the project ${name} is neither there nor new`),
+          new Error(
+            `the project ${name} is neither there nor new after ${nameRounds} rounds`,
+          ),
         )
       }
       const project = found.id
@@ -234,7 +282,11 @@ export const applyDefinition = Effect.fnUntraced(function* (
       } satisfies ApplyReply
     }),
   )
-})
+}
+
+// The rounds in which an apply writes the name of a new project or reads
+// the project that holds it. A number of the code, which nobody meets.
+const nameRounds = 3
 
 interface LockedProject {
   readonly id: string
@@ -341,10 +393,14 @@ export const loadDefinition = Effect.fnUntraced(function* (
   } satisfies Snapshot
 })
 
-// The parsed definition of each version that was loaded, by the project, the
-// version and the digest. Why the digest too: a snapshot never changes, and
-// two databases can hold the same project id and version.
-const parsed = new Map<string, Definition>()
+// The parsed definitions of the versions that were loaded last, by the
+// project, the version and the digest. Why the digest too: a snapshot never
+// changes, and two databases can hold the same project id and version. Why a
+// limit: every apply makes a version, and a definition can hold 16 MB of
+// files. A version that was dropped is parsed again from its stored files.
+// The limit is a number of the code and no default number of the design:
+// nobody who writes a definition meets it.
+const parsed = recentlyUsed<string, Definition>(32)
 
 /** The active snapshot of a project that its id or its name names. */
 export const activeDefinition = Effect.fnUntraced(function* (

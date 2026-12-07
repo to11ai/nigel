@@ -56,6 +56,8 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - `src/store`, `src/engine` and `src/runs` take time only from the service `TransactionClock`, inside the transaction that uses it, after the lock is taken. In production it reads the database's time with `clock_timestamp()` and never with `now()`. No code there reads the `Clock` of Effect or `Date` without arguments, and no statement calls `now()` or `current_timestamp`. Tests provide `testTransactionClock` and move the `TestClock`. A guard test enforces this ([Time](docs/design/implementation.md#how-the-code-uses-effect)).
 - No type of an outside protocol or library, Effect included, appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
 - A default number changes in the table of `docs/design/implementation.md` and in the code together.
+- A check of a definition reports a fault once, and its message names everything that takes part in it. Stages that meet in one stage are one problem at that stage, and not one for each pair of them.
+- The time, the memory and the number of problems of a check grow in step with the size of the definition, up to its limits. A check that walks the stages has its worst case in `test/definition/scale.test.ts`. Where a check cannot keep this, its issue names a limit before the code is written.
 
 ## Effect
 
@@ -78,7 +80,9 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - Commit message: `<type>(<scope>): <summary in imperative mood, max 60 chars>`, a blank line, then why the change was needed. `type` is one of feat, fix, docs, refactor, test, chore. `scope` is the top-level folder or package.
 - A pull request names the issue it closes. A ticket of a spec also names the spec with `Part of #<spec>`.
 - Tickets that build on each other are stacked pull requests: each is based on the branch of the ticket before it and names that pull request. When the one below merges, the next is based on `main`. Each merges in the order of the stack.
-- An agent does not merge a pull request and does not force-push.
+- An agent commits and pushes each finished fix to the branch of an open pull request, and does not ask again for each push.
+- A pull request is merged, by a person or by an agent, when `pnpm check` passes on its last commit and every review comment is settled: its finding is fixed, or the answer says why it is not. An objection of a person stands until that person lifts it, and no answer of an agent settles it.
+- An agent does not force-push.
 - Never commit a secret, a token or a private name.
 
 ## Agent skills

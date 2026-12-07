@@ -4,19 +4,21 @@
 // every change appends an event, and the time is read once after the lock.
 
 import { DateTime, Effect, Exit, Schema } from 'effect'
-import type { CanonicalError } from './canonical.ts'
+import { type CanonicalError, canonical } from './canonical.ts'
 import {
   type ContentReference,
   type StoredText,
   type StoreOptions,
   storedText,
+  unstoredMember,
   writeReferences,
 } from './content.ts'
 import { cursorOf } from './cursor.ts'
 import { Database, type DatabaseError, type Statements } from './database.ts'
+import { defaults } from './defaults.ts'
 import type { Actor, Event, HashedEvent, Trust } from './event.ts'
 import { type EventType, eventTypeOf, type PayloadOf } from './event-types.ts'
-import { eventHash, newSalt, payloadHash } from './hash.ts'
+import { eventHash, newSalt, saltedHash } from './hash.ts'
 import { NotFoundError } from './not-found.ts'
 import { type Task, type TaskState, taskColumns, taskOf } from './task.ts'
 import { TransactionClock } from './transaction-clock.ts'
@@ -85,6 +87,10 @@ interface Change {
 
 // The hash before the first process event of a thread.
 const zeros = '0'.repeat(64)
+
+// The members of the payload of an event that ends an attempt which hold the
+// stream chain of the attempt.
+const chainMembers = ['stream_events', 'stream_hash'] as const
 
 /**
  * Locks the task, reads the time once and runs `body` with the context of the
@@ -215,6 +221,32 @@ const append = Effect.fnUntraced(function* (
       ),
     )
   }
+  // Why: the run holds the chain of one attempt. A new attempt would take
+  // its place, and the end of the attempt before could no longer hold its
+  // number and its last hash.
+  if (opens && run?.open === true) {
+    return yield* Effect.die(
+      new Error(
+        `the run.started event of the attempt ${attempt} of the run ${run.id} comes while the attempt ${run.attempt} is open`,
+      ),
+    )
+  }
+  // The two members of the chain are written here and by no caller.
+  if (type.endsAttempt) {
+    const given = chainMembers.filter(
+      (member) =>
+        typeof event.payload === 'object' &&
+        event.payload !== null &&
+        member in event.payload,
+    )
+    if (given.length > 0) {
+      return yield* Effect.die(
+        new Error(
+          `the caller of ${event.type} gave ${given.join(' and ')}, which append alone writes`,
+        ),
+      )
+    }
+  }
   if (type.class === 'stream') {
     const fault =
       run === undefined
@@ -274,12 +306,33 @@ const append = Effect.fnUntraced(function* (
     )
   }
 
-  // The position, the salt, the cursor and the three hashes. The payload
-  // hash works out the canonical form, so a payload that the form refuses
-  // leaves no event.
+  // A reference comes from `store` of this change, so that its content is
+  // written with it. Another one is a fault of the engine.
+  const unstored = unstoredMember(payload, type.references ?? [], change.stored)
+  if (unstored !== undefined) {
+    return yield* Effect.die(
+      new Error(
+        `the member ${unstored} of the payload of ${event.type} refers to a content that this change did not store`,
+      ),
+    )
+  }
+
+  // The canonical form of the payload, so a payload that the form refuses
+  // leaves no event. A form above the limit is a fault of the caller: the
+  // code that takes a text checks its size when the text is handed in.
+  const form = yield* canonical(payload)
+  if (Buffer.byteLength(form, 'utf8') > defaults.thread.payload) {
+    return yield* Effect.die(
+      new Error(
+        `the payload of ${event.type} is longer than ${defaults.thread.payload} bytes in its canonical form`,
+      ),
+    )
+  }
+
+  // The position, the salt, the cursor and the three hashes.
   const position = change.nextPosition
   const salt = yield* newSalt
-  const payload_hash = yield* payloadHash(salt, payload)
+  const payload_hash = saltedHash(salt, form)
   // The event before it in its chain. A process event names the newest
   // process event of the task, and a stream event the end of the chain of
   // its attempt.

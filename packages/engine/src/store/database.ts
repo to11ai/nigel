@@ -15,6 +15,8 @@ export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
   'DatabaseError',
   {
     code: Schema.optional(Schema.String),
+    /** The constraint that the statement broke, when it broke one. */
+    constraint: Schema.optional(Schema.String),
     message: Schema.String,
     cause: Schema.Defect(),
   },
@@ -168,5 +170,10 @@ const checkOut = (pool: Pool) =>
 
 const toDatabaseError = (cause: unknown) =>
   cause instanceof DriverError
-    ? new DatabaseError({ code: cause.code, message: cause.message, cause })
+    ? new DatabaseError({
+        code: cause.code,
+        constraint: cause.constraint,
+        message: cause.message,
+        cause,
+      })
     : new DatabaseError({ message: String(cause), cause })

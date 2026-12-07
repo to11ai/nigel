@@ -18,12 +18,16 @@ grant update (result) on runs to nigel_app;
 grant update (state) on transcripts to nigel_app;
 
 -- Replaces the payload of the event at `target_position` by the removal mark,
--- sets it as removed and takes its salt away. It needs a payload.removed
--- event later in the same thread that is not removed itself and that names
--- the cursor of the target, and it builds the mark from the time, the actor
--- and the reason of that event. It refuses a second call. It runs with the
+-- sets it as removed, takes its salt away and deletes its references to
+-- stored content. It needs a payload.removed event later in the same thread
+-- that is not removed itself and that names the cursor of the target, and it
+-- builds the mark from the time, the actor and the cursor of that event. Why
+-- the cursor and not the reason: the hash of the removal event covers its
+-- time and its actor, so the check of a thread can compare the mark with the
+-- event that it names, and the reason stays in one place, which a removal of
+-- the removal event takes away. It refuses a second call. It runs with the
 -- rights of the owner, so the role of the control plane can call it and can
--- still not update an event.
+-- still neither update an event nor delete a reference.
 create function remove_payload(target_task text, target_position bigint)
 returns void
 language plpgsql
@@ -61,9 +65,11 @@ begin
            'at', to_char(allowing.at at time zone 'UTC',
                          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
            'by', allowing.actor,
-           'reason', allowing.payload -> 'reason')),
+           'cursor', allowing.cursor)),
          removed = true,
          salt = null
+   where task = target_task and position = target_position;
+  delete from event_contents
    where task = target_task and position = target_position;
 end
 $$;
