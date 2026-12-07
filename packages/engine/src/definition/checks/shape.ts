@@ -3,6 +3,7 @@ import { type Problem, withHint } from '../problem.ts'
 import { listed, nearWords, quoted } from '../words.ts'
 import {
   addBit,
+  addBits,
   type Bits,
   eachBit,
   firstBit,
@@ -165,11 +166,8 @@ export const shape: CrossCheck = ({ read }) => {
     if (problem !== undefined) problems.push(problem)
   }
 
-  // Why one at a time: a stage that needs many roots gives a problem for
-  // each pair of them, too many to pass to one call.
   for (const level of graph.levels) {
-    if (level.unchecked !== undefined) continue
-    for (const problem of order(level)) problems.push(problem)
+    if (level.unchecked === undefined) problems.push(...order(level))
   }
 
   for (const level of graph.levels) {
@@ -218,8 +216,8 @@ function shapeUnchecked(level: Level): Problem {
 // the process a task has one start, so no stage follows from two stages
 // that need nothing, and every pair of the stages that follow from one of
 // them is in order. Inside a loop every pair is in order.
-// Why bits: comparing each pair of stages, for each pair of starts, takes
-// hours for a file of 1 MB.
+// Why bits: comparing each pair of stages, for each pair of starts, grows
+// with the fourth power of the stages.
 function order(level: Level): ReadonlyArray<Problem> {
   const { stages } = level
   const follows = level.follows ?? []
@@ -241,10 +239,12 @@ function order(level: Level): ReadonlyArray<Problem> {
     return found
   }
 
-  // Where two roots meet first: a stage that follows from both, none of
-  // whose needs follows from both. Each pair of roots once at each such
-  // stage, in the order of the roots, and then of the stages.
-  const meetings: Array<readonly [GraphStage, GraphStage, GraphStage]> = []
+  // Where roots meet first: a stage that follows from two of them, none of
+  // whose needs follows from both. One problem at each such stage, in the
+  // order of the file, which names the roots that meet there first.
+  // Why one for a stage and not one for each pair of roots: a stage that
+  // needs 200 roots would get 19,900 problems at one place.
+  const problems: Array<Problem> = []
   for (const stage of top ? stages : []) {
     const needed = (stage.needs ?? []).flatMap(({ stage: need }) =>
       need === undefined ? [] : [rootsOf(need)],
@@ -252,46 +252,39 @@ function order(level: Level): ReadonlyArray<Problem> {
     if (needed.length < 2) continue
     const all = rootsOf(stage)
     if (needed.some((each) => sameBits(each, all))) continue
-    // The roots, grouped by the needs that follow from each. Two roots meet
-    // here when no need follows from both.
-    const groups = new Map<string, { needs: Set<number>; roots: number[] }>()
+    // The roots that a root has met before this stage, by the needs that
+    // follow from it: every root of those needs. Roots of the same needs
+    // share one answer.
+    const metBefore = new Map<string, Bits>()
+    const meeting: Array<string> = []
     for (const root of eachBit(all)) {
       const from = needed.flatMap((each, index) =>
         hasBit(each, root) ? [index] : [],
       )
       const key = from.join(',')
-      const group = groups.get(key) ?? { needs: new Set(from), roots: [] }
-      group.roots.push(root)
-      groups.set(key, group)
-    }
-    const list = [...groups.values()]
-    for (const [index, one] of list.entries()) {
-      for (const two of list.slice(index + 1)) {
-        if ([...one.needs].some((need) => two.needs.has(need))) continue
-        for (const a of one.roots) {
-          for (const b of two.roots) {
-            const [first, second] = a < b ? [a, b] : [b, a]
-            meetings.push([
-              stages[first] as GraphStage,
-              stages[second] as GraphStage,
-              stage,
-            ])
-          }
-        }
+      let met = metBefore.get(key)
+      if (met === undefined) {
+        met = noBits(size)
+        for (const index of from) addBits(met, needed[index] as Bits)
+        metBefore.set(key, met)
       }
+      // A root meets another one here when it has not met every root of
+      // this stage before.
+      if (!sameBits(met, all)) meeting.push(quoted(stages[root]?.name))
     }
+    if (meeting.length < 2) continue
+    const [one, two] = meeting
+    problems.push({
+      level: 'error',
+      code: 'needs_other_start',
+      file,
+      path: `${stage.path}/needs`,
+      message:
+        meeting.length === 2
+          ? `${quoted(stage.name)} follows from ${one} and from ${two}, which both need nothing; a task has one start and never runs both`
+          : `${quoted(stage.name)} follows from ${listed(meeting, 'and')}, which all need nothing; a task has one start and never runs more than one of them`,
+    })
   }
-  meetings.sort(
-    ([a1, a2, a3], [b1, b2, b3]) =>
-      a1.index - b1.index || a2.index - b2.index || a3.index - b3.index,
-  )
-  const problems: Array<Problem> = meetings.map(([one, two, stage]) => ({
-    level: 'error',
-    code: 'needs_other_start',
-    file,
-    path: `${stage.path}/needs`,
-    message: `${quoted(stage.name)} follows from ${quoted(one.name)} and from ${quoted(two.name)}, which both need nothing; a task has one start and never runs both`,
-  }))
 
   // One problem at each stage that nothing orders with an earlier one of
   // the file, which it names. The stages are taken in groups: on the top of

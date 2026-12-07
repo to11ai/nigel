@@ -279,7 +279,7 @@ A stage can declare what it **reads** (from 0.3): `reads: [plan, implement]` nam
 - a cycle of `needs` (`needs_cycle`), and a name of a stage that comes twice in the process, at any depth (`stage_twice`);
 - a process or a loop that holds no stage (`no_stages`);
 - a start that names a stage inside a loop, or a stage that needs something (`start_needs`);
-- a stage that follows from two stages of the top that need nothing (`needs_other_start`). A task has one start, so it never runs one of the two, and the stage would never start. This holds after 0.4 as well;
+- a stage that follows from two or more stages of the top that need nothing (`needs_other_start`). A task has one start, so it runs only one of them, and the stage would never start. This holds after 0.4 as well. The first stage in which such stages meet gets one problem at its `needs`, and the message names each of them that meets another one there for the first time;
 - in 0.1, two stages that nothing orders (`parallel_stages`). On the top of the process, `needs` puts in order every pair of the stages that follow from one start. Inside a loop it puts in order every pair of the loop, so a loop has exactly one stage that needs nothing. A branch in 0.1 is therefore a chain of stages with `when`, and two chains with a start each are valid;
 - an approval without `subject` that does not need exactly one stage, or that needs a loop, which has no result to show (`approval_needs`).
 

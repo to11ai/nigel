@@ -212,9 +212,10 @@ function build(read: ReadDefinition): ProcessGraph {
   // the file holds its key. Why: `notRead` is true below every place that
   // was not read, so a loop that was not read would otherwise hold every
   // name. Why made once: a name is looked up for each need and each read,
-  // and asking every place for each of them takes minutes. Why only when a
-  // name is looked up: a file that was not read at all, such as one that
-  // passes a limit, is then not read for them.
+  // and asking every place for each of them is a step for each pair of a
+  // name and a place. Why only when a name is looked up: a file that was
+  // not read at all, such as one that passes a limit, is then not read for
+  // them.
   let unread:
     | {
         readonly at: ReadonlyMap<string, ReadonlySet<string>>
@@ -373,8 +374,9 @@ function neededIn(stage: GraphStage): ReadonlyArray<GraphStage> {
 // What each stage of a level without a cycle follows from, and what
 // follows from it, by its index. The walk takes each stage after every
 // stage that it needs, so it adds what each of those follows from once, and
-// then goes back the same way for what follows. Why no recursion: a chain
-// of stages as long as a file allows would overflow the stack.
+// then goes back the same way for what follows. Why no recursion: it
+// would go as deep as the longest chain of stages, which is as long as the
+// limit on the stages of a process.
 function orderIn(stages: ReadonlyArray<GraphStage>): {
   readonly follows: ReadonlyArray<Bits>
   readonly leadsTo: ReadonlyArray<Bits>
@@ -414,8 +416,8 @@ function orderIn(stages: ReadonlyArray<GraphStage>): {
 // The groups of stages of one level whose `needs` form a cycle, a stage
 // that needs itself included, each in the order of the file. Tarjan's
 // algorithm for the strongly connected parts of a graph, with its own stack
-// of the stages that it walks down: a chain of stages as long as a file
-// allows would overflow the stack of calls.
+// of the stages that it walks down: the stack of calls would go as deep as
+// the longest chain of stages.
 function cyclesOf(
   stages: ReadonlyArray<GraphStage>,
 ): Array<ReadonlyArray<GraphStage>> {

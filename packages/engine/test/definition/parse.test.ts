@@ -565,6 +565,7 @@ describe('the default numbers', () => {
       nesting: 64,
       foldersAndLinks: 10_000,
       patternLength: 1_000,
+      stages: 1_000,
     })
   })
 
@@ -592,6 +593,69 @@ describe('the default numbers', () => {
         stages: { check: { timeout: definitionLimits.actionTimeout } },
       },
     })
+  })
+})
+
+describe('the limit on the stages of a process', () => {
+  // Run stages in YAML, each needing the one before it.
+  const chain = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, index) =>
+        `s${index}:\n${index > 0 ? `  needs: s${index - 1}\n` : ''}  run: x\n  environment: docker-node`,
+    ).join('\n')
+  // A loop of that name that holds two stages.
+  const loop = (name: string) =>
+    `${name}:\n  loop:\n    stages:\n      ${name}a:\n        run: x\n        environment: docker-node\n      ${name}b:\n        needs: ${name}a\n        run: x\n        environment: docker-node`
+  const refused = [
+    {
+      level: 'error',
+      code: 'limit',
+      file: 'project.yaml',
+      path: '/process/stages',
+      line: 5,
+      column: 3,
+      message:
+        'a process holds at most 1,000 stages, the stages inside its loops included',
+    },
+    {
+      level: 'unchecked',
+      code: 'file_unchecked',
+      file: 'project.yaml',
+      path: '/',
+      line: 1,
+      column: 1,
+      message:
+        'the process was not checked, nor anything else in project.yaml, because of the error limit; run again when it is gone',
+    },
+  ]
+
+  test('a process of 1,000 stages is read', () => {
+    const { definition, problems } = parseProject(withStages(chain(1_000)))
+    expect(problems).toEqual([])
+    expect(Object.keys(definition?.project.process.stages ?? {})).toHaveLength(
+      1_000,
+    )
+  })
+
+  test('a process of 1,001 stages is one problem with the code limit at its stages, and the file is not checked', () => {
+    const { definition, problems } = parseProject(withStages(chain(1_001)))
+    expect(problems).toEqual(refused)
+    expect(definition).toBeUndefined()
+  })
+
+  test('a loop counts as a stage, and so does each stage inside it', () => {
+    const atLimit = parseProject(withStages(`${chain(997)}\n${loop('l')}`))
+    expect(atLimit.problems).toEqual([])
+    const above = parseProject(withStages(`${chain(998)}\n${loop('l')}`))
+    expect(above.problems).toEqual(refused)
+  })
+
+  test('nothing in a project file above the limit is reported but the limit', () => {
+    const { problems } = parseProject(
+      withStages(`${chain(1_001)}\nbroken:\n  promt: x`),
+    )
+    expect(problems).toEqual(refused)
   })
 })
 

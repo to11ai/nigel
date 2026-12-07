@@ -1,8 +1,9 @@
 // A set of small whole numbers, one bit each. The graph of the process
 // keeps what each stage follows from as such a set of the places of the
-// stages in their level. Why bits: a chain of ten thousand stages holds
-// fifty million pairs of a stage and one that it follows from, which as
-// sets of objects take gigabytes and as bits a few megabytes.
+// stages in their level. Why bits: a chain of a thousand stages, the most
+// that a process holds, has half a million pairs of a stage and one that it
+// follows from. As bits they take 125 KB, and one step of a check compares
+// 32 of them.
 
 export type Bits = Uint32Array
 

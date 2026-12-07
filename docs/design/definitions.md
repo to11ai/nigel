@@ -157,7 +157,7 @@ Rules for definitions:
   | a required key that is missing | that key |
   | a YAML tag, an alias, a key that comes twice | the value of that key |
   | a stage or an artifact with two keys that name a kind, or with none | its kind, and the keys that only a kind has |
-  | a text that is no YAML or that nests deeper than its limit, a warning of the YAML library, an empty file, an agent file without front matter | the file |
+  | a text that is no YAML or that nests deeper than its limit, a warning of the YAML library, an empty file, an agent file without front matter, a project file whose process holds more stages than its limit | the file |
 
   - A stage with a fault is still a stage. Its name exists, and a stage without a kind keeps its `description`, `needs` and `when`. An agent stage without `prompt` keeps its `agent`, `needs`, `when` and `passes`.
   - A file that is not read gets, next to its error, a problem with the level `unchecked` and the code `file_unchecked` at `/`. Its message names the error and says to run again when it is gone. For `project.yaml` it says that the process was not checked. Nothing is guessed about what such a file holds.
@@ -181,7 +181,7 @@ Rules for definitions:
 - `retention.stream` in `project.yaml` says how long the stream events and the raw transcripts of a task that has ended are kept. Without it they are kept. Process events are always kept (see [The event contract](tasks-and-process.md#the-event-contract)).
 - An environment can set `warm`, the time for which a session stays open after a question, for example `warm: 30m` (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). Without it the default of the provider holds (see [Default numbers](implementation.md#default-numbers)).
 - A definition folder may hold a symbolic link only when the real path of its target lies inside the repository that holds the folder, or inside the folder when no repository holds it. A link to a link is judged by its real path. `nigel validate` refuses any other link. The command line names that root. The core is given a folder and knows no repository. **Why.** A link is one line in a change, and a link to a place outside would copy what lies there into the definition snapshot and into every sandbox that gets the skill.
-- A definition has limits on the number, the size and the nesting of its files (see [Default numbers](implementation.md#default-numbers)). `nigel validate` refuses a definition that passes one.
+- A definition has limits on the number, the size and the nesting of its files and on the stages of its process (see [Default numbers](implementation.md#default-numbers)). `nigel validate` refuses a definition that passes one.
 - `nigel validate` warns about an image that is named by a tag and not by a digest. `run.spec` records the digest of the image that ran (see [The event contract](tasks-and-process.md#the-event-contract)).
 - **What 0.1 does not act on.** `nigel validate` warns on each key that 0.1 accepts and does not act on, and where a secret deserves a second look. Each is a warning and no fault.
 

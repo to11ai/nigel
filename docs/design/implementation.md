@@ -318,6 +318,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One file of a definition | 1 MB |
 | All files of one definition | 16 MB |
 | Maps and lists inside one another in one file of a definition | 64 levels |
+| Stages of one process, a loop and each stage inside it counted | 1,000 |
 | Folders and links that reading one definition passes through | 10,000 |
 | Stream events and raw transcripts of a task that has ended | kept, until the project sets `retention.stream` |
 | A live reader that takes nothing is cut off after | 60 s |

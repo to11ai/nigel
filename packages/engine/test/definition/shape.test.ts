@@ -543,6 +543,55 @@ describe('needs_other_start', () => {
     })
   })
 
+  // The messages of this code, each with the `needs` that it stands at.
+  const meetings = (
+    problems: ReadonlyArray<{
+      readonly code: string
+      readonly path: string
+      readonly message: string
+    }>,
+  ) =>
+    problems
+      .filter(({ code }) => code === 'needs_other_start')
+      .map(({ path, message }) => `${path}: ${message}`)
+
+  test('a stage in which four starts meet gets one problem that names them all', async () => {
+    const validated = validateDefinition(
+      await withProcess(
+        `  start: lint\n  stages:\n${action('lint')}${action('test')}${action('build')}${action('docs')}${action('merge', '[lint, test, build, docs]')}`,
+      ),
+    )
+    expect(meetings(validated.problems)).toEqual([
+      `${stages}/merge/needs: "merge" follows from "lint", "test", "build" and "docs", which all need nothing; a task has one start and never runs more than one of them`,
+    ])
+  })
+
+  test('a stage names only the starts that meet in it first', async () => {
+    // "a" and "b" meet in "p" and "b" and "c" in "q", so "s" is the first
+    // stage only for "a" and "c".
+    const validated = validateDefinition(
+      await withProcess(
+        `  start: a\n  stages:\n${action('a')}${action('b')}${action('c')}${action('p', '[a, b]')}${action('q', '[b, c]')}${action('s', '[p, q]')}`,
+      ),
+    )
+    expect(meetings(validated.problems)).toEqual([
+      `${stages}/p/needs: "p" follows from "a" and from "b", which both need nothing; a task has one start and never runs both`,
+      `${stages}/q/needs: "q" follows from "b" and from "c", which both need nothing; a task has one start and never runs both`,
+      `${stages}/s/needs: "s" follows from "a" and from "c", which both need nothing; a task has one start and never runs both`,
+    ])
+  })
+
+  test('a stage after the one in which the starts met is not told again', async () => {
+    const validated = validateDefinition(
+      await withProcess(
+        `  start: a\n  stages:\n${action('a')}${action('b')}${action('c')}${action('m', '[a, b, c]')}${action('n', '[m, a]')}`,
+      ),
+    )
+    expect(meetings(validated.problems)).toEqual([
+      `${stages}/m/needs: "m" follows from "a", "b" and "c", which all need nothing; a task has one start and never runs more than one of them`,
+    ])
+  })
+
   test('two chains with a start each are valid', async () => {
     const validated = validateDefinition({
       ...(await withProcess(

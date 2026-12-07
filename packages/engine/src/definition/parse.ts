@@ -6,7 +6,7 @@ import { type Environment, EnvironmentFile } from './environment.ts'
 import { environmentForms, fileNameForm, projectForms } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
-import { definitionLimits, limitPassed } from './limits.ts'
+import { definitionLimits, limitPassed, stagesPassed } from './limits.ts'
 import { keysIn, type Position, positionsIn } from './position.ts'
 import { once, type Problem, pointer, segmentsOf } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
@@ -142,10 +142,19 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     file: string,
     text: string,
     forms?: (file: string, value: unknown) => ReadonlyArray<Problem>,
+    // A limit that the value passes as a whole. The file is then not read.
+    limit?: (file: string, value: unknown) => Problem | undefined,
   ): Partly<T> | undefined => {
     const yaml = readYaml(file, text)
     parsed.set(file, yaml.parsed)
     values.set(file, yaml.value)
+    const passed =
+      yaml.value === undefined ? undefined : limit?.(file, yaml.value)
+    if (passed !== undefined) {
+      problems.push(passed)
+      fileNotRead(file, passed.code)
+      return undefined
+    }
     problems.push(...yaml.problems)
     for (const path of yaml.unread) notReadAt(file, path)
     if (yaml.value === undefined) {
@@ -204,7 +213,13 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const project =
     projectText === undefined
       ? undefined
-      : (decode(ProjectFile, 'project.yaml', projectText, projectForms) ?? {})
+      : (decode(
+          ProjectFile,
+          'project.yaml',
+          projectText,
+          projectForms,
+          stagesPassed,
+        ) ?? {})
 
   const agents = new Map<string, Partly<Agent>>()
   for (const [file, name, text] of filesIn(files, 'agents/', '.md')) {

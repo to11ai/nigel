@@ -33,6 +33,12 @@ export const definitionLimits = {
   // `patternProperties`. Why: the length is checked before the pattern
   // runs, so it bounds what a pattern reads.
   patternLength: 1_000,
+  // The stages of one process, a loop and each stage inside it counted.
+  // Why: the check of the shape keeps, for each stage, which stages of its
+  // level it follows from and which follow from it, one bit each, so its
+  // memory grows with the square of the stages: 250 KB for 1,000 and more
+  // than 1 GB for the 70,000 that a file of 1 MB can hold.
+  stages: 1_000,
 } as const
 
 // The default numbers of expressions. No other code holds one of them. The
@@ -87,10 +93,45 @@ export function limitPassed(
   return file === undefined ? problem : { ...problem, file, line: 1, column: 1 }
 }
 
+// The problem of a project file, as YAML read it, whose process holds more
+// stages than its limit, or nothing. The stages are counted whether a
+// schema would read them or not: the keys of the map of stages, and those
+// of the map of stages of each loop, at every depth. The problem stands at
+// the map of the stages of the process.
+export function stagesPassed(
+  file: string,
+  project: unknown,
+): Problem | undefined {
+  let count = 0
+  // Stops counting above the limit.
+  const walk = (stages: unknown) => {
+    if (!isMap(stages)) return
+    for (const stage of Object.values(stages)) {
+      count++
+      if (count > definitionLimits.stages) return
+      if (isMap(stage) && isMap(stage.loop)) walk(stage.loop.stages)
+    }
+  }
+  if (isMap(project) && isMap(project.process)) walk(project.process.stages)
+  if (count <= definitionLimits.stages) return undefined
+  return {
+    level: 'error',
+    code: 'limit',
+    file,
+    path: '/process/stages',
+    message: limitMessages.stages,
+  }
+}
+
+function isMap(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 export const limitMessages = {
   nesting: `a file of a definition nests maps and lists at most ${definitionLimits.nesting} deep`,
   files: `a definition holds at most ${counted(definitionLimits.files)} files`,
   fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
   foldersAndLinks: `reading a definition passes through at most ${counted(definitionLimits.foldersAndLinks)} folders and links`,
+  stages: `a process holds at most ${counted(definitionLimits.stages)} stages, the stages inside its loops included`,
 } as const
