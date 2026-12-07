@@ -78,6 +78,29 @@ export const eventTypes = {
     content: ['text'],
     endsAttempt: false,
   }),
+  'retention.applied': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      deleted: Schema.Struct({
+        stream_events: Schema.Int.check(
+          Schema.isGreaterThanOrEqualTo(0),
+        ).annotate({
+          description: 'The number of the stream events that were deleted.',
+        }),
+        transcripts: Schema.Int.check(
+          Schema.isGreaterThanOrEqualTo(0),
+        ).annotate({
+          description:
+            'The number of the raw transcripts that were given up: each was stored and is now unwanted.',
+        }),
+      }).annotate({
+        description: 'What retention deleted of the output of the task.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'run.ended': eventType({
     class: 'process',
     v: 1,
@@ -107,6 +130,14 @@ export const eventTypes = {
     endsAttempt: true,
   }),
   'run.started': eventType({
+    class: 'process',
+    v: 1,
+    // No member.
+    payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'task.cancelled': eventType({
     class: 'process',
     v: 1,
     // No member.
@@ -145,6 +176,14 @@ export const eventTypes = {
       }),
     }),
     content: ['title', 'body'],
+    endsAttempt: false,
+  }),
+  'task.finished': eventType({
+    class: 'process',
+    v: 1,
+    // No member.
+    payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
     endsAttempt: false,
   }),
 }
