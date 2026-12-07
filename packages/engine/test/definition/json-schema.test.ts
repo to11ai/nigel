@@ -47,6 +47,15 @@ describe('the published JSON Schemas', () => {
     expect(bare).toEqual([])
   })
 
+  test('the key schema of the project schema takes v1 and tells the author to write it', () => {
+    expect(
+      schemaAt(publishedSchemas.project, '/properties/schema'),
+    ).toMatchObject({
+      enum: ['v1'],
+      description: 'The version of the definition language. Write v1.',
+    })
+  })
+
   test.each([
     ['project', '/properties/budget/properties/duration'],
     ['project', '/properties/retention/properties/stream'],
