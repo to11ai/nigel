@@ -921,6 +921,42 @@ describe('the check of a thread after removals', () => {
       ),
   )
 
+  // Why: the check reads a thread in several statements and takes no lock,
+  // so a removal can commit between two of them.
+  it.effect(
+    'fits a thread from which a payload is removed while the check reads it',
+    () =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          const target = yield* comment('the token is 1234')
+          yield* comment('after')
+          // A connection that lets a removal in after the first statement
+          // of the check that reads the removal events.
+          let removed = false
+          const between: Statements = {
+            query: (text, parameters) =>
+              Effect.gen(function* () {
+                const rows = yield* app.query(text, parameters)
+                if (!removed && text.includes(`'payload.removed'`)) {
+                  removed = true
+                  yield* remove(target.cursor).pipe(
+                    Effect.provideService(Database, app),
+                    Effect.provide(testTransactionClock),
+                    Effect.orDie,
+                  )
+                }
+                return rows
+              }),
+          }
+          assert.deepStrictEqual(yield* verifyThread(between, ids.task), {
+            fits: true,
+            events: 3,
+          })
+          assert.isTrue(removed)
+        }),
+      ),
+  )
+
   it.effect('names a removal event whose kept was changed by hand', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {

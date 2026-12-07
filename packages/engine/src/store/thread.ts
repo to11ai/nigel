@@ -200,14 +200,56 @@ const chainKey = (event: Event) =>
  * result names its attempts. With a head that a person kept, it then checks
  * that the thread holds that event with that hash. A cursor of the head that
  * this task did not give is a `CursorError`. A chain that lost its end still
- * fits; only a kept head shows it.
+ * fits; only a kept head shows it. The check takes no lock: when it does not
+ * fit and the thread got an event meanwhile, it reads the thread again.
  */
 export const verifyThread = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
   head?: { readonly cursor: string; readonly hash: string },
 ): Effect.fn.Return<Verdict, CursorError | NotFoundError | DatabaseError> {
-  yield* taskExists(on, task)
+  // Why more than one round: the check reads a thread in several statements
+  // and takes no lock. A change that commits between two of them, such as a
+  // removal, alters rows that the check has read, and a thread that fits
+  // then seems not to. Every change appends an event, so the place of the
+  // next event shows it, and a verdict that does not fit is read again.
+  for (let round = 1; ; round += 1) {
+    const before = yield* nextPosition(on, task)
+    const verdict = yield* verifyOnce(on, task, head)
+    if (verdict.fits || round === verifyRounds) return verdict
+    if ((yield* nextPosition(on, task)) === before) return verdict
+  }
+})
+
+// The rounds of a check of a thread that changes while it is read. A number
+// of the code, which nobody meets.
+const verifyRounds = 3
+
+// The place of the next event of a task, which every change moves on.
+const nextPosition = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+) {
+  const [row] = yield* on.query(
+    'select next_position from tasks where id = $1',
+    [task],
+  )
+  if (row === undefined) {
+    return yield* new NotFoundError({
+      what: 'task',
+      id: task,
+      message: `no task has the id ${task}`,
+    })
+  }
+  return Number(row.next_position)
+})
+
+// One round of the check of a thread.
+const verifyOnce = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+  head?: { readonly cursor: string; readonly hash: string },
+): Effect.fn.Return<Verdict, CursorError | DatabaseError> {
   const headPosition =
     head === undefined ? undefined : yield* positionOf(task, head.cursor)
   // The place of the event of retention, when retention deleted output of
