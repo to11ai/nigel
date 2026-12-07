@@ -28,7 +28,7 @@ describe('the registry of event types', () => {
     })
   })
 
-  test('holds artifact.added, a link or a document with an optional title', () => {
+  test('holds artifact.added: a link that can have a title, or a document that has one', () => {
     const { payload, ...entry } = eventTypes['artifact.added']
     expect(entry).toEqual({
       class: 'process',
@@ -43,7 +43,26 @@ describe('the registry of event types', () => {
     }
     const fits = Schema.is(payload)
     expect(fits({ url: 'https://example.com/acme/api/pull/1' })).toBe(true)
+    expect(
+      fits({ title: 'PR', url: 'https://example.com/acme/api/pull/1' }),
+    ).toBe(true)
+    // A link is an `http` or `https` address without white space, so no
+    // board gets a link that runs a script when a person follows it.
+    expect(fits({ url: 'http://example.com' })).toBe(true)
+    for (const url of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://example.com/plan',
+      ' https://example.com',
+      'https:/example.com',
+      'https://',
+      'https://example.com/a b',
+      'https://example.com\njavascript:alert(1)',
+    ]) {
+      expect(fits({ url }), url).toBe(false)
+    }
     expect(fits({ title: 'Plan', document })).toBe(true)
+    expect(fits({ document })).toBe(false)
     expect(fits({ title: 'Plan' })).toBe(false)
     expect(fits({ document: { digest: 'x', size: 0 } })).toBe(false)
     expect(fits({ document: { ...document, size: -1 } })).toBe(false)

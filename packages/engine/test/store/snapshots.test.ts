@@ -155,7 +155,8 @@ describe('a snapshot', () => {
           assert.strictEqual(snapshot.engine_version, '0.1.0')
           assert.strictEqual(snapshot.schema_version, 'v1')
           assert.deepStrictEqual(snapshot.defaults, {
-            thread: { page: 500 },
+            canonical: { nesting: 64 },
+            thread: { page: 500, payload: 2_097_152 },
             definition: {
               actionTimeout: 1_800_000,
               gateTimeout: 604_800_000,
@@ -165,6 +166,8 @@ describe('a snapshot', () => {
               totalBytes: 16_777_216,
               nesting: 64,
               foldersAndLinks: 10_000,
+              stages: 1000,
+              patternLength: 1000,
             },
           })
         }),

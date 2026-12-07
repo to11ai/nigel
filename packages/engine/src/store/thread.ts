@@ -4,7 +4,7 @@
 
 import { Effect } from 'effect'
 import type { DefinitionFiles } from '../definition/parse.ts'
-import { type CursorError, positionOf } from './cursor.ts'
+import { type CursorError, cursorOf, positionOf } from './cursor.ts'
 import type { DatabaseError, Row, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
@@ -47,20 +47,30 @@ export interface ReadOptions {
   readonly after?: string | undefined
   /** One class alone. */
   readonly class?: Event['class'] | undefined
-  /** The events of one page. */
+  /** The events of one page: a whole number from 1 to the default. */
   readonly limit?: number | undefined
 }
 
 /**
  * One page of a thread, oldest first, from its start or after a cursor. A
  * cursor that this task did not give is a `CursorError`. A client reads on
- * after the cursor of the last event of a page.
+ * after the cursor of the last event of a page. A page of another size than
+ * a whole number from 1 to the default is a fault of the caller, which
+ * checks what a client sent.
  */
 export const readThread = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
   options: ReadOptions = {},
 ) {
+  const limit = options.limit ?? defaults.thread.page
+  if (!Number.isInteger(limit) || limit < 1 || limit > defaults.thread.page) {
+    return yield* Effect.die(
+      new Error(
+        `a page of a thread holds from 1 to ${defaults.thread.page} events, and not ${limit}`,
+      ),
+    )
+  }
   yield* taskExists(on, task)
   const after =
     options.after === undefined ? 0 : yield* positionOf(task, options.after)
@@ -114,6 +124,7 @@ export const threadHead = Effect.fnUntraced(function* (
 
 /** The check of a thread that fails for an event, or for a kept head. */
 export type ThreadField =
+  | 'cursor'
   | 'payload_hash'
   | 'prev_hash'
   | 'hash'
@@ -154,11 +165,13 @@ const chainKey = (event: Event) =>
 
 /**
  * Reads a thread in order, in pages, and works out every hash again from what
- * the thread itself holds. The output of each attempt is checked against the
- * number and the last hash that the end of the attempt holds, and the digest
- * of the stored snapshot of the task against the one in `task.created`. With
- * a head that a person kept, it then checks that the thread holds that event
- * with that hash. A cursor of the head that this task did not give is a
+ * the thread itself holds. An event that does not lie at the place that its
+ * cursor names fails with `cursor`. The output of each attempt is checked
+ * against the number and the last hash that the end of the attempt holds, and
+ * the digest of the stored snapshot of the task against the one in
+ * `task.created`. With a head that a person kept, it then checks that the
+ * thread holds that event with that hash. A cursor of the head that this task
+ * did not give is a
  * `CursorError`. A chain that lost its end still fits; only a kept head shows
  * it.
  */
@@ -184,10 +197,14 @@ export const verifyThread = Effect.fnUntraced(function* (
       const chain = key === undefined ? undefined : chains.get(key)
       const before = event.class === 'process' ? process : chain?.end
       const ends = eventTypeOf(event.type)?.endsAttempt === true
+      // Why the place is checked: the hashes cover the cursor and not the
+      // place of the row, and a client reads on after a cursor.
       const field =
-        (yield* faultOf(event, before)) ??
-        (ends && !endFits(event.payload, chain) ? 'stream' : undefined) ??
-        (yield* definitionFault(on, event))
+        cursorOf(task, Number(row.position)) !== event.cursor
+          ? 'cursor'
+          : ((yield* faultOf(event, before)) ??
+            (ends && !endFits(event.payload, chain) ? 'stream' : undefined) ??
+            (yield* definitionFault(on, event)))
       if (field !== undefined) {
         return { fits: false, cursor: event.cursor, type: event.type, field }
       }

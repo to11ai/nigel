@@ -12,6 +12,9 @@ const folders = ['src/store', 'src/engine', 'src/runs']
 
 // For each file, one line for each statement in it that names a lock.
 const named: Readonly<Record<string, ReadonlyArray<string>>> = {
+  'src/store/migrate.ts': [
+    'the one advisory lock of a run of the migrations, which holds nothing else and which no change to a task takes',
+  ],
   'src/store/snapshots.ts': [
     'the project of an apply: an apply locks one project and no task',
   ],

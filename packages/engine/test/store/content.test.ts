@@ -76,7 +76,7 @@ const artifacts = (
         const document = yield* store(body)
         yield* append({
           type: 'artifact.added',
-          payload: { document },
+          payload: { title: 'Plan', document },
           actor: alice,
         })
       }),
@@ -95,7 +95,7 @@ const document = (
       const document = yield* store(body, options)
       yield* append({
         type: 'artifact.added',
-        payload: { document },
+        payload: { title: 'Plan', document },
         actor: alice,
       })
       return document
@@ -230,6 +230,39 @@ describe('a content', () => {
           ])
         }),
       ),
+  )
+  // Why the database checks it: the hash of an event covers the digest in
+  // its payload and not the stored text. A role that can delete a content
+  // could otherwise write another text under the same digest.
+  it.effect.each([
+    {
+      what: 'another text than its digest names',
+      row: { digest, size: 12, text: 'another text', salt: null },
+    },
+    {
+      what: 'another size than its text has',
+      row: { digest, size: 8, text, salt: null },
+    },
+    {
+      what: 'a salt that its digest does not hold',
+      row: { digest, size: 12, text, salt: '00'.repeat(16) },
+    },
+  ])('cannot be written with $what, by either role', ({ row }) =>
+    withStore(({ owner, app }) =>
+      Effect.gen(function* () {
+        for (const role of [owner, app]) {
+          const error = yield* Effect.flip(
+            role.query(
+              `insert into contents (task, digest, size, text, salt)
+               values ($1, $2, $3, $4, $5)`,
+              [ids.task, row.digest, row.size, row.text, row.salt],
+            ),
+          )
+          assert.strictEqual(error.code, '23514')
+        }
+        assert.deepStrictEqual(yield* contents(owner), [])
+      }),
+    ),
   )
 })
 

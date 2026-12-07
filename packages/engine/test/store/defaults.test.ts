@@ -25,3 +25,19 @@ test('the page of a thread is the one of the table of default numbers', () => {
     `${defaults.thread.page}`,
   )
 })
+
+test('the nesting of a canonical value is the one of the table of default numbers', () => {
+  expect(
+    defaultOf(
+      'Maps and lists inside one another in a value that is written in the canonical form',
+    ),
+  ).toBe(`${defaults.canonical.nesting} levels`)
+})
+
+test('the payload of an event is the one of the table of default numbers', () => {
+  expect(defaultOf('The payload of one event')).toMatch(
+    new RegExp(
+      `^${defaults.thread.payload / 1024 / 1024} MB, counted as the bytes of its canonical form;`,
+    ),
+  )
+})

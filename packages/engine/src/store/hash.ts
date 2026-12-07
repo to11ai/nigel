@@ -26,12 +26,18 @@ export function payloadHash(
   salt: string,
   payload: unknown,
 ): Effect.Effect<string, CanonicalError> {
-  return Effect.map(canonical(payload), (text) =>
-    createHash('sha256')
-      .update(Buffer.from(salt, 'hex'))
-      .update(text, 'utf8')
-      .digest('hex'),
-  )
+  return Effect.map(canonical(payload), (form) => saltedHash(salt, form))
+}
+
+/**
+ * The payload hash of a payload that is written in the canonical form
+ * already: the SHA-256 of the bytes of the salt, followed by that form.
+ */
+export function saltedHash(salt: string, form: string): string {
+  return createHash('sha256')
+    .update(Buffer.from(salt, 'hex'))
+    .update(form, 'utf8')
+    .digest('hex')
 }
 
 /**
