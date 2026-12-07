@@ -71,7 +71,10 @@ const newLibrary = () =>
     strictRequired: false,
     logger: false,
     code: { regExp: patternEngine },
-  })
+    // `$anchor` is a keyword of the core vocabulary. The library resolves a
+    // reference to it, and its meta-schema checks its form, but no rule of
+    // the library holds it, so strict mode would refuse it as unknown.
+  }).addKeyword({ keyword: '$anchor', schemaType: 'string' })
 let library = newLibrary()
 let compiled = 0
 

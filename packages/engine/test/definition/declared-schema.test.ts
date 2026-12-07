@@ -92,6 +92,59 @@ describe('a value checked against a declared schema', () => {
   })
 })
 
+describe('the keywords of the dialect 2020-12', () => {
+  // The core vocabulary, each keyword in a schema that the library takes.
+  const core: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+    ['$schema', { $schema: 'https://json-schema.org/draft/2020-12/schema' }],
+    ['$id', { $id: 'https://acme.example/schemas/report' }],
+    ['$anchor', { $anchor: 'report' }],
+    ['$ref', { $defs: { x: { type: 'string' } }, $ref: '#/$defs/x' }],
+    ['$dynamicAnchor', { $dynamicAnchor: 'report' }],
+    ['$dynamicRef', { $dynamicAnchor: 'report', $dynamicRef: '#report' }],
+    [
+      '$vocabulary',
+      {
+        $vocabulary: {
+          'https://json-schema.org/draft/2020-12/vocab/core': true,
+        },
+      },
+    ],
+    ['$comment', { $comment: 'A report of the plan.' }],
+    ['$defs', { $defs: { x: { type: 'string' } } }],
+  ]
+
+  test.each(core)('%s of the core vocabulary is taken', (_, keyword) => {
+    const { schema, findings } = compileSchema({
+      type: 'object',
+      ...keyword,
+      properties: { x: { type: 'string' } },
+    })
+    expect(findings).toEqual([])
+    expect(schema).toBeDefined()
+  })
+
+  test('a reference to an anchor checks the value against the anchored part', () => {
+    const schema = declared({
+      type: 'object',
+      $defs: { plan: { $anchor: 'plan', type: 'string' } },
+      properties: { x: { $ref: '#plan' } },
+    })
+    expect(checkValue(schema, { x: 'a plan' })).toBeUndefined()
+    expect(checkValue(schema, { x: 2 })).toMatchObject({ path: '/x' })
+  })
+
+  test('an anchor that is no name does not compile', () => {
+    const { schema, findings } = compileSchema({
+      type: 'object',
+      $anchor: '1 plan',
+    })
+    expect(schema).toBeUndefined()
+    expect(findings).toMatchObject([
+      { level: 'error', code: 'result_schema', path: ['$anchor'] },
+    ])
+  })
+})
+
 describe('a declared schema that does not compile', () => {
   test('gives no schema to check with, and says why', () => {
     const { schema, findings } = compileSchema({
