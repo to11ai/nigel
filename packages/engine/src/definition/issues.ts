@@ -154,7 +154,11 @@ function walk(
     case 'Filter':
       return [broken(issue.filter.annotations, path)]
     case 'InvalidValue':
-      return [broken(issue.annotations, path)]
+      // A value that is not read because of a fault that another problem
+      // names gives no problem of its own.
+      return issue.annotations?.repeats === true
+        ? []
+        : [broken(issue.annotations, path)]
     default:
       return [{ path, code: 'schema', message: doesNotFit(path) }]
   }

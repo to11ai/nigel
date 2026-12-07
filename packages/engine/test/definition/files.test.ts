@@ -102,20 +102,29 @@ describe('an agent file without front matter', () => {
       'text before the first line "---"',
       'You plan.\n---\nenvironment: x\n---\n',
     ],
-  ])('with %s is one problem at the file', async (_, text) => {
-    const { definition, problems } = parseDefinition(
-      await example({ 'agents/planner.md': text }),
-    )
-    expect(problems).toMatchObject([
-      {
-        level: 'error',
-        code: 'front_matter',
-        file: 'agents/planner.md',
-        path: '/',
-      },
-    ])
-    expect(definition).toBeUndefined()
-  })
+  ])(
+    'with %s is one problem at the file, and the file is not checked',
+    async (_, text) => {
+      const { definition, problems } = parseDefinition(
+        await example({ 'agents/planner.md': text }),
+      )
+      expect(problems).toMatchObject([
+        {
+          level: 'error',
+          code: 'front_matter',
+          file: 'agents/planner.md',
+          path: '/',
+        },
+        {
+          level: 'unchecked',
+          code: 'file_unchecked',
+          file: 'agents/planner.md',
+          path: '/',
+        },
+      ])
+      expect(definition).toBeUndefined()
+    },
+  )
 })
 
 describe('an environment file', () => {
@@ -337,6 +346,15 @@ describe('a YAML text of another file that is not plain data', () => {
     message:
       'a value that starts with "!" must stand in quotes, as in when: "!result.ok"',
   })
+  const colour = (file: string, line: number) => ({
+    level: 'error',
+    code: 'unknown_key',
+    file,
+    path: '/colour',
+    line,
+    column: 1,
+    message: expect.stringContaining('"colour" is not a key of'),
+  })
   const twice = (file: string, key: string, line: number) => ({
     level: 'error',
     code: 'yaml_duplicate_key',
@@ -352,17 +370,23 @@ describe('a YAML text of another file that is not plain data', () => {
       'a tag',
       'image: node:24\n',
       'image: !custom node:24\ncolour: blue\n',
-      tag('environments/docker-node.yaml', '/image', 2),
+      [
+        tag('environments/docker-node.yaml', '/image', 2),
+        colour('environments/docker-node.yaml', 3),
+      ],
     ],
     [
       'a key that comes twice',
       'sandbox: docker\n',
       'sandbox: docker\nsandbox: docker\ncolour: blue\n',
-      twice('environments/docker-node.yaml', 'sandbox', 2),
+      [
+        twice('environments/docker-node.yaml', 'sandbox', 2),
+        colour('environments/docker-node.yaml', 3),
+      ],
     ],
   ])(
-    'with %s in an environment file is only that problem, with the name of the file',
-    async (_, from, to, problem) => {
+    'with %s in an environment file costs the value of that key, with the name of the file, and the rest is read',
+    async (_, from, to, expected) => {
       const files = await example()
       const { definition, problems } = parseDefinition({
         ...files,
@@ -370,7 +394,7 @@ describe('a YAML text of another file that is not plain data', () => {
           files['environments/docker-node.yaml'] ?? ''
         ).replace(from, to),
       })
-      expect(problems).toEqual([problem])
+      expect(problems).toEqual(expected)
       expect(definition).toBeUndefined()
     },
   )
@@ -380,17 +404,23 @@ describe('a YAML text of another file that is not plain data', () => {
       'a tag',
       'environment: docker-node\n',
       'environment: !custom docker-node\ncolour: blue\n',
-      tag('agents/planner.md', '/environment', 3),
+      [
+        tag('agents/planner.md', '/environment', 3),
+        colour('agents/planner.md', 4),
+      ],
     ],
     [
       'a key that comes twice',
       'environment: docker-node\n',
       'environment: docker-node\nenvironment: docker-node\ncolour: blue\n',
-      twice('agents/planner.md', 'environment', 4),
+      [
+        twice('agents/planner.md', 'environment', 4),
+        colour('agents/planner.md', 5),
+      ],
     ],
   ])(
-    'with %s in the front matter of an agent file is only that problem, with the name of the file',
-    async (_, from, to, problem) => {
+    'with %s in the front matter of an agent file costs the value of that key, with the name of the file, and the rest is read',
+    async (_, from, to, expected) => {
       const files = await example()
       const { definition, problems } = parseDefinition({
         ...files,
@@ -399,7 +429,7 @@ describe('a YAML text of another file that is not plain data', () => {
           to,
         ),
       })
-      expect(problems).toEqual([problem])
+      expect(problems).toEqual(expected)
       expect(definition).toBeUndefined()
     },
   )
