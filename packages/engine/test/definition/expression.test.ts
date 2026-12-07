@@ -358,6 +358,20 @@ describe('the lists that an expression reads', () => {
       }),
   )
 
+  it.effect(
+    'a list of 1,001 items in task.labels that the expression does not read does no harm',
+    () =>
+      Effect.gen(function* () {
+        const labels = numbers(1_001).map((i) => `l${i}`)
+        assert.isTrue(
+          yield* evaluateCondition(
+            'task.results.plan.plan == "x"',
+            variables({ labels, results: { plan: { plan: 'x' } } }),
+          ),
+        )
+      }),
+  )
+
   it.effect('task.labels has the same limit', () =>
     Effect.gen(function* () {
       const labels = numbers(1_001).map((i) => `l${i}`)

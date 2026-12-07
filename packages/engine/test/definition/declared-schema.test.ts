@@ -57,8 +57,8 @@ describe('a value checked against a declared schema', () => {
     ).toEqual({ path: '/x', message: 'must NOT have more than 3 characters' })
   })
 
-  test('runs ^(a|aa)*$ next to maxLength 1000 on 1,000 characters that do not fit in milliseconds', () => {
-    const schema = declared(text({ maxLength: 1000, pattern: '^(a|aa)*$' }))
+  test('runs ^(a|aa)+$ next to maxLength 1000 on 1,000 characters that do not fit in milliseconds', () => {
+    const schema = declared(text({ maxLength: 1000, pattern: '^(a|aa)+$' }))
     const started = performance.now()
     const mismatch = checkValue(schema, { x: `${'a'.repeat(999)}b` })
     expect(performance.now() - started).toBeLessThan(100)
