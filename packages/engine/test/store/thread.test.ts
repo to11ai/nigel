@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { DateTime, Effect } from 'effect'
+import { Cause, DateTime, Effect, Exit } from 'effect'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import { newId } from '../../src/store/ids.ts'
 import { NotFoundError } from '../../src/store/not-found.ts'
@@ -70,6 +70,39 @@ describe('reading a thread', () => {
           first,
           second,
         ])
+      }),
+    ),
+  )
+
+  // Why: the size of a page reaches the database as it is. A caller that
+  // passes on what a client sent would let one read hold a whole thread.
+  it.effect.each([0, -1, 1.5, 501, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses a page of %s events with a defect that names the size',
+    (limit) =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          yield* comment('first')
+          const exit = yield* Effect.exit(readThread(app, ids.task, { limit }))
+          assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause))
+          if (Exit.isFailure(exit)) {
+            const { message } = Cause.squash(exit.cause) as Error
+            assert.include(message, `${limit}`)
+            assert.include(message, '500')
+          }
+        }),
+      ),
+  )
+
+  it.effect('reads a page of one event and of 500', () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const first = yield* comment('first')
+        yield* comment('second')
+        assert.deepStrictEqual(yield* readThread(app, ids.task, { limit: 1 }), [
+          first,
+        ])
+        const page = yield* readThread(app, ids.task, { limit: 500 })
+        assert.strictEqual(page.length, 2)
       }),
     ),
   )

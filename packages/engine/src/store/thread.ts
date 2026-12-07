@@ -44,20 +44,30 @@ export interface ReadOptions {
   readonly after?: string | undefined
   /** One class alone. */
   readonly class?: Event['class'] | undefined
-  /** The events of one page. */
+  /** The events of one page: a whole number from 1 to the default. */
   readonly limit?: number | undefined
 }
 
 /**
  * One page of a thread, oldest first, from its start or after a cursor. A
  * cursor that this task did not give is a `CursorError`. A client reads on
- * after the cursor of the last event of a page.
+ * after the cursor of the last event of a page. A page of another size than
+ * a whole number from 1 to the default is a fault of the caller, which
+ * checks what a client sent.
  */
 export const readThread = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
   options: ReadOptions = {},
 ) {
+  const limit = options.limit ?? defaults.thread.page
+  if (!Number.isInteger(limit) || limit < 1 || limit > defaults.thread.page) {
+    return yield* Effect.die(
+      new Error(
+        `a page of a thread holds from 1 to ${defaults.thread.page} events, and not ${limit}`,
+      ),
+    )
+  }
   yield* taskExists(on, task)
   const after =
     options.after === undefined ? 0 : yield* positionOf(task, options.after)
