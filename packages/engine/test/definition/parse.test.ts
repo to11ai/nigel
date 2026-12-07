@@ -520,10 +520,15 @@ describe('the project file', () => {
     expect(definition?.project).not.toHaveProperty('description')
   })
 
-  test('names version v1 of the language', () => {
-    const { problems } = parseProject(changed('schema: v1', 'schema: v2'))
-    expect(codesAndPaths(problems)).toEqual([['schema', '/schema']])
-  })
+  test.each(['v0', 'v2', '1'])(
+    'names version v1 of the language and not %s',
+    (version) => {
+      const { problems } = parseProject(
+        changed('schema: v1', `schema: ${version}`),
+      )
+      expect(codesAndPaths(problems)).toEqual([['schema', '/schema']])
+    },
+  )
 
   test('has retention with stream and no other key', () => {
     const { problems } = parseProject(

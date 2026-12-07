@@ -216,7 +216,7 @@ describe('a value that is not in a fixed list', () => {
   })
 
   test('of one value names that value', () => {
-    const problems = problemsOf(changed('schema: v1', 'schema: v2'))
+    const problems = problemsOf(changed('schema: v1', 'schema: v0'))
     expect(problems).toMatchObject([
       { path: '/schema', message: '"schema" is "v1"' },
     ])

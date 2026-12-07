@@ -127,6 +127,7 @@ announce:
 Rules for definitions:
 
 - The engine publishes a JSON Schema for every file type, made from its own code, with a description on every key. An editor that knows the schema completes the keys and says what each one means. The engine rejects unknown keys.
+- **Version.** `schema` names the version of the language, which is `v1`. During early development the language stays at `v1`, also when a change makes a valid definition fail. Later, such a change may get the next version, but only when a maintainer approves it. A new version comes with a command that rewrites a definition folder from one version to the next. **Why.** In early development no definition exists outside this repository, so there is nothing that must keep working, and each new version brings a migration to maintain.
 - **Stages are flat.** Every key of a stage stands on one level, beside the one key that says what kind of stage it is (see [The process](tasks-and-process.md#the-process)).
 - **Text and expressions.** The key says what a value holds. There is no text templating, and no value of a task is pasted into a text. Prompts are plain text; an agent reads the task's inputs with a tool (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
 
