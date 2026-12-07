@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto'
 import { Effect, Schema } from 'effect'
 import type { DatabaseError, Statements } from './database.ts'
+import { defaults } from './defaults.ts'
 import { newSalt } from './hash.ts'
 import { NotFoundError } from './not-found.ts'
 
@@ -42,12 +43,23 @@ export interface StoreOptions {
   readonly salted?: boolean
 }
 
-/** The digest and the size of a text, salted when the options say so. */
+/**
+ * The digest and the size of a text, salted when the options say so. A text
+ * above the limit of a content is a fault of the caller: the code that takes
+ * a text checks its size when the text is handed in.
+ */
 export const storedText = (
   text: string,
   options: StoreOptions = {},
 ): Effect.Effect<StoredText> =>
   Effect.gen(function* () {
+    if (Buffer.byteLength(text, 'utf8') > defaults.content.bytes) {
+      return yield* Effect.die(
+        new Error(
+          `a content is longer than ${defaults.content.bytes} bytes in UTF-8`,
+        ),
+      )
+    }
     const salt = options.salted === true ? yield* newSalt : undefined
     const bytes = Buffer.from(text, 'utf8')
     const hash = createHash('sha256')
@@ -96,6 +108,31 @@ export const writeReferences = (
       ),
     { discard: true },
   )
+
+/**
+ * The first of `members` of a payload whose reference `store` did not give
+ * in this change, or nothing.
+ *
+ * Why: the content of a reference is written with the row of the reference.
+ * A reference that an earlier change or another task gave would get no row of
+ * its own, and its text would go with the events that brought it.
+ */
+export function unstoredMember(
+  payload: unknown,
+  members: ReadonlyArray<string>,
+  stored: ReadonlyMap<string, StoredText>,
+): string | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined
+  const held: Readonly<Record<string, unknown>> = { ...payload }
+  return members.find((member) => {
+    const reference = held[member]
+    // A payload that takes another shape, such as a link, lacks the member.
+    if (typeof reference !== 'object' || reference === null) return false
+    const { digest, size } = reference as Record<string, unknown>
+    const text = typeof digest === 'string' ? stored.get(digest) : undefined
+    return text === undefined || text.size !== size
+  })
+}
 
 // The stored texts that a payload refers to, each once.
 function referencedIn(

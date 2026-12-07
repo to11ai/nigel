@@ -34,6 +34,7 @@ describe('the registry of event types', () => {
       class: 'process',
       v: 1,
       content: ['title', 'url', 'document'],
+      references: ['document'],
       endsAttempt: false,
     })
     const document = {

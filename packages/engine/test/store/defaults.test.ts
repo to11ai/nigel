@@ -41,3 +41,11 @@ test('the payload of an event is the one of the table of default numbers', () =>
     ),
   )
 })
+
+test('the size of a stored content is the one of the table of default numbers', () => {
+  expect(defaultOf('One stored content')).toMatch(
+    new RegExp(
+      `^${defaults.content.bytes / 1024 / 1024} MB, counted as the bytes of its text in UTF-8;`,
+    ),
+  )
+})
