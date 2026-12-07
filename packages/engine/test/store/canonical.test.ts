@@ -94,7 +94,7 @@ describe('the canonical form', () => {
           'x\ud83d': ['a\ude00b', { 'ok😀': 'end\ud83d', n: 1, t: true }],
           z: null,
         }
-        const mended = withHalvesReplaced(value)
+        const mended = yield* withHalvesReplaced(value)
         assert.deepStrictEqual(mended, {
           'x�': ['a�b', { 'ok😀': 'end�', n: 1, t: true }],
           z: null,
@@ -105,6 +105,94 @@ describe('the canonical form', () => {
         )
       }),
   )
+
+  // Why: two names that differ only in a half of a character pair would
+  // become one name, and one of the two members would be lost in silence.
+  it.effect(
+    'refuses to replace halves when two names become the same name',
+    () =>
+      Effect.gen(function* () {
+        for (const value of [
+          { 'x\ud800': 1, 'x\udfff': 2 },
+          { list: [{ 'x\ufffd': 1, 'x\ud800': 2 }] },
+        ]) {
+          const error = yield* Effect.flip(withHalvesReplaced(value))
+          assert.strictEqual(error._tag, 'CanonicalError')
+          assert.match(error.at, /\/x\ufffd$/)
+          assert.include(error.message, 'same name')
+        }
+        // Two names that stay apart are kept.
+        assert.deepStrictEqual(
+          yield* withHalvesReplaced({ 'x\ud800': 1, 'y\udfff': 2 }),
+          { 'x\ufffd': 1, 'y\ufffd': 2 },
+        )
+      }),
+  )
+
+  describe('a value that nests maps and lists', () => {
+    // `levels` lists inside one another around the number 1, or maps and
+    // lists in turn.
+    const nested = (levels: number, maps = false) => {
+      let value: unknown = 1
+      for (let level = levels; level >= 1; level--) {
+        value = maps && level % 2 === 0 ? { m: value } : [value]
+      }
+      return value
+    }
+
+    it.effect('64 deep has a canonical form', () =>
+      Effect.gen(function* () {
+        assert.strictEqual(
+          yield* canonical(nested(64)),
+          `${'['.repeat(64)}1${']'.repeat(64)}`,
+        )
+        assert.deepStrictEqual(
+          yield* withHalvesReplaced(nested(64, true)),
+          nested(64, true),
+        )
+      }),
+    )
+
+    it.effect('65 deep is refused with CanonicalError at the 65th level', () =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(canonical(nested(65)))
+        assert.strictEqual(error._tag, 'CanonicalError')
+        assert.strictEqual(error.at, '/0'.repeat(64))
+        assert.include(error.message, '64')
+        const maps = yield* Effect.flip(canonical(nested(65, true)))
+        assert.strictEqual(maps.at, '/0/m'.repeat(32))
+        const replaced = yield* Effect.flip(withHalvesReplaced(nested(65)))
+        assert.strictEqual(replaced._tag, 'CanonicalError')
+        assert.strictEqual(replaced.at, '/0'.repeat(64))
+      }),
+    )
+
+    // Why: a walk that goes down level by level would run out of stack, and
+    // the caller would get a defect in the place of the error.
+    it.effect(
+      '100,000 deep is refused like 65, and nothing runs out of stack',
+      () =>
+        Effect.gen(function* () {
+          const deep = nested(100_000)
+          const error = yield* Effect.flip(canonical(deep))
+          assert.strictEqual(error._tag, 'CanonicalError')
+          assert.strictEqual(error.at, '/0'.repeat(64))
+          const replaced = yield* Effect.flip(withHalvesReplaced(deep))
+          assert.strictEqual(replaced._tag, 'CanonicalError')
+          // The helper for numbers does not look below the 64th level.
+          assert.isUndefined(unsafeNumberAt(deep))
+          assert.isUndefined(unsafeNumberAt(nestedUnsafe(65)))
+          assert.strictEqual(unsafeNumberAt(nestedUnsafe(64)), '/0'.repeat(64))
+        }),
+    )
+
+    // `levels` lists inside one another around a number that is not safe.
+    const nestedUnsafe = (levels: number) => {
+      let value: unknown = 2 ** 53
+      for (let level = 0; level < levels; level++) value = [value]
+      return value
+    }
+  })
 
   describe('the pointer of the first number that is not the same in every language', () => {
     it('is the place of 2^53', () => {
