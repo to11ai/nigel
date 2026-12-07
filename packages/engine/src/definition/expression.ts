@@ -8,6 +8,7 @@ import {
 } from '@marcbachmann/cel-js'
 import { Effect, Result, Schema } from 'effect'
 import { expressionLimits } from './limits.ts'
+import { compilePattern } from './pattern.ts'
 
 // Expressions: parsing one with its limits, and evaluating one. This is the
 // one module that names the CEL library, so the rest of nigel sees only the
@@ -151,20 +152,202 @@ for (const [index, left] of comparedTypes.entries()) {
   }
 }
 
+// `matches(text, pattern)` is true when the pattern is found somewhere in
+// the text. It runs on the pattern engine of nigel, whose time grows only
+// with the length of the text, and it reads a text of at most the limit.
+environment.registerFunction(
+  'matches(string, string): bool',
+  (text: string, source: string) => {
+    const characters = codePoints(text)
+    if (characters > expressionLimits.matchesCharacters) {
+      throw new Fault(
+        'limit',
+        `matches reads a text of at most ${expressionLimits.matchesCharacters.toLocaleString('en-US')} characters, and this one has ${characters.toLocaleString('en-US')}`,
+      )
+    }
+    const pattern = compilePattern(source)
+    if (Result.isFailure(pattern)) {
+      throw new Fault('parse', pattern.failure.message)
+    }
+    return pattern.success.test(text)
+  },
+)
+
 function compile(text: string) {
-  let characters = 0
-  for (const _ of text) characters++
+  const characters = codePoints(text)
   if (characters > expressionLimits.characters) {
     return Result.fail<ExpressionFault>({
       code: 'limit',
       message: `an expression has at most ${expressionLimits.characters.toLocaleString('en-US')} characters, and this one has ${characters.toLocaleString('en-US')}`,
     })
   }
+  let program: ReturnType<typeof environment.parse>
   try {
-    return Result.succeed(environment.parse(text))
+    program = environment.parse(text)
   } catch (error) {
     return Result.fail(parseFault(error))
   }
+  const refused = refusedMatches(program.ast)
+  if (refused !== undefined) {
+    return Result.fail<ExpressionFault>({ code: 'parse', message: refused })
+  }
+  return Result.succeed(program)
+}
+
+function codePoints(text: string): number {
+  let count = 0
+  for (const _ of text) count++
+  return count
+}
+
+// Why a `matches` of an expression is refused, or nothing when each is
+// taken. The form of the library, `text.matches(pattern)`, runs on the
+// pattern engine of the runtime, and the library takes no other function
+// for it. The pattern of nigel's `matches` is a literal, so it is checked
+// before a task runs.
+function refusedMatches(tree: ExpressionTree): string | undefined {
+  let refused: string | undefined
+  const visit = (part: unknown): void => {
+    if (refused !== undefined) return
+    if (Array.isArray(part)) {
+      for (const item of part) visit(item)
+      return
+    }
+    if (!isNode(part)) return
+    if (part.op === 'rcall' && part.args[0] === 'matches') {
+      refused =
+        'the form text.matches(pattern) runs on another pattern engine and is refused; write matches(text, pattern)'
+      return
+    }
+    if (part.op === 'call' && part.args[0] === 'matches') {
+      refused = refusedPattern(part.args[1])
+      if (refused !== undefined) return
+    }
+    visit(part.args)
+  }
+  visit(tree)
+  return refused
+}
+
+// Why the pattern of `matches(text, pattern)` is refused, or nothing.
+function refusedPattern(
+  args: ReadonlyArray<ExpressionTree>,
+): string | undefined {
+  const pattern = args[1]
+  if (args.length !== 2 || pattern === undefined) {
+    return 'matches takes a text and a pattern: matches(text, pattern)'
+  }
+  if (pattern.op !== 'value' || typeof pattern.args !== 'string') {
+    return 'the pattern of matches is a literal text, such as matches(result.title, "^fix")'
+  }
+  const source = pattern.args
+  const read = readPattern(source)
+  if (read.backReference) {
+    return `the pattern "${source}" of matches holds a back-reference, which the pattern engine does not take`
+  }
+  const compiled = compilePattern(source)
+  if (Result.isFailure(compiled)) {
+    return `the pattern "${source}" of matches is not taken by the pattern engine: ${compiled.failure.message}`
+  }
+  if (read.repetitionInsideRepetition) {
+    return `the pattern "${source}" of matches holds a repetition inside a repetition: a group that holds *, + or {n,} is itself followed by *, + or {n,}`
+  }
+  return undefined
+}
+
+// What nigel refuses in a pattern, read from its text in the syntax of RE2.
+// A repetition inside a repetition is a group that holds `*`, `+` or `{n,}`
+// and is itself followed by `*`, `+` or `{n,}`. A `?` and a count with an
+// upper end are no repetition here. A back-reference is `\1` to `\9` or
+// `\k`, outside a class and outside `\Q...\E`.
+function readPattern(source: string): {
+  readonly backReference: boolean
+  readonly repetitionInsideRepetition: boolean
+} {
+  let backReference = false
+  let repetitionInsideRepetition = false
+  // For each open group, and the whole pattern below them: whether it holds
+  // a repetition.
+  const groups: Array<boolean> = [false]
+  const holdRepetition = () => {
+    groups[groups.length - 1] = true
+  }
+  // The length of a repetition that starts at `at`: 0 when none starts
+  // there. `unbounded` is false for `?` and a count with an upper end.
+  const repetitionAt = (at: number) => {
+    const mark = source[at]
+    if (mark === '*' || mark === '+') return { length: 1, unbounded: true }
+    if (mark === '?') return { length: 1, unbounded: false }
+    const count = /^\{\d+(,\d*)?\}/u.exec(source.slice(at))
+    if (count === null) return { length: 0, unbounded: false }
+    return { length: count[0].length, unbounded: count[1] === ',' }
+  }
+  let at = 0
+  while (at < source.length) {
+    const char = source[at]
+    if (char === '\\') {
+      const next = source[at + 1] ?? ''
+      if (next === 'Q') {
+        const end = source.indexOf('\\E', at + 2)
+        at = end === -1 ? source.length : end + 2
+        continue
+      }
+      if (/^[1-9k]$/u.test(next)) backReference = true
+      at += 2
+      continue
+    }
+    if (char === '[') {
+      at = endOfClass(source, at)
+      continue
+    }
+    if (char === '(') {
+      groups.push(false)
+      at++
+      continue
+    }
+    if (char === ')') {
+      const holds = groups.pop() ?? false
+      if (groups.length === 0) groups.push(false)
+      const after = repetitionAt(at + 1)
+      if (holds && after.unbounded) repetitionInsideRepetition = true
+      if (holds || after.unbounded) holdRepetition()
+      at += 1 + after.length
+      continue
+    }
+    const repetition = repetitionAt(at)
+    if (repetition.length > 0) {
+      if (repetition.unbounded) holdRepetition()
+      at += repetition.length
+      continue
+    }
+    at++
+  }
+  return { backReference, repetitionInsideRepetition }
+}
+
+// The index after the class that starts at `start`. A `]` right after `[` or
+// `[^` belongs to the class, and so does a class of names such as
+// `[:alpha:]`.
+function endOfClass(source: string, start: number): number {
+  let at = start + 1
+  if (source[at] === '^') at++
+  if (source[at] === ']') at++
+  while (at < source.length) {
+    if (source[at] === '\\') {
+      at += 2
+      continue
+    }
+    if (source.startsWith('[:', at)) {
+      const end = source.indexOf(':]', at + 2)
+      if (end !== -1) {
+        at = end + 2
+        continue
+      }
+    }
+    if (source[at] === ']') return at + 1
+    at++
+  }
+  return at
 }
 
 function parseFault(error: unknown): ExpressionFault {
@@ -408,7 +591,9 @@ function classify(error: unknown): readonly [ErrorCode, string] {
   if (error instanceof CelTypeError) return ['type_mismatch', error.summary]
   if (error instanceof EvaluationError) {
     const code =
-      error.code === 'no_such_overload' ? 'type_mismatch' : 'evaluation'
+      error.code === 'no_such_overload' || error.code === 'no_matching_overload'
+        ? 'type_mismatch'
+        : 'evaluation'
     return [code, error.summary]
   }
   if (error instanceof ParseError) {

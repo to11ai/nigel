@@ -299,6 +299,121 @@ describe('the lists that an expression reads', () => {
   )
 })
 
+describe('matches(text, pattern)', () => {
+  it.effect('is true when the pattern is found somewhere in the text', () =>
+    Effect.gen(function* () {
+      const task = variables({ result: { title: 'fix: the parser' } })
+      assert.isTrue(
+        yield* evaluateCondition('matches(result.title, "the p")', task),
+      )
+      assert.isTrue(
+        yield* evaluateCondition('matches(result.title, "^fix:")', task),
+      )
+      assert.isFalse(
+        yield* evaluateCondition('matches(result.title, "^the")', task),
+      )
+    }),
+  )
+
+  it.effect('works inside a macro', () =>
+    Effect.gen(function* () {
+      const task = variables({ labels: ['bug', 'area:engine'] })
+      assert.isTrue(
+        yield* evaluateCondition(
+          'task.labels.exists(l, matches(l, "^area:"))',
+          task,
+        ),
+      )
+      assert.isFalse(
+        yield* evaluateCondition(
+          'task.labels.all(l, matches(l, "^area:"))',
+          task,
+        ),
+      )
+    }),
+  )
+
+  it.effect('reads a text of 1,000 characters', () =>
+    Effect.gen(function* () {
+      assert.isTrue(
+        yield* evaluateCondition(
+          'matches(result.text, "a$")',
+          variables({ result: { text: `${'é'.repeat(999)}a` } }),
+        ),
+      )
+    }),
+  )
+
+  it.effect('on a text of 1,001 characters fails with limit', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateCondition(
+          'matches(result.text, "a")',
+          variables({ result: { text: 'a'.repeat(1_001) } }),
+        ),
+      )
+      assert.strictEqual(error._tag, 'ExpressionError')
+      assert.strictEqual(error.code, 'limit')
+      assert.strictEqual(
+        error.message,
+        'matches reads a text of at most 1,000 characters, and this one has 1,001',
+      )
+    }),
+  )
+
+  it.effect('on a value that is no text fails with type_mismatch', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateCondition(
+          'matches(result.count, "1")',
+          variables({ result: { count: 1 } }),
+        ),
+      )
+      assert.strictEqual(error._tag, 'ExpressionError')
+      assert.strictEqual(error.code, 'type_mismatch')
+    }),
+  )
+
+  it.effect(
+    '^(a|aa)+$ on a text of 1,000 characters that does not fit ends in milliseconds',
+    () =>
+      Effect.gen(function* () {
+        const started = performance.now()
+        assert.isFalse(
+          yield* evaluateCondition(
+            'matches(result.text, "^(a|aa)+$")',
+            variables({ result: { text: `${'a'.repeat(999)}b` } }),
+          ),
+        )
+        assert.isBelow(performance.now() - started, 100)
+      }),
+  )
+
+  it.effect.each([
+    ['the form of the library', 'result.text.matches("a")'],
+    [
+      'the form of the library inside a macro',
+      'task.labels.exists(l, l.matches("a"))',
+    ],
+    ['a pattern that is no literal', 'matches(result.text, result.pattern)'],
+    ['a pattern built with +', 'matches(result.text, "a" + "b")'],
+    ['a repetition inside a repetition', 'matches(result.text, "(a+)+")'],
+    ['a back-reference', 'matches(result.text, "(a)\\\\1")'],
+    ['a look-ahead', 'matches(result.text, "a(?=b)")'],
+  ] as const)('refuses %s, also when validation never read it', ([, text]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateCondition(
+          text,
+          variables({ result: { text: 'ab', pattern: 'a' }, labels: ['a'] }),
+        ),
+      )
+      assert.strictEqual(error._tag, 'ExpressionError')
+      assert.strictEqual(error.code, 'parse')
+    }),
+  )
+})
+
 describe('the deadline of an evaluation', () => {
   it.effect(
     'three macros inside one another over 1,000 items end with timeout',

@@ -186,3 +186,110 @@ describe('the depth of an expression', () => {
     ])
   })
 })
+
+describe('matches in an expression', () => {
+  // The example with a `when` on `check`, written in single quotes of YAML,
+  // where a backslash is a backslash.
+  const withWhen = (when: string) =>
+    changed(
+      '            needs: implement\n',
+      `            needs: implement\n            when: '${when}'\n`,
+    )
+
+  test.each([
+    ['matches(text, pattern)', 'matches(task.labels[0], "^area:")'],
+    ['inside a macro', 'task.labels.exists(l, matches(l, "^area:"))'],
+  ])('is taken: %s', async (_, when) => {
+    const { found } = expressionProblems(await withWhen(when))
+    expect(found).toEqual([])
+  })
+
+  test.each([
+    [
+      'the form of the library',
+      'task.labels[0].matches("^area:")',
+      'the form text.matches(pattern) runs on another pattern engine and is refused; write matches(text, pattern)',
+    ],
+    [
+      'the form of the library inside a macro',
+      'task.labels.exists(l, l.matches("^area:"))',
+      'the form text.matches(pattern) runs on another pattern engine and is refused; write matches(text, pattern)',
+    ],
+    [
+      'a pattern that is no literal',
+      'matches(task.labels[0], task.labels[1])',
+      'the pattern of matches is a literal text, such as matches(result.title, "^fix")',
+    ],
+    [
+      'a pattern built with +',
+      'matches(task.labels[0], "^area" + ":")',
+      'the pattern of matches is a literal text, such as matches(result.title, "^fix")',
+    ],
+    [
+      'a repetition inside a repetition',
+      'matches(task.labels[0], "^(a+)+$")',
+      'the pattern "^(a+)+$" of matches holds a repetition inside a repetition: a group that holds *, + or {n,} is itself followed by *, + or {n,}',
+    ],
+    [
+      'a back-reference',
+      'matches(task.labels[0], "(a)\\\\1")',
+      'the pattern "(a)\\1" of matches holds a back-reference, which the pattern engine does not take',
+    ],
+    [
+      'a look-ahead, with the message of the engine',
+      'matches(task.labels[0], "a(?=b)")',
+      'the pattern "a(?=b)" of matches is not taken by the pattern engine: error parsing regexp: invalid or unsupported Perl syntax: `(?=`',
+    ],
+  ])('refuses %s with expression at its key', async (_, when, message) => {
+    const { validated, found } = expressionProblems(await withWhen(when))
+    expect(validated.ok).toBe(false)
+    expect(found).toEqual([
+      {
+        level: 'error',
+        code: 'expression',
+        file: 'project.yaml',
+        path: `${check}/when`,
+        line: 43,
+        column: 13,
+        message,
+      },
+    ])
+  })
+
+  describe('a repetition inside a repetition', () => {
+    test.each([
+      '(a+)+',
+      '(?:a*)*',
+      '(a{2,})+',
+      '(a+){2,}',
+      '((a+)b)*',
+      '(a(b|c+))+',
+      '(a+)+?',
+      '(?P<x>[a-z]+)*',
+    ])('is %s', async (pattern) => {
+      const { found } = expressionProblems(
+        await withWhen(`matches(task.labels[0], "${pattern}")`),
+      )
+      expect(found.map(({ message }) => message)).toEqual([
+        expect.stringContaining('a repetition inside a repetition'),
+      ])
+    })
+
+    test.each([
+      ['a group with ? after it', '(a+)?'],
+      ['a group with a count with an upper end after it', '(a+){1,3}'],
+      ['a group with ? inside it', '(a?)+'],
+      ['a group with a count with an upper end inside it', '(a{1,3})+'],
+      ['a group of choices without a repetition', '^(a|aa)+$'],
+      ['two repetitions one after the other', '(a+)(b+)'],
+      ['an escaped + inside the group', '(\\\\+)+'],
+      ['a + inside a class inside the group', '([+*])+'],
+      ['a group inside a class', '[(a+)]+'],
+    ])('is not %s', async (_, pattern) => {
+      const { found } = expressionProblems(
+        await withWhen(`matches(task.labels[0], "${pattern}")`),
+      )
+      expect(found).toEqual([])
+    })
+  })
+})
