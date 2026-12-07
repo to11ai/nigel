@@ -81,15 +81,12 @@ const anyMap: ValueShape = { type: 'object', fields: new Map(), open: true }
 // the stages.
 function readParts(
   variables: ReadonlyMap<string, ValueShape>,
-  reads: ReadonlyArray<{
-    readonly variable: string
-    readonly steps: ReadonlyArray<ReadStep>
-  }>,
+  reads: ReadonlyArray<Chain & { readonly variable: string }>,
 ): ReadonlyMap<string, ValueShape> {
-  const chains = new Map<string, Array<ReadonlyArray<ReadStep>>>()
-  for (const { variable, steps } of reads) {
+  const chains = new Map<string, Array<Chain>>()
+  for (const { variable, steps, guarded } of reads) {
     const list = chains.get(variable) ?? []
-    list.push(steps)
+    list.push({ steps, guarded })
     chains.set(variable, list)
   }
   const parts = new Map<string, ValueShape>()
@@ -103,29 +100,37 @@ function readParts(
   return parts
 }
 
+// The steps of a read below a value, and whether it stands in `has()`,
+// which asks only whether its last field is there.
+interface Chain {
+  readonly steps: ReadonlyArray<ReadStep>
+  readonly guarded: boolean
+}
+
 // The part of a shape that these steps below it name. An object that a read
 // takes whole, or walks by an index or a macro, is declared as a map whose
 // values are not known. Why: the library gives an object with fields no
 // `size`, no `in`, no macro and no `==`, and declaring every field of
 // `task.results` for every expression that reads it whole takes time that
 // grows with the square of the stages. Every other object keeps its fields.
-function partOf(
-  shape: ValueShape,
-  chains: ReadonlyArray<ReadonlyArray<ReadStep>>,
-): ValueShape {
-  if (chains.some((steps) => steps.length === 0)) {
+function partOf(shape: ValueShape, chains: ReadonlyArray<Chain>): ValueShape {
+  // `has()` of this value needs no more of it than its place.
+  if (chains.some(({ steps, guarded }) => steps.length === 0 && !guarded)) {
     return shape.type === 'object' ? anyMap : shape
   }
+  const deeper = chains.filter(({ steps }) => steps.length > 0)
   if (shape.type === 'list') {
-    if (chains.some(([step]) => step?.kind === 'field')) return shape
-    return { ...shape, items: partOf(shape.items, chains.map(rest)) }
+    if (deeper.length === 0) return shape
+    if (deeper.some(({ steps: [step] }) => step?.kind === 'field')) return shape
+    return { ...shape, items: partOf(shape.items, deeper.map(rest)) }
   }
   if (shape.type !== 'object') return shape
-  const named = new Map<string, Array<ReadonlyArray<ReadStep>>>()
-  for (const [step, ...after] of chains) {
+  const named = new Map<string, Array<Chain>>()
+  for (const chain of deeper) {
+    const [step] = chain.steps
     if (step?.kind !== 'field') return anyMap
     const list = named.get(step.name) ?? []
-    list.push(after)
+    list.push(rest(chain))
     named.set(step.name, list)
   }
   const fields = new Map<string, ValueShape>()
@@ -136,6 +141,6 @@ function partOf(
   return { type: 'object', fields }
 }
 
-function rest(steps: ReadonlyArray<ReadStep>): ReadonlyArray<ReadStep> {
-  return steps.slice(1)
+function rest(chain: Chain): Chain {
+  return { ...chain, steps: chain.steps.slice(1) }
 }

@@ -347,6 +347,21 @@ describe('the result of an action stage whose schema allows other fields', () =>
   })
 })
 
+describe('a guard with has()', () => {
+  test('leaves the types of the fields beside it checked', async () => {
+    expect(
+      found(
+        await changes([
+          planFields('                count: { type: integer }\n'),
+          checkWhen(
+            "has(task.results.plan) && task.results.plan.count == ''2''",
+          ),
+        ]),
+      ),
+    ).toEqual([`error type_mismatch project.yaml ${check}/when`])
+  })
+})
+
 describe('an object read whole', () => {
   test('leaves the types of the other values of the expression checked', async () => {
     expect(
