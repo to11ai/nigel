@@ -46,7 +46,7 @@ The engine, in `packages/engine/`:
 ```
 package.json        the dependencies of the engine
 schemas/v1/         published JSON Schemas for the definition files
-schemas/events/     published JSON Schemas for the payload of each event type, one for each version
+schemas/events/     published JSON Schemas for the payload of each event type, one for each version, and the test vectors of the hashes
 src/definition/     reading, parsing and checking a definition; expressions
 src/store/          database connection, migrations, definition snapshots, tasks and threads
 src/engine/         creating tasks, the process engine, gates, questions, the text for a fresh session
@@ -244,6 +244,7 @@ An expression that fails to evaluate puts the task into `needs_decision`. It is 
 **How an event is hashed.** The recipe is written here once, and every other document links to it.
 
 - `payload_hash` is the SHA-256 of the bytes of the salt, followed by the payload in the canonical form of RFC 8785.
+- The canonical form refuses a value that nests maps and lists deeper than the limit in [Default numbers](#default-numbers). **Why.** The code that writes the form goes down level by level, and a value of a few hundred KB that nests 100,000 deep would run it out of stack. The caller would then get a fault of the engine in the place of a refusal with a reason.
 - `hash` is the SHA-256 of one JSON object in the canonical form of RFC 8785. The object holds `hash_v`, `task`, `cursor`, `class`, `type`, `v`, `run`, `attempt`, `actor`, `trust`, `payload_hash`, `prev_hash` and `at`. A field that an event does not have is left out. The payload and the salt are not in the object, so a removal changes no hash.
 - `prev_hash` of a process event is the hash of the process event before it in the thread. The first one names 64 zeros. `prev_hash` of a stream event is the hash of the stream event before it in the same attempt. The first one names the `run.started` event of the attempt.
 - `hash_v` is 1. A recipe that changes gets a new number, and an old event is checked by the recipe that it names.
@@ -318,6 +319,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One file of a definition | 1 MB |
 | All files of one definition | 16 MB |
 | Maps and lists inside one another in one file of a definition | 64 levels |
+| Maps and lists inside one another in a value that is written in the canonical form | 64 levels |
 | Stages of one process, a loop and each stage inside it counted | 1,000 |
 | Folders and links that reading one definition passes through | 10,000 |
 | Stream events and raw transcripts of a task that has ended | kept, until the project sets `retention.stream` |
