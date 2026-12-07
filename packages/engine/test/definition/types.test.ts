@@ -347,6 +347,23 @@ describe('the result of an action stage whose schema allows other fields', () =>
   })
 })
 
+describe('an item of a list that a macro reads whole', () => {
+  test('leaves the types of the other values of the expression checked', async () => {
+    expect(
+      found(
+        await changes([
+          planFields(
+            '                count: { type: integer }\n                items: { type: array, items: { type: object, properties: { name: { type: string } } } }\n',
+          ),
+          checkWhen(
+            "task.results.plan.items.exists(i, size(i) > 0) && task.results.plan.count == ''2''",
+          ),
+        ]),
+      ),
+    ).toEqual([`error type_mismatch project.yaml ${check}/when`])
+  })
+})
+
 describe('a guard with has()', () => {
   test('leaves the types of the fields beside it checked', async () => {
     expect(

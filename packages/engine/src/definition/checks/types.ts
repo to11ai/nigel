@@ -115,11 +115,14 @@ interface Chain {
 // grows with the square of the stages. Every other object keeps its fields.
 function partOf(shape: ValueShape, chains: ReadonlyArray<Chain>): ValueShape {
   // `has()` of this value needs no more of it than its place.
-  if (chains.some(({ steps, guarded }) => steps.length === 0 && !guarded)) {
-    return shape.type === 'object' ? anyMap : shape
-  }
+  const whole = chains.some(
+    ({ steps, guarded }) => steps.length === 0 && !guarded,
+  )
+  if (whole && shape.type === 'object') return anyMap
   const deeper = chains.filter(({ steps }) => steps.length > 0)
   if (shape.type === 'list') {
+    // A list read whole, such as the list that a macro walks, still gives
+    // its items the reads below it.
     if (deeper.length === 0) return shape
     if (deeper.some(({ steps: [step] }) => step?.kind === 'field')) return shape
     return { ...shape, items: partOf(shape.items, deeper.map(rest)) }
