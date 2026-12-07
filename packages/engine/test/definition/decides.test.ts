@@ -101,7 +101,7 @@ describe('own_report', () => {
         column: 13,
         message:
           'a person is asked only on the word of the agent that is judged',
-        hint: 'let a fact from an action stage decide, or give the gate no condition',
+        hint: 'Let a fact from an action stage decide, or give the gate no condition.',
       },
     ])
   })
