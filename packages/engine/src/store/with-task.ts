@@ -86,6 +86,10 @@ interface Change {
 // The hash before the first process event of a thread.
 const zeros = '0'.repeat(64)
 
+// The members of the payload of an event that ends an attempt which hold the
+// stream chain of the attempt.
+const chainMembers = ['stream_events', 'stream_hash'] as const
+
 /**
  * Locks the task, reads the time once and runs `body` with the context of the
  * change, all in one transaction. A task that is not there is a
@@ -214,6 +218,32 @@ const append = Effect.fnUntraced(function* (
         `the run.started event of the attempt ${attempt} of the run ${event.run} does not start the newest attempt of a run of the task ${change.task}`,
       ),
     )
+  }
+  // Why: the run holds the chain of one attempt. A new attempt would take
+  // its place, and the end of the attempt before could no longer hold its
+  // number and its last hash.
+  if (opens && run?.open === true) {
+    return yield* Effect.die(
+      new Error(
+        `the run.started event of the attempt ${attempt} of the run ${run.id} comes while the attempt ${run.attempt} is open`,
+      ),
+    )
+  }
+  // The two members of the chain are written here and by no caller.
+  if (type.endsAttempt) {
+    const given = chainMembers.filter(
+      (member) =>
+        typeof event.payload === 'object' &&
+        event.payload !== null &&
+        member in event.payload,
+    )
+    if (given.length > 0) {
+      return yield* Effect.die(
+        new Error(
+          `the caller of ${event.type} gave ${given.join(' and ')}, which append alone writes`,
+        ),
+      )
+    }
   }
   if (type.class === 'stream') {
     const fault =
