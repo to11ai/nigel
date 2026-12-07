@@ -94,6 +94,10 @@ _Avoid_: position, offset, sequence number
 **Head**:
 The task, the cursor and the hash of the newest process event of a thread. A person keeps it to see later that nothing is missing at the end.
 
+**Retention**:
+Deleting the stream events and the raw transcripts of a task that has ended, after the time that its project sets.
+_Avoid_: cleanup, expiry, purge
+
 **Artifact**:
 A result attached to a task: a link, a file, a document.
 
