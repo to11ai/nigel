@@ -203,6 +203,41 @@ describe('the function of the database that deletes the stream events of a task'
     ),
   )
 
+  // Why in the database: the function is the one way to delete output, and
+  // an open attempt has no end that says how much output there was. A
+  // cancelled task can hold one, because task.cancelled ends no attempt.
+  it.effect('refuses a task of which an attempt is open', () =>
+    withDatabase((database) =>
+      Effect.gen(function* () {
+        const project = yield* applyProject()
+        const { task, run } = yield* taskWithOutput(database, project)
+        const second = { actor: engine, run, attempt: 2 } as const
+        yield* withTask(task, ({ append }) =>
+          append({ type: 'run.started', payload: {}, ...second }),
+        )
+        yield* withTask(task, ({ append }) =>
+          append({
+            type: 'agent.message',
+            payload: { text: 'still at work' },
+            ...second,
+            actor: planner,
+            trust: 'agent',
+          }),
+        )
+        yield* end(task, 'cancelled')
+        yield* appendApplied(task, 3)
+        const error = yield* Effect.flip(deleteStreamEvents(database.app, task))
+        assert.instanceOf(error, DatabaseError)
+        // P0001 is raise_exception: the function refused.
+        assert.strictEqual(error.code, 'P0001')
+        assert.lengthOf(
+          yield* readThread(database.app, task, { class: 'stream' }),
+          3,
+        )
+      }),
+    ),
+  )
+
   it.effect(
     'writes the time of the event into the task, deletes the stream events and their references, returns their number and refuses a second call',
     () =>

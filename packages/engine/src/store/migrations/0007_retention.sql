@@ -10,6 +10,9 @@ alter table tasks add column stream_deleted_at timestamptz;
 -- those events, and returns their number. It needs the newest
 -- retention.applied event of the task and a task that is finished or
 -- cancelled, and it refuses a task whose stream events were deleted before.
+-- It refuses a task of which an attempt is open: only the end of an attempt
+-- holds the number and the last hash of its output, and a cancelled task can
+-- still hold an open attempt.
 -- It reads no clock: the time that it writes into the task is the time of
 -- that event. Why a function of the owner: the role of the control plane may
 -- not delete an event, and this function is the one way to delete the output
@@ -35,6 +38,9 @@ begin
   end if;
   if deleted_at is not null then
     raise exception 'the stream events of the task % were deleted before', target;
+  end if;
+  if exists (select 1 from runs where task = target and stream_open) then
+    raise exception 'an attempt of the task % is open', target;
   end if;
   select at into allowed from events
    where task = target and type = 'retention.applied'
