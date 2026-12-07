@@ -1,4 +1,3 @@
-import { Result } from 'effect'
 import {
   type Document,
   type ErrorCode,
@@ -9,64 +8,97 @@ import {
   LineCounter,
   type Node,
   parseDocument,
+  Scalar,
+  visit,
   type YAMLError,
 } from 'yaml'
 import { definitionLimits, limitMessages } from './limits.ts'
 import { type Fault, type Problem, pointer } from './problem.ts'
 import { quoted } from './words.ts'
 
+// What one YAML text holds, as the reader read it.
+export interface ReadYaml {
+  // The value of the text. It is nothing when the text as a whole cannot be
+  // read: a text that is no YAML, that nests too deep, or that is empty.
+  readonly value: unknown
+  // The problems that make the text something other than plain data.
+  readonly problems: ReadonlyArray<Problem>
+  // The places whose value is not read, each the key of a tag, an alias or
+  // a key that comes twice. The value holds them as YAML read them.
+  readonly unread: ReadonlyArray<ReadonlyArray<string>>
+  // The text as the YAML library parsed it, for the position of a path.
+  readonly parsed: ParsedYaml
+}
+
+export interface ParsedYaml {
+  readonly document: Document.Parsed
+  readonly lineCounter: LineCounter
+}
+
 // Reads one YAML text of a definition, or of anything else that must hold
-// plain data. It gives the value of the text, or the problems that make the
-// text something other than plain data, for the file that the caller names.
-export function readYaml(
-  file: string,
-  text: string,
-): Result.Result<unknown, ReadonlyArray<Problem>> {
-  const { document, lineCounter } = parseYaml(text)
+// plain data, for the file that the caller names. A tag, an alias or a key
+// that comes twice costs the value of its key, and the rest of the text is
+// read.
+export function readYaml(file: string, text: string): ReadYaml {
+  const parsed = parseYaml(text)
+  const { document, lineCounter } = parsed
   const syntax = document.errors
   // Why only the first: later errors of a broken text mostly follow from it.
   // Why the nesting comes before the other faults: they are found by a walk
   // that goes down level by level.
+  const nesting =
+    syntax[0] === undefined ? nestingFault(document.contents) : undefined
+  const warnings = document.warnings.flatMap(syntaxFault)
+  const values =
+    syntax[0] === undefined && nesting === undefined
+      ? faultsIn(document.contents, [])
+      : []
   const faults =
     syntax[0] === undefined
-      ? (nestingFault(document.contents) ?? [
-          ...document.warnings.flatMap(syntaxFault),
-          ...faultsIn(document.contents, []),
-        ])
+      ? (nesting ?? [...warnings, ...values])
       : syntaxFault(syntax[0])
-  if (faults.length > 0) {
-    return Result.fail(
-      faults.map(({ path, offset, ...fault }) => ({
-        level: 'error',
-        file,
-        path: pointer(path),
-        ...(offset === undefined ? start : positionAt(lineCounter, offset)),
-        ...fault,
-      })),
-    )
+  const problems: Array<Problem> = faults.map(({ path, offset, ...fault }) => ({
+    level: 'error',
+    file,
+    path: pointer(path),
+    ...(offset === undefined ? start : positionAt(lineCounter, offset)),
+    ...fault,
+  }))
+  const read = { problems, unread: values.map(({ path }) => path), parsed }
+  if (syntax[0] !== undefined || nesting !== undefined || warnings.length > 0) {
+    return { ...read, value: undefined }
   }
   const contents = document.contents
   if (contents === null || (isScalar(contents) && contents.value === null)) {
-    return Result.fail([
-      {
-        level: 'error',
-        code: 'empty_file',
-        file,
-        path: '/',
-        ...start,
-        message: 'the file holds nothing',
-      },
-    ])
+    problems.push({
+      level: 'error',
+      code: 'empty_file',
+      file,
+      path: '/',
+      ...start,
+      message: 'the file holds nothing',
+    })
+    return { ...read, value: undefined }
   }
-  return Result.succeed(document.toJS())
+  return { ...read, value: plainValue(document, values) }
+}
+
+// The value of a document. An alias stands as nothing, because its value is
+// not read. Why: a text can repeat one alias inside another until its value
+// is larger than any memory.
+function plainValue(
+  document: Document.Parsed,
+  faults: ReadonlyArray<YamlFault>,
+): unknown {
+  if (!faults.some(({ code }) => code === 'yaml_alias')) return document.toJS()
+  const copy = document.clone()
+  visit(copy, { Alias: () => new Scalar(null) })
+  return copy.toJS()
 }
 
 // Parses one YAML text into its document, with the lines of the text, in the
 // same way for its value and for the position of a key.
-export function parseYaml(text: string): {
-  readonly document: Document.Parsed
-  readonly lineCounter: LineCounter
-} {
+export function parseYaml(text: string): ParsedYaml {
   const lineCounter = new LineCounter()
   // Why the mark goes: it would count as a character of the first line.
   // Why `core`: a `%YAML 1.1` directive would otherwise switch to the schema

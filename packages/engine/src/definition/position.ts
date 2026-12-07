@@ -11,7 +11,7 @@ import {
 import { splitFrontMatter } from './agent.ts'
 import type { DefinitionFiles } from './parse.ts'
 import { segmentsOf } from './problem.ts'
-import { parseYaml, positionAt } from './yaml.ts'
+import { type ParsedYaml, parseYaml, positionAt } from './yaml.ts'
 
 // A place in a file: its line and its column, both counted from 1.
 export interface Position {
@@ -31,11 +31,13 @@ export function positionOf(
 }
 
 // Finds positions in the files of a definition, and reads each file once for
-// all the paths that are asked for in it.
+// all the paths that are asked for in it. A file whose YAML `parsed` holds is
+// not read again.
 export function positionsIn(
   files: DefinitionFiles,
+  parsed: ReadonlyMap<string, ParsedYaml> = new Map(),
 ): (file: string, path: string) => Position | undefined {
-  const read = new Map<string, ReturnType<typeof yamlOf>>()
+  const read = new Map<string, ParsedYaml | undefined>(parsed)
   return (file, path) => {
     // Why own: a name such as `toString` is a property of every object.
     const text = Object.hasOwn(files, file) ? files[file] : undefined
