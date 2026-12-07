@@ -27,6 +27,11 @@ export const definitionLimits = {
   // links that each point to the next folder twice make a walk that visits
   // a folder millions of times without reading a file.
   foldersAndLinks: 10_000,
+  // The most characters that a `maxLength` next to a pattern of a declared
+  // schema allows, for `pattern` and for the `propertyNames` next to
+  // `patternProperties`. Why: the length is checked before the pattern
+  // runs, so it bounds what a pattern reads.
+  patternLength: 1_000,
 } as const
 
 // The default numbers of expressions. No other code holds one of them. The

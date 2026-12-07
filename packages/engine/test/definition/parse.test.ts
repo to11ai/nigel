@@ -559,6 +559,7 @@ describe('the default numbers', () => {
       totalBytes: 16 * 1024 * 1024,
       nesting: 64,
       foldersAndLinks: 10_000,
+      patternLength: 1_000,
     })
   })
 

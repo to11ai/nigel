@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@marcbachmann/cel-js": "8.0.0",
+    "ajv": "^8.20.0",
     "effect": "^4.1.7",
     "pg": "^8.23.1",
     "re2js": "2.10.0",
