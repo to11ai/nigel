@@ -6,10 +6,6 @@
 -- delete_stream_events writes it.
 alter table tasks add column stream_deleted_at timestamptz;
 
--- Retention gives up the raw transcripts of a task: a row that is stored
--- becomes unwanted.
-grant update (state) on transcripts to nigel_app;
-
 -- Deletes every stream event of a task that has ended, with the references of
 -- those events, and returns their number. It needs the newest
 -- retention.applied event of the task and a task that is finished or
