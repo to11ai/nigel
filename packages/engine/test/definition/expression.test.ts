@@ -29,6 +29,49 @@ const variables = (
 // A list of that many numbers.
 const numbers = (count: number) => Array.from({ length: count }, (_, i) => i)
 
+describe('a conditional inside a conditional', () => {
+  // Each expression with what it gives for the five values, as the same
+  // conditional gives it in TypeScript.
+  type Values = Readonly<Record<'a' | 'b' | 'c' | 'd' | 'e', boolean>>
+  const cases: ReadonlyArray<readonly [string, (values: Values) => boolean]> = [
+    [
+      'result.a ? (result.b ? result.c : result.d) : result.e',
+      ({ a, b, c, d, e }) => (a ? (b ? c : d) : e),
+    ],
+    [
+      'result.a ? result.b ? result.c : result.d : result.e',
+      ({ a, b, c, d, e }) => (a ? (b ? c : d) : e),
+    ],
+    [
+      '(result.a ? result.b : result.c) ? result.d : result.e',
+      ({ a, b, c, d, e }) => ((a ? b : c) ? d : e),
+    ],
+    [
+      'result.a ? result.b : (result.c ? result.d : result.e)',
+      ({ a, b, c, d, e }) => (a ? b : c ? d : e),
+    ],
+    [
+      'result.a ? result.b : result.c ? result.d : result.e',
+      ({ a, b, c, d, e }) => (a ? b : c ? d : e),
+    ],
+  ]
+  for (const [text, expected] of cases) {
+    it.effect(`${text} gives the same for each of the 32 values`, () =>
+      Effect.gen(function* () {
+        for (let bits = 0; bits < 32; bits++) {
+          const on = (bit: number) => ((bits >> bit) & 1) === 1
+          const result = { a: on(0), b: on(1), c: on(2), d: on(3), e: on(4) }
+          assert.strictEqual(
+            yield* evaluateCondition(text, variables({ result })),
+            expected(result),
+            JSON.stringify(result),
+          )
+        }
+      }),
+    )
+  }
+})
+
 describe('the expressions of the example of the design', () => {
   it.effect('evaluate with result', () =>
     Effect.gen(function* () {

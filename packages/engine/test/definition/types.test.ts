@@ -157,6 +157,33 @@ describe('an operator or a function that does not fit its types', () => {
     expect(found(files)).toEqual([])
   })
 
+  test.each([
+    ['size', 'size(task.results.plan) > 0'],
+    ['==', 'task.results.plan == task.results.plan'],
+    ['!=', '!(task.results.plan != task.results.plan)'],
+    ['in', '"plan" in task.results.plan'],
+  ])(
+    'a field of a result keeps its type beside %s of the whole result',
+    async (_, whole) => {
+      const fields = planFields('                count: { type: integer }\n')
+      const unlike = await changes([
+        fields,
+        checkWhen(`${whole} && task.results.plan.count == "2"`),
+      ])
+      expect(typeProblems(unlike)).toEqual([
+        expect.objectContaining({
+          path: `${check}/when`,
+          message: expect.stringMatching(/int == string/u),
+        }),
+      ])
+      const alike = await changes([
+        fields,
+        checkWhen(`${whole} && task.results.plan.count == 2`),
+      ])
+      expect(found(alike)).toEqual([])
+    },
+  )
+
   test('a result compared with a whole number is type_mismatch', async () => {
     const files = await changes([implementKey('passes: result == 1')])
     expect(typeProblems(files)).toEqual([

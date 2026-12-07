@@ -107,19 +107,20 @@ interface Chain {
   readonly guarded: boolean
 }
 
-// The part of a shape that these steps below it name. An object that a read
-// takes whole, or walks by an index or a macro, is declared as a map whose
-// values are not known. Why: the library gives an object with fields no
-// `size`, no `in`, no macro and no `==`, and declaring every field of
-// `task.results` for every expression that reads it whole takes time that
-// grows with the square of the stages. Every other object keeps its fields.
+// The part of a shape that these steps below it name. An object that reads
+// take only whole, or that a read walks by an index or a macro, is declared
+// as a map whose values are not known. Why: the library gives an object
+// with fields no macro, and declaring every field of `task.results` for
+// every expression that reads it whole takes time that grows with the
+// square of the stages. Every other object keeps the fields that are read,
+// also one that another read of the expression takes whole.
 function partOf(shape: ValueShape, chains: ReadonlyArray<Chain>): ValueShape {
   // `has()` of this value needs no more of it than its place.
   const whole = chains.some(
     ({ steps, guarded }) => steps.length === 0 && !guarded,
   )
-  if (whole && shape.type === 'object') return anyMap
   const deeper = chains.filter(({ steps }) => steps.length > 0)
+  if (whole && shape.type === 'object' && deeper.length === 0) return anyMap
   if (shape.type === 'list') {
     // A list read whole, such as the list that a macro walks, still gives
     // its items the reads below it.

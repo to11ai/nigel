@@ -566,11 +566,11 @@ export function checkTypes(
   if (!typed.error?.summary.includes(objectType)) {
     return Result.fail(typeFault(typed.error))
   }
-  // Why a second check: the library gives an object with fields no `size`,
-  // no `in`, no macro and no `==`, which a map has at run time. Where the
-  // fault names an object, the same expression is checked with each object
-  // as a map whose values are not known. The type that it gives is the type
-  // of the whole.
+  // Why a second check: the library gives an object with fields no macro
+  // and no `==` with a map, which a map has at run time. Where the fault
+  // names an object, the same expression is checked with each object as a
+  // map whose values are not known. The type that it gives is the type of
+  // the whole.
   const maps = checkIn(parsed.text, variables, 'maps')
   if (maps.valid) return Result.succeed(typeOfWhole(maps.type))
   if (maps.error instanceof ParseError || isNameFault(maps.error)) {
@@ -621,6 +621,12 @@ function checkIn(
           [...shape.fields].map(([field, value]) => [field, typeOf(value)]),
         )
         environment.registerType({ name, fields })
+        // What a map has at run time and the library gives no object with
+        // fields. With these the object keeps the types of its fields in
+        // an expression that also reads it whole. They are never called.
+        environment.registerFunction(`size(${name}): int`, () => 0n)
+        environment.registerOperator(`${name} == ${name}`, () => true)
+        environment.registerOperator(`string in ${name}`, () => true)
         return name
       }
     }
