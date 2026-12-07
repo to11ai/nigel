@@ -1,4 +1,5 @@
 import { Effect, Result, Schema, SchemaAST, SchemaIssue } from 'effect'
+import { pointer } from './problem.ts'
 import { ResultSchemas } from './result.ts'
 
 // Reads the value of a file with the schema of its file type, key by key.
@@ -29,16 +30,29 @@ const options = {
   reportInput: true,
 } as const
 
-// `skipped` names the places that are not read because of a fault that
-// was found before, such as a YAML tag. They give no further problem.
+// `skipped` names the places, as JSON pointers, that are not read because
+// of a fault that was found before, such as a YAML tag. They give no further
+// problem. A value that is read as a whole, such as a schema of a result, is
+// not read when such a place lies inside it, because it would hold the
+// value as YAML read it.
 export function decodeKeyByKey(
   schema: Schema.Top,
   input: unknown,
   schemas: ResultSchemas['Service'],
-  skipped: (path: Path) => boolean,
+  skippedPlaces: ReadonlySet<string>,
 ): DecodedKeyByKey {
   const issues: Array<SchemaIssue.Issue> = []
   const unread: Array<Path> = []
+
+  const skipped = (path: Path) => skippedPlaces.has(pointer(path))
+  const skippedInside = (path: Path) => {
+    const at = pointer(path)
+    const below = at === '/' ? at : `${at}/`
+    for (const place of skippedPlaces) {
+      if (place !== at && place.startsWith(below)) return true
+    }
+    return false
+  }
 
   const notRead = (path: Path, issue?: SchemaIssue.Issue) => {
     if (issue !== undefined) issues.push(new SchemaIssue.Pointer(path, issue))
@@ -64,6 +78,10 @@ export function decodeKeyByKey(
   const read = (ast: SchemaAST.AST, value: unknown, path: Path): unknown => {
     const inner = innerOf(ast, value)
     if (inner === undefined) {
+      if (skippedInside(path)) {
+        unread.push(path)
+        return undefined
+      }
       const decoded = decode(ast, value, path)
       if (Result.isSuccess(decoded)) return decoded.success
       unread.push(path)
@@ -118,6 +136,10 @@ export function decodeKeyByKey(
       const present = Object.hasOwn(value, key)
       if (present && innerOf(signature.type, value[key]) !== undefined) {
         entries.push([key, read(signature.type, value[key], at)])
+        continue
+      }
+      if (present && skippedInside(at)) {
+        unread.push(at)
         continue
       }
       // A key that is read as a whole is read in a map of this key alone,
