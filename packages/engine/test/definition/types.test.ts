@@ -339,4 +339,38 @@ describe('an expression with an unknown name', () => {
         .map(({ code }) => code),
     ).toEqual(['unknown_name'])
   })
+
+  test('still gets a type_mismatch of its own that stands after the name', async () => {
+    const files = await changes([
+      planFields('                count: { type: integer }\n'),
+      checkWhen(
+        "task.results.plan.cont == ''2'' && task.results.plan.count == ''2''",
+      ),
+    ])
+    expect(
+      validateDefinition(files)
+        .problems.filter(({ code }) =>
+          ['unknown_name', 'type_mismatch'].includes(code),
+        )
+        .map(({ code, message }) =>
+          code === 'type_mismatch' ? `${code} ${message}` : code,
+        ),
+    ).toEqual([
+      'unknown_name',
+      expect.stringMatching(/^type_mismatch .*int == string/u),
+    ])
+  })
+
+  test('of a variable that its key does not have still gets the type_mismatch beside it', async () => {
+    const files = await changes([
+      checkWhen("gates.x && task.visits.plan == ''2''"),
+    ])
+    expect(
+      validateDefinition(files)
+        .problems.filter(({ code }) =>
+          ['unknown_name', 'type_mismatch'].includes(code),
+        )
+        .map(({ code }) => code),
+    ).toEqual(['unknown_name', 'type_mismatch'])
+  })
 })

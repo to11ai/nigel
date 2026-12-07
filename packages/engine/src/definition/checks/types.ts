@@ -1,5 +1,10 @@
 import { Result } from 'effect'
-import { checkTypes, type ExpressionType } from '../expression.ts'
+import type { ValueShape } from '../declared-schema.ts'
+import {
+  checkTypes,
+  type ExpressionType,
+  type ReadStep,
+} from '../expression.ts'
 import type { Problem } from '../problem.ts'
 import type { CrossCheck } from './check.ts'
 import type { ExpressionKey } from './expressions.ts'
@@ -7,8 +12,9 @@ import { expressionNames } from './names.ts'
 
 // An expression fits the types that the schemas declare, and the type of the
 // whole expression fits its key. Where nothing is known about a value,
-// nothing is objected. An expression with a name that got an error of the
-// check of names is left out, so no problem only follows from that one.
+// nothing is objected. A name that got an error of the check of names is
+// checked as a value of which nothing is known, so no problem only follows
+// from that one, and every other type of the expression is still checked.
 
 // What the whole of each key is, as the type that the checker gives and in
 // words for a message.
@@ -32,17 +38,16 @@ const writable: ReadonlyArray<ExpressionType['kind']> = [
 
 export const types: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
-  for (const { key, path, expression, variables, named } of expressionNames(
+  for (const { key, path, expression, variables, reads } of expressionNames(
     read,
   ).expressions) {
-    if (!named) continue
     const problem = {
       level: 'error',
       code: 'type_mismatch',
       file: 'project.yaml',
       path,
     } as const
-    const checked = checkTypes(expression, variables)
+    const checked = checkTypes(expression, readParts(variables, reads))
     if (Result.isFailure(checked)) {
       problems.push({ ...problem, message: checked.failure })
       continue
@@ -62,4 +67,67 @@ export const types: CrossCheck = ({ read }) => {
     )
   }
   return problems
+}
+
+const unknown: ValueShape = { type: 'unknown' }
+
+// The parts of the variables that the reads of an expression name, and no
+// others. A name that they do not declare, also a variable, is a value of
+// which nothing is known: the check of names reports it. Why only the parts
+// that are read: `task` holds a result for every stage, and declaring all
+// of them for every expression takes time that grows with the square of
+// the stages.
+function readParts(
+  variables: ReadonlyMap<string, ValueShape>,
+  reads: ReadonlyArray<{
+    readonly variable: string
+    readonly steps: ReadonlyArray<ReadStep>
+  }>,
+): ReadonlyMap<string, ValueShape> {
+  const chains = new Map<string, Array<ReadonlyArray<ReadStep>>>()
+  for (const { variable, steps } of reads) {
+    const list = chains.get(variable) ?? []
+    list.push(steps)
+    chains.set(variable, list)
+  }
+  const parts = new Map<string, ValueShape>()
+  // A variable of the key that no read names: nothing is known about it,
+  // which costs nothing to declare.
+  for (const variable of variables.keys()) parts.set(variable, unknown)
+  for (const [variable, list] of chains) {
+    const shape = variables.get(variable)
+    parts.set(variable, shape === undefined ? unknown : partOf(shape, list))
+  }
+  return parts
+}
+
+// The part of a shape that these steps below it name. A read that ends here
+// or walks an object by an index needs the whole of it.
+function partOf(
+  shape: ValueShape,
+  chains: ReadonlyArray<ReadonlyArray<ReadStep>>,
+): ValueShape {
+  if (chains.some((steps) => steps.length === 0)) return shape
+  if (shape.type === 'list') {
+    if (chains.some(([step]) => step?.kind === 'field')) return shape
+    return { ...shape, items: partOf(shape.items, chains.map(rest)) }
+  }
+  if (shape.type !== 'object') return shape
+  const named = new Map<string, Array<ReadonlyArray<ReadStep>>>()
+  for (const [step, ...after] of chains) {
+    if (step?.kind !== 'field') return shape
+    const list = named.get(step.name) ?? []
+    list.push(after)
+    named.set(step.name, list)
+  }
+  const fields = new Map<string, ValueShape>()
+  for (const [name, list] of named) {
+    const field = shape.fields.get(name)
+    fields.set(name, field === undefined ? unknown : partOf(field, list))
+  }
+  return { type: 'object', fields }
+}
+
+function rest(steps: ReadonlyArray<ReadStep>): ReadonlyArray<ReadStep> {
+  return steps.slice(1)
 }
