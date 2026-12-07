@@ -15,7 +15,7 @@ const decode = Schema.decodeUnknownResult(Problem)
 describe('a problem', () => {
   test('of a parse is plain data that comes back the same from JSON', () => {
     const { problems } = parseDefinition({
-      'project.yaml': 'schema: v1\nname: [acme]\nowner: alice\n',
+      'project.yaml': 'schema: v2\nname: [acme]\nowner: alice\n',
     })
     expect(problems.length).toBe(4)
     const json = JSON.stringify(
