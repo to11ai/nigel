@@ -283,6 +283,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Timeout of a question that declares none (from 0.3) | 7 d |
 | Tasks that the agents of one task may create (from 0.2) | 5 |
 | Events in one page of a thread | 500 |
+| The payload of one event | 2 MB, counted as the bytes of its canonical form; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | A runner repeats a call that the control plane did not answer | after 1 s, then after twice the pause before, 15 s at most |
 | A run that could not run is tried again | after 10 s, then after twice the pause before, 5 min at most, for 30 min |
 | A queued run that no runner can execute: the thread says why after (from 0.2) | 1 min |
