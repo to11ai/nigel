@@ -52,6 +52,8 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - `src/engine` and `src/runs` take time from an injected `Clock`. In production that clock reads the database's time inside the transaction, after the lock is taken, with `clock_timestamp()` and never with `now()`. They never call `Date.now()` or `new Date()` without arguments. Tests inject a clock that they move.
 - No type of an outside protocol or library, Effect included, appears in a plug-in interface (`src/harness/types.ts`, `src/sandbox/types.ts`).
 - A default number changes in the table of `docs/design/implementation.md` and in the code together.
+- A check of a definition reports a fault once, and its message names everything that takes part in it. Stages that meet in one stage are one problem at that stage, and not one for each pair of them.
+- The time, the memory and the number of problems of a check grow in step with the size of the definition, up to its limits. A check that walks the stages has its worst case in `test/definition/scale.test.ts`. Where a check cannot keep this, its issue names a limit before the code is written.
 
 ## Effect
 
@@ -73,7 +75,9 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 
 - Commit message: `<type>(<scope>): <summary in imperative mood, max 60 chars>`, a blank line, then why the change was needed. `type` is one of feat, fix, docs, refactor, test, chore. `scope` is the top-level folder or package.
 - A pull request names the issue it closes.
-- An agent does not merge a pull request and does not force-push.
+- An agent commits and pushes each finished fix to the branch of an open pull request, and does not ask again for each push.
+- A pull request is merged, by a person or by an agent, when `pnpm check` passes on its last commit and every review comment is settled: its finding is fixed, or the answer says why it is not. An objection of a person stands until that person lifts it, and no answer of an agent settles it.
+- An agent does not force-push.
 - Never commit a secret, a token or a private name.
 
 ## Agent skills

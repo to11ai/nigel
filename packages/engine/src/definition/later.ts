@@ -112,7 +112,7 @@ export function laterKinds(written: ReadonlyArray<string>): ReadonlyArray<{
     .map((key) => ({ key, ...laterMilestone(key, laterKeys.stage[key]) }))
 }
 
-function laterMilestone(
+export function laterMilestone(
   key: string,
   [milestone, what]: readonly [string, string],
 ): { readonly code: string; readonly message: string } {
