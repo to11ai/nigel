@@ -107,6 +107,21 @@ describe('a process near the limit of a file', () => {
   }, 60_000)
 })
 
+describe('the whole of task.results', () => {
+  test('read by 7,000 stages', async () => {
+    const count = 7_000
+    const chain = Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        `${index > 0 ? `      needs: s${index - 1}\n` : ''}      when: 'size(task.results) > 0'\n`,
+      ),
+    ).join('')
+    const { problems, took } = await validated('s0', chain)
+    expect(problems.filter(({ code }) => code === 'type_mismatch')).toEqual([])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
 describe('the hint for a name', () => {
   test('near a long name keeps a few numbers for each letter, not a row as long as the name', async () => {
     const { didYouMean } = await import('../../src/definition/words.ts')

@@ -70,6 +70,8 @@ export const types: CrossCheck = ({ read }) => {
 }
 
 const unknown: ValueShape = { type: 'unknown' }
+// An object of which no field is known: a map of values not known.
+const anyMap: ValueShape = { type: 'object', fields: new Map(), open: true }
 
 // The parts of the variables that the reads of an expression name, and no
 // others. A name that they do not declare, also a variable, is a value of
@@ -101,13 +103,19 @@ function readParts(
   return parts
 }
 
-// The part of a shape that these steps below it name. A read that ends here
-// or walks an object by an index needs the whole of it.
+// The part of a shape that these steps below it name. An object that a read
+// takes whole, or walks by an index or a macro, is declared as a map whose
+// values are not known. Why: the library gives an object with fields no
+// `size`, no `in`, no macro and no `==`, and declaring every field of
+// `task.results` for every expression that reads it whole takes time that
+// grows with the square of the stages. Every other object keeps its fields.
 function partOf(
   shape: ValueShape,
   chains: ReadonlyArray<ReadonlyArray<ReadStep>>,
 ): ValueShape {
-  if (chains.some((steps) => steps.length === 0)) return shape
+  if (chains.some((steps) => steps.length === 0)) {
+    return shape.type === 'object' ? anyMap : shape
+  }
   if (shape.type === 'list') {
     if (chains.some(([step]) => step?.kind === 'field')) return shape
     return { ...shape, items: partOf(shape.items, chains.map(rest)) }
@@ -115,7 +123,7 @@ function partOf(
   if (shape.type !== 'object') return shape
   const named = new Map<string, Array<ReadonlyArray<ReadStep>>>()
   for (const [step, ...after] of chains) {
-    if (step?.kind !== 'field') return shape
+    if (step?.kind !== 'field') return anyMap
     const list = named.get(step.name) ?? []
     list.push(after)
     named.set(step.name, list)

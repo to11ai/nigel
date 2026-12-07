@@ -610,7 +610,9 @@ function checkIn(
       case 'list':
         return `list<${typeOf(shape.items)}>`
       case 'object': {
-        if (objects === 'maps') return 'map<string, dyn>'
+        if (objects === 'maps' || (shape.open && shape.fields.size === 0)) {
+          return 'map<string, dyn>'
+        }
         const known = names.get(shape)
         if (known !== undefined) return known
         const name = `${objectType}${names.size + 1}`

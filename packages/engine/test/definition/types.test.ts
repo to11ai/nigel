@@ -347,6 +347,20 @@ describe('the result of an action stage whose schema allows other fields', () =>
   })
 })
 
+describe('an object read whole', () => {
+  test('leaves the types of the other values of the expression checked', async () => {
+    expect(
+      found(
+        await changes([
+          implementKey(
+            "passes: 'size(task.results) > 0 && task.visits.plan == ''2'''",
+          ),
+        ]),
+      ),
+    ).toEqual([`error type_mismatch project.yaml ${implement}/passes`])
+  })
+})
+
 describe('an expression with an unknown name', () => {
   test('gets unknown_name and no type_mismatch that only follows from it', async () => {
     const files = await changes([
