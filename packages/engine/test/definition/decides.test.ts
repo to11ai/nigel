@@ -158,6 +158,12 @@ describe('own_report', () => {
     ).toEqual([`warning own_report project.yaml ${build}/ship/when`])
   })
 
+  test('a when that reads the whole result of the agent stage gets the warning', async () => {
+    expect(
+      found(await changes(approvalWhen('size(task.results.plan) > 0'))),
+    ).toEqual([`warning own_report project.yaml ${planApproval}/when`])
+  })
+
   test('a when that holds only has() of the stage gets none', async () => {
     expect(
       found(await changes(approvalWhen('has(task.results.plan)'))),
@@ -259,6 +265,22 @@ describe('unseen_field', () => {
         ),
       ).toEqual([`warning unseen_field project.yaml ${planApproval}/${key}`])
     }
+  })
+
+  test('a decision read with the whole result of the subject stage gets the warning', async () => {
+    const problems = decides(
+      await changes(
+        planRisk,
+        approvalSubject('task.results.plan.plan'),
+        approvalKey('passes', 'result.approved && size(task.results.plan) > 1'),
+      ),
+    )
+    expect(
+      problems.map(
+        ({ level, code, file, path }) => `${level} ${code} ${file} ${path}`,
+      ),
+    ).toEqual([`warning unseen_field project.yaml ${planApproval}/passes`])
+    expect(problems[0]?.message).toContain('task.results.plan.plan')
   })
 
   test('no warning when the subject is the whole result, is missing, or holds the field', async () => {
