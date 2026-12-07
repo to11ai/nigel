@@ -94,7 +94,7 @@ describe('the limits on the files', () => {
       path.push(`s${level}`, 'loop', ...(level < 20 ? ['stages'] : []))
     }
     for (const loops of [25, 100, 200, 300, 350, 400, 450]) {
-      let text = 'schema: v0\nname: deep\nprocess:\n  start: s0\n  stages:\n'
+      let text = 'schema: v1\nname: deep\nprocess:\n  start: s0\n  stages:\n'
       for (let level = 0; level < loops; level++) {
         const indent = ' '.repeat(4 + 3 * level)
         text += `${indent}s${level}:\n${indent} loop:\n${indent}  stages:\n`

@@ -21,7 +21,7 @@ The example takes a labelled issue of `acme/api` to a merged pull request. Its `
 
 ```yaml
 # project.yaml
-schema: v0
+schema: v1
 name: issue-to-pr
 description: Takes a labelled issue of acme/api to a merged pull request.
 budget: { tokens: 5000000, duration: 6h }
