@@ -2,7 +2,9 @@
 // holds no position.
 
 import { Effect } from 'effect'
+import { positionOf } from './cursor.ts'
 import type { Row, Statements } from './database.ts'
+import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
 import { NotFoundError } from './not-found.ts'
 
@@ -35,18 +37,45 @@ export function eventOf(row: Row): Event {
   }
 }
 
-/** The events of a thread, oldest first. */
+export interface ReadOptions {
+  /** A cursor that this task gave. The page starts after its event. */
+  readonly after?: string | undefined
+  /** One class alone. */
+  readonly class?: Event['class'] | undefined
+  /** The events of one page. */
+  readonly limit?: number | undefined
+}
+
+/**
+ * One page of a thread, oldest first, from its start or after a cursor. A
+ * cursor that this task did not give is a `CursorError`. A client reads on
+ * after the cursor of the last event of a page.
+ */
 export const readThread = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
+  options: ReadOptions = {},
 ) {
   yield* taskExists(on, task)
-  const rows = yield* on.query(
-    `select ${eventColumns} from events where task = $1 order by position`,
-    [task],
-  )
+  const after =
+    options.after === undefined ? 0 : yield* positionOf(task, options.after)
+  const rows = yield* rowsAfter(on, task, after, options)
   return rows.map(eventOf)
 })
+
+// The rows of one page of a thread, after a position, with their positions.
+const rowsAfter = (
+  on: Statements,
+  task: string,
+  after: number,
+  options: ReadOptions,
+) =>
+  on.query(
+    `select ${eventColumns} from events
+      where task = $1 and position > $2 and ($3::text is null or class = $3)
+      order by position limit $4`,
+    [task, after, options.class ?? null, options.limit ?? defaults.thread.page],
+  )
 
 const taskExists = Effect.fnUntraced(function* (on: Statements, task: string) {
   const rows = yield* on.query('select 1 from tasks where id = $1', [task])

@@ -1,9 +1,11 @@
 // A task as the store keeps it (see States and events in
 // docs/design/implementation.md).
 
-import { DateTime, Schema } from 'effect'
-import type { Row } from './database.ts'
+import { DateTime, Effect, Schema } from 'effect'
+import type { Row, Statements } from './database.ts'
 import { Trust } from './event.ts'
+import { isId } from './ids.ts'
+import { NotFoundError } from './not-found.ts'
 
 export const TaskState = Schema.Literals([
   'open',
@@ -36,6 +38,38 @@ export interface Task {
 /** The columns of a task that `taskOf` reads. */
 export const taskColumns =
   'id, project, number, definition_version, title, inputs, state, created_at, updated_at'
+
+/**
+ * The id of the task that a text names: the id of a task, or the short form
+ * `<name of the project>#<number>`. Any other text, and a text that names no
+ * task, is a `NotFoundError`. Nothing that leaves the engine uses the short
+ * form.
+ */
+export const findTask = Effect.fnUntraced(function* (
+  on: Statements,
+  text: string,
+) {
+  const short = /^(.+)#([1-9][0-9]{0,8})$/u.exec(text)
+  // Why at most 9 digits: the column of the number holds no more.
+  const rows = isId('tsk', text)
+    ? yield* on.query('select id from tasks where id = $1', [text])
+    : short === null
+      ? []
+      : yield* on.query(
+          `select tasks.id from tasks join projects on projects.id = tasks.project
+            where projects.name = $1 and tasks.number = $2`,
+          [short[1], Number(short[2])],
+        )
+  const [row] = rows
+  if (row === undefined) {
+    return yield* new NotFoundError({
+      what: 'task',
+      id: text,
+      message: `no task is named ${text}`,
+    })
+  }
+  return String(row.id)
+})
 
 export function taskOf(row: Row): Task {
   return {
