@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "deleted": {
+      "type": "object",
+      "properties": {
+        "stream_events": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The number of the stream events that were deleted."
+        },
+        "transcripts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The number of the raw transcripts that were given up: each was stored and is now unwanted."
+        }
+      },
+      "required": [
+        "stream_events",
+        "transcripts"
+      ],
+      "additionalProperties": false,
+      "description": "What retention deleted of the output of the task."
+    }
+  },
+  "required": [
+    "deleted"
+  ],
+  "additionalProperties": false
+}

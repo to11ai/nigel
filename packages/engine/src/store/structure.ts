@@ -22,7 +22,8 @@ export interface RemovalMark {
 
 type Members = Readonly<Record<string, unknown>>
 
-function isObject(value: unknown): value is Members {
+/** Whether a value is an object with members, and no list. */
+export function isObject(value: unknown): value is Members {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 

@@ -142,16 +142,31 @@ export type ThreadField =
 /**
  * What the check of a thread gives: the number of its events, or the first
  * event that does not fit with its cursor, its type and the field. A head
- * whose event is gone names no type.
+ * whose event is gone names no type. A thread that holds `retention.applied`
+ * also names each attempt whose output retention deleted.
  */
 export type Verdict =
-  | { readonly fits: true; readonly events: number }
+  | {
+      readonly fits: true
+      readonly events: number
+      readonly retention?: ReadonlyArray<DeletedOutput>
+    }
   | {
       readonly fits: false
       readonly cursor: string
       readonly type?: string
       readonly field: ThreadField
     }
+
+/**
+ * An attempt whose output retention deleted, with the number of the stream
+ * events that its end holds.
+ */
+export interface DeletedOutput {
+  readonly run: string
+  readonly attempt: number
+  readonly stream_events: number
+}
 
 // The hash before the first process event of a thread.
 const zeros = '0'.repeat(64)
@@ -161,6 +176,8 @@ const zeros = '0'.repeat(64)
 interface Chain {
   readonly end: string
   readonly count: number
+  /** The place of the `run.started` event of the attempt. */
+  readonly start: number
 }
 
 // The key of the chain of an event's attempt, or nothing for an event that
@@ -179,7 +196,8 @@ const chainKey = (event: Event) =>
  * `task.created`. A removed payload is not hashed again, and the check reads
  * its structure, which its removal event kept. A mark fails with `removed`
  * when it names no later removal event of its cursor, or another time or
- * actor than that event has. With a head that a person kept, it then checks
+ * actor than that event has. Output that retention deleted fits, and the
+ * result names its attempts. With a head that a person kept, it then checks
  * that the thread holds that event with that hash. A cursor of the head that
  * this task did not give is a `CursorError`. A chain that lost its end still
  * fits; only a kept head shows it. The check takes no lock: when it does not
@@ -234,6 +252,17 @@ const verifyOnce = Effect.fnUntraced(function* (
 ): Effect.fn.Return<Verdict, CursorError | DatabaseError> {
   const headPosition =
     head === undefined ? undefined : yield* positionOf(task, head.cursor)
+  // The place of the event of retention, when retention deleted output of
+  // the thread. Output that is missing fits only for an attempt that started
+  // before it.
+  const [applied] = yield* on.query(
+    `select position from events
+      where task = $1 and type = 'retention.applied'
+      order by position desc limit 1`,
+    [task],
+  )
+  const appliedAt = applied === undefined ? undefined : Number(applied.position)
+  const deleted: Array<DeletedOutput> = []
   let events = 0
   let after = 0
   // The hash of the newest process event so far.
@@ -277,6 +306,15 @@ const verifyOnce = Effect.fnUntraced(function* (
       const chain = key === undefined ? undefined : chains.get(key)
       const before = event.class === 'process' ? process : chain?.end
       const ends = eventTypeOf(event.type)?.endsAttempt === true
+      const end = ends
+        ? endFits(
+            structure,
+            chain,
+            appliedAt !== undefined &&
+              chain !== undefined &&
+              chain.start < appliedAt,
+          )
+        : 'fits'
       // Why the place is checked: the hashes cover the cursor and not the
       // place of the row, and a client reads on after a cursor.
       const field =
@@ -286,17 +324,34 @@ const verifyOnce = Effect.fnUntraced(function* (
             // Before `stream`: a mark that nothing allows gives the end of
             // an attempt no structure, and the fault is the mark.
             (marked && !markFits ? 'removed' : undefined) ??
-            (ends && !endFits(structure, chain) ? 'stream' : undefined) ??
+            (end === 'differs' ? 'stream' : undefined) ??
             (yield* definitionFault(on, event.task, event.type, structure)))
       if (field !== undefined) {
         return { fits: false, cursor: event.cursor, type: event.type, field }
       }
+      // An end of which retention deleted the output has an open chain, so it
+      // names its run and its attempt.
+      if (
+        typeof end === 'number' &&
+        event.run !== undefined &&
+        event.attempt !== undefined
+      ) {
+        deleted.push({
+          run: event.run,
+          attempt: event.attempt,
+          stream_events: end,
+        })
+      }
       if (event.class === 'process') process = event.hash
       if (key !== undefined) {
         if (event.type === 'run.started') {
-          chains.set(key, { end: event.hash, count: 0 })
+          chains.set(key, {
+            end: event.hash,
+            count: 0,
+            start: Number(row.position),
+          })
         } else if (event.class === 'stream' && chain !== undefined) {
-          chains.set(key, { end: event.hash, count: chain.count + 1 })
+          chains.set(key, { ...chain, end: event.hash, count: chain.count + 1 })
         } else if (ends) {
           chains.delete(key)
         }
@@ -321,7 +376,9 @@ const verifyOnce = Effect.fnUntraced(function* (
       }
     }
   }
-  return { fits: true, events }
+  return applied === undefined
+    ? { fits: true, events }
+    : { fits: true, events, retention: deleted }
 })
 
 // Whether two values have the same canonical form. A value that the form
@@ -360,11 +417,27 @@ const faultOf = Effect.fnUntraced(function* (
 
 // Whether the end of an attempt holds the number and the last hash of the
 // stream chain of its attempt. An end without an open chain holds neither.
-function endFits(payload: unknown, chain: Chain | undefined): boolean {
+// One case fits that the thread cannot count: the end holds a number above
+// 0, the thread holds no stream event of the attempt, and `retention` says
+// that the attempt started before a `retention.applied` event of the thread.
+// It gives that number then.
+function endFits(
+  payload: unknown,
+  chain: Chain | undefined,
+  retention: boolean,
+): 'fits' | 'differs' | number {
   const end = (
     typeof payload === 'object' && payload !== null ? payload : {}
   ) as { readonly stream_events?: unknown; readonly stream_hash?: unknown }
-  return end.stream_events === chain?.count && end.stream_hash === chain?.end
+  if (end.stream_events === chain?.count && end.stream_hash === chain?.end) {
+    return 'fits'
+  }
+  return retention &&
+    chain?.count === 0 &&
+    typeof end.stream_events === 'number' &&
+    end.stream_events > 0
+    ? end.stream_events
+    : 'differs'
 }
 
 // `definition` when the event is the `task.created` of the thread and the

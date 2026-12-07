@@ -16,7 +16,7 @@ import {
   type PayloadOf,
 } from './event-types.ts'
 import type { NotFoundError } from './not-found.ts'
-import { isRemovalMark } from './structure.ts'
+import { isObject, isRemovalMark } from './structure.ts'
 import type { TransactionClock } from './transaction-clock.ts'
 import { withTask } from './with-task.ts'
 
@@ -46,9 +46,6 @@ export type RemovalReply =
     }
 
 type Members = Readonly<Record<string, unknown>>
-
-const isObject = (value: unknown): value is Members =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
  * Removes the payload of the event at `cursor` of the task, in one change:

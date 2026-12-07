@@ -40,6 +40,36 @@ const ended = (attempt: number, run: string = ids.run) =>
     }),
   )
 
+// An event of a type of the test's own that ends an attempt, registered for
+// this change alone.
+const lost = (names: { readonly run?: string; readonly attempt?: number }) => {
+  const registry: Record<string, EventTypeEntry> = eventTypes
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      registry['attempt.lost'] = {
+        class: 'process',
+        v: 1,
+        payload: Schema.Struct({
+          stream_events: Schema.optionalKey(Schema.Int),
+          stream_hash: Schema.optionalKey(Schema.String),
+        }),
+        content: [],
+        endsAttempt: true,
+      }
+    }),
+    () =>
+      withTask(ids.task, ({ append }) =>
+        append({
+          type: 'attempt.lost',
+          payload: {},
+          actor: engine,
+          ...names,
+        } as never),
+      ),
+    () => Effect.sync(() => delete registry['attempt.lost']),
+  )
+}
+
 // The thread of the task of the helpers, as a client reads it.
 const thread = Effect.flatMap(Database, (database) =>
   readThread(database, ids.task),
@@ -151,8 +181,17 @@ describe('the chains of a thread', () => {
       withStore(({ owner }) =>
         Effect.gen(function* () {
           yield* insertRun(owner)
-          const end = yield* ended(1)
-          assert.deepStrictEqual(end.payload, { state: 'succeeded' })
+          // It names its run and no attempt: none has started.
+          const end = yield* withTask(ids.task, ({ append }) =>
+            append({
+              type: 'run.ended',
+              payload: { state: 'cancelled' },
+              actor: engine,
+              run: ids.run,
+            }),
+          )
+          assert.deepStrictEqual(end.payload, { state: 'cancelled' })
+          assert.strictEqual(end.attempt, undefined)
         }),
       ),
   )
@@ -175,33 +214,7 @@ describe('the chains of a thread', () => {
         yield* insertRun(owner)
         yield* started(1)
         const one = yield* message('one')
-        // A type of the test's own, registered for this test alone.
-        const registry: Record<string, EventTypeEntry> = eventTypes
-        const end = yield* Effect.acquireUseRelease(
-          Effect.sync(() => {
-            registry['attempt.lost'] = {
-              class: 'process',
-              v: 1,
-              payload: Schema.Struct({
-                stream_events: Schema.optionalKey(Schema.Int),
-                stream_hash: Schema.optionalKey(Schema.String),
-              }),
-              content: [],
-              endsAttempt: true,
-            }
-          }),
-          () =>
-            withTask(ids.task, ({ append }) =>
-              append({
-                type: 'attempt.lost',
-                payload: {},
-                actor: engine,
-                run: ids.run,
-                attempt: 1,
-              } as never),
-            ),
-          () => Effect.sync(() => delete registry['attempt.lost']),
-        )
+        const end = yield* lost({ run: ids.run, attempt: 1 })
         assert.deepStrictEqual(end.payload, {
           stream_events: 1,
           stream_hash: one.hash,
@@ -256,6 +269,58 @@ describe('the chains of a thread', () => {
           events.filter((event) => event.class === 'stream'),
           [],
         )
+      }),
+    ),
+  )
+
+  // Why: such an end would put an attempt into the thread that no
+  // run.started event started.
+  it.effect(
+    'refuses an end that names an attempt of a run that never started, with a defect',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          yield* insertRun(owner)
+          const defect = yield* defectOf(lost({ run: ids.run, attempt: 1 }))
+          assert.include(defect, 'attempt.lost')
+          assert.deepStrictEqual(yield* thread, [])
+          // The end of such a run names the run alone.
+          const end = yield* lost({ run: ids.run })
+          assert.strictEqual(end.run, ids.run)
+          assert.strictEqual(end.attempt, undefined)
+        }),
+      ),
+  )
+
+  it.effect.each([
+    { what: 'that names no run', write: () => lost({ attempt: 1 }) },
+    {
+      what: 'whose run is not there',
+      write: () =>
+        Effect.flatMap(newId('run', DateTime.makeUnsafe(0)), (run) =>
+          lost({ run, attempt: 1 }),
+        ),
+    },
+    { what: 'that names no attempt', write: () => lost({ run: ids.run }) },
+    {
+      what: 'whose attempt is not the newest of its run',
+      // The first attempt ends, so that the second one can start.
+      write: () =>
+        ended(1).pipe(
+          Effect.andThen(started(2)),
+          Effect.andThen(lost({ run: ids.run, attempt: 1 })),
+        ),
+    },
+  ])('refuses an end of an attempt $what with a defect', ({ write }) =>
+    withStore(({ owner }) =>
+      Effect.gen(function* () {
+        yield* insertRun(owner)
+        yield* started(1)
+        yield* message('one')
+        const defect = yield* defectOf(write())
+        assert.include(defect, 'attempt.lost')
+        const events = yield* thread
+        assert.isFalse(events.some((event) => event.type === 'attempt.lost'))
       }),
     ),
   )
