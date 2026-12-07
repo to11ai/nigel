@@ -5,6 +5,26 @@ export function quoted(word: string | undefined): string {
   return JSON.stringify(word ?? '')
 }
 
+// A number as a message writes it: `1,000`.
+export function counted(value: number): string {
+  return value.toLocaleString('en-US')
+}
+
+// Bytes in KB or in MB. A KB is 1024 bytes and a MB 1024 KB, as the limits
+// count them.
+export function kilobytes(bytes: number): string {
+  return `${bytes / 1024} KB`
+}
+
+export function megabytes(bytes: number): string {
+  return `${bytes / (1024 * 1024)} MB`
+}
+
+// Milliseconds in seconds: `1 s`.
+export function seconds(milliseconds: number): string {
+  return `${milliseconds / 1000} s`
+}
+
 // `a`, `a or b`, `a, b or c`, and the same with `and`.
 export function listed(
   words: ReadonlyArray<string>,

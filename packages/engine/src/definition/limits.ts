@@ -1,5 +1,6 @@
 import type { Milliseconds } from './duration.ts'
 import type { Problem } from './problem.ts'
+import { counted, megabytes } from './words.ts'
 
 // The default numbers of a definition. No other code of a definition holds
 // one of them. The table of default numbers in docs/design/implementation.md
@@ -88,12 +89,8 @@ export function limitPassed(
 
 export const limitMessages = {
   nesting: `a file of a definition nests maps and lists at most ${definitionLimits.nesting} deep`,
-  files: `a definition holds at most ${definitionLimits.files.toLocaleString('en-US')} files`,
+  files: `a definition holds at most ${counted(definitionLimits.files)} files`,
   fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
-  foldersAndLinks: `reading a definition passes through at most ${definitionLimits.foldersAndLinks.toLocaleString('en-US')} folders and links`,
+  foldersAndLinks: `reading a definition passes through at most ${counted(definitionLimits.foldersAndLinks)} folders and links`,
 } as const
-
-function megabytes(bytes: number): string {
-  return `${bytes / (1024 * 1024)} MB`
-}

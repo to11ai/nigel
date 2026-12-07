@@ -10,6 +10,7 @@ import { Effect, Result, Schema } from 'effect'
 import type { ValueShape } from './declared-schema.ts'
 import { expressionLimits } from './limits.ts'
 import { compilePattern } from './pattern.ts'
+import { counted, kilobytes, seconds } from './words.ts'
 
 // Expressions: parsing one with its limits, and evaluating one. This is the
 // one module that names the CEL library, so the rest of nigel sees only the
@@ -26,7 +27,7 @@ export interface ParsedExpression {
 // Why an expression cannot be read: it does not parse, or it passes a limit
 // on its size or its depth.
 export interface ExpressionFault {
-  readonly code: 'parse' | 'limit'
+  readonly code: Extract<ExpressionError['code'], 'parse' | 'limit'>
   readonly message: string
 }
 
@@ -277,7 +278,7 @@ const environment = new Environment({
   .registerVariable('result', 'dyn')
 
 // A fault that nigel finds itself while it evaluates.
-class Fault extends Error {
+class EvaluationFault extends Error {
   readonly code: ErrorCode
   constructor(code: ErrorCode, message: string) {
     super(message)
@@ -292,14 +293,14 @@ const matchesSignature = 'matches(string, string): bool'
 function matches(text: string, source: string): boolean {
   const characters = codePoints(text)
   if (characters > expressionLimits.matchesCharacters) {
-    throw new Fault(
+    throw new EvaluationFault(
       'limit',
-      `matches reads a text of at most ${expressionLimits.matchesCharacters.toLocaleString('en-US')} characters, and this one has ${characters.toLocaleString('en-US')}`,
+      `matches reads a text of at most ${counted(expressionLimits.matchesCharacters)} characters, and this one has ${counted(characters)}`,
     )
   }
   const pattern = compilePattern(source)
   if (Result.isFailure(pattern)) {
-    throw new Fault('parse', pattern.failure.message)
+    throw new EvaluationFault('parse', pattern.failure.message)
   }
   return pattern.success.test(text)
 }
@@ -348,7 +349,7 @@ function sameValue(a: unknown, b: unknown, operator: '==' | 'in'): boolean {
   if (a === null || b === null) return a === b
   const sort = sortOf(a)
   if (sort !== sortOf(b)) {
-    throw new Fault(
+    throw new EvaluationFault(
       'type_mismatch',
       operator === '=='
         ? `== and != compare two values of one type, also inside a list or a map, and this compares ${kindOf(a)} with ${kindOf(b)}`
@@ -666,7 +667,7 @@ function compile(text: string) {
   if (characters > expressionLimits.characters) {
     return Result.fail<ExpressionFault>({
       code: 'limit',
-      message: `an expression has at most ${expressionLimits.characters.toLocaleString('en-US')} characters, and this one has ${characters.toLocaleString('en-US')}`,
+      message: `an expression has at most ${counted(expressionLimits.characters)} characters, and this one has ${counted(characters)}`,
     })
   }
   let program: ReturnType<typeof environment.parse>
@@ -984,9 +985,9 @@ function limitLists(name: string, value: unknown): void {
     const [path, part] = next
     if (Array.isArray(part)) {
       if (part.length > expressionLimits.listItems) {
-        throw new Fault(
+        throw new EvaluationFault(
           'limit',
-          `the list ${path} has ${part.length.toLocaleString('en-US')} items, and an expression reads a list of at most ${expressionLimits.listItems.toLocaleString('en-US')} items`,
+          `the list ${path} has ${counted(part.length)} items, and an expression reads a list of at most ${counted(expressionLimits.listItems)} items`,
         )
       }
       for (const [index, item] of part.entries()) {
@@ -1012,9 +1013,9 @@ function limitTexts(value: unknown): void {
     if (typeof next === 'string') {
       const bytes = Buffer.byteLength(next, 'utf8')
       if (bytes > expressionLimits.textBytes) {
-        throw new Fault(
+        throw new EvaluationFault(
           'limit',
-          `a text that an expression gives is at most ${expressionLimits.textBytes / 1024} KB, and this one has ${bytes.toLocaleString('en-US')} bytes`,
+          `a text that an expression gives is at most ${kilobytes(expressionLimits.textBytes)}, and this one has ${counted(bytes)} bytes`,
         )
       }
     } else if (Array.isArray(next)) {
@@ -1065,7 +1066,7 @@ function fromLibrary(value: unknown): ExpressionValue {
       Object.entries(value).map(([key, item]) => [key, fromLibrary(item)]),
     )
   }
-  throw new Fault(
+  throw new EvaluationFault(
     'type_mismatch',
     `the value of an expression is a whole number, a number with a fraction, a text, true or false, null, a list or a map, and this one is ${kindOf(value)}`,
   )
@@ -1098,14 +1099,17 @@ function asError(error: unknown): ExpressionError {
 }
 
 function classify(error: unknown): readonly [ErrorCode, string] {
-  if (error instanceof Fault) return [error.code, error.message]
-  if (error instanceof EvaluationError && error.cause instanceof Fault) {
+  if (error instanceof EvaluationFault) return [error.code, error.message]
+  if (
+    error instanceof EvaluationError &&
+    error.cause instanceof EvaluationFault
+  ) {
     return [error.cause.code, error.cause.message]
   }
   if (isTimeout(error)) {
     return [
       'timeout',
-      `an evaluation takes at most ${expressionLimits.deadline / 1000} s`,
+      `an evaluation takes at most ${seconds(expressionLimits.deadline)}`,
     ]
   }
   if (error instanceof CelTypeError) return ['type_mismatch', error.summary]
