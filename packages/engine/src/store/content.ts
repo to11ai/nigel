@@ -187,6 +187,8 @@ export const readContent = Effect.fnUntraced(function* (
  *
  * Why in the change of the task: every reference of the task is written under
  * the lock of the task, so no reference can come or go while the step looks.
+ * The role of the control plane can delete no reference, and the database
+ * refuses to delete a content that an event still refers to.
  */
 export const deleteUnreferenced = Effect.fnUntraced(function* (
   tx: Statements,
