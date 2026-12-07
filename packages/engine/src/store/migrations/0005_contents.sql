@@ -39,4 +39,12 @@ create table event_contents (
 
 create index event_contents_content on event_contents (task, digest);
 
-grant select, insert, delete on contents, event_contents to nigel_app;
+-- The role of the control plane writes a content and a reference, and it
+-- deletes a content that nothing refers to. It deletes no reference: the
+-- functions of the database that take a payload or the output of a task away
+-- do that, each with the event that allows it. Why: the hash of an event
+-- covers the digest in its payload and not the row of its reference, so a
+-- reference that went without such an event would not show. The foreign key
+-- then keeps every content that an event still refers to.
+grant select, insert, delete on contents to nigel_app;
+grant select, insert on event_contents to nigel_app;

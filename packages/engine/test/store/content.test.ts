@@ -307,6 +307,39 @@ describe('a content', () => {
         }),
       ),
   )
+  // Why: the hash of an event covers the digest in its payload and not the
+  // row of the reference. A role that could delete that row could take the
+  // text of an event away, and no check of the thread would show it.
+  it.effect(
+    'keeps its references, and itself while an event refers to it, from the role of the control plane',
+    () =>
+      withStore(({ owner, app }) =>
+        Effect.gen(function* () {
+          yield* document(text)
+          for (const statement of [
+            'delete from event_contents',
+            `update event_contents set digest = '${'f'.repeat(64)}'`,
+            'truncate event_contents',
+            `update contents set text = 'another text'`,
+            'truncate contents',
+          ]) {
+            const error = yield* Effect.flip(app.query(statement))
+            // 42501 is insufficient_privilege.
+            assert.strictEqual(error.code, '42501', statement)
+          }
+          const referred = yield* Effect.flip(app.query('delete from contents'))
+          // 23503 is foreign_key_violation.
+          assert.strictEqual(referred.code, '23503')
+          assert.deepStrictEqual(yield* contents(owner), [
+            { task: ids.task, digest, size: 12, text, salt: null },
+          ])
+          assert.deepStrictEqual(yield* references(owner), [
+            { task: ids.task, digest },
+          ])
+        }),
+      ),
+  )
+
   // Why the database checks it: the hash of an event covers the digest in
   // its payload and not the stored text. A role that can delete a content
   // could otherwise write another text under the same digest.
