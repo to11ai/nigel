@@ -73,6 +73,20 @@ describe('a process near the limit of a file', () => {
     expect(took).toBeLessThan(bound)
   }, 60_000)
 
+  test('500 stages that need nothing, all of which meet at one stage', async () => {
+    const count = 500
+    const names = Array.from({ length: count }, (_, index) => `s${index}`)
+    const files = {
+      ...(await fixture('issue-to-pr')),
+      'project.yaml': `schema: v1\nname: acme\nprocess:\n  start: s0\n  stages:\n${names.map((name) => stage(name)).join('')}${stage('meet', `      needs: [${names.join(', ')}]\n`)}`,
+    }
+    const meetings = validateDefinition(files).problems.filter(
+      ({ code }) => code === 'needs_other_start',
+    )
+    // One problem for each pair of them.
+    expect(meetings).toHaveLength((count * (count - 1)) / 2)
+  }, 60_000)
+
   test('7,500 stages, each reading the result of a stage that no stage is', async () => {
     const count = 7_500
     const chain = Array.from({ length: count }, (_, index) =>

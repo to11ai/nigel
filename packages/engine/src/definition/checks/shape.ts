@@ -165,10 +165,11 @@ export const shape: CrossCheck = ({ read }) => {
     if (problem !== undefined) problems.push(problem)
   }
 
+  // Why one at a time: a stage that needs many roots gives a problem for
+  // each pair of them, too many to pass to one call.
   for (const level of graph.levels) {
-    if (level.unchecked === undefined) {
-      problems.push(...order(level))
-    }
+    if (level.unchecked !== undefined) continue
+    for (const problem of order(level)) problems.push(problem)
   }
 
   for (const level of graph.levels) {
