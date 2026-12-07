@@ -56,6 +56,7 @@ export const laterKeys = {
     timezone: ['0.3', 'schedules'],
     overlap: ['0.3', 'schedules'],
     stop_on: ['0.3', 'events that stop a task'],
+    allow_external: ['0.3', 'tasks that anyone can start'],
   },
 } as const satisfies Record<
   string,

@@ -93,7 +93,7 @@ describe('a key of a later milestone', () => {
         ),
         'signals/labeled-issue.yaml': insert(
           'start: planning',
-          'cron: "0 9 * * 1"\ntimezone: Europe/Berlin\noverlap: skip\nstop_on: []\n',
+          'cron: "0 9 * * 1"\ntimezone: Europe/Berlin\noverlap: skip\nstop_on: []\nallow_external: true\n',
         ),
       }),
     )
@@ -239,6 +239,11 @@ describe('a key of a later milestone', () => {
           'signals/labeled-issue.yaml',
           '/stop_on',
           '"stop_on" comes with 0.3 (events that stop a task). 0.1 does not accept it.',
+        ),
+        later(
+          'signals/labeled-issue.yaml',
+          '/allow_external',
+          '"allow_external" comes with 0.3 (tasks that anyone can start). 0.1 does not accept it.',
         ),
       ]),
     )
