@@ -100,6 +100,20 @@ describe('boards', () => {
     )
     expect(withCode(validated.problems, 'boards_ignored')).toEqual([])
   })
+
+  test('none of which was read get no boards_ignored, only their fault', async () => {
+    const validated = validateDefinition(
+      await changed(
+        'project.yaml',
+        'boards:\n  - connector: slack\n    channel: C0123456789\n',
+        'boards:\n  - 3\n',
+      ),
+    )
+    expect(validated.problems).toContainEqual(
+      expect.objectContaining({ level: 'error', path: '/boards/0' }),
+    )
+    expect(withCode(validated.problems, 'boards_ignored')).toEqual([])
+  })
 })
 
 describe('an agent file', () => {
@@ -199,6 +213,31 @@ describe('an environment', () => {
       `project.yaml ${check}/run`,
       'environments/docker-node.yaml /start',
     ])
+  })
+
+  test('whose setup and start commands were none of them read get no setup_secret and no command_unchecked', async () => {
+    const files = await changed(
+      'environments/docker-node.yaml',
+      `setup:\n${setup}`,
+      'setup:\n  - 3\n',
+    )
+    const environment = files['environments/docker-node.yaml'] ?? ''
+    files['environments/docker-node.yaml'] = environment.replace(
+      /start:\n(?: {2}- .*\n)+/u,
+      'start:\n  - 4\n',
+    )
+    const validated = validateDefinition(files)
+    expect(
+      validated.problems
+        .filter(({ level }) => level === 'error')
+        .map(({ path }) => path),
+    ).toEqual(['/setup/0', '/start/0'])
+    expect(withCode(validated.problems, 'setup_secret')).toEqual([])
+    expect(
+      withCode(validated.problems, 'command_unchecked').map(
+        ({ file, path }) => `${file} ${path}`,
+      ),
+    ).toEqual([`project.yaml ${check}/run`])
   })
 
   test('whose image is named by a tag is image_tag with the name', async () => {
