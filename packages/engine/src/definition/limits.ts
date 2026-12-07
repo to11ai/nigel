@@ -1,5 +1,6 @@
 import type { Milliseconds } from './duration.ts'
 import type { Problem } from './problem.ts'
+import { counted, megabytes } from './words.ts'
 
 // The default numbers of a definition. No other code of a definition holds
 // one of them. The table of default numbers in docs/design/implementation.md
@@ -57,6 +58,18 @@ export const expressionLimits = {
   deadline: 1_000 as Milliseconds,
 } as const
 
+// Numbers of the code that are no default numbers of the design: nobody
+// who writes a definition meets them, so the table of default numbers does
+// not hold them.
+export const codeLimits = {
+  // The schemas that one instance of the schema library compiles before a
+  // new instance takes its place. Why: an instance keeps the code of every
+  // schema that it compiled, and of every pattern, for its whole life,
+  // about 12 KB for a schema with one pattern, and a process that validates
+  // definitions lives long. A new instance takes about 10 ms.
+  schemasPerLibrary: 1_000,
+} as const
+
 // A definition that passes a limit on its files. The limit on one file names
 // that file at its start, line 1 and column 1, without reading it; the others
 // are about no file and have no position. The reader of YAML finds where a
@@ -76,12 +89,8 @@ export function limitPassed(
 
 export const limitMessages = {
   nesting: `a file of a definition nests maps and lists at most ${definitionLimits.nesting} deep`,
-  files: `a definition holds at most ${definitionLimits.files.toLocaleString('en-US')} files`,
+  files: `a definition holds at most ${counted(definitionLimits.files)} files`,
   fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
-  foldersAndLinks: `reading a definition passes through at most ${definitionLimits.foldersAndLinks.toLocaleString('en-US')} folders and links`,
+  foldersAndLinks: `reading a definition passes through at most ${counted(definitionLimits.foldersAndLinks)} folders and links`,
 } as const
-
-function megabytes(bytes: number): string {
-  return `${bytes / (1024 * 1024)} MB`
-}

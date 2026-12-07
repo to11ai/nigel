@@ -652,6 +652,28 @@ describe('approval_needs', () => {
     })
   })
 
+  test('the hint names the last stage inside the loop that is no gate', async () => {
+    const gateLast = `${loop}${inLoop(approval('d', 'c', ', subject: task.results.c'))}`
+    const validated = validateDefinition(
+      await withProcess(`${gateLast}${approval('g', 'l')}`),
+    )
+    expect(
+      validated.problems.find(({ code }) => code === 'approval_needs')?.hint,
+    ).toBe('Name the result with "subject", such as subject: task.results.c.')
+  })
+
+  test('the hint names no stage when every stage inside the loop is a gate', async () => {
+    const gatesOnly = `  start: a\n  stages:\n${action('a')}    l:\n      needs: a\n      loop:\n        stages:\n${inLoop(approval('d', undefined, ', subject: task.results.a'))}`
+    const validated = validateDefinition(
+      await withProcess(`${gatesOnly}${approval('g', 'l')}`),
+    )
+    expect(
+      validated.problems.find(({ code }) => code === 'approval_needs')?.hint,
+    ).toBe(
+      'Name the result with "subject", such as subject: task.results.<stage inside the loop>.',
+    )
+  })
+
   test('an approval with a subject inside the loop that it needs is valid', async () => {
     const validated = validateDefinition(
       await withProcess(

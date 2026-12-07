@@ -1,5 +1,5 @@
 import type { ReadDefinition } from '../parse.ts'
-import type { Problem } from '../problem.ts'
+import { type Problem, withHint } from '../problem.ts'
 import { didYouMean, listed, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
 import {
@@ -10,6 +10,7 @@ import {
   processGraph,
   type Unchecked,
 } from './graph.ts'
+import { writtenSubject } from './subject.ts'
 
 const file = 'project.yaml'
 
@@ -256,11 +257,12 @@ function order(graph: ProcessGraph, level: Level): ReadonlyArray<Problem> {
 function approvalNeeds(
   read: ReadDefinition,
   graph: ProcessGraph,
-  { name, stage, path, needs }: GraphStage,
+  approval: GraphStage,
 ): Problem | undefined {
+  const { name, stage, path, needs } = approval
   if (stage.kind !== 'approval' || needs === undefined) return undefined
   if (
-    stage.approval?.subject !== undefined ||
+    writtenSubject(approval) !== undefined ||
     read.notRead(file, `${path}/approval/subject`)
   ) {
     return undefined
@@ -282,8 +284,13 @@ function approvalNeeds(
   }
   const loop = need.stage
   if (loop?.stage.kind !== 'loop') return undefined
-  const inside = graph.levels.find((level) => level.loop === loop)?.stages
-  const last = inside?.at(-1)
+  // The example names the last stage inside the loop whose result a person
+  // should see: an action stage, and not a gate.
+  const last = graph.levels
+    .find((level) => level.loop === loop)
+    ?.stages.findLast(
+      ({ stage }) => stage.kind === 'agent' || stage.kind === 'run',
+    )
   return {
     ...problem,
     message: `${quoted(name)} is an approval without "subject" and needs the loop ${quoted(loop.name)}, which has no result of its own`,
@@ -329,8 +336,4 @@ function levelName(level: Level): string {
   return level.loop === undefined
     ? 'the process'
     : `the loop ${quoted(level.loop.name)}`
-}
-
-function withHint(problem: Problem, hint: string | undefined): Problem {
-  return hint === undefined ? problem : { ...problem, hint }
 }

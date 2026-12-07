@@ -21,6 +21,11 @@ export const Problem = Schema.Struct({
 })
 export type Problem = typeof Problem.Type
 
+// The problem with its hint, or as it is when there is no hint.
+export function withHint(problem: Problem, hint: string | undefined): Problem {
+  return hint === undefined ? problem : { ...problem, hint }
+}
+
 // A problem that a check found inside one file, before it names the file:
 // its path is the list of keys down to the value.
 export interface Fault {

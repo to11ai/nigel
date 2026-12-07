@@ -8,9 +8,9 @@ import {
 } from '../expression.ts'
 import { laterMilestone } from '../later.ts'
 import type { ReadDefinition, ResultPlace } from '../parse.ts'
-import type { Problem } from '../problem.ts'
+import { type Problem, withHint } from '../problem.ts'
 import { didYouMean, listed, quoted } from '../words.ts'
-import type { CrossCheck } from './check.ts'
+import { type CrossCheck, oncePerDefinition } from './check.ts'
 import {
   type ExpressionKey,
   everyExpression,
@@ -18,6 +18,7 @@ import {
 } from './expressions.ts'
 import { type GraphStage, processGraph } from './graph.ts'
 import { declaredResults } from './schemas.ts'
+import { writtenSubject } from './subject.ts'
 
 // The names that expressions and subjects read are declared: a variable of
 // the key, a stage, and a field of `result` or of `task.results.<stage>`.
@@ -46,6 +47,9 @@ export interface NamedRead extends ExpressionRead {
   // stage of the expression for `result...`. Nothing for every other read,
   // and for a name that no stage has.
   readonly stage: GraphStage | undefined
+  // How it reads the result of `stage`: as `task.results.<stage>`, or as
+  // `result`. Nothing when it reads no result.
+  readonly through: 'task.results' | 'result' | undefined
   // The steps below that result: `[plan]` for `task.results.plan.plan`.
   readonly field: ReadonlyArray<ReadStep>
   // True when the read got an error of this check.
@@ -96,9 +100,9 @@ interface Analysis extends ExpressionNames {
   readonly problems: ReadonlyArray<Problem>
 }
 
-const analyses = new WeakMap<ReadDefinition, Analysis>()
-
 // What expressions read, made once for each read definition.
+const analysed = oncePerDefinition(analyse)
+
 export function expressionNames(read: ReadDefinition): ExpressionNames {
   return analysed(read)
 }
@@ -112,9 +116,7 @@ const boolean: ValueShape = { type: 'boolean' }
 const object = (fields: ReadonlyArray<readonly [string, ValueShape]>) =>
   ({ type: 'object', fields: new Map(fields) }) as const
 
-function analysed(read: ReadDefinition): Analysis {
-  const known = analyses.get(read)
-  if (known !== undefined) return known
+function analyse(read: ReadDefinition): Analysis {
   const graph = processGraph(read)
   const declared = declaredResults(read)
   const problems: Array<Problem> = []
@@ -404,7 +406,13 @@ function analysed(read: ReadDefinition): Analysis {
     const reads = readsOf(parsed).map((each): NamedRead => {
       const { problem, stage, field } = check(expression, reader, each)
       if (problem !== undefined) problems.push(problem)
-      return { ...each, stage, field, faulty: problem !== undefined }
+      const through =
+        stage === undefined
+          ? undefined
+          : each.variable === 'result'
+            ? 'result'
+            : 'task.results'
+      return { ...each, stage, through, field, faulty: problem !== undefined }
     })
     expressions.push({
       ...expression,
@@ -419,23 +427,21 @@ function analysed(read: ReadDefinition): Analysis {
   // A subject names a stage of the process, and a field that the result of
   // that stage declares.
   for (const approval of graph.stages) {
-    const { stage, path } = approval
-    if (stage.kind !== 'approval') continue
-    const subject = stage.approval?.subject
-    if (typeof subject?.stage !== 'string') continue
-    const at = `${path}/approval/subject`
-    const named = firstOf.get(subject.stage)
+    const subject = writtenSubject(approval)
+    if (subject === undefined) continue
+    const { at } = subject
+    const named = firstOf.get(subject.name)
     const fault = (message: string, hint: string | undefined) =>
       withHint(
         { level: 'error', code: 'unknown_subject', file, path: at, message },
         hint,
       )
     if (named === undefined) {
-      if (!mayStandUnread(subject.stage)) {
+      if (!mayStandUnread(subject.name)) {
         problems.push(
           fault(
-            `the subject names the stage ${quoted(subject.stage)}, and no stage has this name`,
-            didYouMean(subject.stage, resultNames),
+            `the subject names the stage ${quoted(subject.name)}, and no stage has this name`,
+            didYouMean(subject.name, resultNames),
           ),
         )
       }
@@ -460,9 +466,7 @@ function analysed(read: ReadDefinition): Analysis {
     }
   }
 
-  const analysis: Analysis = { problems, expressions, resultOf, task }
-  analyses.set(read, analysis)
-  return analysis
+  return { problems, expressions, resultOf, task }
 }
 
 // The result of a stage as an expression reads it: what the engine sets
@@ -551,8 +555,4 @@ function unknownVariable(
       ? 'A gate has a result like every stage: read it as task.results.<gate>.'
       : didYouMean(variable, own),
   )
-}
-
-function withHint(problem: Problem, hint: string | undefined): Problem {
-  return hint === undefined ? problem : { ...problem, hint }
 }

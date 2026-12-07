@@ -4,10 +4,10 @@ import {
   type ValidateFunction,
 } from 'ajv/dist/2020.js'
 import { Result } from 'effect'
-import { definitionLimits } from './limits.ts'
+import { codeLimits, definitionLimits } from './limits.ts'
 import { compilePattern } from './pattern.ts'
 import { type Fault, pointer } from './problem.ts'
-import { didYouMean, listed, quoted } from './words.ts'
+import { counted, didYouMean, listed, quoted } from './words.ts'
 
 // Declared schemas: the one module that names the schema library, so that
 // every check of a value against a declared schema goes through one
@@ -16,10 +16,14 @@ import { didYouMean, listed, quoted } from './words.ts'
 // for all errors of a check, so a length is checked before a pattern runs,
 // and it does not check formats.
 
-// A declared schema that compiled, ready to check a value.
+// A declared schema that compiled, ready to check a value with
+// `checkValue`. It shows nothing of the library: the code that checks a
+// value is held in this module, so only `checkValue` runs it.
 export interface DeclaredSchema {
-  readonly validate: ValidateFunction
+  readonly kind: 'declared schema'
 }
+
+const validators = new WeakMap<DeclaredSchema, ValidateFunction>()
 
 // What compiling a schema found, each at its path inside the schema.
 export interface SchemaFinding extends Fault {
@@ -53,22 +57,30 @@ const patternEngine = Object.assign(
   { code: 'compilePattern' },
 )
 
-// One instance for every schema. Why one: making an instance compiles the
-// meta-schemas, which takes several milliseconds. What a compile adds to it
-// is removed after each compile, so one definition never sees a schema of
-// another.
-const library = new Ajv2020({
-  allErrors: false,
-  validateFormats: false,
-  addUsedSchema: false,
-  strictSchema: true,
-  strictNumbers: true,
-  strictTypes: false,
-  strictTuples: false,
-  strictRequired: false,
-  logger: false,
-  code: { regExp: patternEngine },
-})
+// One instance for many schemas. Why: making an instance compiles the
+// meta-schemas, which takes several milliseconds. The schema that a compile
+// adds to it is removed after each compile, so one definition never sees a
+// schema of another. The instance still keeps the code of every schema that
+// it compiled, so after a number of them a new instance takes its place. A
+// schema compiled before still checks values with the code of its own.
+const newLibrary = () =>
+  new Ajv2020({
+    allErrors: false,
+    validateFormats: false,
+    addUsedSchema: false,
+    strictSchema: true,
+    strictNumbers: true,
+    strictTypes: false,
+    strictTuples: false,
+    strictRequired: false,
+    logger: false,
+    code: { regExp: patternEngine },
+    // `$anchor` is a keyword of the core vocabulary. The library resolves a
+    // reference to it, and its meta-schema checks its form, but no rule of
+    // the library holds it, so strict mode would refuse it as unknown.
+  }).addKeyword({ keyword: '$anchor', schemaType: 'string' })
+let library = newLibrary()
+let compiled = 0
 
 // Compiles a declared schema and checks its limits. It does not throw.
 export function compileSchema(schema: unknown): CompiledSchema {
@@ -90,8 +102,15 @@ export function compileSchema(schema: unknown): CompiledSchema {
   if (findings.some(({ code }) => code === 'result_schema')) {
     return { schema: undefined, findings }
   }
+  if (compiled >= codeLimits.schemasPerLibrary) {
+    library = newLibrary()
+    compiled = 0
+  }
+  compiled++
   try {
-    return { schema: { validate: library.compile(schema as object) }, findings }
+    const declared: DeclaredSchema = Object.freeze({ kind: 'declared schema' })
+    validators.set(declared, library.compile(schema as object))
+    return { schema: declared, findings }
   } catch (error) {
     return {
       schema: undefined,
@@ -117,8 +136,12 @@ export function checkValue(
   schema: DeclaredSchema,
   value: unknown,
 ): Mismatch | undefined {
-  if (schema.validate(value)) return undefined
-  const [error] = schema.validate.errors ?? []
+  const validate = validators.get(schema)
+  if (validate === undefined) {
+    throw new Error('checkValue takes a schema that compileSchema gave')
+  }
+  if (validate(value)) return undefined
+  const [error] = validate.errors ?? []
   if (error === undefined) {
     return { path: '/', message: 'does not fit the schema' }
   }
@@ -185,7 +208,7 @@ function isMap(value: unknown): value is SchemaMap {
 // The keywords that the dialect knows.
 const keywords = Object.keys(library.RULES.keywords)
 
-const limit = definitionLimits.patternLength.toLocaleString('en-US')
+const limit = counted(definitionLimits.patternLength)
 
 // What the walk finds in one part of a schema and in every part inside it:
 // a keyword that the dialect does not know, a pattern that the engine does

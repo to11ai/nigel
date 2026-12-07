@@ -2,8 +2,9 @@ import type { ReadDefinition } from '../parse.ts'
 import type { Problem } from '../problem.ts'
 import { quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
-import { type GraphStage, type Need, processGraph } from './graph.ts'
+import { type GraphStage, processGraph } from './graph.ts'
 import { expressionNames, keyVariables, type NamedExpression } from './names.ts'
+import { subjectOf } from './subject.ts'
 
 // A read of a result fits the graph. An expression or a subject that reads
 // the result of a stage which may not have run, because the reading stage
@@ -16,7 +17,7 @@ const file = 'project.yaml'
 // itself, or a loop around it that does not hold the reader and is not the
 // reader. Nothing when none can. `unknown` when a `when` that decides it
 // was not read.
-export function skippedBy(
+function skippedBy(
   read: ReadDefinition,
   stage: GraphStage,
   reader: GraphStage,
@@ -32,33 +33,6 @@ export function skippedBy(
   return unknown ? 'unknown' : undefined
 }
 
-// The subject stage of an approval: the stage that its `subject` names, or
-// else the one stage that it needs. `at` is the place of the subject, or
-// of that need. Nothing when it is not an approval, when that stage is not
-// known, or when the approval needs no single stage of its own level.
-export function subjectStage(
-  read: ReadDefinition,
-  approval: GraphStage,
-):
-  | { readonly stage: GraphStage; readonly at: string; readonly named: boolean }
-  | undefined {
-  const { stage, path, needs } = approval
-  if (stage.kind !== 'approval') return undefined
-  const at = `${path}/approval/subject`
-  const subject = stage.approval?.subject
-  if (subject !== undefined) {
-    if (typeof subject.stage !== 'string') return undefined
-    const named = processGraph(read).stage(subject.stage)
-    return named === undefined ? undefined : { stage: named, at, named: true }
-  }
-  if (read.notRead(file, at) || needs?.length !== 1) return undefined
-  const [need] = needs as readonly [Need]
-  if (need.stage === undefined || need.stage.level !== approval.level) {
-    return undefined
-  }
-  return { stage: need.stage, at: need.path, named: false }
-}
-
 export const reads: CrossCheck = ({ read }) => {
   const graph = processGraph(read)
   const { expressions } = expressionNames(read)
@@ -69,11 +43,9 @@ export const reads: CrossCheck = ({ read }) => {
   const readIn = (expression: NamedExpression) => {
     const read = new Set<GraphStage>()
     const guarded = new Set<GraphStage>()
-    for (const { variable, steps, stage, guarded: inHas } of expression.reads) {
-      const [first] = steps
-      if (variable !== 'task' || stage === undefined) continue
-      if (first?.kind !== 'field' || first.name !== 'results') continue
-      if (inHas && steps.length === 2) guarded.add(stage)
+    for (const { stage, through, field, guarded: inHas } of expression.reads) {
+      if (stage === undefined || through !== 'task.results') continue
+      if (inHas && field.length === 0) guarded.add(stage)
       else read.add(stage)
     }
     return { read, guarded }
@@ -116,7 +88,7 @@ export const reads: CrossCheck = ({ read }) => {
   // A subject is a read of the approval, which cannot hold `has()`: the
   // own `when` of the approval guards it.
   for (const approval of graph.stages) {
-    const subject = subjectStage(read, approval)
+    const subject = subjectOf(read, approval)
     if (subject === undefined || subject.stage.stage.kind === 'loop') continue
     const { stage, at, named } = subject
     if (named && graph.needsForRead(approval, stage) === false) {

@@ -1,5 +1,5 @@
 import { laterMilestone } from '../later.ts'
-import type { Problem } from '../problem.ts'
+import { type Problem, withHint } from '../problem.ts'
 import { didYouMean, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
 import { everyStage } from './stages.ts'
@@ -112,6 +112,5 @@ function unknown(
   message: string,
   hint: string | undefined,
 ): Problem {
-  const problem: Problem = { level: 'error', code, file, path, message }
-  return hint === undefined ? problem : { ...problem, hint }
+  return withHint({ level: 'error', code, file, path, message }, hint)
 }

@@ -101,7 +101,7 @@ describe('own_report', () => {
         column: 13,
         message:
           'a person is asked only on the word of the agent that is judged',
-        hint: 'let a fact from an action stage decide, or give the gate no condition',
+        hint: 'Let a fact from an action stage decide, or give the gate no condition.',
       },
     ])
   })
@@ -191,6 +191,24 @@ describe('own_report', () => {
     expect(found(await review(''))).toEqual([
       `warning own_report project.yaml ${build}/ship/when`,
     ])
+  })
+
+  test('an approval inside a loop that needs a stage outside the loop gets none', async () => {
+    // `need_outside_loop` is the notice: the approval has no subject stage.
+    const { problems } = validateDefinition(
+      await changes(
+        afterCheck(`          ship:
+            needs: plan
+            when: 'task.results.plan.plan != ""'
+            approval: { who: approver, timeout: 72h }
+`),
+      ),
+    )
+    expect(
+      problems
+        .filter(({ code }) => /^(need_outside_loop|own_report)$/u.test(code))
+        .map(({ code, path }) => `${code} ${path}`),
+    ).toEqual([`need_outside_loop ${build}/ship/needs`])
   })
 
   test('the when of a loop gets none', async () => {

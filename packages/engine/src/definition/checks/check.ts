@@ -16,3 +16,18 @@ export interface CrossCheckInput {
 // `validateDefinition` adds. It leaves out a part that was not read, so it
 // never repeats a fault of parsing. It does not throw.
 export type CrossCheck = (input: CrossCheckInput) => ReadonlyArray<Problem>
+
+// A function of a read definition that makes its answer once for each read
+// definition, so that the checks share what costs effort to make, such as
+// the graph of the process, and no check calls another.
+export function oncePerDefinition<T>(
+  make: (read: ReadDefinition) => T,
+): (read: ReadDefinition) => T {
+  const made = new WeakMap<ReadDefinition, T>()
+  return (read) => {
+    if (made.has(read)) return made.get(read) as T
+    const answer = make(read)
+    made.set(read, answer)
+    return answer
+  }
+}
