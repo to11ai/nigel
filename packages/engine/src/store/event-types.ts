@@ -38,6 +38,39 @@ export const eventTypes = {
     content: ['text'],
     endsAttempt: false,
   }),
+  'task.created': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      title: Schema.String.annotate({ description: 'The title of the task.' }),
+      body: Schema.String.annotate({
+        description: 'The body of the task. It can be empty.',
+      }),
+      labels: Schema.Array(Schema.String).annotate({
+        description: 'The labels of the task.',
+      }),
+      needs: Schema.Array(
+        Schema.String.check(Schema.isPattern(/^tsk_[0-9a-hjkmnp-tv-z]{26}$/u)),
+      ).annotate({
+        description: 'The ids of the tasks of the project that it needs.',
+      }),
+      number: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description: 'The number of the task within its project.',
+      }),
+      definition: Schema.Struct({
+        version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+          description: 'The version of the definition snapshot.',
+        }),
+        digest: Schema.String.check(
+          Schema.isPattern(/^[0-9a-f]{64}$/u),
+        ).annotate({ description: 'The digest of the definition snapshot.' }),
+      }).annotate({
+        description: 'The definition snapshot that the task started with.',
+      }),
+    }),
+    content: ['title', 'body'],
+    endsAttempt: false,
+  }),
 }
 
 export type EventType = keyof typeof eventTypes
