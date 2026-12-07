@@ -96,7 +96,7 @@ The following checks must also pass:
 - **API token.** A request to the API of `nigel up` without its token is refused, a read and the live stream included. So is a request whose `Host` header is not the API's own.
 - **Second start.** Start `nigel up` a second time on the same data folder. It says that another one works on the folder, and it ends.
 - **Cut thread.** Keep the head that an approval printed. Delete the last events of the thread by hand, with the owner role of the database. `nigel task verify` passes, and `nigel task verify --head` with the kept head fails.
-- **Erased answer.** Remove the payload of an answer of one word. The thread shows the mark, and `nigel task verify` passes. The prompts that held the answer are gone, and the hash of that word is not the stored hash.
+- **Removed answer.** Remove the payload of an answer of one word. The thread shows the mark, and `nigel task verify` passes. The prompts that held the answer are gone, and the hash of that word is not the stored hash.
 - **Slow pattern.** A result schema holds a pattern that takes very long on a common engine, and an agent hands in a text that sets it off. The evaluation ends within its time, and another task moves on meanwhile.
 
 0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the stop level, typed replies that count as answers, the Docker sandbox, a second harness, token budgets, kept sandboxes, the skill registry, and the engine tools that create and read other tasks.

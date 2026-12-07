@@ -15,6 +15,12 @@ const named: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/store/migrate.ts': [
     'the one advisory lock of a run of the migrations, which holds nothing else and which no change to a task takes',
   ],
+  'src/store/migrations/0006_removal.sql': [
+    'the event of a removal, in remove_payload: a change of its task calls it',
+  ],
+  'src/store/migrations/0007_retention.sql': [
+    'the task of delete_stream_events: the change of that task calls it',
+  ],
   'src/store/snapshots.ts': [
     'the project of an apply: an apply locks one project and no task',
   ],

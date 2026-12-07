@@ -86,12 +86,26 @@ One thing that happened to a task. It is recorded in the thread with who caused 
 **Payload**:
 What an event holds besides who caused it and when, in the form that its type gives. It is made of content and structure.
 
+**Content**:
+The part of a payload that a person, an agent or an outside system wrote: a text, a result, an answer.
+
+**Structure**:
+The part of a payload that the engine made: a stage, a number, a state, a digest. The state of a task is told again from it.
+
+**Removal**:
+Taking the content of one event out of the thread for good. A mark stays in its place that says when and by whom and names the removal event, which says why, and the structure stays.
+_Avoid_: erase, erasure, redact, delete
+
 **Cursor**:
 A string that names a place in the thread of one task. A client gets it from the engine, keeps it and sends it back, and never interprets or makes one.
 _Avoid_: position, offset, sequence number
 
 **Head**:
 The task, the cursor and the hash of the newest process event of a thread. A person keeps it to see later that nothing is missing at the end.
+
+**Retention**:
+Deleting the stream events and the raw transcripts of a task that has ended, after the time that its project sets.
+_Avoid_: cleanup, expiry, purge
 
 **Artifact**:
 A result attached to a task: a link, a file, a document.

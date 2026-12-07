@@ -1,0 +1,395 @@
+// Removal: an owner takes the content of one event out of the thread for
+// good. A mark stays in its place, the structure stays in the removal event,
+// the chain stays whole, and every copy that the state of the task keeps is
+// emptied (see What the thread proves in docs/design/tasks-and-process.md).
+
+import { Effect } from 'effect'
+import { canonical } from './canonical.ts'
+import { deleteUnreferenced } from './content.ts'
+import { type CursorError, positionOf } from './cursor.ts'
+import type { Database, DatabaseError, Row, Statements } from './database.ts'
+import type { Actor } from './event.ts'
+import {
+  type EventTypeEntry,
+  eventTypeOf,
+  eventTypes,
+  type PayloadOf,
+} from './event-types.ts'
+import type { NotFoundError } from './not-found.ts'
+import { isObject, isRemovalMark } from './structure.ts'
+import type { TransactionClock } from './transaction-clock.ts'
+import { withTask } from './with-task.ts'
+
+type Removed = PayloadOf<'payload.removed'>
+
+/** A copy that a removal emptied. */
+export type EmptiedCopy = Removed['emptied'][number]
+
+/** Another event of the task that holds the same content. */
+export interface SameContent {
+  readonly cursor: string
+  readonly type: string
+}
+
+/** What a removal replies. */
+export type RemovalReply =
+  | {
+      readonly removed: true
+      readonly emptied: ReadonlyArray<EmptiedCopy>
+      readonly deleted: Removed['deleted']
+      readonly same: ReadonlyArray<SameContent>
+    }
+  | {
+      readonly removed: false
+      /** No event has the cursor, or its payload was removed before. */
+      readonly code: 'unknown_event' | 'already_removed'
+    }
+
+type Members = Readonly<Record<string, unknown>>
+
+/**
+ * Removes the payload of the event at `cursor` of the task, in one change:
+ * it deletes the contents that only that event referred to, empties every
+ * copy that the state of the task keeps, gives up the raw transcripts of the
+ * run that wrote the event, appends `payload.removed` with the actor and the
+ * trust level `person`, and lets the database replace the payload by the
+ * mark. It replies with what it emptied and deleted, and with every other
+ * event of the task that holds the same content. An unknown cursor
+ * and a payload that was removed before change nothing.
+ */
+export function removePayload(
+  task: string,
+  cursor: string,
+  reason: string,
+  actor: Actor,
+): Effect.Effect<
+  RemovalReply,
+  CursorError | NotFoundError | DatabaseError,
+  Database | TransactionClock
+> {
+  return withTask(task, ({ tx, append }) =>
+    Effect.gen(function* () {
+      // 1. The event of the cursor.
+      const position = yield* positionOf(task, cursor)
+      const [row] = yield* tx.query(
+        `select type, run, payload from events
+          where task = $1 and position = $2`,
+        [task, position],
+      )
+      if (row === undefined) {
+        return { removed: false, code: 'unknown_event' } as const
+      }
+      if (isRemovalMark(row.payload)) {
+        return { removed: false, code: 'already_removed' } as const
+      }
+      const type = String(row.type)
+      const run = row.run === null ? undefined : String(row.run)
+      const payload: Members = isObject(row.payload) ? row.payload : {}
+      const content = eventTypeOf(type)?.content ?? []
+
+      // 2. The payload and the stored content of every reference in it, and
+      // the other events that hold the same content.
+      const texts = yield* referencedTexts(tx, task)
+      const same = yield* sameContent(
+        tx,
+        task,
+        position,
+        payload,
+        content,
+        texts,
+      )
+
+      // 3. The contents that only this event refers to. They are deleted
+      // after step 7, in which the database takes the references of the
+      // event away: the role of the control plane deletes no reference.
+      const only = yield* tx.query(
+        `select distinct r.digest from event_contents r
+          where r.task = $1 and r.position = $2
+            and not exists (select 1 from event_contents o
+                             where o.task = r.task and o.digest = r.digest
+                               and o.position <> r.position)`,
+        [task, position],
+      )
+      const digests = only.map((row) => String(row.digest))
+
+      // 4. The copies that the state of the task keeps.
+      const emptied = yield* emptyCopies(tx, task, type, run, payload)
+      if (emptied.length > 0) {
+        yield* tx.query(
+          'update tasks set emptied = emptied || $2::jsonb where id = $1',
+          [task, JSON.stringify(emptied)],
+        )
+      }
+
+      // 5. The raw transcripts of the run that wrote the event.
+      const transcripts =
+        run === undefined
+          ? []
+          : (yield* tx.query(
+              `update transcripts set state = 'unwanted'
+                where run = $1 and state = 'stored'
+               returning run, attempt`,
+              [run],
+            ))
+              .map((given) => ({
+                run: String(given.run),
+                attempt: Number(given.attempt),
+              }))
+              .sort((a, b) => a.attempt - b.attempt)
+
+      // 6. The removal event, with the structure of the payload.
+      const kept = Object.fromEntries(
+        Object.entries(payload).filter(([member]) => !content.includes(member)),
+      )
+      const deleted = { contents: digests.length, transcripts }
+      yield* append({
+        type: 'payload.removed',
+        payload: {
+          cursor,
+          type,
+          reason,
+          kept: kept as Removed['kept'],
+          emptied,
+          deleted,
+        },
+        actor,
+        trust: 'person',
+      }).pipe(
+        // The payload was stored, so its canonical form exists, and a
+        // refusal here is a fault of the engine.
+        Effect.catchTag('CanonicalError', (error) => Effect.die(error)),
+      )
+
+      // 7. The mark, which the removal event allows, and the contents of
+      // step 3, to which nothing refers any more.
+      yield* tx.query('select remove_payload($1, $2)', [task, position])
+      const gone = yield* deleteUnreferenced(tx, task, digests)
+      if (gone !== digests.length) {
+        return yield* Effect.die(
+          new Error(
+            `the removal of ${cursor} deleted ${gone} contents, and its event says ${digests.length}`,
+          ),
+        )
+      }
+
+      // 8. The reply.
+      return { removed: true, emptied, deleted, same } as const
+    }),
+  )
+}
+
+// The texts of the contents that the events of the task refer to, by the
+// position of the event and the digest.
+const referencedTexts = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+) {
+  const rows = yield* tx.query(
+    `select r.position, r.digest, c.text
+       from event_contents r
+         join contents c on c.task = r.task and c.digest = r.digest
+      where r.task = $1`,
+    [task],
+  )
+  return new Map(
+    rows.map((row) => [`${row.position}:${row.digest}`, String(row.text)]),
+  )
+})
+
+// The value of a content member, with each reference of the event followed
+// to its text, at any depth. `found` takes the text of each reference.
+function resolved(
+  value: unknown,
+  position: unknown,
+  texts: ReadonlyMap<string, string>,
+  found: Array<string>,
+): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => resolved(item, position, texts, found))
+  }
+  if (!isObject(value)) return value
+  const text =
+    typeof value.digest === 'string'
+      ? texts.get(`${position}:${value.digest}`)
+      : undefined
+  if (text !== undefined) {
+    found.push(text)
+    return text
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([name, inner]) => [
+      name,
+      resolved(inner, position, texts, found),
+    ]),
+  )
+}
+
+// The canonical forms of the content members of a payload, and of each text
+// that a reference inside one of them leads to. Why the texts too: a result
+// can hold a reference among other members, and it then holds the same
+// content as an event whose member is that reference alone. Why an empty
+// text is left out: it holds no text, and every empty body would match it.
+const contentForms = (
+  payload: Members,
+  content: ReadonlyArray<string>,
+  position: unknown,
+  texts: ReadonlyMap<string, string>,
+) => {
+  const found: Array<string> = []
+  const values = content
+    .filter((member) => Object.hasOwn(payload, member))
+    .map((member) => resolved(payload[member], position, texts, found))
+  return Effect.forEach([...values, ...found], (value) =>
+    canonical(value).pipe(Effect.orElseSucceed(() => undefined)),
+  ).pipe(
+    Effect.map(
+      (forms) =>
+        new Set(
+          forms.filter(
+            (form): form is string => form !== undefined && form !== '""',
+          ),
+        ),
+    ),
+  )
+}
+
+// Every other event of the task that is not removed and whose payload holds
+// the same value in a content member, in the order of the thread.
+const sameContent = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  position: number,
+  payload: Members,
+  content: ReadonlyArray<string>,
+  texts: ReadonlyMap<string, string>,
+) {
+  const removed = yield* contentForms(payload, content, position, texts)
+  if (removed.size === 0) return []
+  const others = yield* tx.query(
+    `select position, cursor, type, payload from events
+      where task = $1 and class = 'process' and not removed
+        and position <> $2
+      order by position`,
+    [task, position],
+  )
+  const same: Array<SameContent & { readonly position: number }> = []
+  for (const other of others) {
+    if (!isObject(other.payload) || isRemovalMark(other.payload)) continue
+    const forms = yield* contentForms(
+      other.payload,
+      eventTypeOf(String(other.type))?.content ?? [],
+      other.position,
+      texts,
+    )
+    if ([...forms].some((form) => removed.has(form))) {
+      same.push({
+        position: Number(other.position),
+        cursor: String(other.cursor),
+        type: String(other.type),
+      })
+    }
+  }
+  // The stream events. Why the database compares them: a task can hold many
+  // thousands, and this change holds the lock of the task. A canonical form
+  // is JSON, so the database reads it as the value that it stands for.
+  const digests = [...texts.keys()]
+    .filter((key) => key.startsWith(`${position}:`))
+    .map((key) => key.slice(`${position}:`.length))
+  const stream = yield* tx.query(
+    `select e.position, e.cursor, e.type from events e
+      where e.task = $1 and e.class = 'stream' and not e.removed
+        and e.position <> $2
+        and (exists (select 1
+                       from jsonb_each(case when jsonb_typeof(e.payload) = 'object'
+                                            then e.payload else '{}'::jsonb end) m
+                      where ($3::jsonb -> e.type) ? m.key
+                        and m.value in (select form::jsonb
+                                          from unnest($4::text[]) form))
+          or exists (select 1 from event_contents r
+                      where r.task = e.task and r.position = e.position
+                        and r.digest = any($5::text[])))`,
+    [task, position, JSON.stringify(streamContent), [...removed], digests],
+  )
+  for (const other of stream) {
+    same.push({
+      position: Number(other.position),
+      cursor: String(other.cursor),
+      type: String(other.type),
+    })
+  }
+  return same
+    .sort((one, other) => one.position - other.position)
+    .map(({ cursor, type }): SameContent => ({ cursor, type }))
+})
+
+// The content members of each stream type, by the type.
+const streamContent = Object.fromEntries(
+  Object.entries(eventTypes as Readonly<Record<string, EventTypeEntry>>)
+    .filter(([, entry]) => entry.class === 'stream')
+    .map(([type, entry]) => [type, entry.content]),
+)
+
+// Empties the copies of the removed payload that the state of the task
+// keeps, in the order of the table in What a removal takes with it, and
+// gives an entry for each. A copy that holds another value by now is left
+// alone.
+const emptyCopies = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  type: string,
+  run: string | undefined,
+  payload: Members,
+) {
+  const emptied: Array<EmptiedCopy> = []
+  if (type === 'task.created') {
+    yield* tx.query(`update tasks set title = '' where id = $1`, [task])
+    emptied.push({ what: 'title' })
+    const body = yield* tx.query(
+      `update tasks set inputs = jsonb_set(inputs, '{body}', '""')
+        where id = $1 and inputs ->> 'body' <> ''
+       returning id`,
+      [task],
+    )
+    if (body.length > 0) emptied.push({ what: 'body' })
+    return emptied
+  }
+  if (
+    (type !== 'result.submitted' && type !== 'run.ended') ||
+    !Object.hasOwn(payload, 'result')
+  ) {
+    return emptied
+  }
+  const stage =
+    type === 'result.submitted'
+      ? String(payload.stage)
+      : yield* stageOf(tx, run)
+  if (stage === undefined) return emptied
+  const result = JSON.stringify(payload.result)
+  const ofTask = yield* tx.query(
+    `update tasks set results = results - $2
+      where id = $1 and results -> $2 = $3::jsonb
+     returning id`,
+    [task, stage, result],
+  )
+  if (ofTask.length > 0) emptied.push({ what: 'result', stage })
+  const ofRuns: ReadonlyArray<Row> = yield* tx.query(
+    `update runs set result = null
+      where task = $1 and stage = $2 and result = $3::jsonb
+     returning id`,
+    [task, stage, result],
+  )
+  for (const id of ofRuns.map((row) => String(row.id)).sort()) {
+    emptied.push({ what: 'run_result', run: id })
+  }
+  return emptied
+})
+
+// The stage of a run, or nothing for an event that names no run.
+const stageOf = Effect.fnUntraced(function* (
+  tx: Statements,
+  run: string | undefined,
+) {
+  if (run === undefined) return undefined
+  const [row] = yield* tx.query('select stage from runs where id = $1', [run])
+  return row === undefined ? undefined : String(row.stage)
+})
