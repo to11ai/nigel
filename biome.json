@@ -6,7 +6,11 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!packages/engine/schemas/v1"]
+    "includes": [
+      "**",
+      "!packages/engine/schemas/v1",
+      "!packages/engine/schemas/events/*.v*.json"
+    ]
   },
   "formatter": {
     "indentStyle": "space"

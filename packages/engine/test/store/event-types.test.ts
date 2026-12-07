@@ -1,0 +1,103 @@
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, test } from 'vitest'
+import { eventTypes } from '../../src/store/event-types.ts'
+import { publishedPayloadSchemas } from '../../src/store/json-schema.ts'
+import { engineRoot } from '../guards/source.ts'
+
+// The JSON Schemas of the payloads are committed under schemas/events, one
+// file for each type and version. Run the tests in update mode
+// (`pnpm --filter @nigel/engine test -u`) to write them again from the code.
+const registered = Object.entries(eventTypes).map(([type, entry]) => ({
+  type,
+  entry,
+  file: `${type}.v${entry.v}.json`,
+}))
+
+type JsonObject = { readonly [keyword: string]: unknown }
+
+describe('the registry of event types', () => {
+  test('holds comment.added, a process event whose text is content', () => {
+    const { payload: _, ...entry } = eventTypes['comment.added']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+  })
+
+  test.each(registered)('$type has a class and a version', ({ entry }) => {
+    expect(['process', 'stream']).toContain(entry.class)
+    expect(Number.isSafeInteger(entry.v) && entry.v >= 1).toBe(true)
+  })
+
+  test.each(registered)(
+    'every content member of $type is a member of its schema',
+    ({ file, entry }) => {
+      const schema = publishedPayloadSchemas[file] as JsonObject
+      const shapes = (schema.anyOf as ReadonlyArray<JsonObject>) ?? [schema]
+      const members = shapes.flatMap((shape) =>
+        Object.keys((shape.properties as object) ?? {}),
+      )
+      expect(entry.content.filter((name) => !members.includes(name))).toEqual(
+        [],
+      )
+    },
+  )
+})
+
+describe('the published JSON Schemas of the payloads', () => {
+  test.each(registered)(
+    'the committed schema of $type is the one the code generates',
+    async ({ file }) => {
+      await expect(
+        `${JSON.stringify(publishedPayloadSchemas[file], null, 2)}\n`,
+      ).toMatchFileSnapshot(`../../schemas/events/${file}`)
+    },
+  )
+
+  test('there is no committed schema of a type that is not registered', () => {
+    const committed = readdirSync(join(engineRoot, 'schemas/events')).filter(
+      (name) => name !== 'vectors.json',
+    )
+    expect(committed.sort()).toEqual(registered.map(({ file }) => file).sort())
+  })
+
+  test.each(registered)(
+    'the schema of $type names the dialect 2020-12 and has no $id',
+    ({ file }) => {
+      const schema = publishedPayloadSchemas[file]
+      expect(schema?.$schema).toBe(
+        'https://json-schema.org/draft/2020-12/schema',
+      )
+      expect(schema).not.toHaveProperty('$id')
+    },
+  )
+
+  test.each(registered)(
+    'the schema of $type refuses an unknown member',
+    ({ file }) => {
+      const open = mapsIn(publishedPayloadSchemas[file])
+        .filter(({ schema }) => schema.additionalProperties !== false)
+        .map(({ at }) => at)
+      expect(open).toEqual([])
+      expect(mapsIn(publishedPayloadSchemas[file])).not.toEqual([])
+    },
+  )
+})
+
+interface Found {
+  // Where the schema lies in the published file, as a JSON pointer.
+  readonly at: string
+  readonly schema: JsonObject
+}
+
+// Every schema inside a JSON Schema that names the members of an object.
+function mapsIn(schema: unknown, at = ''): ReadonlyArray<Found> {
+  if (typeof schema !== 'object' || schema === null) return []
+  const inner = Object.entries(schema).flatMap(([keyword, value]) =>
+    mapsIn(value, `${at}/${keyword}`),
+  )
+  return 'properties' in schema ? [{ at, schema }, ...inner] : inner
+}
