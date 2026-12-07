@@ -3,7 +3,7 @@
 // again (see What the thread proves in docs/design/tasks-and-process.md).
 
 import { Effect } from 'effect'
-import { type CursorError, positionOf } from './cursor.ts'
+import { type CursorError, cursorOf, positionOf } from './cursor.ts'
 import type { DatabaseError, Row, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
@@ -120,7 +120,12 @@ export const threadHead = Effect.fnUntraced(function* (
 })
 
 /** The check of a thread that fails for an event, or for a kept head. */
-export type ThreadField = 'payload_hash' | 'prev_hash' | 'hash' | 'head'
+export type ThreadField =
+  | 'cursor'
+  | 'payload_hash'
+  | 'prev_hash'
+  | 'hash'
+  | 'head'
 
 /**
  * What the check of a thread gives: the number of its events, or the first
@@ -141,7 +146,8 @@ const zeros = '0'.repeat(64)
 
 /**
  * Reads a thread in order, in pages, and works out every hash again from what
- * the thread itself holds. With a head that a person kept, it then checks
+ * the thread itself holds. An event that does not lie at the place that its
+ * cursor names fails with `cursor`. With a head that a person kept, it then checks
  * that the thread holds that event with that hash. A cursor of the head that
  * this task did not give is a `CursorError`. A chain that lost its end still
  * fits; only a kept head shows it.
@@ -162,7 +168,12 @@ export const verifyThread = Effect.fnUntraced(function* (
     const rows = yield* rowsAfter(on, task, after, {})
     for (const row of rows) {
       const event = eventOf(row)
-      const field = yield* faultOf(event, process)
+      // Why the place is checked: the hashes cover the cursor and not the
+      // place of the row, and a client reads on after a cursor.
+      const field =
+        cursorOf(task, Number(row.position)) !== event.cursor
+          ? 'cursor'
+          : yield* faultOf(event, process)
       if (field !== undefined) {
         return { fits: false, cursor: event.cursor, type: event.type, field }
       }

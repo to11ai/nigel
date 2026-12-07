@@ -33,3 +33,11 @@ test('the nesting of a canonical value is the one of the table of default number
     ),
   ).toBe(`${defaults.canonical.nesting} levels`)
 })
+
+test('the payload of an event is the one of the table of default numbers', () => {
+  expect(defaultOf('The payload of one event')).toMatch(
+    new RegExp(
+      `^${defaults.thread.payload / 1024 / 1024} MB, counted as the bytes of its canonical form;`,
+    ),
+  )
+})
