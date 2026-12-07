@@ -29,6 +29,23 @@ export const definitionLimits = {
   foldersAndLinks: 10_000,
 } as const
 
+// The default numbers of expressions. No other code holds one of them. The
+// table of default numbers in docs/design/implementation.md holds the same
+// numbers.
+export const expressionLimits = {
+  // The characters of one expression, counted as code points.
+  characters: 2_000,
+  // The levels of one expression, as the parser of the CEL library counts
+  // them below the whole expression: each pair of parentheses, each `.` or
+  // `[]`, each call and each list or map adds one.
+  depth: 32,
+  // The items of a list in a value that an expression reads.
+  listItems: 1_000,
+  // The time that one evaluation may take. A second line: every other limit
+  // holds on its own.
+  deadline: 1_000 as Milliseconds,
+} as const
+
 // A definition that passes a limit on its files. The limit on one file names
 // that file at its start, line 1 and column 1, without reading it; the others
 // are about no file and have no position. The reader of YAML finds where a

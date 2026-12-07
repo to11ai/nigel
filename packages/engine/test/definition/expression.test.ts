@@ -1,0 +1,319 @@
+import { assert, describe, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import {
+  type ExpressionVariables,
+  evaluateCondition,
+  evaluateValue,
+} from '../../src/definition/expression.ts'
+
+// Evaluating an expression is an effect. A fault fails it with one tagged
+// error and a code, and is never read as false.
+
+const variables = (
+  more: {
+    readonly results?: Record<string, unknown>
+    readonly labels?: ReadonlyArray<string>
+    readonly visits?: Record<string, number>
+    readonly result?: unknown
+  } = {},
+): ExpressionVariables => ({
+  task: {
+    labels: more.labels ?? [],
+    visits: more.visits ?? {},
+    results: more.results ?? {},
+  },
+  ...(more.result === undefined ? {} : { result: more.result }),
+})
+
+// A list of that many numbers.
+const numbers = (count: number) => Array.from({ length: count }, (_, i) => i)
+
+describe('the expressions of the example of the design', () => {
+  it.effect('evaluate with result', () =>
+    Effect.gen(function* () {
+      assert.isTrue(
+        yield* evaluateCondition(
+          'result.payload.merged',
+          variables({ result: { payload: { merged: true } } }),
+        ),
+      )
+      assert.isTrue(
+        yield* evaluateCondition(
+          '!result.blocking',
+          variables({ result: { blocking: false } }),
+        ),
+      )
+      assert.isFalse(
+        yield* evaluateCondition(
+          'result.stuck',
+          variables({ result: { stuck: false } }),
+        ),
+      )
+      assert.strictEqual(
+        yield* evaluateValue(
+          'result.pr_url',
+          variables({
+            result: { pr_url: 'https://example.com/acme/api/changes/1' },
+          }),
+        ),
+        'https://example.com/acme/api/changes/1',
+      )
+    }),
+  )
+
+  it.effect('evaluate with task.results.<stage>', () =>
+    Effect.gen(function* () {
+      const task = variables({
+        results: {
+          implement: { commit: 'a1b2c3', pr_url: 'https://example.com/1' },
+          plan_approval: { approved: true, rejected: false },
+        },
+      })
+      assert.strictEqual(
+        yield* evaluateValue('task.results.implement.commit', task),
+        'a1b2c3',
+      )
+      assert.isTrue(
+        yield* evaluateCondition('task.results.plan_approval.approved', task),
+      )
+    }),
+  )
+})
+
+describe('whole numbers', () => {
+  it.effect('task.visits.plan + 1 == 2 is true', () =>
+    Effect.gen(function* () {
+      assert.isTrue(
+        yield* evaluateCondition(
+          'task.visits.plan + 1 == 2',
+          variables({ visits: { plan: 1 } }),
+        ),
+      )
+    }),
+  )
+
+  it.effect(
+    'that come out are plain numbers, also inside a list and a map',
+    () =>
+      Effect.gen(function* () {
+        const task = variables({ visits: { plan: 1, check: 2 } })
+        assert.strictEqual(
+          yield* evaluateValue('task.visits.plan + 1', task),
+          2,
+        )
+        assert.deepStrictEqual(
+          yield* evaluateValue(
+            '{"a": [task.visits.plan, task.visits.check]}',
+            task,
+          ),
+          { a: [1, 2] },
+        )
+      }),
+  )
+
+  it.effect('compare by value with a number that has a fraction', () =>
+    Effect.gen(function* () {
+      const task = variables({ result: { count: 2, ratio: 2.5 } })
+      assert.isTrue(yield* evaluateCondition('result.count == 2.0', task))
+      assert.isFalse(
+        yield* evaluateCondition('result.count == result.ratio', task),
+      )
+      assert.isTrue(
+        yield* evaluateCondition('result.count < result.ratio', task),
+      )
+    }),
+  )
+})
+
+describe('a fault is never read as false', () => {
+  it.effect('a missing key fails with evaluation', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateCondition('result.riskey == "low"', variables({ result: {} })),
+      )
+      assert.strictEqual(error._tag, 'ExpressionError')
+      assert.strictEqual(error.code, 'evaluation')
+      assert.include(error.message, 'riskey')
+    }),
+  )
+
+  it.effect(
+    'a condition whose value is a number fails with type_mismatch',
+    () =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          evaluateCondition(
+            'result.count',
+            variables({ result: { count: 2 } }),
+          ),
+        )
+        assert.strictEqual(error._tag, 'ExpressionError')
+        assert.strictEqual(error.code, 'type_mismatch')
+        assert.include(error.message, 'a whole number')
+      }),
+  )
+
+  it.effect(
+    '== and != between a whole number and a text fail with type_mismatch',
+    () =>
+      Effect.gen(function* () {
+        const task = variables({ result: { count: 2 } })
+        for (const text of [
+          'result.count == "2"',
+          'result.count != "2"',
+          '"2" == result.count',
+        ]) {
+          const error = yield* Effect.flip(evaluateCondition(text, task))
+          assert.strictEqual(error.code, 'type_mismatch', text)
+          assert.include(error.message, 'a whole number', text)
+          assert.include(error.message, 'a text', text)
+        }
+      }),
+  )
+
+  it.effect(
+    '== and != between a whole number and a text fail inside a macro',
+    () =>
+      Effect.gen(function* () {
+        const task = variables({ result: { items: [1, 2] } })
+        for (const text of [
+          'result.items.exists(i, i == "2")',
+          'result.items.all(i, i != "2")',
+        ]) {
+          const error = yield* Effect.flip(evaluateCondition(text, task))
+          assert.strictEqual(error.code, 'type_mismatch', text)
+        }
+      }),
+  )
+
+  it.effect('null compares with a text', () =>
+    Effect.gen(function* () {
+      const task = variables({ result: { note: null } })
+      assert.isFalse(yield* evaluateCondition('result.note == "x"', task))
+      assert.isTrue(yield* evaluateCondition('result.note != "x"', task))
+    }),
+  )
+
+  it.effect('an expression that does not parse fails with parse', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateCondition('result.(', variables({ result: {} })),
+      )
+      assert.strictEqual(error.code, 'parse')
+    }),
+  )
+
+  it.effect('an expression over its limit of size fails with limit', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateCondition(`true ||${' '.repeat(1_990)}true`, variables()),
+      )
+      assert.strictEqual(error.code, 'limit')
+    }),
+  )
+})
+
+describe('has()', () => {
+  it.effect('is false for a stage without a result', () =>
+    Effect.gen(function* () {
+      assert.isFalse(
+        yield* evaluateCondition('has(task.results.review)', variables()),
+      )
+    }),
+  )
+})
+
+describe('the lists that an expression reads', () => {
+  it.effect('a list of 1,000 items is walked through', () =>
+    Effect.gen(function* () {
+      assert.isTrue(
+        yield* evaluateCondition(
+          'result.items.all(i, i >= 0)',
+          variables({ result: { items: numbers(1_000) } }),
+        ),
+      )
+    }),
+  )
+
+  it.effect(
+    'a list of 1,001 items fails with limit, and the message names the list',
+    () =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          evaluateCondition(
+            'result.report.items.all(i, i >= 0)',
+            variables({ result: { report: { items: numbers(1_001) } } }),
+          ),
+        )
+        assert.strictEqual(error.code, 'limit')
+        assert.include(error.message, 'result.report.items')
+      }),
+  )
+
+  it.effect('a list of 1,001 items in task.results.<stage> fails', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateCondition(
+          'has(task.results.review)',
+          variables({ results: { review: { findings: numbers(1_001) } } }),
+        ),
+      )
+      assert.strictEqual(error.code, 'limit')
+      assert.include(error.message, 'task.results.review.findings')
+    }),
+  )
+
+  it.effect(
+    'a list of 1,001 items in a result that the expression does not read does no harm',
+    () =>
+      Effect.gen(function* () {
+        assert.isTrue(
+          yield* evaluateCondition(
+            'task.results.plan.plan == "x"',
+            variables({
+              results: {
+                plan: { plan: 'x' },
+                review: { findings: numbers(1_001) },
+              },
+            }),
+          ),
+        )
+      }),
+  )
+
+  it.effect('task.labels has the same limit', () =>
+    Effect.gen(function* () {
+      const labels = numbers(1_001).map((i) => `l${i}`)
+      const error = yield* Effect.flip(
+        evaluateCondition('"bug" in task.labels', variables({ labels })),
+      )
+      assert.strictEqual(error.code, 'limit')
+      assert.include(error.message, 'task.labels')
+      assert.isFalse(
+        yield* evaluateCondition(
+          '"bug" in task.labels',
+          variables({ labels: labels.slice(0, 1_000) }),
+        ),
+      )
+    }),
+  )
+})
+
+describe('the deadline of an evaluation', () => {
+  it.effect(
+    'three macros inside one another over 1,000 items end with timeout',
+    () =>
+      Effect.gen(function* () {
+        const labels = numbers(1_000).map((i) => `l${i}`)
+        const started = performance.now()
+        const error = yield* Effect.flip(
+          evaluateCondition(
+            'task.labels.all(a, task.labels.all(b, task.labels.all(c, a != "")))',
+            variables({ labels }),
+          ),
+        )
+        assert.strictEqual(error.code, 'timeout')
+        assert.isBelow(performance.now() - started, 3_000)
+      }),
+  )
+})
