@@ -18,6 +18,7 @@ import type { Actor } from './event.ts'
 import { sha256 } from './hash.ts'
 import { isId, newId } from './ids.ts'
 import { NotFoundError } from './not-found.ts'
+import { recentlyUsed } from './recent.ts'
 import { TransactionClock } from './transaction-clock.ts'
 
 /** The version of the engine that a snapshot records. */
@@ -382,10 +383,12 @@ export const loadDefinition = Effect.fnUntraced(function* (
   } satisfies Snapshot
 })
 
-// The parsed definition of each version that was loaded, by the project, the
-// version and the digest. Why the digest too: a snapshot never changes, and
-// two databases can hold the same project id and version.
-const parsed = new Map<string, Definition>()
+// The parsed definitions of the versions that were loaded last, by the
+// project, the version and the digest. Why the digest too: a snapshot never
+// changes, and two databases can hold the same project id and version. Why a
+// limit: every apply makes a version, and a definition can hold 16 MB of
+// files. A version that was dropped is parsed again from its stored files.
+const parsed = recentlyUsed<string, Definition>(defaults.snapshots.parsed)
 
 /** The active snapshot of a project that its id or its name names. */
 export const activeDefinition = Effect.fnUntraced(function* (

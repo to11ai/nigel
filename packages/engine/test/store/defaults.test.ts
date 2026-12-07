@@ -49,3 +49,9 @@ test('the size of a stored content is the one of the table of default numbers', 
     ),
   )
 })
+
+test('the parsed definitions in memory are those of the table of default numbers', () => {
+  expect(
+    defaultOf('Parsed definitions that the control plane keeps in memory'),
+  ).toMatch(new RegExp(`^${defaults.snapshots.parsed};`))
+})
