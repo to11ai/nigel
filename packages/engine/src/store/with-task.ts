@@ -5,6 +5,14 @@
 
 import { DateTime, Effect, Exit, Schema } from 'effect'
 import { type CanonicalError, canonical } from './canonical.ts'
+import {
+  type ContentReference,
+  type StoredText,
+  type StoreOptions,
+  storedText,
+  unstoredMember,
+  writeReferences,
+} from './content.ts'
 import { cursorOf } from './cursor.ts'
 import { Database, type DatabaseError, type Statements } from './database.ts'
 import { defaults } from './defaults.ts'
@@ -54,6 +62,15 @@ export interface TaskContext {
   ) => Effect.Effect<Event, CanonicalError | DatabaseError>
   /** Writes a patch of the task and the time of the last change. */
   readonly save: (patch: TaskPatch) => Effect.Effect<void, DatabaseError>
+  /**
+   * Gives the reference of a text, which a payload holds in its place. It
+   * writes nothing: an event of this change that refers to the text writes
+   * it, and a text that no event refers to is never written.
+   */
+  readonly store: (
+    text: string,
+    options?: StoreOptions,
+  ) => Effect.Effect<ContentReference>
 }
 
 // What a change has done so far, and the ends of the chains of the task.
@@ -64,6 +81,8 @@ interface Change {
   appended: number
   nextPosition: number
   processHash: string
+  // The texts that `store` gave a reference for, by their digest.
+  readonly stored: Map<string, StoredText>
 }
 
 // The hash before the first process event of a thread.
@@ -114,6 +133,7 @@ export function withTask<A, E>(
           nextPosition: Number(row.next_position),
           processHash:
             row.process_hash === null ? zeros : String(row.process_hash),
+          stored: new Map(),
         }
         const result = yield* body({
           tx,
@@ -121,6 +141,7 @@ export function withTask<A, E>(
           at,
           append: (event) => append(tx, change, event),
           save: (patch) => save(tx, change, patch),
+          store: (text, options) => store(change, text, options),
         })
         if (change.saved && change.appended === 0) {
           return yield* Effect.die(
@@ -158,6 +179,12 @@ const save = (tx: Statements, change: Change, patch: TaskPatch) =>
       .pipe(Effect.asVoid)
   })
 
+const store = (change: Change, text: string, options?: StoreOptions) =>
+  Effect.map(storedText(text, options), (stored) => {
+    change.stored.set(stored.digest, stored)
+    return { digest: stored.digest, size: stored.size }
+  })
+
 const append = Effect.fnUntraced(function* (
   tx: Statements,
   change: Change,
@@ -182,6 +209,17 @@ const append = Effect.fnUntraced(function* (
       new Error(`the payload of ${event.type} does not fit its schema`, {
         cause: fits.cause,
       }),
+    )
+  }
+
+  // A reference comes from `store` of this change, so that its content is
+  // written with it. Another one is a fault of the engine.
+  const unstored = unstoredMember(payload, type.references ?? [], change.stored)
+  if (unstored !== undefined) {
+    return yield* Effect.die(
+      new Error(
+        `the member ${unstored} of the payload of ${event.type} refers to a content that this change did not store`,
+      ),
     )
   }
 
@@ -253,6 +291,8 @@ const append = Effect.fnUntraced(function* (
       DateTime.toDate(change.at),
     ],
   )
+  // Each reference of the payload to a text that `store` gave.
+  yield* writeReferences(tx, change.task, position, payload, change.stored)
   change.nextPosition = position + 1
   change.processHash = hash
   change.appended += 1

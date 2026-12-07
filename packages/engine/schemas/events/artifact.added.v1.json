@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The title of the artifact."
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https?:\\/\\/\\S+$",
+          "description": "The link: an http or https address without white space."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The title of the artifact."
+        },
+        "document": {
+          "type": "object",
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "The SHA-256 of the UTF-8 bytes of the text, or of a salt of 16 bytes followed by them, as 64 hex characters."
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "The number of the UTF-8 bytes of the text."
+            }
+          },
+          "required": [
+            "digest",
+            "size"
+          ],
+          "additionalProperties": false,
+          "description": "The text of the document, stored once for its task."
+        }
+      },
+      "required": [
+        "title",
+        "document"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}
