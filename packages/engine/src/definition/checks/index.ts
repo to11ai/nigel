@@ -1,4 +1,5 @@
 import type { CrossCheck } from './check.ts'
+import { decides } from './decides.ts'
 import { expressions } from './expressions.ts'
 import { names } from './names.ts'
 import { notActedOn } from './not-acted-on.ts'
@@ -22,4 +23,5 @@ export const crossChecks: ReadonlyArray<CrossCheck> = [
   names,
   types,
   reads,
+  decides,
 ]
