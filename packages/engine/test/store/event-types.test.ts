@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { Schema } from 'effect'
+import { Exit, Schema } from 'effect'
 import { describe, expect, test } from 'vitest'
 import { eventTypes } from '../../src/store/event-types.ts'
 import { publishedPayloadSchemas } from '../../src/store/json-schema.ts'
@@ -91,6 +91,34 @@ describe('the registry of event types', () => {
   ] as const)('holds $type, a $class event', ({ type, ...expected }) => {
     const { payload: _, ...entry } = eventTypes[type]
     expect(entry).toEqual({ ...expected, v: 1 })
+  })
+
+  test('holds task.created, a process event whose title and body are content', () => {
+    const { payload, ...entry } = eventTypes['task.created']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['title', 'body'],
+      endsAttempt: false,
+    })
+    const created = {
+      title: 'Add a health check',
+      body: 'GET /health answers 200.',
+      labels: ['agent'],
+      needs: ['tsk_01m904g9m0fparxt416r4hcvvb'],
+      number: 2,
+      definition: { version: 1, digest: 'a'.repeat(64) },
+    }
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    expect(Exit.isSuccess(decode(created))).toBe(true)
+    expect(Exit.isSuccess(decode({ ...created, stage: 'plan' }))).toBe(false)
+    expect(
+      Exit.isSuccess(
+        decode({ ...created, definition: { version: 1, digest: 'a' } }),
+      ),
+    ).toBe(false)
   })
 
   test.each(registered)('$type has a class and a version', ({ entry }) => {

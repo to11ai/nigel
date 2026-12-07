@@ -2,7 +2,7 @@
 // of default numbers in docs/design/implementation.md holds the same numbers,
 // and a number changes in both together.
 
-import { definitionLimits } from '../definition/limits.ts'
+import { definitionLimits, expressionLimits } from '../definition/limits.ts'
 import { canonicalLimits } from './canonical.ts'
 
 export const defaults = {
@@ -15,4 +15,6 @@ export const defaults = {
   content: { bytes: 16 * 1024 * 1024 },
   // The limits of a definition.
   definition: definitionLimits,
+  // The limits of an expression.
+  expression: expressionLimits,
 } as const
