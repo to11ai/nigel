@@ -63,7 +63,7 @@ One signal therefore starts at most one task in a project. Every signal is store
 
 The payload of a delivery is stored once, and its outcome is stored for each project. A signal that was ignored or was a duplicate keeps its payload for 30 days by default. After that the engine removes the payload and keeps the delivery ID, the outcome and the reason, because step 1 needs the ID. "Why did nothing start?" then still has its answer, without the content. An owner can remove the payload of a signal earlier. The stored reply of a command is kept for 7 days by default (see [API and CLI](implementation.md#api-and-cli)).
 
-By default only linked users with at least the commenter role can start a task. A signal file can set `allow_external: true`.
+By default only linked users with at least the commenter role can start a task. A signal file can set `allow_external: true` (from 0.3).
 
 **The filter of a signal file.** A filter maps fields of the normalised payload to lists of values. A signal matches when every field of the filter matches, and a field matches when it equals one of its values. A value can end with `*`. `nigel validate` refuses a field that the event type does not have. A filter that cannot be evaluated does not match, and the signal records why. The filters of a gate with `on` follow the same rules.
 
