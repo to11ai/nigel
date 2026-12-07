@@ -41,6 +41,7 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - No input or output happens while the lock of a task is held. Inside `withTask`, code reads and writes the database and computes. It calls no outside system, reads no file and calls no plug-in function that can wait.
 - No code updates or deletes an event. A payload is removed, and the stream events of a task that has ended are deleted, only through the two database functions for it.
 - Every event type has a class, a version and a payload schema in `schemas/events`. A payload that changes gets a new version.
+- When a change to the definition language would make a valid definition fail, say so and suggest a new version. Change the version only after a person approves it. During early development it stays at `v1` ([Definition files](docs/design/definitions.md#definition-files)).
 - An event's `actor` is set by the control plane. It is never taken from agent input.
 - An event's trust level is set by the control plane from who wrote the text. It is never taken from the writer, and the default is `external`.
 - The control plane makes the id of a project, a task and a run, in the form that `docs/design/implementation.md` gives. No id comes from a counter of the database.

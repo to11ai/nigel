@@ -45,7 +45,7 @@ The engine, in `packages/engine/`:
 
 ```
 package.json        the dependencies of the engine
-schemas/v0/         published JSON Schemas for the definition files
+schemas/v1/         published JSON Schemas for the definition files
 schemas/events/     published JSON Schemas for the payload of each event type, one for each version
 src/definition/     reading, parsing and checking a definition; expressions
 src/store/          database connection, migrations, definition snapshots, tasks and threads

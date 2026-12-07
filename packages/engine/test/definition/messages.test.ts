@@ -216,9 +216,9 @@ describe('a value that is not in a fixed list', () => {
   })
 
   test('of one value names that value', () => {
-    const problems = problemsOf(changed('schema: v0', 'schema: v1'))
+    const problems = problemsOf(changed('schema: v1', 'schema: v0'))
     expect(problems).toMatchObject([
-      { path: '/schema', message: '"schema" is "v0"' },
+      { path: '/schema', message: '"schema" is "v1"' },
     ])
   })
 })
@@ -331,7 +331,7 @@ describe('an artifact without the key that names its kind', () => {
 describe('a key that another kind of stage takes', () => {
   // A project with one stage, written as YAML lines under the stage's name.
   const withStage = (lines: string) =>
-    `schema: v0\nname: acme\nprocess:\n  start: spec\n  stages:\n    spec:\n${lines
+    `schema: v1\nname: acme\nprocess:\n  start: spec\n  stages:\n    spec:\n${lines
       .split('\n')
       .map((line) => `      ${line}`)
       .join('\n')}\n`

@@ -301,7 +301,7 @@ describe('a stage with two keys that name a kind, or with none', () => {
 
 describe('a stage inside a loop in a loop', () => {
   test('is read past its faults, as at the top', async () => {
-    const project = `schema: v0
+    const project = `schema: v1
 name: acme
 process:
   start: outer
@@ -427,7 +427,7 @@ describe('a file that cannot be read', () => {
     const files = await fixture('issue-to-pr')
     const { definition, problems, read } = parseDefinition({
       ...files,
-      'project.yaml': 'schema: v0\nname: "acme\n',
+      'project.yaml': 'schema: v1\nname: "acme\n',
       'environments/docker-node.yaml': `${files['environments/docker-node.yaml']}colour: blue\n`,
     })
     expect(problems).toContainEqual(
