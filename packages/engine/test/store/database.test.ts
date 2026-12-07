@@ -1,6 +1,6 @@
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
-import { Deferred, Effect, Fiber, Option } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber, Option } from 'effect'
 import { inject } from 'vitest'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import { onServer, TestDatabase, testDatabase } from '../helpers/database.ts'
@@ -162,6 +162,64 @@ describe('a test database that a test takes', () => {
     Effect.gen(function* () {
       assert.isDefined(name, 'this test needs the test before it')
       assert.isFalse(yield* databaseExists(name))
+    }),
+  )
+})
+
+describe('a deadlock', () => {
+  // Why: a change waits for the lock of its own task alone, so two changes
+  // can never wait for each other. A deadlock that the server reports is a
+  // fault of the engine, and no test can expect it or pass over it.
+  it.effect('is a defect in a test, and the server finds it at once', () =>
+    Effect.gen(function* () {
+      const { owner } = yield* testDatabase
+      yield* owner.query('create table pair (id int primary key)')
+      yield* owner.query('insert into pair values (1), (2)')
+      const lockRow = (
+        tx: Parameters<Parameters<typeof owner.transaction>[0]>[0],
+        id: number,
+      ) => tx.query('select id from pair where id = $1 for update', [id])
+      const first = yield* Deferred.make<void>()
+      const second = yield* Deferred.make<void>()
+      const one = yield* Effect.forkChild(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* lockRow(tx, 1)
+            yield* Deferred.succeed(first, undefined)
+            yield* Deferred.await(second)
+            yield* lockRow(tx, 2)
+          }),
+        ),
+      )
+      const two = yield* Effect.forkChild(
+        owner.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* Deferred.await(first)
+            yield* lockRow(tx, 2)
+            yield* Deferred.succeed(second, undefined)
+            yield* lockRow(tx, 1)
+          }),
+        ),
+      )
+      const exits = [yield* Fiber.await(one), yield* Fiber.await(two)]
+      // The server ends one of the two, and the other one commits.
+      const died = exits.filter(
+        (exit) => Exit.isFailure(exit) && Cause.hasDies(exit.cause),
+      )
+      assert.strictEqual(exits.filter(Exit.isSuccess).length, 1)
+      assert.strictEqual(died.length, 1)
+      const [exit] = died
+      assert.isTrue(exit !== undefined && Exit.isFailure(exit))
+      if (exit !== undefined && Exit.isFailure(exit)) {
+        const defect = Cause.squash(exit.cause)
+        assert.instanceOf(defect, DatabaseError)
+        assert.strictEqual(defect.code, '40P01')
+      }
+      // Why the short time: the server looks for a deadlock only after it,
+      // and a test shall not wait a second to show one.
+      assert.deepStrictEqual(yield* owner.query('show deadlock_timeout'), [
+        { deadlock_timeout: '50ms' },
+      ])
     }),
   )
 })
