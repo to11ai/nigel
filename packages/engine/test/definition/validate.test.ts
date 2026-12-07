@@ -1,34 +1,14 @@
 import { describe, expect, test } from 'vitest'
-import { problemCodePattern } from '../../src/definition/problem.ts'
+import {
+  type Problem,
+  problemCodePattern,
+} from '../../src/definition/problem.ts'
 import { validateDefinition } from '../../src/definition/validate.ts'
+import { changed } from '../helpers/changed.ts'
 import { fixture } from '../helpers/fixtures.ts'
 
 // A definition is validated as a whole: the parser and the cross-checks in
 // one pass, with every problem at its place.
-
-// The example with one text of one file replaced by another, and with files
-// added or taken away (`undefined`).
-async function changed(
-  file: string,
-  from: string,
-  to: string,
-  more: Record<string, string | undefined> = {},
-) {
-  const files: Record<string, string | undefined> = {
-    ...(await fixture('issue-to-pr')),
-  }
-  const text = files[file]
-  if (text === undefined || !text.includes(from)) {
-    throw new Error(`${file} of the fixture has no ${from}`)
-  }
-  files[file] = text.replace(from, to)
-  Object.assign(files, more)
-  return Object.fromEntries(
-    Object.entries(files).filter(
-      (entry): entry is [string, string] => entry[1] !== undefined,
-    ),
-  )
-}
 
 // Each problem as its level, code, file and path, sorted.
 function found(
@@ -42,6 +22,21 @@ function found(
   return problems
     .map(({ level, code, file, path }) => `${level} ${code} ${file} ${path}`)
     .sort()
+}
+
+// The definition validated, with the problems that the change brought: a
+// problem that the example has as well, at the same file and path, is left
+// out, so that a test names only what its change caused.
+async function changeOnly(files: Record<string, string>) {
+  const key = ({ level, code, file, path }: Problem) =>
+    `${level} ${code} ${file} ${path}`
+  const example = validateDefinition(await fixture('issue-to-pr'))
+  const known = new Set(example.problems.map(key))
+  const validated = validateDefinition(files)
+  return {
+    ...validated,
+    problems: validated.problems.filter((problem) => !known.has(key(problem))),
+  }
 }
 
 const stages = '/process/stages'
@@ -61,7 +56,7 @@ describe('the example issue-to-pr', () => {
 
 describe('the agent of an agent stage inside a loop', () => {
   test('that names no file under agents/ is unknown_agent at the key, with the nearest name', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'project.yaml',
         '            agent: planner\n',
@@ -87,7 +82,7 @@ describe('the agent of an agent stage inside a loop', () => {
 
 describe('the agent of an agent stage', () => {
   test('at the top of the process that names no file is unknown_agent', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'project.yaml',
         '      passes: result.payload.merged\n',
@@ -107,7 +102,7 @@ describe('the agent of an agent stage', () => {
   })
 
   test('whose file could not be read is no unknown_agent', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed('agents/planner.md', '---\nharness', 'harness'),
     )
     expect(found(validated.problems)).toEqual([
@@ -117,7 +112,7 @@ describe('the agent of an agent stage', () => {
   })
 
   test('that is not read is no unknown_agent', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'project.yaml',
         '            agent: planner\n',
@@ -133,7 +128,7 @@ describe('the agent of an agent stage', () => {
 
 describe('an environment', () => {
   test('of an action stage that names no file is unknown_environment, with the nearest name', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'project.yaml',
         '            environment: docker-node\n',
@@ -156,7 +151,7 @@ describe('an environment', () => {
   })
 
   test('of an agent file that names no file is unknown_environment', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'agents/builder.md',
         'environment: docker-node',
@@ -179,7 +174,7 @@ describe('an environment', () => {
   })
 
   test('missing from an action stage is missing_key and no unknown_environment', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'project.yaml',
         '            environment: docker-node\n',
@@ -196,7 +191,7 @@ describe('a skill', () => {
   const skill = { 'skills/tdd/SKILL.md': '# Test first\n' }
 
   test('of an agent file that is a folder with SKILL.md is no problem', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'agents/builder.md',
         'environment: docker-node\n',
@@ -210,7 +205,7 @@ describe('a skill', () => {
   })
 
   test('of an agent file that is no folder is unknown_skill, with the nearest name', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'agents/builder.md',
         'environment: docker-node\n',
@@ -233,7 +228,7 @@ describe('a skill', () => {
   })
 
   test('of a stage that is a folder without SKILL.md is unknown_skill', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'project.yaml',
         '            agent: builder\n',
@@ -250,7 +245,7 @@ describe('a skill', () => {
   })
 
   test('with a label is later_milestone with 0.3 and the skill registry', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'agents/planner.md',
         'environment: docker-node\n',
@@ -275,7 +270,7 @@ describe('a skill', () => {
 
 describe('one run', () => {
   test('reports an unknown key and an agent that no file has in one file', async () => {
-    const validated = validateDefinition(
+    const validated = await changeOnly(
       await changed(
         'project.yaml',
         'name: issue-to-pr\n',

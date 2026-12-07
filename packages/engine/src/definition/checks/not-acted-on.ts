@@ -1,5 +1,198 @@
+import type { Problem } from '../problem.ts'
+import { listed, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
+import { everyStage } from './stages.ts'
 
-// Warnings for what 0.1 accepts and does not act on, for secrets and for images, and the parts that were not checked.
-// It finds nothing yet: the change that builds it fills this module.
-export const notActedOn: CrossCheck = () => []
+// An image that is named by a digest ends in `@<algorithm>:<hex>`, such as
+// `node:24@sha256:…`. Every other name, also one without a tag, names a tag.
+const digest = /@[a-z0-9]+(?:[+._-][a-z0-9]+)*:[0-9a-f]{32,}$/u
+
+// Warnings for what 0.1 accepts and does not act on, for secrets and for
+// images, and the commands whose text was read and whose effect was not
+// checked. A value that was not read gets nothing: its fault was reported.
+export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
+  const problems: Array<Problem> = []
+  const add = (
+    level: 'warning' | 'unchecked',
+    code: string,
+    file: string,
+    path: string,
+    message: string,
+    hint?: string,
+  ) => {
+    const problem: Problem = { level, code, file, path, message }
+    problems.push(hint === undefined ? problem : { ...problem, hint })
+  }
+
+  const tokens = (file: string, budget: { readonly tokens?: number } = {}) => {
+    if (typeof budget.tokens !== 'number') return
+    add(
+      'warning',
+      'tokens_not_enforced',
+      file,
+      '/budget/tokens',
+      'token budgets are not enforced in 0.1',
+      'budget.duration is enforced.',
+    )
+  }
+
+  // Each name of a secret that the deployment has not stored, when the
+  // caller passed the names that it has stored.
+  const stored =
+    storedSecrets === undefined ? undefined : new Set(storedSecrets)
+  const secret = (file: string, path: string, name: unknown) => {
+    if (stored === undefined || typeof name !== 'string' || stored.has(name)) {
+      return
+    }
+    add(
+      'warning',
+      'secret_not_stored',
+      file,
+      path,
+      `the deployment has not stored the secret ${quoted(name)}`,
+    )
+  }
+  const secrets = (
+    file: string,
+    path: string,
+    names: ReadonlyArray<unknown> | undefined,
+  ) => {
+    for (const [index, name] of (names ?? []).entries()) {
+      secret(file, `${path}/${index}`, name)
+    }
+  }
+
+  const project = read.project
+  if (project !== undefined) {
+    tokens('project.yaml', project.budget)
+    if ((project.boards ?? []).length > 0) {
+      add(
+        'warning',
+        'boards_ignored',
+        'project.yaml',
+        '/boards',
+        'boards are ignored in 0.1',
+      )
+    }
+  }
+
+  for (const { stage, path } of everyStage(project)) {
+    if (stage.kind === 'signal' && stage.signal?.on !== undefined) {
+      add(
+        'warning',
+        'gate_on_by_hand',
+        'project.yaml',
+        `${path}/signal/on`,
+        'the gate is answered by hand in 0.1',
+      )
+    }
+    if (stage.kind !== 'run') continue
+    if (typeof stage.run === 'string') {
+      add(
+        'unchecked',
+        'command_unchecked',
+        'project.yaml',
+        `${path}/run`,
+        'the text of the command was read, and what the command does was not checked',
+      )
+    }
+    if (
+      stage.repeatable !== true &&
+      !read.notRead('project.yaml', `${path}/repeatable`)
+    ) {
+      add(
+        'warning',
+        'not_run_again',
+        'project.yaml',
+        `${path}/repeatable`,
+        'without repeatable: true the command is not run again after a lost runner, and its task then needs a decision',
+        'Write repeatable: true when running the command twice does no harm.',
+      )
+    }
+    secrets('project.yaml', `${path}/secrets`, stage.secrets)
+  }
+
+  for (const [name, agent] of Object.entries(read.agents)) {
+    const file = `agents/${name}.md`
+    tokens(file, agent.budget)
+    for (const [index, rule] of (agent.permissions ?? []).entries()) {
+      if (rule?.decision !== 'ask') continue
+      add(
+        'warning',
+        'ask_is_deny',
+        file,
+        `/permissions/${index}/decision`,
+        '"ask" is treated as "deny" in 0.1',
+      )
+    }
+    const harness = agent.harness
+    if (typeof harness?.auth === 'string') {
+      secret(file, '/harness/auth', harness.auth)
+    } else if (
+      typeof harness?.type === 'string' &&
+      harness.type !== 'fake' &&
+      !read.notRead(file, '/harness/auth')
+    ) {
+      add(
+        'warning',
+        'no_model_credential',
+        file,
+        '/harness/auth',
+        'the harness gets no model credential',
+        'Name the secret that holds the credential in harness.auth.',
+      )
+    }
+    secrets(file, '/secrets', agent.secrets)
+  }
+
+  for (const [name, environment] of Object.entries(read.environments)) {
+    const file = `environments/${name}.yaml`
+    const named = (environment.secrets ?? []).filter(
+      (secret): secret is string => typeof secret === 'string',
+    )
+    const setup = environment.setup ?? []
+    if (named.length > 0 && setup.length > 0) {
+      const which = named.length === 1 ? 'secret' : 'secrets'
+      add(
+        'warning',
+        'setup_secret',
+        file,
+        '/secrets',
+        `the setup commands get the ${which} ${listed(named.map(quoted), 'and')}, and every run of this environment can read the values`,
+      )
+    }
+    const image = environment.image
+    if (typeof image === 'string' && !digest.test(image)) {
+      add(
+        'warning',
+        'image_tag',
+        file,
+        '/image',
+        `the image ${quoted(image)} is named by a tag and not by a digest`,
+        'Name the image by its digest, such as node:24@sha256:<digest>, so that what runs changes only with the definition.',
+      )
+    }
+    for (const key of ['setup', 'start'] as const) {
+      if ((environment[key] ?? []).length === 0) continue
+      add(
+        'unchecked',
+        'command_unchecked',
+        file,
+        `/${key}`,
+        `the ${key} commands were read, and what they do was not checked`,
+      )
+    }
+    secrets(file, '/secrets', environment.secrets)
+  }
+
+  for (const name of Object.keys(read.signals)) {
+    add(
+      'warning',
+      'signals_ignored',
+      `signals/${name}.yaml`,
+      '/',
+      'signal files are ignored in 0.1',
+    )
+  }
+  return problems
+}
