@@ -548,6 +548,27 @@ describe('evaluating a text', () => {
       }),
   )
 
+  it.effect(
+    'every text that a value gives has the same limit: alone, in a list, in a map and as a key',
+    () =>
+      Effect.gen(function* () {
+        const kb32 = 32 * 1024
+        const fits = variables({ result: { text: 'a'.repeat(kb32) } })
+        const over = variables({ result: { text: 'a'.repeat(kb32 + 1) } })
+        for (const text of [
+          'result.text',
+          '[result.text]',
+          '{"k": [result.text]}',
+          '{result.text: 1}',
+        ]) {
+          yield* evaluateValue(text, fits)
+          const error = yield* Effect.flip(evaluateValue(text, over))
+          assert.strictEqual(error.code, 'limit', text)
+          assert.include(error.message, '32 KB', text)
+        }
+      }),
+  )
+
   it.effect('the limit counts the bytes of the text in UTF-8', () =>
     Effect.gen(function* () {
       // "€" takes 3 bytes: 10,922 of them are 32,766 bytes, 10,923 are

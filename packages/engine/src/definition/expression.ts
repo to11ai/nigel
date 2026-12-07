@@ -242,35 +242,20 @@ export const evaluateCondition = (
   )
 
 // Evaluates an expression to a text, such as a value of `with`. Any other
-// value fails: nothing is turned into text in silence. A text over the limit
-// fails as well, and is never cut.
+// value fails: nothing is turned into text in silence.
 export const evaluateText = (
   text: string,
   variables: ExpressionVariables,
 ): Effect.Effect<string, ExpressionError> =>
-  Effect.flatMap(
-    Effect.filterOrFail(
-      evaluate(text, variables),
-      (value): value is string => typeof value === 'string',
-      (value) =>
-        new ExpressionError({
-          code: 'type_mismatch',
-          message: `the value is a text, and this one is ${kindOf(value)}; write string(...) around a whole number or around true or false`,
-          cause: undefined,
-        }),
-    ),
-    (value) => {
-      const bytes = Buffer.byteLength(value, 'utf8')
-      return bytes > expressionLimits.textBytes
-        ? Effect.fail(
-            new ExpressionError({
-              code: 'limit',
-              message: `a text that an expression gives is at most ${expressionLimits.textBytes / 1024} KB, and this one has ${bytes.toLocaleString('en-US')} bytes`,
-              cause: undefined,
-            }),
-          )
-        : Effect.succeed(value)
-    },
+  Effect.filterOrFail(
+    evaluate(text, variables),
+    (value): value is string => typeof value === 'string',
+    (value) =>
+      new ExpressionError({
+        code: 'type_mismatch',
+        message: `the value is a text, and this one is ${kindOf(value)}; write string(...) around a whole number or around true or false`,
+        cause: undefined,
+      }),
   )
 
 // Evaluates an expression to a value of plain data.
@@ -716,7 +701,9 @@ const evaluate = (
           if (variables.result !== undefined) {
             context.result = toLibrary(variables.result)
           }
-          return program(context)
+          const value = program(context)
+          limitTexts(value)
+          return value
         }),
       catch: asError,
     })
@@ -828,6 +815,29 @@ function limitLists(name: string, value: unknown): void {
           : `[${JSON.stringify(key)}]`
         pending.push([`${path}${step}`, item])
       }
+    }
+  }
+}
+
+// A text that an evaluation gives over the limit fails the evaluation, and
+// is never cut: the value itself, and each text inside a list or a map that
+// it gives, a key included.
+function limitTexts(value: unknown): void {
+  const pending: Array<unknown> = [value]
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (typeof next === 'string') {
+      const bytes = Buffer.byteLength(next, 'utf8')
+      if (bytes > expressionLimits.textBytes) {
+        throw new Fault(
+          'limit',
+          `a text that an expression gives is at most ${expressionLimits.textBytes / 1024} KB, and this one has ${bytes.toLocaleString('en-US')} bytes`,
+        )
+      }
+    } else if (Array.isArray(next)) {
+      for (const item of next) pending.push(item)
+    } else if (next instanceof Map || isPlainObject(next)) {
+      const entries = next instanceof Map ? next : Object.entries(next)
+      for (const [key, item] of entries) pending.push(key, item)
     }
   }
 }
