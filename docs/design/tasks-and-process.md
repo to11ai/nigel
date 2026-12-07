@@ -78,7 +78,7 @@ Messages from people on an open task are handled like this:
 
 ## Tasks and the thread
 
-Everything that happens to a task is an event in its thread: the signal, each stage, each run, agent messages, tool calls, questions, answers, approvals, comments, artifacts, results, and each transition with the values it used.
+Everything that happens to a task is an event in its thread: the signal, each stage, each run, agent messages, tool calls, questions, answers, approvals, comments, artifacts, results, and each condition of a stage with the values it used (see [The process](#the-process)).
 
 - Events in a thread have a strict order. Writes to one task are serialised.
 - Every event carries who caused it. The control plane stamps this; an agent cannot set it.
@@ -95,7 +95,7 @@ Everything that happens to a task is an event in its thread: the signal, each st
 
 **Why.** An id from a counter repeats after a wiped data folder or a restore, and it is already a branch name on the outside. A new task with the old id would then work on the branch of another task.
 
-A task has a state: open, blocked by other tasks, waiting on a person, finished, cancelled, or **needs decision**. A task needs a decision when the engine cannot go on by itself: no transition matched, a run failed for good, a gate expired, a budget ran out, or a task that it needs was cancelled. An owner then moves the task to a stage by hand or cancels it.
+A task has a state: open, blocked by other tasks, waiting on a person, finished, cancelled, or **needs decision**. A task needs a decision when the engine cannot go on by itself: the process cannot go on from a stage that did not pass (see [The process](#the-process)), a run failed for good, a gate expired, a budget ran out, or a task that it needs was cancelled. An owner then moves the task to a stage by hand or cancels it.
 
 A task can name other tasks of its project that it needs. Until they are finished, the task is blocked: it starts no run, and it shows which tasks it waits for and their state. Needs are set when the task is created, so no cycle can form.
 
@@ -113,7 +113,7 @@ The process engine reacts to events in thread order. A reaction and its effects 
 Clients, boards and later milestones read what 0.1 writes. What an event holds is therefore decided before the first code.
 
 - **Two classes.** Every event type has a class, and the class is stored with the event.
-  - A **process event** moves or explains the task: a stage, a transition, a gate, a question, an answer, a comment, a result, a decision.
+  - A **process event** moves or explains the task: a stage, a condition of a stage, a gate, a question, an answer, a comment, a result, a decision.
   - A **stream event** is what a run puts out: output, agent messages, tool calls, usage. A stored agent message is a whole message, a tool call is stored at its start and at its end, and an output event is a block of at most 16 KB. A part of a message is not stored. A later milestone can show a message while it is written, on a way that stores nothing.
   - In 0.1 both live in one table. A later milestone can move stream events out of the lock of the task and into storage of their own, and no client that reads by cursor changes. The two classes are chained apart for this reason (see [What the thread proves](#what-the-thread-proves)).
   - A runner appends several events in one call. One call is one write and one transaction.
