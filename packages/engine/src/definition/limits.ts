@@ -41,6 +41,8 @@ export const expressionLimits = {
   depth: 32,
   // The items of a list in a value that an expression reads.
   listItems: 1_000,
+  // The characters of a text that `matches` reads, counted as code points.
+  matchesCharacters: 1_000,
   // The time that one evaluation may take. A second line: every other limit
   // holds on its own.
   deadline: 1_000 as Milliseconds,
