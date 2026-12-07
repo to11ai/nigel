@@ -9,7 +9,12 @@ import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
 import type { Database, DatabaseError, Row, Statements } from './database.ts'
 import type { Actor } from './event.ts'
-import { eventTypeOf, type PayloadOf } from './event-types.ts'
+import {
+  type EventTypeEntry,
+  eventTypeOf,
+  eventTypes,
+  type PayloadOf,
+} from './event-types.ts'
 import type { NotFoundError } from './not-found.ts'
 import { isObject, isRemovalMark } from './structure.ts'
 import type { TransactionClock } from './transaction-clock.ts'
@@ -20,7 +25,7 @@ type Removed = PayloadOf<'payload.removed'>
 /** A copy that a removal emptied. */
 export type EmptiedCopy = Removed['emptied'][number]
 
-/** Another process event of the task that holds the same content. */
+/** Another event of the task that holds the same content. */
 export interface SameContent {
   readonly cursor: string
   readonly type: string
@@ -49,7 +54,7 @@ type Members = Readonly<Record<string, unknown>>
  * run that wrote the event, appends `payload.removed` with the actor and the
  * trust level `person`, and lets the database replace the payload by the
  * mark. It replies with what it emptied and deleted, and with every other
- * process event of the task that holds the same content. An unknown cursor
+ * event of the task that holds the same content. An unknown cursor
  * and a payload that was removed before change nothing.
  */
 export function removePayload(
@@ -248,9 +253,8 @@ const contentForms = (
   )
 }
 
-// Every other process event of the task that is not removed and whose
-// payload holds the same value in a content member, in the order of the
-// thread.
+// Every other event of the task that is not removed and whose payload holds
+// the same value in a content member, in the order of the thread.
 const sameContent = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
@@ -268,7 +272,7 @@ const sameContent = Effect.fnUntraced(function* (
       order by position`,
     [task, position],
   )
-  const same: Array<SameContent> = []
+  const same: Array<SameContent & { readonly position: number }> = []
   for (const other of others) {
     if (!isObject(other.payload) || isRemovalMark(other.payload)) continue
     const forms = yield* contentForms(
@@ -278,11 +282,52 @@ const sameContent = Effect.fnUntraced(function* (
       texts,
     )
     if ([...forms].some((form) => removed.has(form))) {
-      same.push({ cursor: String(other.cursor), type: String(other.type) })
+      same.push({
+        position: Number(other.position),
+        cursor: String(other.cursor),
+        type: String(other.type),
+      })
     }
   }
+  // The stream events. Why the database compares them: a task can hold many
+  // thousands, and this change holds the lock of the task. A canonical form
+  // is JSON, so the database reads it as the value that it stands for.
+  const digests = [...texts.keys()]
+    .filter((key) => key.startsWith(`${position}:`))
+    .map((key) => key.slice(`${position}:`.length))
+  const stream = yield* tx.query(
+    `select e.position, e.cursor, e.type from events e
+      where e.task = $1 and e.class = 'stream' and not e.removed
+        and e.position <> $2
+        and (exists (select 1
+                       from jsonb_each(case when jsonb_typeof(e.payload) = 'object'
+                                            then e.payload else '{}'::jsonb end) m
+                      where ($3::jsonb -> e.type) ? m.key
+                        and m.value in (select form::jsonb
+                                          from unnest($4::text[]) form))
+          or exists (select 1 from event_contents r
+                      where r.task = e.task and r.position = e.position
+                        and r.digest = any($5::text[])))`,
+    [task, position, JSON.stringify(streamContent), [...removed], digests],
+  )
+  for (const other of stream) {
+    same.push({
+      position: Number(other.position),
+      cursor: String(other.cursor),
+      type: String(other.type),
+    })
+  }
   return same
+    .sort((one, other) => one.position - other.position)
+    .map(({ cursor, type }): SameContent => ({ cursor, type }))
 })
+
+// The content members of each stream type, by the type.
+const streamContent = Object.fromEntries(
+  Object.entries(eventTypes as Readonly<Record<string, EventTypeEntry>>)
+    .filter(([, entry]) => entry.class === 'stream')
+    .map(([type, entry]) => [type, entry.content]),
+)
 
 // Empties the copies of the removed payload that the state of the task
 // keeps, in the order of the table in What a removal takes with it, and
