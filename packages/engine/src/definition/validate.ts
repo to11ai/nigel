@@ -21,12 +21,18 @@ export interface ValidatedDefinition {
 // one question. It does not throw.
 export function validateDefinition(
   files: DefinitionFiles,
+  deployment: {
+    // The names of the secrets that the deployment has stored. Each place
+    // that names another secret then gets a warning.
+    readonly storedSecrets?: ReadonlyArray<string>
+  } = {},
 ): ValidatedDefinition {
   const { definition, problems, read } = parseDefinition(files)
+  const { storedSecrets } = deployment
   // A problem of a cross-check gets the position of its key, or of the
   // nearest key above it that the file holds.
   const crossProblems = crossChecks
-    .flatMap((check) => check({ read }))
+    .flatMap((check) => check({ read, storedSecrets }))
     .map((problem) => {
       if (problem.file === undefined || problem.line !== undefined) {
         return problem

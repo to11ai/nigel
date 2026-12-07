@@ -181,8 +181,23 @@ Rules for definitions:
 - A definition folder may hold a symbolic link only when the real path of its target lies inside the repository that holds the folder, or inside the folder when no repository holds it. A link to a link is judged by its real path. `nigel validate` refuses any other link. The command line names that root. The core is given a folder and knows no repository. **Why.** A link is one line in a change, and a link to a place outside would copy what lies there into the definition snapshot and into every sandbox that gets the skill.
 - A definition has limits on the number, the size and the nesting of its files (see [Default numbers](implementation.md#default-numbers)). `nigel validate` refuses a definition that passes one.
 - `nigel validate` warns about an image that is named by a tag and not by a digest. `run.spec` records the digest of the image that ran (see [The event contract](tasks-and-process.md#the-event-contract)).
-- `nigel validate` says what it did not check, for example a host that only a connector instance knows, or a command whose text it read and whose effect it cannot see.
-- Against a deployment, `nigel validate` also names each secret that the definition names and the deployment has not stored, and each environment that no connected runner can serve.
+- **What 0.1 does not act on.** `nigel validate` warns on each key that 0.1 accepts and does not act on, and where a secret deserves a second look. Each is a warning and no fault.
+
+  | Code | Where | What it says |
+  | --- | --- | --- |
+  | `tokens_not_enforced` | a `tokens` budget, in `project.yaml` and in an agent file | token budgets are not enforced in 0.1 |
+  | `ask_is_deny` | a permission rule with `decision: ask` | it is treated as `deny` in 0.1 |
+  | `signals_ignored` | each signal file | signal files are ignored in 0.1 |
+  | `boards_ignored` | a `boards` list that is not empty | boards are ignored in 0.1 |
+  | `gate_on_by_hand` | the `on` of a signal gate | the gate is answered by hand in 0.1 |
+  | `no_model_credential` | an agent file without `harness.auth` whose harness is not `fake` | the harness gets no model credential |
+  | `not_run_again` | an action stage without `repeatable: true` | the command is not run again after a lost runner, and its task then needs a decision |
+  | `setup_secret` | an environment that has `secrets` and `setup` commands | the setup commands get the named secrets, and every run of this environment can read the values |
+  | `image_tag` | an `image` that is named by a tag and not by a digest | the image is named by a tag and not by a digest |
+
+  `retention.stream` gets no warning, because the engine applies it.
+- `nigel validate` says what it did not check, for example a host that only a connector instance knows, or a command whose text it read and whose effect it cannot see. Each such part is a problem with the level `unchecked`: `command_unchecked` stands at the `run` of each action stage and at the `setup` and the `start` of each environment that has commands.
+- Against a deployment, `nigel validate` also names each secret that the definition names and the deployment has not stored (`secret_not_stored`, a warning at `harness.auth` and `secrets` of an agent file, `secrets` of an action stage and `secrets` of an environment), and each environment that no connected runner can serve. The caller passes the names of the stored secrets; without them nothing is said about stored secrets.
 
 ## Tests of a definition
 
