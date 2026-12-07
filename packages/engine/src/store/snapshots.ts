@@ -118,7 +118,48 @@ export const applyDefinition = Effect.fnUntraced(function* (
   const name = definition.project.name
   const database = yield* Database
   const clock = yield* TransactionClock
-  return yield* database.transaction((tx) =>
+  return yield* apply(
+    database,
+    clock,
+    files,
+    definition,
+    problems,
+    actor,
+    options,
+  ).pipe(
+    // Why: each apply locks its own project, so two applies that give two
+    // projects one free name both pass the check of the name. The second
+    // one then breaks the constraint of the name when it writes, and its
+    // transaction has rolled back by here.
+    Effect.catchIf(
+      (error) =>
+        error._tag === 'DatabaseError' &&
+        error.code === '23505' &&
+        error.constraint === 'projects_name_key',
+      () =>
+        Effect.succeed({
+          applied: false,
+          problems: [...problems, nameTaken(files, name)],
+        } satisfies ApplyReply),
+    ),
+  )
+})
+
+// The transaction of an apply, under the lock of its project.
+const apply = (
+  database: Database['Service'],
+  clock: TransactionClock['Service'],
+  files: DefinitionFiles,
+  definition: Definition,
+  problems: ReadonlyArray<Problem>,
+  actor: Actor,
+  options: ApplyOptions,
+): Effect.Effect<
+  ApplyReply,
+  CanonicalError | NotFoundError | DatabaseError
+> => {
+  const name = definition.project.name
+  return database.transaction((tx) =>
     Effect.gen(function* () {
       // The project, locked: the target, or the project of the name.
       const target =
@@ -234,7 +275,7 @@ export const applyDefinition = Effect.fnUntraced(function* (
       } satisfies ApplyReply
     }),
   )
-})
+}
 
 interface LockedProject {
   readonly id: string
