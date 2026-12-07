@@ -613,11 +613,17 @@ function isId(node: ExpressionTree, name: string): boolean {
   return node.op === 'id' && node.args === name
 }
 
-// The value and the name of a field access `value.name`.
+// The value and the name of a field access `value.name`, also written
+// `value["name"]`.
 function fieldOf(
   node: ExpressionTree,
 ): readonly [ExpressionTree, string] | undefined {
-  return node.op === '.' ? node.args : undefined
+  if (node.op === '.') return node.args
+  if (node.op !== '[]') return undefined
+  const [of, index] = node.args
+  return index.op === 'value' && typeof index.args === 'string'
+    ? [of, index.args]
+    : undefined
 }
 
 function own(value: object, key: string): unknown {

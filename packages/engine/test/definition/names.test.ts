@@ -432,6 +432,8 @@ describe('a part of a schema of which nothing is known', () => {
       '/oneOf',
     ],
     ['properties', '                notes: { type: object }\n', '/properties'],
+    ['type', '                notes: { description: Anything }\n', '/type'],
+    ['items', '                notes: { type: array }\n', '/items'],
   ])(
     'under %s accepts every name below it, and is reported once',
     async (keyword, property, at) => {

@@ -222,9 +222,14 @@ function analysed(read: ReadDefinition): Analysis {
         file: part.file,
         path: part.path,
         message:
-          part.keyword === 'properties'
-            ? 'the names and the types below this object are not checked, because it declares no "properties"'
-            : `the names and the types below this part of the schema are not checked, because of the keyword ${quoted(part.keyword)}`,
+          {
+            properties:
+              'the names and the types below this object are not checked, because it declares no "properties"',
+            items:
+              'the names and the types below this list are not checked, because it declares no "items"',
+            type: 'the names and the types below this part of the schema are not checked, because it declares no single "type"',
+          }[part.keyword] ??
+          `the names and the types below this part of the schema are not checked, because of the keyword ${quoted(part.keyword)}`,
       })
     }
   }

@@ -311,9 +311,10 @@ export type ValueShape =
 
 // A part of a schema below which names and types are not checked, and the
 // keyword that stands in the way: `oneOf`, `anyOf`, `allOf`, `$ref`,
-// `additionalProperties`, `patternProperties`, or `properties` for an
-// object that declares none. `path` names that keyword, or the key
-// `properties` that the object does not have.
+// `additionalProperties`, `patternProperties`, `properties` for an object
+// that declares none, `items` for a list that declares none, or `type` for
+// a part that declares no single type. `path` names that keyword, or the
+// key that the part does not have.
 export interface UnknownPart {
   readonly path: ReadonlyArray<string>
   readonly keyword: string
@@ -356,12 +357,11 @@ export function shapeOf(schema: unknown): DeclaredShape {
       case 'boolean':
         return { type: 'boolean' }
       case 'array':
-        return {
-          type: 'list',
-          items: isMap(part.items)
-            ? walk(part.items, [...path, 'items'])
-            : unknown,
+        if (!isMap(part.items)) {
+          unknownParts.push({ path: [...path, 'items'], keyword: 'items' })
+          return { type: 'list', items: unknown }
         }
+        return { type: 'list', items: walk(part.items, [...path, 'items']) }
       case 'object': {
         for (const keyword of ['additionalProperties', 'patternProperties']) {
           if (Object.hasOwn(part, keyword) && part[keyword] !== false) {
@@ -393,7 +393,11 @@ export function shapeOf(schema: unknown): DeclaredShape {
           ),
         }
       }
+      case undefined:
+        unknownParts.push({ path: [...path, 'type'], keyword: 'type' })
+        return unknown
       default:
+        // A number, or `null`: nothing below it has a name.
         return unknown
     }
   }

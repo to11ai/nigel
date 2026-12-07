@@ -281,6 +281,24 @@ describe('the lists that an expression reads', () => {
       }),
   )
 
+  it.effect(
+    'a read written with brackets walks only the result that it names',
+    () =>
+      Effect.gen(function* () {
+        assert.isTrue(
+          yield* evaluateCondition(
+            'task["results"]["plan"].plan == "x"',
+            variables({
+              results: {
+                plan: { plan: 'x' },
+                review: { findings: numbers(1_001) },
+              },
+            }),
+          ),
+        )
+      }),
+  )
+
   it.effect('task.labels has the same limit', () =>
     Effect.gen(function* () {
       const labels = numbers(1_001).map((i) => `l${i}`)
