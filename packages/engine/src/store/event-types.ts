@@ -33,6 +33,20 @@ const eventType = <P extends Schema.Top>(
 // published schema holds no pattern.
 const hash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))
 
+// The id of a run.
+const runId = Schema.String.check(
+  Schema.isPattern(/^run_[0-9a-hjkmnp-tv-z]{26}$/u),
+)
+
+// A copy that a removal emptied: one entry for each, in the order of the
+// table in "What a removal takes with it".
+const emptiedCopy = Schema.Union([
+  Schema.Struct({ what: Schema.Literal('title') }),
+  Schema.Struct({ what: Schema.Literal('body') }),
+  Schema.Struct({ what: Schema.Literal('result'), stage: Schema.String }),
+  Schema.Struct({ what: Schema.Literal('run_result'), run: runId }),
+]).annotate({ description: 'A copy that the state of the task kept.' })
+
 // The title of an artifact, for a link and for a document.
 const artifactTitle = Schema.optionalKey(
   Schema.String.annotate({ description: 'The title of the artifact.' }),
@@ -76,6 +90,57 @@ export const eventTypes = {
       text: Schema.String.annotate({ description: 'The text of the comment.' }),
     }),
     content: ['text'],
+    endsAttempt: false,
+  }),
+  'payload.removed': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      cursor: Schema.String.check(
+        Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u),
+      ).annotate({ description: 'The cursor of the event that was removed.' }),
+      type: Schema.String.annotate({
+        description: 'The type of the event that was removed.',
+      }),
+      reason: Schema.String.annotate({
+        description: 'Why the owner removed the payload.',
+      }),
+      kept: Schema.Json.annotate({
+        description:
+          'The payload that was removed, without its content members: its structure.',
+      }),
+      emptied: Schema.Array(emptiedCopy).annotate({
+        description: 'The copies that the removal emptied, in their order.',
+      }),
+      deleted: Schema.Struct({
+        contents: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description: 'The number of the stored contents that were deleted.',
+        }),
+        transcripts: Schema.Array(
+          Schema.Struct({
+            run: runId,
+            attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+          }),
+        ).annotate({
+          description: 'The raw transcripts that were given up.',
+        }),
+      }).annotate({ description: 'What the removal deleted.' }),
+    }),
+    content: ['reason'],
+    endsAttempt: false,
+  }),
+  'result.submitted': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      stage: Schema.String.annotate({
+        description: 'The stage whose result it is.',
+      }),
+      result: Schema.Json.annotate({
+        description: 'The result: a JSON value or a reference.',
+      }),
+    }),
+    content: ['result'],
     endsAttempt: false,
   }),
   'run.ended': eventType({

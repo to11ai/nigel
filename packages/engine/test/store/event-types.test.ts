@@ -101,6 +101,65 @@ describe('the registry of event types', () => {
     ).toBe(false)
   })
 
+  test('holds result.submitted, a process event whose result is content', () => {
+    const { payload, ...entry } = eventTypes['result.submitted']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['result'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    expect(
+      Exit.isSuccess(decode({ stage: 'planning', result: { ok: true } })),
+    ).toBe(true)
+    expect(Exit.isSuccess(decode({ stage: 'planning' }))).toBe(false)
+    expect(
+      Exit.isSuccess(decode({ stage: 'planning', result: 1, run: 'x' })),
+    ).toBe(false)
+  })
+
+  test('holds payload.removed, a process event whose reason is content', () => {
+    const { payload, ...entry } = eventTypes['payload.removed']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['reason'],
+      endsAttempt: false,
+    })
+    const removed = {
+      cursor: 'e2.a80a2346',
+      type: 'result.submitted',
+      reason: 'A secret leaked.',
+      kept: { stage: 'planning' },
+      emptied: [
+        { what: 'title' },
+        { what: 'body' },
+        { what: 'result', stage: 'planning' },
+        { what: 'run_result', run: 'run_01m904j938e4ysf3bc1z9s07zj' },
+      ],
+      deleted: {
+        contents: 1,
+        transcripts: [{ run: 'run_01m904j938e4ysf3bc1z9s07zj', attempt: 1 }],
+      },
+    }
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    expect(Exit.isSuccess(decode(removed))).toBe(true)
+    expect(Exit.isSuccess(decode({ ...removed, cursor: 'x' }))).toBe(false)
+    expect(
+      Exit.isSuccess(decode({ ...removed, emptied: [{ what: 'stage' }] })),
+    ).toBe(false)
+    expect(
+      Exit.isSuccess(
+        decode({ ...removed, deleted: { contents: -1, transcripts: [] } }),
+      ),
+    ).toBe(false)
+  })
+
   test.each(registered)('$type has a class and a version', ({ entry }) => {
     expect(['process', 'stream']).toContain(entry.class)
     expect(Number.isSafeInteger(entry.v) && entry.v >= 1).toBe(true)

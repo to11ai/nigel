@@ -12,6 +12,7 @@ import { eventTypeOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { NotFoundError } from './not-found.ts'
 import { snapshotDigest } from './snapshots.ts'
+import { isRemovalMark, keptByCursor } from './structure.ts'
 
 /** The columns of an event that `eventOf` reads. */
 export const eventColumns =
@@ -118,6 +119,7 @@ export type ThreadField =
   | 'prev_hash'
   | 'hash'
   | 'stream'
+  | 'removed'
   | 'definition'
   | 'head'
 
@@ -156,7 +158,10 @@ const chainKey = (event: Event) =>
  * Reads a thread in order, in pages, and works out every hash again from what
  * the thread itself holds. The output of each attempt is checked against the
  * number and the last hash that the end of the attempt holds, and the digest
- * of the stored snapshot of the task against the one in `task.created`. With
+ * of the stored snapshot of the task against the one in `task.created`. A
+ * removed payload is not hashed again, and the check reads its structure,
+ * which its removal event kept; a mark that no removal event names fails
+ * with `removed`. With
  * a head that a person kept, it then checks that the thread holds that event
  * with that hash. A cursor of the head that this task did not give is a
  * `CursorError`. A chain that lost its end still fits; only a kept head shows
@@ -176,18 +181,35 @@ export const verifyThread = Effect.fnUntraced(function* (
   let process = zeros
   // The open stream chain of each attempt so far.
   const chains = new Map<string, Chain>()
+  // The kept members of each removed event. Why the removal events are read
+  // first: the removal event that names a mark comes later in the thread.
+  const removals = yield* on.query(
+    `select ${eventColumns} from events
+      where task = $1 and type = 'payload.removed' order by position`,
+    [task],
+  )
+  const kept = keptByCursor(removals.map(eventOf))
   for (;;) {
     const rows = yield* rowsAfter(on, task, after, {})
     for (const row of rows) {
       const event = eventOf(row)
+      // A removed payload is the mark. What the check reads besides the
+      // hashes is its structure: the members that its removal event kept.
+      const marked = isRemovalMark(event.payload)
+      const members = marked ? kept.get(event.cursor) : undefined
+      const structure =
+        members === undefined
+          ? event.payload
+          : { ...members, ...(event.payload as object) }
       const key = chainKey(event)
       const chain = key === undefined ? undefined : chains.get(key)
       const before = event.class === 'process' ? process : chain?.end
       const ends = eventTypeOf(event.type)?.endsAttempt === true
       const field =
-        (yield* faultOf(event, before)) ??
-        (ends && !endFits(event.payload, chain) ? 'stream' : undefined) ??
-        (yield* definitionFault(on, event))
+        (yield* faultOf(event, before, marked)) ??
+        (ends && !endFits(structure, chain) ? 'stream' : undefined) ??
+        (marked && members === undefined ? 'removed' : undefined) ??
+        (yield* definitionFault(on, event.task, event.type, structure))
       if (field !== undefined) {
         return { fits: false, cursor: event.cursor, type: event.type, field }
       }
@@ -230,9 +252,12 @@ export const verifyThread = Effect.fnUntraced(function* (
 const faultOf = Effect.fnUntraced(function* (
   event: Event,
   before: string | undefined,
+  removed: boolean,
 ) {
-  const payload =
-    event.salt === undefined
+  // A removed payload is not checked: its salt went with it.
+  const payload = removed
+    ? event.payload_hash
+    : event.salt === undefined
       ? undefined
       : yield* payloadHash(event.salt, event.payload).pipe(
           Effect.orElseSucceed(() => undefined),
@@ -263,9 +288,11 @@ function endFits(payload: unknown, chain: Chain | undefined): boolean {
 // payload that the removal kept holds it.
 const definitionFault = Effect.fnUntraced(function* (
   on: Statements,
-  event: Event,
+  task: string,
+  type: string,
+  structure: unknown,
 ) {
-  if (event.type !== 'task.created') return undefined
+  if (type !== 'task.created') return undefined
   const [row] = yield* on.query(
     `select definitions.project, definitions.version, definitions.files,
             definitions.engine_version, definitions.schema_version,
@@ -274,7 +301,7 @@ const definitionFault = Effect.fnUntraced(function* (
          on definitions.project = tasks.project
         and definitions.version = tasks.definition_version
       where tasks.id = $1`,
-    [event.task],
+    [task],
   )
   const digest =
     row === undefined
@@ -287,7 +314,7 @@ const definitionFault = Effect.fnUntraced(function* (
           schema_version: String(row.schema_version),
           defaults: row.defaults,
         }).pipe(Effect.orElseSucceed(() => undefined))
-  const payload = event.payload as {
+  const payload = structure as {
     readonly definition?: { readonly digest?: unknown }
   }
   return digest === undefined || payload.definition?.digest !== digest
