@@ -10,6 +10,7 @@ import {
   type StoredText,
   type StoreOptions,
   storedText,
+  unstoredMember,
   writeReferences,
 } from './content.ts'
 import { cursorOf } from './cursor.ts'
@@ -208,6 +209,17 @@ const append = Effect.fnUntraced(function* (
       new Error(`the payload of ${event.type} does not fit its schema`, {
         cause: fits.cause,
       }),
+    )
+  }
+
+  // A reference comes from `store` of this change, so that its content is
+  // written with it. Another one is a fault of the engine.
+  const unstored = unstoredMember(payload, type.references ?? [], change.stored)
+  if (unstored !== undefined) {
+    return yield* Effect.die(
+      new Error(
+        `the member ${unstored} of the payload of ${event.type} refers to a content that this change did not store`,
+      ),
     )
   }
 
