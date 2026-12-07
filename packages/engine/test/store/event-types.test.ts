@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { Schema } from 'effect'
 import { describe, expect, test } from 'vitest'
 import { eventTypes } from '../../src/store/event-types.ts'
 import { publishedPayloadSchemas } from '../../src/store/json-schema.ts'
@@ -25,6 +26,27 @@ describe('the registry of event types', () => {
       content: ['text'],
       endsAttempt: false,
     })
+  })
+
+  test('holds artifact.added, a link or a document with an optional title', () => {
+    const { payload, ...entry } = eventTypes['artifact.added']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['title', 'url', 'document'],
+      endsAttempt: false,
+    })
+    const document = {
+      digest:
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      size: 0,
+    }
+    const fits = Schema.is(payload)
+    expect(fits({ url: 'https://example.com/acme/api/pull/1' })).toBe(true)
+    expect(fits({ title: 'Plan', document })).toBe(true)
+    expect(fits({ title: 'Plan' })).toBe(false)
+    expect(fits({ document: { digest: 'x', size: 0 } })).toBe(false)
+    expect(fits({ document: { ...document, size: -1 } })).toBe(false)
   })
 
   test.each(registered)('$type has a class and a version', ({ entry }) => {

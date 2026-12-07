@@ -5,6 +5,7 @@
 // issue that first writes it, in the order of the names.
 
 import { Schema } from 'effect'
+import { ContentReference } from './content.ts'
 
 // A member of any of the shapes that a payload can take.
 type MemberOf<T> = T extends unknown ? keyof T & string : never
@@ -28,7 +29,31 @@ const eventType = <P extends Schema.Top>(
   },
 ) => entry
 
+// The title of an artifact, for a link and for a document.
+const artifactTitle = Schema.optionalKey(
+  Schema.String.annotate({ description: 'The title of the artifact.' }),
+)
+
 export const eventTypes = {
+  'artifact.added': eventType({
+    class: 'process',
+    v: 1,
+    // A link or a document, and never both.
+    payload: Schema.Union([
+      Schema.Struct({
+        title: artifactTitle,
+        url: Schema.String.annotate({ description: 'The link.' }),
+      }),
+      Schema.Struct({
+        title: artifactTitle,
+        document: ContentReference.annotate({
+          description: 'The text of the document, stored once.',
+        }),
+      }),
+    ]),
+    content: ['title', 'url', 'document'],
+    endsAttempt: false,
+  }),
   'comment.added': eventType({
     class: 'process',
     v: 1,
