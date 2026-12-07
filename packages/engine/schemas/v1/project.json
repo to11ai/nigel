@@ -5,9 +5,9 @@
     "schema": {
       "type": "string",
       "enum": [
-        "v0"
+        "v1"
       ],
-      "description": "The version of the definition language. Write v0."
+      "description": "The version of the definition language. Write v1."
     },
     "name": {
       "type": "string",

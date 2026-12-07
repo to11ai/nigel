@@ -20,7 +20,7 @@ describe('parsing the project file of the example', () => {
   test('gives the normal form: kinds, lists, milliseconds and defaults', () => {
     const { definition } = parseDefinition({ 'project.yaml': project })
     expect(definition?.project).toEqual({
-      schema: 'v0',
+      schema: 'v1',
       name: 'issue-to-pr',
       description:
         'Takes a labelled issue of acme/api to a merged pull request.',
@@ -127,7 +127,7 @@ const plan = '/process/stages/planning/loop/stages/plan'
 
 // A project whose process holds the given stages, written in YAML.
 function withStages(stages: string): string {
-  return `schema: v0
+  return `schema: v1
 name: acme
 process:
   start: spec
@@ -511,7 +511,7 @@ describe('the project file', () => {
     )
     expect(problems).toEqual([])
     expect(definition?.project).toMatchObject({
-      schema: 'v0',
+      schema: 'v1',
       name: 'acme',
       budget: {},
       retention: {},
@@ -520,8 +520,8 @@ describe('the project file', () => {
     expect(definition?.project).not.toHaveProperty('description')
   })
 
-  test('names version v0 of the language', () => {
-    const { problems } = parseProject(changed('schema: v0', 'schema: v1'))
+  test('names version v1 of the language', () => {
+    const { problems } = parseProject(changed('schema: v1', 'schema: v2'))
     expect(codesAndPaths(problems)).toEqual([['schema', '/schema']])
   })
 
