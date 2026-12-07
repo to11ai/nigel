@@ -1,6 +1,6 @@
 import { laterMilestone } from '../later.ts'
 import { type Problem, withHint } from '../problem.ts'
-import { didYouMean, quoted } from '../words.ts'
+import { nearWords, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
 import { everyStage } from './stages.ts'
 
@@ -10,8 +10,10 @@ import { everyStage } from './stages.ts'
 // there, so its name is never reported as missing.
 export const references: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
-  const agents = Object.keys(read.agents)
-  const environments = Object.keys(read.environments)
+  // The hints for each kind of name, each made once.
+  const nearAgent = nearWords(Object.keys(read.agents))
+  const nearEnvironment = nearWords(Object.keys(read.environments))
+  const nearSkill = nearWords(Object.keys(read.skills))
 
   const environment = (file: string, path: string, name: unknown) => {
     if (typeof name !== 'string' || Object.hasOwn(read.environments, name)) {
@@ -23,7 +25,7 @@ export const references: CrossCheck = ({ read }) => {
         file,
         path,
         `the environment ${quoted(name)} has no file environments/${name}.yaml`,
-        didYouMean(name, environments),
+        nearEnvironment(name),
       ),
     )
   }
@@ -35,7 +37,13 @@ export const references: CrossCheck = ({ read }) => {
   ) => {
     for (const [index, name] of (names ?? []).entries()) {
       if (typeof name !== 'string') continue
-      const problem = skill(read.skills, file, `${path}/${index}`, name)
+      const problem = skill(
+        read.skills,
+        nearSkill,
+        file,
+        `${path}/${index}`,
+        name,
+      )
       if (problem !== undefined) problems.push(problem)
     }
   }
@@ -50,7 +58,7 @@ export const references: CrossCheck = ({ read }) => {
             'project.yaml',
             `${path}/agent`,
             `the agent ${quoted(name)} has no file agents/${name}.md`,
-            didYouMean(name, agents),
+            nearAgent(name),
           ),
         )
       }
@@ -73,6 +81,7 @@ export const references: CrossCheck = ({ read }) => {
 // label, such as `tdd@stable`, names the skill registry of 0.3.
 function skill(
   skills: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  near: (given: string) => string | undefined,
   file: string,
   path: string,
   name: string,
@@ -92,7 +101,7 @@ function skill(
       file,
       path,
       `the skill ${quoted(name)} has no folder skills/${name}`,
-      didYouMean(name, Object.keys(skills)),
+      near(name),
     )
   }
   if (Object.hasOwn(folder, 'SKILL.md')) return undefined

@@ -1,6 +1,6 @@
 import type { ReadDefinition } from '../parse.ts'
 import { type Problem, withHint } from '../problem.ts'
-import { didYouMean, listed, quoted } from '../words.ts'
+import { listed, nearWords, quoted } from '../words.ts'
 import {
   addBit,
   type Bits,
@@ -54,6 +54,13 @@ export const shape: CrossCheck = ({ read }) => {
     })
   }
 
+  // The hints for the names of the stages of each level.
+  const nearIn = new Map(
+    graph.levels.map((level) => [
+      level,
+      nearWords(level.stages.map(({ name }) => name)),
+    ]),
+  )
   for (const stage of graph.stages) {
     for (const need of stage.needs ?? []) {
       if (need.stage !== undefined) {
@@ -72,10 +79,7 @@ export const shape: CrossCheck = ({ read }) => {
             path: need.path,
             message: `${quoted(stage.name)} needs ${quoted(need.name)}, and no stage has this name`,
           },
-          didYouMean(
-            need.name,
-            stage.level.stages.map(({ name }) => name),
-          ),
+          nearIn.get(stage.level)?.(need.name),
         ),
       )
     }
@@ -83,6 +87,7 @@ export const shape: CrossCheck = ({ read }) => {
 
   // A start of a process that holds no stage only follows from no_stages.
   const topNames = (graph.top?.stages ?? []).map(({ name }) => name)
+  const nearTop = nearWords(topNames)
   for (const start of graph.starts) {
     if (start.stage !== undefined || start.notRead) continue
     if (topNames.length === 0) continue
@@ -95,7 +100,7 @@ export const shape: CrossCheck = ({ read }) => {
           path: start.path,
           message: `the start ${quoted(start.name)} names no stage`,
         },
-        didYouMean(start.name, topNames),
+        nearTop(start.name),
       ),
     )
   }
