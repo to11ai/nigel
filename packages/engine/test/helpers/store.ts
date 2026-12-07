@@ -78,6 +78,28 @@ export const insertTask = (
     return id
   })
 
+/**
+ * Inserts a run of a stage by hand, in a task that `insertTask` made. It
+ * stands in for queuing a run, which comes with the runs.
+ */
+export const insertRun = (
+  on: Statements,
+  run: {
+    readonly id?: string
+    readonly task?: string
+    readonly stage?: string
+  } = {},
+) =>
+  Effect.gen(function* () {
+    const id = run.id ?? ids.run
+    yield* on.query('insert into runs (id, task, stage) values ($1, $2, $3)', [
+      id,
+      run.task ?? ids.task,
+      run.stage ?? 'planning',
+    ])
+    return id
+  })
+
 /** A project and one task in it, both made by hand. */
 export const insertProjectAndTask = (on: Statements) =>
   Effect.andThen(insertProject(on), insertTask(on))

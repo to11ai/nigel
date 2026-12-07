@@ -17,6 +17,7 @@ const named: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   'src/store/with-task.ts': [
     'the task of a change, before anything else that the change touches',
+    'a run of that task, after the task: a run belongs to one task',
   ],
 }
 

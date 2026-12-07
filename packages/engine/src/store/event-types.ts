@@ -35,12 +35,27 @@ const eventType = <P extends Schema.Top>(
   },
 ) => entry
 
+// The hash of an event: 32 bytes in hex. Why the flag `u`: without it the
+// published schema holds no pattern.
+const hash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))
+
 // The title of an artifact. A link can have one, and a document has one.
 const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
 })
 
 export const eventTypes = {
+  'agent.message': eventType({
+    class: 'stream',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'A whole message of the agent.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
   'artifact.added': eventType({
     class: 'process',
     v: 1,
@@ -75,6 +90,42 @@ export const eventTypes = {
       text: Schema.String.annotate({ description: 'The text of the comment.' }),
     }),
     content: ['text'],
+    endsAttempt: false,
+  }),
+  'run.ended': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      state: Schema.Literals(['succeeded', 'failed', 'cancelled']).annotate({
+        description: 'The state in which the run ended.',
+      }),
+      result: Schema.optionalKey(
+        Schema.Json.annotate({
+          description: 'The result of the run: a JSON value or a reference.',
+        }),
+      ),
+      // `append` adds these two when the chain of the attempt is open.
+      stream_events: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description: 'The number of the stream events of the attempt.',
+        }),
+      ),
+      stream_hash: Schema.optionalKey(
+        hash.annotate({
+          description:
+            'The hash of the last stream event of the attempt, or of its run.started event when it has none.',
+        }),
+      ),
+    }),
+    content: ['result'],
+    endsAttempt: true,
+  }),
+  'run.started': eventType({
+    class: 'process',
+    v: 1,
+    // No member.
+    payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
     endsAttempt: false,
   }),
 }
