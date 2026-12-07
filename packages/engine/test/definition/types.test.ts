@@ -325,6 +325,28 @@ describe('a value of with', () => {
   })
 })
 
+describe('the result of an action stage whose schema allows other fields', () => {
+  const open = (passes: string): readonly [string, string] => [
+    '            environment: docker-node\n',
+    `            environment: docker-node\n            result: { type: object, additionalProperties: true }\n            passes: '${passes}'\n`,
+  ]
+
+  test('still has ok and exit_code with their types', async () => {
+    expect(found(await changes([open("result.ok == ''yes''")]))).toEqual([
+      `error type_mismatch project.yaml ${check}/passes`,
+    ])
+  })
+
+  test('accepts every other name, of which nothing is known', async () => {
+    const files = await changes([open("result.ok && result.anything == ''x''")])
+    expect(
+      validateDefinition(files).problems.filter(
+        ({ level }) => level === 'error',
+      ),
+    ).toEqual([])
+  })
+})
+
 describe('an expression with an unknown name', () => {
   test('gets unknown_name and no type_mismatch that only follows from it', async () => {
     const files = await changes([

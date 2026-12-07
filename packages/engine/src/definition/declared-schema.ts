@@ -86,15 +86,22 @@ let compiled = 0
 export function compileSchema(schema: unknown): CompiledSchema {
   if (!library.validateSchema(schema as object)) {
     const [error] = library.errors ?? []
+    const path = segments(error?.instancePath ?? '')
+    // The other faults of the schema are reported as well, but none at,
+    // above or below the place that does not compile.
+    const beside = findingsIn(schema, []).filter(
+      (finding) => !nested(finding.path, path) && !nested(path, finding.path),
+    )
     return {
       schema: undefined,
       findings: [
         {
           level: 'error',
           code: 'result_schema',
-          path: segments(error?.instancePath ?? ''),
+          path,
           message: `the schema does not compile: ${metaMessage(error)}`,
         },
+        ...beside,
       ],
     }
   }
@@ -328,6 +335,8 @@ export type ValueShape =
       // The fields by name. Why a Map: a name such as `__proto__` finds
       // nothing that the map does not hold.
       readonly fields: ReadonlyMap<string, ValueShape>
+      // True when it holds other fields as well, of which nothing is known.
+      readonly open?: boolean
     }
   | { readonly type: 'list'; readonly items: ValueShape }
   | { readonly type: 'text' | 'integer' | 'boolean' | 'unknown' }
@@ -433,4 +442,12 @@ export function inside(at: string, path: ReadonlyArray<string>): string {
   const below = pointer(path)
   if (below === '/') return at
   return at === '/' ? below : `${at}${below}`
+}
+
+// Whether `inner` is `outer` or lies below it.
+function nested(
+  inner: ReadonlyArray<string>,
+  outer: ReadonlyArray<string>,
+): boolean {
+  return outer.every((segment, index) => inner[index] === segment)
 }

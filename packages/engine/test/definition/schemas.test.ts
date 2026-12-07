@@ -73,6 +73,19 @@ describe('a result that does not compile', () => {
     ])
   })
 
+  test('still gets the missing limit and the format beside it', async () => {
+    const problems = schemaProblems(
+      await planProperty(
+        '{ type: object, properties: { a: { type: strnig }, b: { type: string, pattern: "^b" }, c: { type: string, format: email } } }',
+      ),
+    )
+    expect(problems.map(({ code, path }) => `${code} ${path}`)).toEqual([
+      `result_schema ${plan}/result/properties/plan/properties/a/type`,
+      `schema_limit ${plan}/result/properties/plan/properties/b/pattern`,
+      `format_not_checked ${plan}/result/properties/plan/properties/c/format`,
+    ])
+  })
+
   test('with a keyword that the dialect does not know is result_schema at the keyword, with the nearest one', async () => {
     expect(
       schemaProblems(await planProperty('{ type: string, maxLenght: 3 }')),

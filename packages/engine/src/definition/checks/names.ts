@@ -261,6 +261,7 @@ function analyse(read: ReadDefinition): Analysis {
           continue
         }
         const field = at.fields.get(step.name)
+        if (field === undefined && at.open === true) return undefined
         if (field === undefined) {
           return withHint(
             {
@@ -460,6 +461,7 @@ function analyse(read: ReadDefinition): Analysis {
     } else if (
       typeof subject.field === 'string' &&
       result.shape.type === 'object' &&
+      result.shape.open !== true &&
       !result.shape.fields.has(subject.field)
     ) {
       problems.push(
@@ -504,7 +506,10 @@ function stageResult(
         ['exit_code', integer],
       ] as const
       if (shape === undefined) return { status: 'known', shape: object(engine) }
-      if (shape.type !== 'object') return { status: 'known', shape: unknown }
+      // A result that allows other fields keeps what the engine sets.
+      if (shape.type !== 'object') {
+        return { status: 'known', shape: { ...object(engine), open: true } }
+      }
       return {
         status: 'known',
         shape: object([...engine, ...shape.fields]),
