@@ -44,7 +44,10 @@ export interface TaskContext {
   readonly task: Task
   /** The time of the change, read once after the lock was taken. */
   readonly at: DateTime.Utc
-  /** Appends an event with the time of the change. */
+  /**
+   * Appends an event with the time of the change. The events of one change
+   * take the order of the calls, so a body appends one after another.
+   */
   readonly append: <T extends EventType>(
     event: NewEvent<T>,
   ) => Effect.Effect<Event, CanonicalError | DatabaseError>
