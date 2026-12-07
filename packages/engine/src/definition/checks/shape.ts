@@ -16,7 +16,6 @@ import {
   type GraphStage,
   type Level,
   type Need,
-  type ProcessGraph,
   processGraph,
   type Unchecked,
 } from './graph.ts'
@@ -151,8 +150,18 @@ export const shape: CrossCheck = ({ read }) => {
     }
   }
 
+  // The last stage inside each loop whose result a person should see: an
+  // action stage, and not a gate.
+  const lastInside = new Map(
+    graph.levels.map((level) => [
+      level.loop,
+      level.stages.findLast(
+        ({ stage }) => stage.kind === 'agent' || stage.kind === 'run',
+      ),
+    ]),
+  )
   for (const stage of graph.stages) {
-    const problem = approvalNeeds(read, graph, stage)
+    const problem = approvalNeeds(read, lastInside, stage)
     if (problem !== undefined) problems.push(problem)
   }
 
@@ -333,7 +342,8 @@ function order(level: Level): ReadonlyArray<Problem> {
 // it needs, and a loop has no result of its own.
 function approvalNeeds(
   read: ReadDefinition,
-  graph: ProcessGraph,
+  // The last action stage inside each loop.
+  lastInside: ReadonlyMap<GraphStage | undefined, GraphStage | undefined>,
   approval: GraphStage,
 ): Problem | undefined {
   const { name, stage, path, needs } = approval
@@ -361,13 +371,8 @@ function approvalNeeds(
   }
   const loop = need.stage
   if (loop?.stage.kind !== 'loop') return undefined
-  // The example names the last stage inside the loop whose result a person
-  // should see: an action stage, and not a gate.
-  const last = graph.levels
-    .find((level) => level.loop === loop)
-    ?.stages.findLast(
-      ({ stage }) => stage.kind === 'agent' || stage.kind === 'run',
-    )
+  // The example names the last action stage inside the loop.
+  const last = lastInside.get(loop)
   return {
     ...problem,
     message: `${quoted(name)} is an approval without "subject" and needs the loop ${quoted(loop.name)}, which has no result of its own`,

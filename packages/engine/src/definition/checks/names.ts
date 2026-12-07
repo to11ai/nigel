@@ -1,4 +1,4 @@
-import { JsonPointer, Result } from 'effect'
+import { Result } from 'effect'
 import type { ValueShape } from '../declared-schema.ts'
 import {
   type ExpressionRead,
@@ -172,29 +172,21 @@ function analyse(read: ReadDefinition): Analysis {
 
   // A name that no stage that was read has, while a stage of that name may
   // stand in a part that was not read. Its error is the notice.
-  const places = [
-    '/process/stages',
-    ...graph.stages.map(({ path }) => `${path}/loop/stages`),
-  ]
-  const mayStandUnread = (name: string) =>
-    places.some((place) => {
-      const at = `${place}/${JsonPointer.escapeToken(name)}`
-      const here = read.positionOf(file, at)
-      const above = read.positionOf(file, place)
-      return (
-        read.notRead(file, at) &&
-        (here?.line !== above?.line || here?.column !== above?.column)
-      )
-    })
+  const { mayStandUnread } = graph
 
-  // The stages inside a loop that have a result, for the hint of
+  // The stages inside each loop that have a result, for the hint of
   // `loop_result`.
+  const insideLoops = new Map<GraphStage, Array<string>>()
+  for (const { name, loops, stage } of graph.stages) {
+    if (stage.kind === 'loop') continue
+    for (const loop of loops) {
+      const inside = insideLoops.get(loop) ?? []
+      inside.push(quoted(name))
+      insideLoops.set(loop, inside)
+    }
+  }
   const loopResult = (loop: GraphStage, path: string): Problem => {
-    const inside = graph.stages
-      .filter(
-        ({ loops, stage }) => loops.includes(loop) && stage.kind !== 'loop',
-      )
-      .map(({ name }) => quoted(name))
+    const inside = insideLoops.get(loop) ?? []
     return withHint(
       {
         level: 'error',

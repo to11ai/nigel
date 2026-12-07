@@ -107,6 +107,10 @@ export interface ProcessGraph {
   readonly startsKnown: boolean
   // The first stage of the process with this name.
   readonly stage: (name: string) => GraphStage | undefined
+  // Whether a stage of this name may stand in a part that the parser did not
+  // read: the file holds its key in a map of stages, or inside a stage that
+  // may be a loop, and its stage was not read.
+  readonly mayStandUnread: (name: string) => boolean
   // Whether `later` follows from `earlier`: both stand in one level, and
   // `later` needs `earlier`, directly or through other stages. Nothing when
   // the order of their level is not known or they stand in two levels.
@@ -202,19 +206,41 @@ function build(read: ReadDefinition): ProcessGraph {
     if (!own.has(stage.name)) own.set(stage.name, stage)
     firstIn.set(stage.level.path, own)
   }
-  // The places where a stage may stand that the parser did not read: the
-  // maps of stages, and the inside of each stage that may be a loop. A name
-  // counts as a stage that was not read only where the file holds its key.
-  // Why: `notRead` is true below every place that was not read, so a loop
-  // that was not read would otherwise hold every name.
-  const places = [top, ...stages.map(({ path }) => `${path}/loop/stages`)]
-  const unreadAt = (place: string, name: string) => {
-    const at = `${place}/${JsonPointer.escapeToken(name)}`
-    return (
-      read.notRead(file, at) &&
-      !samePlace(read.positionOf(file, at), read.positionOf(file, place))
-    )
+  // The names of the stages that the parser did not read, by the place
+  // where they stand: the maps of stages, and the inside of each stage that
+  // may be a loop. A name counts as a stage that was not read only where
+  // the file holds its key. Why: `notRead` is true below every place that
+  // was not read, so a loop that was not read would otherwise hold every
+  // name. Why made once: a name is looked up for each need and each read,
+  // and asking every place for each of them takes minutes. Why only when a
+  // name is looked up: a file that was not read at all, such as one that
+  // passes a limit, is then not read for them.
+  let unread:
+    | {
+        readonly at: ReadonlyMap<string, ReadonlySet<string>>
+        readonly anywhere: ReadonlySet<string>
+      }
+    | undefined
+  const unreadNames = () => {
+    if (unread !== undefined) return unread
+    const at = new Map<string, Set<string>>()
+    const anywhere = new Set<string>()
+    const places = [top, ...stages.map(({ path }) => `${path}/loop/stages`)]
+    for (const place of places) {
+      for (const name of read.keysAt(file, place)) {
+        if (!read.notRead(file, `${place}/${JsonPointer.escapeToken(name)}`)) {
+          continue
+        }
+        at.set(place, (at.get(place) ?? new Set()).add(name))
+        anywhere.add(name)
+      }
+    }
+    unread = { at, anywhere }
+    return unread
   }
+  const unreadAt = (place: string, name: string) =>
+    unreadNames().at.get(place)?.has(name) === true
+  const mayStandUnread = (name: string) => unreadNames().anywhere.has(name)
   // A stage of the own level comes first, also one that was not read, so a
   // name does not bind to a stage of the same name in another level.
   const named = (name: string, level: string | undefined) => {
@@ -224,8 +250,7 @@ function build(read: ReadDefinition): ProcessGraph {
       return { stage: undefined, notRead: true }
     }
     const stage = first.get(name)
-    const notRead =
-      stage === undefined && places.some((place) => unreadAt(place, name))
+    const notRead = stage === undefined && mayStandUnread(name)
     return { stage, notRead }
   }
 
@@ -284,6 +309,7 @@ function build(read: ReadDefinition): ProcessGraph {
     starts,
     startsKnown,
     stage: (name) => first.get(name),
+    mayStandUnread,
     followsFrom,
     needsForRead: (reader, stage) => {
       let unknown = false

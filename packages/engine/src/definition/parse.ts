@@ -7,7 +7,7 @@ import { environmentForms, fileNameForm, projectForms } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
 import { definitionLimits, limitPassed } from './limits.ts'
-import { type Position, positionsIn } from './position.ts'
+import { keysIn, type Position, positionsIn } from './position.ts'
 import { once, type Problem, pointer, segmentsOf } from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchema, type ResultSchemas } from './result.ts'
@@ -70,6 +70,10 @@ export interface ReadDefinition {
   // The position of a path in a file, as a problem has it: the key that the
   // path names, or the nearest key above it that the file holds.
   readonly positionOf: (file: string, path: string) => Position | undefined
+  // The names that a file holds at a path, read or not: the keys of a map,
+  // or the indexes of a list, in the order of the file. None for a path
+  // that the file does not hold or that holds neither.
+  readonly keysAt: (file: string, path: string) => ReadonlyArray<string>
 }
 
 // A place in a file of a definition.
@@ -104,6 +108,7 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
         project: undefined,
         notRead: (file) => Object.hasOwn(files, file),
         positionOf: positionsIn(files),
+        keysAt: keysIn(files),
       },
     }
   }
@@ -281,6 +286,7 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     resultFrom,
     notRead,
     positionOf,
+    keysAt: keysIn(files, parsed),
   }
   // Without an error, every part of every file was read, and what was read
   // is the definition.

@@ -72,4 +72,23 @@ describe('a process near the limit of a file', () => {
     ])
     expect(took).toBeLessThan(bound)
   }, 60_000)
+
+  test('7,500 stages, each reading the result of a stage that no stage is', async () => {
+    const count = 7_500
+    const chain = Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        `${index > 0 ? `      needs: s${index - 1}\n` : ''}      when: 'has(task.results.nosuch${index})'\n`,
+      ),
+    ).join('')
+    const { problems, took } = await validated('s0', chain)
+    const unknown = problems.filter(({ code }) => code === 'unknown_name')
+    expect(unknown).toHaveLength(count)
+    expect(unknown[1]).toMatchObject({
+      path: '/process/stages/s1/when',
+      message:
+        '"task.results.nosuch1" names no stage: no stage has the name "nosuch1"',
+    })
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
 })
