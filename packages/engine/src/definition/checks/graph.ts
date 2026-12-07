@@ -186,7 +186,10 @@ function build(read: ReadDefinition): ProcessGraph {
     if (!first.has(stage.name)) first.set(stage.name, stage)
   }
   // The places where a stage may stand that the parser did not read: the
-  // maps of stages, and the inside of each stage that may be a loop.
+  // maps of stages, and the inside of each stage that may be a loop. A name
+  // counts as a stage that was not read only where the file holds its key.
+  // Why: `notRead` is true below every place that was not read, so a loop
+  // that was not read would otherwise hold every name.
   const places = [top, ...stages.map(({ path }) => `${path}/loop/stages`)]
   const named = (name: string, level: string | undefined) => {
     const own =
@@ -196,9 +199,13 @@ function build(read: ReadDefinition): ProcessGraph {
     const stage = own ?? first.get(name)
     const notRead =
       stage === undefined &&
-      places.some((place) =>
-        read.notRead(file, `${place}/${JsonPointer.escapeToken(name)}`),
-      )
+      places.some((place) => {
+        const at = `${place}/${JsonPointer.escapeToken(name)}`
+        return (
+          read.notRead(file, at) &&
+          !samePlace(read.positionOf(file, at), read.positionOf(file, place))
+        )
+      })
     return { stage, notRead }
   }
 
@@ -272,7 +279,9 @@ function build(read: ReadDefinition): ProcessGraph {
       let unknown = false
       for (const later of [reader, ...reader.loops]) {
         for (const earlier of [stage, ...stage.loops]) {
-          if (later.level !== earlier.level) continue
+          // A loop that holds both says nothing: it does not follow from
+          // itself, and its own level need not be known.
+          if (later === earlier || later.level !== earlier.level) continue
           const answer = followsFrom(later, earlier)
           if (answer === true) return true
           if (answer === undefined) unknown = true

@@ -194,6 +194,25 @@ describe('unknown_stage', () => {
   })
 })
 
+describe('a loop that was not read', () => {
+  test('leaves a needs elsewhere that names no stage unknown_stage', async () => {
+    const validated = validateDefinition(
+      await changed('project.yaml', [
+        ['needs: implement\n', 'needs: implemnt\n'],
+        [
+          '    merged:\n',
+          '    side:\n      needs: build\n      loop: 3\n    merged:\n',
+        ],
+      ]),
+    )
+    expect(
+      validated.problems
+        .filter(({ code }) => code === 'unknown_stage')
+        .map(({ path }) => path),
+    ).toEqual([`${check}/needs`])
+  })
+})
+
 describe('need_outside_loop', () => {
   test('a needs from outside a loop into it is an error with a hint to need the loop', async () => {
     const validated = validateDefinition(
