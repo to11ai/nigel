@@ -19,6 +19,16 @@ describe('finding a task', () => {
     ),
   )
 
+  it.effect('finds the task with the highest number that a task can have', () =>
+    withStore(({ app, owner }) =>
+      Effect.gen(function* () {
+        const last = yield* newId('tsk', DateTime.makeUnsafe(0))
+        yield* insertTask(owner, { id: last, number: 2_147_483_647 })
+        assert.strictEqual(yield* findTask(app, 'api#2147483647'), last)
+      }),
+    ),
+  )
+
   it.effect('finds the task of the project that the short form names', () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
@@ -38,6 +48,7 @@ describe('finding a task', () => {
     ['an unknown id', 'tsk_01m904g9m0fparxt416r4hcvva'],
     ['a number with a leading zero', 'api#01'],
     ['a number above any number of a task', 'api#99999999999'],
+    ['the number after the highest number of a task', 'api#2147483648'],
     ['a text of another form', 'api-1'],
     ['a project without a number', 'api#'],
     ['an id of a project', 'prj_01m8xj3jm0ebsacsd61g9d528r'],

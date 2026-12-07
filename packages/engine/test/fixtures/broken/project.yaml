@@ -1,0 +1,52 @@
+schema: v1
+name: issue-to-pr
+description: Takes a labelled issue of acme/api to a merged pull request.
+colour: blue
+budget: { tokens: 5000000, duration: 6h }
+retention: { stream: 90d }
+boards:
+  - connector: slack
+    channel: C0123456789
+process:
+  start: planning
+  stages:
+    planning:
+      loop:
+        stages:
+          plan:
+            agent: planner
+            prompt: Read the issue. Write a short plan. Ask if anything is unclear. Do not edit code.
+            result:
+              type: object
+              required: [plan]
+              properties:
+                plan: { type: string }
+          plan_approval:
+            needs: plan
+            description: A person approves every plan.
+            approval: { who: approver, timeout: 72h }
+    build:
+      needs: planning
+      when: task.results.plan_aproval.approved
+      loop:
+        stages:
+          implement:
+            agent: builder
+            prompt: Implement the approved plan on the current branch. Push it and open a pull request. Do not merge.
+            result:
+              type: object
+              required: [pr_url]
+              properties:
+                pr_url: { type: string }
+            artifacts:
+              - url: result.pr_url
+          check:
+            needs: implemnt
+            run: npm test
+            environment: docker-node
+    merged:
+      needs: build
+      signal:
+        on: { connector: github, event: pull_request.closed }
+        timeout: 14d
+      passes: result.payload.merged &&
