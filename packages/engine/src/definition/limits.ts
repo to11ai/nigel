@@ -48,6 +48,10 @@ export const expressionLimits = {
   listItems: 1_000,
   // The characters of a text that `matches` reads, counted as code points.
   matchesCharacters: 1_000,
+  // The bytes of a text that an evaluation gives, such as a value of
+  // `with`, in its UTF-8 form. A KB is 1024 bytes, as the limits of a
+  // definition count it.
+  textBytes: 32 * 1024,
   // The time that one evaluation may take. A second line: every other limit
   // holds on its own.
   deadline: 1_000 as Milliseconds,

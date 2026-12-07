@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import {
   type ExpressionVariables,
   evaluateCondition,
+  evaluateText,
   evaluateValue,
 } from '../../src/definition/expression.ts'
 
@@ -430,5 +431,123 @@ describe('the deadline of an evaluation', () => {
         assert.strictEqual(error.code, 'timeout')
         assert.isBelow(performance.now() - started, 3_000)
       }),
+  )
+})
+
+describe('evaluating a text', () => {
+  it.effect('gives the text when the value is text', () =>
+    Effect.gen(function* () {
+      assert.strictEqual(
+        yield* evaluateText(
+          'task.results.implement.commit',
+          variables({ results: { implement: { commit: 'a1b2c3' } } }),
+        ),
+        'a1b2c3',
+      )
+      assert.strictEqual(
+        yield* evaluateText(
+          'string(task.visits.plan)',
+          variables({ visits: { plan: 2 } }),
+        ),
+        '2',
+      )
+    }),
+  )
+
+  it.effect(
+    'a value that is no text fails with type_mismatch, which names its type, and is never written out',
+    () =>
+      Effect.gen(function* () {
+        const result = {
+          count: 2,
+          ratio: 0.5,
+          done: true,
+          items: ['a'],
+          report: { a: 'b' },
+          nothing: null,
+        }
+        for (const [text, words] of [
+          ['result.count', 'a whole number'],
+          ['result.ratio', 'a number with a fraction'],
+          ['result.done', 'true or false'],
+          ['result.items', 'a list'],
+          ['result.report', 'a map'],
+          ['result.nothing', 'null'],
+        ] as const) {
+          const error = yield* Effect.flip(
+            evaluateText(text, variables({ result })),
+          )
+          assert.strictEqual(error._tag, 'ExpressionError', text)
+          assert.strictEqual(error.code, 'type_mismatch', text)
+          assert.include(error.message, words, text)
+        }
+      }),
+  )
+
+  it.effect(
+    'a field of the payload of a signal gate that holds a whole number fails, and inside string(...) gives the text',
+    () =>
+      Effect.gen(function* () {
+        const task = variables({
+          results: { merged: { payload: { number: 42 } } },
+        })
+        const error = yield* Effect.flip(
+          evaluateText('task.results.merged.payload.number', task),
+        )
+        assert.strictEqual(error.code, 'type_mismatch')
+        assert.include(error.message, 'a whole number')
+        assert.strictEqual(
+          yield* evaluateText(
+            'string(task.results.merged.payload.number)',
+            task,
+          ),
+          '42',
+        )
+      }),
+  )
+
+  it.effect(
+    'a text of 32 KB is given, and one of a byte more fails with limit and is never cut',
+    () =>
+      Effect.gen(function* () {
+        const kb32 = 32 * 1024
+        assert.strictEqual(
+          yield* evaluateText(
+            'result.text',
+            variables({ result: { text: 'a'.repeat(kb32) } }),
+          ),
+          'a'.repeat(kb32),
+        )
+        const error = yield* Effect.flip(
+          evaluateText(
+            'result.text',
+            variables({ result: { text: 'a'.repeat(kb32 + 1) } }),
+          ),
+        )
+        assert.strictEqual(error._tag, 'ExpressionError')
+        assert.strictEqual(error.code, 'limit')
+        assert.include(error.message, '32 KB')
+      }),
+  )
+
+  it.effect('the limit counts the bytes of the text in UTF-8', () =>
+    Effect.gen(function* () {
+      // "€" takes 3 bytes: 10,922 of them are 32,766 bytes, 10,923 are
+      // 32,769.
+      assert.strictEqual(
+        (yield* evaluateText(
+          'result.text',
+          variables({ result: { text: '€'.repeat(10_922) } }),
+        )).length,
+        10_922,
+      )
+      const error = yield* Effect.flip(
+        evaluateText(
+          'result.text',
+          variables({ result: { text: '€'.repeat(10_923) } }),
+        ),
+      )
+      assert.strictEqual(error.code, 'limit')
+    }),
   )
 })

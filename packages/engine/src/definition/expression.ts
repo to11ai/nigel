@@ -7,6 +7,7 @@ import {
   ParseError,
 } from '@marcbachmann/cel-js'
 import { Effect, Result, Schema } from 'effect'
+import type { ValueShape } from './declared-schema.ts'
 import { expressionLimits } from './limits.ts'
 import { compilePattern } from './pattern.ts'
 
@@ -240,6 +241,38 @@ export const evaluateCondition = (
       }),
   )
 
+// Evaluates an expression to a text, such as a value of `with`. Any other
+// value fails: nothing is turned into text in silence. A text over the limit
+// fails as well, and is never cut.
+export const evaluateText = (
+  text: string,
+  variables: ExpressionVariables,
+): Effect.Effect<string, ExpressionError> =>
+  Effect.flatMap(
+    Effect.filterOrFail(
+      evaluate(text, variables),
+      (value): value is string => typeof value === 'string',
+      (value) =>
+        new ExpressionError({
+          code: 'type_mismatch',
+          message: `the value is a text, and this one is ${kindOf(value)}; write string(...) around a whole number or around true or false`,
+          cause: undefined,
+        }),
+    ),
+    (value) => {
+      const bytes = Buffer.byteLength(value, 'utf8')
+      return bytes > expressionLimits.textBytes
+        ? Effect.fail(
+            new ExpressionError({
+              code: 'limit',
+              message: `a text that an expression gives is at most ${expressionLimits.textBytes / 1024} KB, and this one has ${bytes.toLocaleString('en-US')} bytes`,
+              cause: undefined,
+            }),
+          )
+        : Effect.succeed(value)
+    },
+  )
+
 // Evaluates an expression to a value of plain data.
 export const evaluateValue = (
   text: string,
@@ -303,23 +336,162 @@ for (const [index, left] of comparedTypes.entries()) {
 // `matches(text, pattern)` is true when the pattern is found somewhere in
 // the text. It runs on the pattern engine of nigel, whose time grows only
 // with the length of the text, and it reads a text of at most the limit.
-environment.registerFunction(
-  'matches(string, string): bool',
-  (text: string, source: string) => {
-    const characters = codePoints(text)
-    if (characters > expressionLimits.matchesCharacters) {
-      throw new Fault(
-        'limit',
-        `matches reads a text of at most ${expressionLimits.matchesCharacters.toLocaleString('en-US')} characters, and this one has ${characters.toLocaleString('en-US')}`,
-      )
+const matchesSignature = 'matches(string, string): bool'
+function matches(text: string, source: string): boolean {
+  const characters = codePoints(text)
+  if (characters > expressionLimits.matchesCharacters) {
+    throw new Fault(
+      'limit',
+      `matches reads a text of at most ${expressionLimits.matchesCharacters.toLocaleString('en-US')} characters, and this one has ${characters.toLocaleString('en-US')}`,
+    )
+  }
+  const pattern = compilePattern(source)
+  if (Result.isFailure(pattern)) {
+    throw new Fault('parse', pattern.failure.message)
+  }
+  return pattern.success.test(text)
+}
+environment.registerFunction(matchesSignature, matches)
+
+// The environment that checks types, without the `==` above for unlike
+// types. Why a second one: with those operators the checker of the library
+// accepts `int == string`. A whole number and a number with a fraction
+// compare by value, as at run time. Each check takes a copy and declares
+// its variables there.
+const checker = new Environment({
+  limits: { maxDepth: expressionLimits.depth + 1 },
+}).registerFunction(matchesSignature, matches)
+for (const pair of ['int == double', 'int == uint', 'uint == double']) {
+  checker.registerOperator(
+    pair,
+    (a: unknown, b: unknown) => Number(a) === Number(b),
+  )
+}
+
+// What the checker knows about the type of a whole expression.
+export interface ExpressionType {
+  readonly kind:
+    | 'unknown'
+    | 'boolean'
+    | 'text'
+    | 'integer'
+    | 'fraction'
+    | 'other'
+  // The type in words, such as "a whole number".
+  readonly words: string
+}
+
+// Checks that a parsed expression fits the types of its variables, each
+// given by its shape, and gives the type of the whole expression. A fault is
+// the message of a type that does not fit, which holds the types. Nothing is
+// objected where nothing is known. It does not throw.
+export function checkTypes(
+  parsed: ParsedExpression,
+  variables: ReadonlyMap<string, ValueShape>,
+): Result.Result<ExpressionType, string> {
+  const typed = checkIn(parsed.text, variables, 'fields')
+  if (typed.valid) return Result.succeed(typeOfWhole(typed.type))
+  if (typed.error instanceof ParseError || isNameFault(typed.error)) {
+    return Result.succeed(unknownType)
+  }
+  if (!typed.error?.summary.includes(objectType)) {
+    return Result.fail(typeFault(typed.error))
+  }
+  // Why a second check: the library gives an object with fields no `size`,
+  // no `in`, no macro and no `==`, which a map has at run time. Where the
+  // fault names an object, the same expression is checked with each object
+  // as a map whose values are not known.
+  const maps = checkIn(parsed.text, variables, 'maps')
+  if (
+    maps.valid ||
+    maps.error instanceof ParseError ||
+    isNameFault(maps.error)
+  ) {
+    return Result.succeed(unknownType)
+  }
+  return Result.fail(typeFault(maps.error))
+}
+
+const unknownType: ExpressionType = { kind: 'unknown', words: 'not known' }
+
+// A name that nothing declares is the fault of the check of names, which
+// gives it the code `unknown_name`, so no type is objected for it.
+function isNameFault(error: { readonly code: string } | undefined): boolean {
+  return error?.code === 'unknown_variable' || error?.code === 'no_such_key'
+}
+
+// The start of the name of each type that stands for an object with fields.
+const objectType = 'nigel.Object'
+
+function checkIn(
+  text: string,
+  variables: ReadonlyMap<string, ValueShape>,
+  objects: 'fields' | 'maps',
+) {
+  const environment = checker.clone()
+  const names = new Map<ValueShape, string>()
+  const typeOf = (shape: ValueShape): string => {
+    switch (shape.type) {
+      case 'text':
+        return 'string'
+      case 'integer':
+        return 'int'
+      case 'boolean':
+        return 'bool'
+      case 'unknown':
+        return 'dyn'
+      case 'list':
+        return `list<${typeOf(shape.items)}>`
+      case 'object': {
+        if (objects === 'maps') return 'map<string, dyn>'
+        const known = names.get(shape)
+        if (known !== undefined) return known
+        const name = `${objectType}${names.size + 1}`
+        names.set(shape, name)
+        const fields = Object.fromEntries(
+          [...shape.fields].map(([field, value]) => [field, typeOf(value)]),
+        )
+        environment.registerType({ name, fields })
+        return name
+      }
     }
-    const pattern = compilePattern(source)
-    if (Result.isFailure(pattern)) {
-      throw new Fault('parse', pattern.failure.message)
-    }
-    return pattern.success.test(text)
-  },
-)
+  }
+  for (const [name, shape] of variables) {
+    environment.registerVariable(name, typeOf(shape))
+  }
+  return environment.check(text)
+}
+
+// The message of a type that does not fit, with an object named a map.
+function typeFault(
+  error:
+    | { readonly summary: string; readonly range?: { readonly start: number } }
+    | undefined,
+): string {
+  const summary = (error?.summary ?? '').replaceAll(/nigel\.Object\d+/gu, 'map')
+  const at = error?.range?.start
+  const where = at === undefined ? '' : `, at character ${at + 1}`
+  return `the types do not fit: ${summary}${where}`
+}
+
+// The type of a whole expression, as the checker names it, in words.
+function typeOfWhole(type: string | undefined): ExpressionType {
+  if (type === undefined || type === 'dyn') return unknownType
+  if (type === 'bool') return { kind: 'boolean', words: 'true or false' }
+  if (type === 'string') return { kind: 'text', words: 'a text' }
+  if (type === 'int' || type === 'uint') {
+    return { kind: 'integer', words: 'a whole number' }
+  }
+  if (type === 'double') {
+    return { kind: 'fraction', words: 'a number with a fraction' }
+  }
+  if (type === 'null') return { kind: 'other', words: 'null' }
+  if (type.startsWith('list<')) return { kind: 'other', words: 'a list' }
+  if (type.startsWith('map<') || type.startsWith(objectType)) {
+    return { kind: 'other', words: 'a map' }
+  }
+  return { kind: 'other', words: `a value of the type ${type}` }
+}
 
 function compile(text: string) {
   const characters = codePoints(text)
