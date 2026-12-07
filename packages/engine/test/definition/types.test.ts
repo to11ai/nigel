@@ -1,0 +1,328 @@
+import { describe, expect, test } from 'vitest'
+import { validateDefinition } from '../../src/definition/validate.ts'
+import { changed } from '../helpers/changed.ts'
+import { fixture } from '../helpers/fixtures.ts'
+
+// An expression fits the types that the schemas declare, and its whole type
+// fits its key. Both are found when the definition is checked.
+
+function typeProblems(files: Record<string, string>) {
+  return validateDefinition(files).problems.filter(
+    ({ code }) => code === 'type_mismatch',
+  )
+}
+
+// Each problem of types as its level, code, file and path.
+function found(files: Record<string, string>) {
+  return typeProblems(files).map(
+    ({ level, code, file, path }) => `${level} ${code} ${file} ${path}`,
+  )
+}
+
+// The example with more texts of project.yaml replaced, each `[from, to]`
+// once.
+async function changes(replacements: ReadonlyArray<readonly [string, string]>) {
+  const [[from, to] = ['', ''], ...rest] = replacements
+  const files = await changed('project.yaml', from, to)
+  for (const [before, after] of rest) {
+    const text = files['project.yaml'] ?? ''
+    if (!text.includes(before)) throw new Error(`project.yaml has no ${before}`)
+    files['project.yaml'] = text.replace(before, after)
+  }
+  return files
+}
+
+const stages = '/process/stages'
+const plan = `${stages}/planning/loop/stages/plan`
+const implement = `${stages}/build/loop/stages/implement`
+const check = `${stages}/build/loop/stages/check`
+
+// The fields that the result of `plan` declares next to `plan`.
+const planFields = (fields: string): readonly [string, string] => [
+  '                plan: { type: string }\n',
+  `                plan: { type: string }\n${fields}`,
+]
+
+// A `when` on `check`, the last stage of `build`.
+const checkWhen = (when: string): readonly [string, string] => [
+  '            needs: implement\n',
+  `            needs: implement\n            when: '${when}'\n`,
+]
+
+// A key of `implement`, written after its artifacts.
+const implementKey = (line: string): readonly [string, string] => [
+  '              - url: result.pr_url\n',
+  `              - url: result.pr_url\n            ${line}\n`,
+]
+
+describe('the example issue-to-pr', () => {
+  test('gets no type_mismatch', async () => {
+    expect(typeProblems(await fixture('issue-to-pr'))).toEqual([])
+  })
+})
+
+describe('a comparison of two types that can never be equal', () => {
+  test('a field declared as a whole number with a text is type_mismatch, and the message holds the two types', async () => {
+    const files = await changes([
+      planFields('                count: { type: integer }\n'),
+      checkWhen("task.results.plan.count == ''2''"),
+    ])
+    expect(typeProblems(files)).toEqual([
+      {
+        level: 'error',
+        code: 'type_mismatch',
+        file: 'project.yaml',
+        path: `${check}/when`,
+        line: 44,
+        column: 13,
+        message: expect.stringMatching(/int == string/u),
+      },
+    ])
+  })
+
+  test('the same field compared with a whole number passes', async () => {
+    const files = await changes([
+      planFields('                count: { type: integer }\n'),
+      checkWhen('task.results.plan.count == 2'),
+    ])
+    expect(found(files)).toEqual([])
+  })
+
+  test('an item of a list of texts with a whole number is type_mismatch', async () => {
+    const files = await changes([
+      planFields(
+        '                tags: { type: array, items: { type: string } }\n',
+      ),
+      checkWhen('task.results.plan.tags.exists(t, t == 1)'),
+    ])
+    expect(typeProblems(files)).toEqual([
+      expect.objectContaining({
+        path: `${check}/when`,
+        message: expect.stringMatching(/string == int/u),
+      }),
+    ])
+  })
+
+  test('an item of task.labels with a whole number is type_mismatch', async () => {
+    const files = await changes([checkWhen('task.labels[0] == 1')])
+    expect(found(files)).toEqual([
+      `error type_mismatch project.yaml ${check}/when`,
+    ])
+  })
+
+  test('approved of an approval with a whole number is type_mismatch', async () => {
+    const files = await changes([
+      checkWhen('task.results.plan_approval.approved == 1'),
+    ])
+    expect(typeProblems(files)).toEqual([
+      expect.objectContaining({
+        path: `${check}/when`,
+        message: expect.stringMatching(/bool == int/u),
+      }),
+    ])
+  })
+
+  test('a whole number compares with a number with a fraction', async () => {
+    const files = await changes([checkWhen('task.visits.plan == 1.0')])
+    expect(found(files)).toEqual([])
+  })
+})
+
+describe('an operator or a function that does not fit its types', () => {
+  test.each([
+    ['&& on a whole number', 'task.visits.plan && true', /int/u],
+    ['matches on a whole number', 'matches(task.visits.plan, "a")', /int/u],
+    [
+      '+ of a text and a whole number',
+      '"a" + task.visits.plan == "a1"',
+      /string \+ int/u,
+    ],
+  ])('%s is type_mismatch', async (_, when, words) => {
+    const files = await changes([checkWhen(when)])
+    expect(typeProblems(files)).toEqual([
+      expect.objectContaining({
+        code: 'type_mismatch',
+        path: `${check}/when`,
+        message: expect.stringMatching(words),
+      }),
+    ])
+  })
+
+  test('what a map allows passes on a result: size, in, a macro and ==', async () => {
+    const files = await changes([
+      checkWhen(
+        'size(task.results.plan) > 0 && "plan" in task.results.plan && task.visits.exists(s, s == "plan") && task.results.plan == task.results.plan',
+      ),
+    ])
+    expect(found(files)).toEqual([])
+  })
+
+  test('a result compared with a whole number is type_mismatch', async () => {
+    const files = await changes([implementKey('passes: result == 1')])
+    expect(typeProblems(files)).toEqual([
+      expect.objectContaining({
+        path: `${implement}/passes`,
+        message: expect.stringMatching(/map.* == int/u),
+      }),
+    ])
+  })
+})
+
+describe('where nothing is known about a value, nothing is objected', () => {
+  test.each([
+    [
+      'a field declared as a number',
+      '                size: { type: number }\n',
+      'task.results.plan.size == "a"',
+    ],
+    [
+      'a part under oneOf',
+      '                either: { oneOf: [{ type: string }, { type: integer }] }\n',
+      'task.results.plan.either == "a" && task.results.plan.either == 1',
+    ],
+  ])('%s', async (_, field, when) => {
+    const files = await changes([planFields(field), checkWhen(when)])
+    expect(found(files)).toEqual([])
+  })
+
+  test('the payload of a signal gate', async () => {
+    const files = await changed(
+      'project.yaml',
+      '      passes: result.payload.merged\n',
+      '      passes: result.payload.merged == "yes" && result.payload.count == 1\n',
+    )
+    expect(found(files)).toEqual([])
+  })
+})
+
+describe('the whole type of a key', () => {
+  test.each([
+    ['when', checkWhen('task.visits.plan'), `${check}/when`],
+    [
+      'passes',
+      implementKey('passes: size(result.pr_url)'),
+      `${implement}/passes`,
+    ],
+    ['stops', implementKey('stops: result.pr_url'), `${implement}/stops`],
+  ])(
+    '%s that is not true or false is type_mismatch',
+    async (key, change, path) => {
+      const problems = typeProblems(await changes([change]))
+      expect(problems).toEqual([
+        expect.objectContaining({
+          level: 'error',
+          code: 'type_mismatch',
+          path,
+          message: expect.stringContaining(key),
+        }),
+      ])
+      expect(problems[0]?.message).toMatch(/true or false/u)
+    },
+  )
+
+  test('a passes that is a number is type_mismatch at the passes', async () => {
+    const files = await changes([
+      planFields('                score: { type: integer }\n'),
+      [
+        '            prompt: Read the issue.',
+        '            passes: result.score\n            prompt: Read the issue.',
+      ],
+    ])
+    expect(typeProblems(files)).toEqual([
+      expect.objectContaining({
+        path: `${plan}/passes`,
+        message: expect.stringContaining('a whole number'),
+      }),
+    ])
+  })
+
+  test.each([
+    ['url', '- url: task.visits.implement'],
+    ['document', '- { document: result.pr_url == "", title: Link }'],
+  ])(
+    '%s of an artifact that is no text is type_mismatch',
+    async (key, line) => {
+      const files = await changed(
+        'project.yaml',
+        '              - url: result.pr_url\n',
+        `              ${line}\n`,
+      )
+      expect(typeProblems(files)).toEqual([
+        expect.objectContaining({
+          path: `${implement}/artifacts/0/${key}`,
+          message: expect.stringContaining('text'),
+        }),
+      ])
+    },
+  )
+
+  test('a when whose type is not known passes', async () => {
+    const files = await changes([
+      checkWhen('task.results.merged.payload.merged'),
+    ])
+    expect(found(files)).toEqual([])
+  })
+})
+
+describe('a value of with', () => {
+  test.each([
+    ['a whole number', 'task.visits.plan'],
+    ['true or false', 'task.results.plan_approval.approved'],
+  ])(
+    'that is %s is type_mismatch, and the hint says to write string(...)',
+    async (words, value) => {
+      const files = await changes([implementKey(`with: { N: ${value} }`)])
+      expect(typeProblems(files)).toEqual([
+        expect.objectContaining({
+          level: 'error',
+          code: 'type_mismatch',
+          path: `${implement}/with/N`,
+          message: expect.stringContaining(words),
+          hint: expect.stringContaining('string(...)'),
+        }),
+      ])
+    },
+  )
+
+  test('that is a list is type_mismatch', async () => {
+    const files = await changes([implementKey('with: { N: task.labels }')])
+    expect(typeProblems(files)).toEqual([
+      expect.objectContaining({
+        path: `${implement}/with/N`,
+        message: expect.stringContaining('a list'),
+      }),
+    ])
+  })
+
+  test.each([
+    ['a whole number inside string(...)', 'string(task.visits.plan)'],
+    [
+      'true or false inside string(...)',
+      'string(task.results.plan_approval.approved)',
+    ],
+    ['a text', 'task.results.plan.plan'],
+    [
+      'a field of the payload of a signal gate',
+      'task.results.merged.payload.number',
+    ],
+  ])('that is %s passes', async (_, value) => {
+    const files = await changes([implementKey(`with: { N: ${value} }`)])
+    expect(found(files)).toEqual([])
+  })
+})
+
+describe('an expression with an unknown name', () => {
+  test('gets unknown_name and no type_mismatch that only follows from it', async () => {
+    const files = await changes([
+      planFields('                count: { type: integer }\n'),
+      checkWhen("task.results.plan.cont == ''2''"),
+    ])
+    expect(
+      validateDefinition(files)
+        .problems.filter(({ code }) =>
+          ['unknown_name', 'type_mismatch'].includes(code),
+        )
+        .map(({ code }) => code),
+    ).toEqual(['unknown_name'])
+  })
+})

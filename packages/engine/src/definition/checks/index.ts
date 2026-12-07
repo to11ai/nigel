@@ -5,6 +5,7 @@ import { notActedOn } from './not-acted-on.ts'
 import { references } from './references.ts'
 import { schemas } from './schemas.ts'
 import { shape } from './shape.ts'
+import { types } from './types.ts'
 
 // Every cross-check that `validateDefinition` runs, in the order in which
 // their problems are reported. Each check is one module of this folder and
@@ -18,4 +19,5 @@ export const crossChecks: ReadonlyArray<CrossCheck> = [
   schemas,
   notActedOn,
   names,
+  types,
 ]
