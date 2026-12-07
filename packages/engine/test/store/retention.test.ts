@@ -7,7 +7,7 @@ import type { Actor } from '../../src/store/event.ts'
 import { newId } from '../../src/store/ids.ts'
 import { applyRetention } from '../../src/store/retention.ts'
 import { readThread, verifyThread } from '../../src/store/thread.ts'
-import type { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
 import { type TestDatabaseService, testDatabase } from '../helpers/database.ts'
@@ -403,6 +403,37 @@ describe('retention', () => {
           )
         }),
       ),
+  )
+
+  it.effect('reads the time inside a transaction', () =>
+    withDatabase((database) =>
+      Effect.gen(function* () {
+        const project = yield* applyProject()
+        const { task } = yield* taskWithOutput(database, project)
+        yield* end(task)
+        yield* TestClock.adjust(90 * day)
+        // A clock that asks twice for the id of the transaction it reads on,
+        // and counts the reads whose two answers differ.
+        let outside = 0
+        const clock = TransactionClock.of({
+          time: (tx) =>
+            Effect.gen(function* () {
+              const xact = 'select pg_current_xact_id()::text as id'
+              const [first] = yield* tx.query(xact)
+              const [second] = yield* tx.query(xact)
+              if (first?.id !== second?.id) outside += 1
+              return yield* DateTime.now
+            }),
+        })
+        assert.strictEqual(
+          yield* applyRetention().pipe(
+            Effect.provideService(TransactionClock, clock),
+          ),
+          1,
+        )
+        assert.strictEqual(outside, 0)
+      }),
+    ),
   )
 
   it.effect('does nothing for the task in a second round', () =>

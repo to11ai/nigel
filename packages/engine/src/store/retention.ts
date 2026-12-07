@@ -36,26 +36,33 @@ export const applyRetention = Effect.fnUntraced(function* (): Effect.fn.Return<
   let applied = 0
   for (const project of projects) {
     const snapshot = yield* activeDefinition(database, String(project.id))
-    const kept = snapshot?.definition.project.retention.stream
-    if (kept === undefined) continue
-    // The tasks that look due, found without a lock. The change of each task
-    // checks again under its lock.
-    const now = yield* clock.time(database)
-    const due = yield* database.query(
-      `select id from tasks
-        where project = $1 and state in ('finished', 'cancelled')
-          and stream_deleted_at is null
-          and (select max(at) from events
-                where task = tasks.id
-                  and type in ('task.finished', 'task.cancelled')) <= $2
-        order by id`,
-      [
-        project.id,
-        DateTime.toDate(DateTime.subtract(now, { milliseconds: kept })),
-      ],
+    const keepMillis = snapshot?.definition.project.retention.stream
+    if (keepMillis === undefined) continue
+    // The tasks that look due, found without a lock, with the time read in
+    // the same transaction. The change of each task checks again under its
+    // lock.
+    const due = yield* database.transaction((tx) =>
+      Effect.gen(function* () {
+        const now = yield* clock.time(tx)
+        return yield* tx.query(
+          `select id from tasks
+            where project = $1 and state in ('finished', 'cancelled')
+              and stream_deleted_at is null
+              and (select max(at) from events
+                    where task = tasks.id
+                      and type in ('task.finished', 'task.cancelled')) <= $2
+            order by id`,
+          [
+            project.id,
+            DateTime.toDate(
+              DateTime.subtract(now, { milliseconds: keepMillis }),
+            ),
+          ],
+        )
+      }),
     )
     for (const task of due) {
-      if (yield* retainTask(String(task.id), kept)) applied += 1
+      if (yield* retainTask(String(task.id), keepMillis)) applied += 1
     }
   }
   return applied
@@ -64,7 +71,7 @@ export const applyRetention = Effect.fnUntraced(function* (): Effect.fn.Return<
 // Deletes the output of one task in a change of its own, when under its lock
 // it has still ended, its output was not deleted and the time has passed.
 // Gives whether it deleted.
-const retainTask = (task: string, kept: number) =>
+const retainTask = (task: string, keepMillis: number) =>
   withTask(task, ({ tx, task: current, at, append }) =>
     Effect.gen(function* () {
       if (current.state !== 'finished' && current.state !== 'cancelled') {
@@ -82,7 +89,7 @@ const retainTask = (task: string, kept: number) =>
       if (
         row?.stream_deleted_at !== null ||
         ended == null ||
-        ended.getTime() + kept > DateTime.toEpochMillis(at)
+        ended.getTime() + keepMillis > DateTime.toEpochMillis(at)
       ) {
         return false
       }
