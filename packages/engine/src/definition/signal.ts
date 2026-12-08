@@ -1,5 +1,5 @@
 import { Schema } from 'effect'
-import { laterPlaces } from './later.ts'
+import { laterPlaces, severalStarts } from './later.ts'
 import { mapOf, Text } from './values.ts'
 
 // `signals/<name>.yaml`: an event of a connector that starts a task.
@@ -23,6 +23,7 @@ export const SignalFile = Schema.Struct({
     Text.annotate({
       description:
         'The name of the stage that the task starts at, as text. Without it the task starts at the start of the process.',
+      ...severalStarts,
     }),
   ),
 }).annotate({ place: 'a signal file', ...laterPlaces('signalFile') })

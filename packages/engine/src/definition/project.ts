@@ -1,6 +1,6 @@
 import { Effect, Schema } from 'effect'
 import { DurationText } from './duration.ts'
-import { laterPlaces } from './later.ts'
+import { laterPlaces, severalStarts } from './later.ts'
 import { Stage } from './stage.ts'
 import { Budget, listOf, Text } from './values.ts'
 
@@ -62,6 +62,7 @@ export const ProjectFile = Schema.Struct({
     start: Text.annotate({
       description:
         'The name of the stage that a task starts at when its signal names none.',
+      ...severalStarts,
     }),
     stages: Schema.Record(Text, Stage).annotate({
       description:
