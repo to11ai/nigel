@@ -134,7 +134,13 @@ function recordedReads(
     if (!recorded.has(name)) {
       recorded.set(
         name,
-        recordOf(name, value, enumAt(graph, stage, read.variable, path)),
+        // Only a value of the enum is content of nobody: a result that no
+        // check held to its schema can hold any other at that place.
+        recordOf(
+          name,
+          value,
+          enumOf(graph, stage, read.variable, path).includes(value),
+        ),
       )
     }
   }
@@ -165,35 +171,35 @@ function recordOf(read: string, value: unknown, isEnum: boolean): RecordedRead {
   }
 }
 
-// Whether the declared schema of the result that a read names declares an
-// `enum` at its place, found through `properties` by the names of the read
-// and through `items` for an index.
-function enumAt(
+// The values of the `enum` that the declared schema of the result that a
+// read names declares at its place, found through `properties` by the names
+// of the read, or none. A read through an item of a list has none:
+// `prefixItems` can give an index another schema than `items`, so the item
+// is recorded by its kind.
+function enumOf(
   graph: ProcessGraph,
   stage: GraphStage,
   variable: string,
   path: ReadonlyArray<string>,
-): boolean {
+): ReadonlyArray<unknown> {
   let owner: GraphStage | undefined = stage
   let rest = path
   if (variable === 'task') {
-    if (path[0] !== 'results' || path[1] === undefined) return false
+    if (path[0] !== 'results' || path[1] === undefined) return []
     owner = graph.stage(path[1])
     rest = path.slice(2)
   } else if (variable !== 'result') {
-    return false
+    return []
   }
   const declared = owner?.stage
   let schema: unknown =
     declared !== undefined && 'result' in declared ? declared.result : undefined
   for (const step of rest) {
-    if (!isObject(schema)) return false
+    if (!isObject(schema) || step === '[]') return []
     schema =
-      step === '[]'
-        ? schema.items
-        : isObject(schema.properties) && Object.hasOwn(schema.properties, step)
-          ? schema.properties[step]
-          : undefined
+      isObject(schema.properties) && Object.hasOwn(schema.properties, step)
+        ? schema.properties[step]
+        : undefined
   }
-  return isObject(schema) && Array.isArray(schema.enum)
+  return isObject(schema) && Array.isArray(schema.enum) ? schema.enum : []
 }
