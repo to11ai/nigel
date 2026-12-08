@@ -25,6 +25,8 @@ export interface ProcessState {
   course: string | undefined
   visits: Readonly<Record<string, number>>
   verdicts: Readonly<Record<string, Verdict>>
+  /** The round of each loop that the task entered. */
+  rounds: Readonly<Record<string, number>>
   results: Readonly<Record<string, unknown>>
   activeMs: number
 }
@@ -35,7 +37,8 @@ export const readState = Effect.fnUntraced(function* (
   task: string,
 ) {
   const [row] = yield* tx.query(
-    `select stage, course, visits, verdicts, results, active_ms from tasks
+    `select stage, course, visits, verdicts, rounds, results, active_ms
+       from tasks
       where id = $1`,
     [task],
   )
@@ -44,6 +47,7 @@ export const readState = Effect.fnUntraced(function* (
     course: row?.course === null ? undefined : String(row?.course),
     visits: (row?.visits ?? {}) as ProcessState['visits'],
     verdicts: (row?.verdicts ?? {}) as ProcessState['verdicts'],
+    rounds: (row?.rounds ?? {}) as ProcessState['rounds'],
     results: (row?.results ?? {}) as ProcessState['results'],
     activeMs: Number(row?.active_ms ?? 0),
   } satisfies ProcessState

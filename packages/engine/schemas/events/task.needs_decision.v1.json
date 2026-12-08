@@ -10,6 +10,12 @@
     "stage": {
       "type": "string",
       "description": "The stage that the reason is at."
+    },
+    "rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The rounds of the loop, when a loop used them up."
     }
   },
   "required": [

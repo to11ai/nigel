@@ -11,6 +11,12 @@
       "minimum": 1,
       "maximum": 9007199254740991,
       "description": "The number of the entry of the stage, counted from 1."
+    },
+    "rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The rounds of the loop, when a loop used them up."
     }
   },
   "required": [

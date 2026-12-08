@@ -58,6 +58,8 @@ export interface TaskPatch {
   readonly course?: string
   /** What became of each stage in the current round. */
   readonly verdicts?: Readonly<Record<string, string>>
+  /** The round of each loop that the task entered. */
+  readonly rounds?: Readonly<Record<string, number>>
   /** Why the task needs a decision, or null. */
   readonly reason?: string | null
   /** The latest result of each stage. */
@@ -73,6 +75,7 @@ const patchColumns = {
   visits: 'visits',
   course: 'course',
   verdicts: 'verdicts',
+  rounds: 'rounds',
   reason: 'reason',
   results: 'results',
   activeMs: 'active_ms',

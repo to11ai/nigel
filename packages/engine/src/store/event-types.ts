@@ -60,6 +60,11 @@ const runReason = Schema.String.check(Schema.isPattern(/^[a-z][a-z_]*$/u))
 // A verdict on one entry of a stage.
 const verdict = Schema.Struct({ stage: stageName, entry: entryNumber })
 
+// The rounds of a loop that used them up.
+const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+  description: 'The rounds of the loop, when a loop used them up.',
+})
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -174,6 +179,19 @@ export const eventTypes = {
       }),
     }),
     content: ['reads', 'fault'],
+    endsAttempt: false,
+  }),
+  'loop.round_started': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      loop: stageName,
+      entry: entryNumber,
+      round: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description: 'The round that starts, counted from 1 in each entry.',
+      }),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'payload.removed': eventType({
@@ -318,7 +336,10 @@ export const eventTypes = {
   'stage.not_passed': eventType({
     class: 'process',
     v: 1,
-    payload: verdict,
+    payload: Schema.Struct({
+      ...verdict.fields,
+      rounds: Schema.optionalKey(rounds),
+    }),
     content: [],
     endsAttempt: false,
   }),
@@ -404,6 +425,7 @@ export const eventTypes = {
       stage: Schema.optionalKey(
         stageName.annotate({ description: 'The stage that the reason is at.' }),
       ),
+      rounds: Schema.optionalKey(rounds),
     }),
     content: [],
     endsAttempt: false,
