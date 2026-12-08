@@ -63,6 +63,10 @@ A stage at which a task can begin. It stands at the top level of the process and
 **Result**:
 The typed value that a stage ends with. Expressions read it. A loop has none.
 
+**Guard**:
+The part of an expression that makes a read safe when what it reads may not be there: a stage that did not run, a field that was left out, or a value that is `null`.
+_Avoid_: check, condition
+
 **Subject**:
 What a person is asked to approve at an approval: the result of a stage, or one field of it.
 
