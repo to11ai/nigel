@@ -151,7 +151,19 @@ describe('an artifact', () => {
             ...plan,
             links: [plan.pr_url, 'javascript:alert(1)'],
           })
-          for (const task of [fault.id, script.id]) {
+          // A link that leaves an attribute of a board, and one with a
+          // control character, are no such address either.
+          const quoted = yield* createTask(newTask(project))
+          yield* succeed(quoted.id, {
+            ...plan,
+            links: [plan.pr_url, 'https://example.com/"><script>x</script>'],
+          })
+          const control = yield* createTask(newTask(project))
+          yield* succeed(control.id, {
+            ...plan,
+            links: [plan.pr_url, 'https://example.com/\u0007'],
+          })
+          for (const task of [fault.id, script.id, quoted.id, control.id]) {
             assert.deepStrictEqual(yield* afterRun(task), [
               {
                 type: 'task.needs_decision',
@@ -159,6 +171,32 @@ describe('an artifact', () => {
               },
             ])
           }
+        }),
+      ),
+  )
+
+  it.effect(
+    'attaches none when a later one fails, and stores no document',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            process(`${both}
+        - url: result.links[1]`),
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          assert.deepStrictEqual(yield* afterRun(id), [
+            {
+              type: 'task.needs_decision',
+              payload: { reason: 'expression_error', stage: 'plan' },
+            },
+          ])
+          const stored = yield* (yield* Database).query(
+            'select 1 from contents where task = $1',
+            [id],
+          )
+          assert.strictEqual(stored.length, 0)
         }),
       ),
   )

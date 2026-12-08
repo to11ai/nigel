@@ -10,13 +10,10 @@ import {
 } from '../definition/expression.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Trust } from '../store/event.ts'
+import { linkPattern } from '../store/event-types.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { engine } from './enter.ts'
-
-// A link that a board can show: an http or https address without white
-// space, as the schema of `artifact.added` asks.
-const link = /^https?:\/\/\S+$/u
 
 /**
  * Evaluates the artifacts that a stage declares and appends one
@@ -42,7 +39,9 @@ export const attachArtifacts = Effect.fnUntraced(function* (
       typeof artifact.title === 'string' ? artifact.title : undefined
     if (typeof artifact.url === 'string') {
       const url = yield* Effect.result(evaluateText(artifact.url, variables))
-      if (Result.isFailure(url) || !link.test(url.success)) return false
+      if (Result.isFailure(url) || !linkPattern.test(url.success)) {
+        return false
+      }
       evaluated.push({
         ...(title === undefined ? {} : { title }),
         url: url.success,
