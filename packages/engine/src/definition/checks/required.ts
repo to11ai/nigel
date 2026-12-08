@@ -2,6 +2,7 @@ import type { ValueShape } from '../declared-schema.ts'
 import type { ReadStep } from '../expression.ts'
 import type { Problem } from '../problem.ts'
 import { listed, quoted } from '../words.ts'
+import { place, schemaType } from './below.ts'
 import type { CrossCheck } from './check.ts'
 import { type GraphStage, processGraph } from './graph.ts'
 import { expressionNames, type NamedExpression } from './names.ts'
@@ -18,25 +19,6 @@ import { writtenSubject } from './subject.ts'
 
 const file = 'project.yaml'
 const code = 'field_not_required'
-
-// One field below a result, by the steps that lead to it. An item of a
-// list is one place only where it is known which item it is: the item at
-// a written index, and the items that one macro walks. Nothing for a way
-// through any other index, which names no item that another read is known
-// to name as well.
-function place(
-  stage: GraphStage,
-  steps: ReadonlyArray<ReadStep>,
-): string | undefined {
-  let below = ''
-  for (const step of steps) {
-    if (step.kind === 'field') below += `.${JSON.stringify(step.name)}`
-    else if (step.kind === 'each') below += `[each ${step.macro}]`
-    else if (step.at !== undefined) below += `[${step.at}]`
-    else return undefined
-  }
-  return `${stage.path}\n${below}`
-}
 
 // The fields that the expression asks about with `has()`.
 function guardsOf({ reads }: NamedExpression): ReadonlySet<string> {
@@ -56,6 +38,8 @@ interface Optional {
   readonly at: string | undefined
   readonly written: string
   readonly name: string
+  // What its schema says about it, for the example of the hint.
+  readonly shape: ValueShape
 }
 
 // Every such field on the way of one read below a result of this shape.
@@ -89,6 +73,7 @@ function optionalOn(
         at: place(stage, steps.slice(0, index + 1)),
         written,
         name: step.name,
+        shape: field,
       })
     }
     at = field
@@ -96,8 +81,14 @@ function optionalOn(
   return found
 }
 
-const hint = (fields: ReadonlyArray<Optional>, stage: GraphStage) =>
-  `List ${fields.length === 1 ? quoted(fields[0]?.name) : 'each'} under "required" where the result of ${quoted(stage.name)} declares it.`
+// The way out. It also says how a field that may have no value is
+// written, with an example in the type of the first field that has one:
+// below a result, "there is none" is a field that is there and is `null`.
+const hint = (fields: ReadonlyArray<Optional>, stage: GraphStage) => {
+  const [type] = fields.flatMap(({ shape }) => schemaType(shape) ?? [])
+  const example = type === undefined ? '' : `, such as [${type}, "null"]`
+  return `List ${fields.length === 1 ? quoted(fields[0]?.name) : 'each'} under "required" where the result of ${quoted(stage.name)} declares it. A field that may have no value is listed as well, and its type allows null${example}.`
+}
 
 export const required: CrossCheck = ({ read }) => {
   const graph = processGraph(read)

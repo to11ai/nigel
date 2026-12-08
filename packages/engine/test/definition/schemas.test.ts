@@ -402,7 +402,8 @@ properties:
           ],
           ['notes', { type: 'unknown' }],
           ['either', { type: 'unknown' }],
-          ['size', { type: 'unknown' }],
+          // A number: all that is known of it is that it is one.
+          ['size', { type: 'unknown', number: true }],
         ]),
         // The fields that `required` does not list.
         optional: new Set([
