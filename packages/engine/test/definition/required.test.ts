@@ -95,7 +95,7 @@ describe('a read of a field that its result does not require', () => {
     expect(said(files)).toEqual({
       message:
         'the result of "plan" does not require the field "blocking", so it may not be there when this expression is read',
-      hint: 'List "blocking" under "required" where the result of "plan" declares it.',
+      hint: 'List "blocking" under "required" where the result of "plan" declares it. A field that may have no value is listed as well, and its type allows null, such as [boolean, "null"].',
     })
     expect(validateDefinition(files).ok).toBe(false)
   })
@@ -173,7 +173,7 @@ describe('at every depth', () => {
     expect(said(files)).toEqual({
       message:
         'the result of "plan" does not require the field "details.kind", so it may not be there when this expression is read',
-      hint: 'List "kind" under "required" where the result of "plan" declares it.',
+      hint: 'List "kind" under "required" where the result of "plan" declares it. A field that may have no value is listed as well, and its type allows null, such as [string, "null"].',
     })
   })
 
@@ -185,7 +185,7 @@ describe('at every depth', () => {
     expect(said(files)).toEqual({
       message:
         'the result of "plan" does not require the fields "details" and "details.kind", so they may not be there when this expression is read',
-      hint: 'List each under "required" where the result of "plan" declares it.',
+      hint: 'List each under "required" where the result of "plan" declares it. A field that may have no value is listed as well, and its type allows null, such as [object, "null"].',
     })
   })
 
@@ -206,6 +206,30 @@ describe('at every depth', () => {
     )
     expect(said(files).message).toBe(
       'the result of "plan" does not require the field "steps[].file", so it may not be there when this expression is read',
+    )
+  })
+})
+
+describe('the hint for a field of which no type is known', () => {
+  test('says that its type allows null, without an example', async () => {
+    const files = await changes(
+      withFields({ plan: text, more: { type: ['string', 'integer'] } }, [
+        'plan',
+      ]),
+      planKey(`passes: 'result.more == "a"'`),
+    )
+    expect(said(files).hint).toBe(
+      'List "more" under "required" where the result of "plan" declares it. A field that may have no value is listed as well, and its type allows null.',
+    )
+  })
+
+  test('gives the example of a number in its own type', async () => {
+    const files = await changes(
+      withFields({ plan: text, ratio: { type: 'number' } }, ['plan']),
+      planKey(`passes: 'result.ratio > 0.5'`),
+    )
+    expect(said(files).hint).toBe(
+      'List "ratio" under "required" where the result of "plan" declares it. A field that may have no value is listed as well, and its type allows null, such as [number, "null"].',
     )
   })
 })
@@ -408,6 +432,19 @@ describe('a guard names one item of a list', () => {
     ).toEqual([`error ${code} project.yaml ${plan}/passes`])
   })
 
+  test('has() at an index that is a fraction is no guard', async () => {
+    expect(
+      found(
+        await changes(
+          steps(),
+          planKey(
+            `passes: 'has(result.steps[0.5].file) && result.steps[0.5].file != ""'`,
+          ),
+        ),
+      ),
+    ).toEqual([`error ${code} project.yaml ${plan}/passes`])
+  })
+
   test('has() inside one macro is no guard for a read inside another', async () => {
     expect(
       found(
@@ -529,7 +566,7 @@ describe('a subject is a read', () => {
     expect(said(files)).toEqual({
       message:
         'the subject names the field "summary", which the result of "plan" does not require, so there may be nothing to approve',
-      hint: 'List "summary" under "required" where the result of "plan" declares it.',
+      hint: 'List "summary" under "required" where the result of "plan" declares it. A field that may have no value is listed as well, and its type allows null, such as [string, "null"].',
     })
   })
 

@@ -3,18 +3,26 @@ import type { ValueShape } from '../declared-schema.ts'
 import {
   checkTypes,
   type ExpressionType,
+  type NullComparison,
   type ReadStep,
 } from '../expression.ts'
 import type { Problem } from '../problem.ts'
+import { listed, quoted } from '../words.ts'
+import { schemaType, shapesBelow, writtenBelow } from './below.ts'
 import type { CrossCheck } from './check.ts'
 import type { ExpressionKey } from './expressions.ts'
-import { expressionNames } from './names.ts'
+import { expressionNames, type NamedRead } from './names.ts'
+import { declaredResults } from './schemas.ts'
 
 // An expression fits the types that the schemas declare, and the type of the
 // whole expression fits its key. Where nothing is known about a value,
 // nothing is objected. A name that got an error of the check of names is
 // checked as a value of which nothing is known, so no problem only follows
 // from that one, and every other type of the expression is still checked.
+//
+// A comparison with `null` fits every value that can be `null`. One of a
+// value that can never be `null` always gives the same answer, so it is a
+// problem of its own, whatever the type of the value is.
 
 // What the whole of each key is, as the type that the checker gives and in
 // words for a message.
@@ -38,6 +46,7 @@ const writable: ReadonlyArray<ExpressionType['kind']> = [
 
 export const types: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
+  const declared = declaredResults(read)
   for (const { key, path, expression, variables, reads } of expressionNames(
     read,
   ).expressions) {
@@ -47,7 +56,63 @@ export const types: CrossCheck = ({ read }) => {
       file: 'project.yaml',
       path,
     } as const
-    const checked = checkTypes(expression, readParts(variables, reads))
+    // The reads that the expression compares with `null`, and those of
+    // them that can never be `null`, each once by its name in a message.
+    const nulls: Array<NullComparison> = []
+    const neverNull = new Map<string, string | undefined>()
+    for (const each of reads) {
+      const { variable, steps, withNull } = each
+      if (withNull === undefined) continue
+      nulls.push({ variable, steps, nullAt: withNull.at })
+      const root = variables.get(variable)
+      if (root === undefined) continue
+      const below = shapesBelow(root, steps)
+      // Nothing is objected where the shape does not say what is read.
+      if (below.length < steps.length) continue
+      const shape = below.at(-1) ?? root
+      if (shape.canBeNull === true) continue
+      if (shape.type === 'unknown' && shape.number !== true) continue
+      const written = quoted(each.written.at(-1) ?? variable)
+      // A key of a map that a macro walks is text, whatever the map
+      // declares, and no schema gives it a type.
+      if (
+        steps.at(-1)?.kind === 'each' &&
+        (below.at(-2) ?? root).type === 'object'
+      ) {
+        neverNull.set(`the key ${written}`, undefined)
+        continue
+      }
+      // A field that a schema declares can be given a type with `"null"`.
+      const result =
+        each.stage === undefined ? undefined : declared.ofStage(each.stage.path)
+      const [first] = each.field
+      const ofSchema =
+        result?.status === 'known' &&
+        result.shape.type === 'object' &&
+        first?.kind === 'field' &&
+        result.shape.fields.has(first.name)
+      neverNull.set(
+        ofSchema ? fieldOf(each) : written,
+        ofSchema ? schemaType(shape) : undefined,
+      )
+    }
+    if (neverNull.size > 0) {
+      const one = neverNull.size === 1
+      const [example] = [...neverNull.values()].filter(
+        (type) => type !== undefined,
+      )
+      problems.push({
+        ...problem,
+        message: `${listed([...neverNull.keys()], 'and')} can never be null, so ${one ? 'this comparison always gives' : 'these comparisons always give'} the same answer`,
+        hint:
+          example === undefined
+            ? `Drop the ${one ? 'comparison' : 'comparisons'}.`
+            : one
+              ? `Allow null in its type, such as [${example}, "null"], or drop the comparison.`
+              : `Allow null in the type of each that may hold no value, such as [${example}, "null"], or drop its comparison.`,
+      })
+    }
+    const checked = checkTypes(expression, readParts(variables, reads), nulls)
     if (Result.isFailure(checked)) {
       problems.push({ ...problem, message: checked.failure })
       continue
@@ -67,6 +132,11 @@ export const types: CrossCheck = ({ read }) => {
     )
   }
   return problems
+}
+
+// A field of a result, as a message names it.
+function fieldOf({ stage, field }: NamedRead): string {
+  return `the field ${quoted(writtenBelow(field))} of the result of ${quoted(stage?.name ?? '')}`
 }
 
 const unknown: ValueShape = { type: 'unknown' }

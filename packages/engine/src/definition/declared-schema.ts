@@ -329,7 +329,7 @@ function patternFindings(
 
 // What the checks of names and types know about a value, from its schema.
 // `unknown`: nothing is known, and every name below it is accepted.
-export type ValueShape =
+export type ValueShape = (
   | {
       readonly type: 'object'
       // The fields by name. Why a Map: a name such as `__proto__` finds
@@ -342,7 +342,19 @@ export type ValueShape =
       readonly optional?: ReadonlySet<string>
     }
   | { readonly type: 'list'; readonly items: ValueShape }
-  | { readonly type: 'text' | 'integer' | 'boolean' | 'unknown' }
+  | { readonly type: 'text' | 'integer' | 'boolean' }
+  | {
+      readonly type: 'unknown'
+      // True when the value is a number, which is all that is known of it:
+      // it may have a fraction, and nothing below it has a name.
+      readonly number?: true
+    }
+) & {
+  // True when the value can also be `null`: its `type` lists one type and
+  // `"null"`. A value of which nothing else is known can have it as well,
+  // such as a number that can be `null`.
+  readonly canBeNull?: true
+}
 
 // A part of a schema below which names and types are not checked, and the
 // keyword that stands in the way: `oneOf`, `anyOf`, `allOf`, `$ref`,
@@ -368,6 +380,12 @@ export interface DeclaredShape {
 // `type`, a part under `anyOf`, `oneOf`, `allOf` or `$ref`, an object
 // without `properties`, an object that allows other properties, and the
 // items of a list with `prefixItems`.
+//
+// A `type` that lists one type and `"null"`, in either order, is read as
+// that type, which can also be `null`. Why this form only: it is how
+// authors write a field that may hold no value. A branch `{ type: "null" }`
+// under `anyOf` or `oneOf` and a list of two types besides `"null"` stay
+// parts of which nothing is known.
 export function shapeOf(schema: unknown): DeclaredShape {
   const unknownParts: Array<UnknownPart> = []
   const unknown: ValueShape = { type: 'unknown' }
@@ -379,14 +397,25 @@ export function shapeOf(schema: unknown): DeclaredShape {
         return unknown
       }
     }
-    const { type } = part
-    const one =
-      typeof type === 'string'
-        ? type
-        : Array.isArray(type) && type.length === 1
-          ? type[0]
-          : undefined
-    switch (one) {
+    const listed: ReadonlyArray<unknown> = Array.isArray(part.type)
+      ? part.type
+      : [part.type]
+    const [one, other, ...more] = listed
+    if (more.length === 0 && other !== undefined && one !== other) {
+      const type = one === 'null' ? other : other === 'null' ? one : undefined
+      if (type !== undefined) {
+        return { ...typed(part, type, path), canBeNull: true }
+      }
+    }
+    return typed(part, listed.length === 1 ? one : undefined, path)
+  }
+  // The shape of a part of this one type.
+  const typed = (
+    part: SchemaMap,
+    type: unknown,
+    path: ReadonlyArray<string>,
+  ): ValueShape => {
+    switch (type) {
       case 'string':
         return { type: 'text' }
       case 'integer':
@@ -448,8 +477,10 @@ export function shapeOf(schema: unknown): DeclaredShape {
       case undefined:
         unknownParts.push({ path: [...path, 'type'], keyword: 'type' })
         return unknown
+      case 'number':
+        return { type: 'unknown', number: true }
       default:
-        // A number, or `null`: nothing below it has a name.
+        // `null`: nothing below it has a name.
         return unknown
     }
   }

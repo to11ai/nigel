@@ -1,3 +1,4 @@
+import { canBeNull } from './can-be-null.ts'
 import type { CrossCheck } from './check.ts'
 import { decides } from './decides.ts'
 import { expressions } from './expressions.ts'
@@ -25,5 +26,6 @@ export const crossChecks: ReadonlyArray<CrossCheck> = [
   types,
   reads,
   required,
+  canBeNull,
   decides,
 ]
