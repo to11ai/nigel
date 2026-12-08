@@ -344,6 +344,14 @@ describe('the guard reads the comments of YAML', () => {
       [[2, 'one']],
     ],
     [
+      'a script with quoted texts side by side',
+      "steps:\n  - run: |\n      echo 'a'' # no' # one\n      echo it's # no\n      echo \\# no # two\n",
+      [
+        [3, 'one'],
+        [5, 'two'],
+      ],
+    ],
+    [
       'a quoted value of several lines',
       'description: "a\n  # no"\nname: api # one\n',
       [[3, 'one']],

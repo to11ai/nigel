@@ -200,7 +200,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 // The comment of one line of a script: it begins at a `#` that begins the
-// line or follows a space, outside a quoted text.
+// line or follows a space, outside a quoted text. A shell begins a quoted
+// text at every quote, also inside a word, and a `\` takes the next
+// character as it is.
 function commentOfScriptLine(line: string): string | undefined {
   let quote: string | undefined
   for (let at = 0; at < line.length; at++) {
@@ -209,14 +211,9 @@ function commentOfScriptLine(line: string): string | undefined {
     if (quote !== undefined) {
       if (quote === '"' && char === '\\') at += 1
       else if (char === quote) quote = undefined
-    } else if (
-      (char === '"' || char === "'") &&
-      (before === undefined || /[\s=(]/.test(before))
-    ) {
-      // Why the quote must begin a word: the apostrophe of "it's" begins no
-      // quoted text, and would hide a comment behind it.
-      quote = char
-    } else if (char === '#' && (before === undefined || /\s/.test(before))) {
+    } else if (char === '\\') at += 1
+    else if (char === '"' || char === "'") quote = char
+    else if (char === '#' && (before === undefined || /\s/.test(before))) {
       return line.slice(at + 1).trim()
     }
   }
