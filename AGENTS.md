@@ -11,13 +11,15 @@ These rules apply to people and to agents.
 
 ## Documents
 
-- The repository holds design documents. They describe what exists, or what the current milestone builds.
+- The repository holds design documents. They describe what exists and what a milestone builds, and they say from which milestone a part holds.
 - `README.md` is for a reader who decides whether nigel fits. It lets that reader understand the project without opening another document. It holds what nigel is, its status, what can be built with it, why it exists, what it must be best at, must also do well and must never become, how it works in short with one example of a process, the milestones in one table, and where to read more. Do not shorten it and do not move these parts out.
 - `docs/design/` is for a reader who is about to read or change the design. Definition syntax, interfaces, states and numbers go there, one document per topic, and not into `README.md`. Milestones go into `docs/roadmap.md`.
 - A piece of text has one home. "Why", "What nigel must be best at", "What nigel must also do well" and "What nigel must never become" are in `README.md` only, and `docs/design/overview.md` links to them. Do not copy text from one document into another; link to it.
 - The repository holds no plans and no proposals. A plan belongs to its issue. The reason for a choice goes into a short "Why" next to what it explains.
 - A decision gets a record under `docs/adr/` only when it is hard to reverse, surprising without its context and the result of a real trade-off. The record is short and links to the design. It does not repeat it.
-- A change that alters behaviour described in the design updates the design in the same pull request.
+- A decision that changes the design goes into the design when it is made, in the pull request that closes its issue. **Why.** Later work is specified from the design, and it does not see a decision that only an issue holds.
+- The code follows the design. A pull request that changes behaviour which the design describes changes the design with it.
+- An agent builds what the design says. Where it would build something that the design contradicts, it asks a person before it builds. Where the design leaves a case open, it chooses and writes the choice into the design. The pull request lists both: each departure from the design with who confirmed it, and each choice.
 
 ## Dependencies
 
