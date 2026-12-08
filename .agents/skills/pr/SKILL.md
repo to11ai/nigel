@@ -21,6 +21,10 @@ Use this template for writing the PR body:
 - **Before:** <screenshot/output/failing test run>
   **After:** <screenshot/output/passing test run>
 
+## Design
+
+<only when the PR changes `docs/design`: each departure from what the design said, with who confirmed it, and each choice where the design left a case open>
+
 ## Merge Danger
 
 **Door:** <one-way or two-way>
@@ -162,6 +166,10 @@ Concrete evidence that the change works. Show a before and after.
 Screenshots are S-tier - when the environment is set up for it and the change is visual.
 
 Execution-based evidence is A-tier. Test results, console output. Show the exact test that now fails and passes, using pseudocode.
+
+### Design
+
+Leave this section out when the PR changes nothing under `docs/design`. Otherwise list two kinds of change, one line each. A departure is a place where the design said one thing and the PR makes it say another; name the person who confirmed it. A choice is a case that the design left open and the PR settles.
 
 ### Merge Danger
 
