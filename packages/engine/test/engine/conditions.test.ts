@@ -31,7 +31,7 @@ const process = (plan: string, implement = '') => `process:
           kind: { type: string, enum: [bug, docs] }
           score: { type: integer }
           stuck: { type: boolean }
-          steps: { type: array, items: { type: string } }
+          steps: { type: array, items: { type: string, enum: [route, test] } }
           details:
             type: object
             required: [size]
@@ -177,7 +177,7 @@ describe('a condition', () => {
         result.kind != "docs" && task.visits.plan >= 1
         && size(result.plan) > 0 && size(result.steps) > 0
         && size(result.details) > 0 && result.details.size > 1.0
-        && size(task.results) >= 0`),
+        && size(task.results) >= 0 && result.steps[0] == "route"`),
           )
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
@@ -192,10 +192,34 @@ describe('a condition', () => {
               { read: 'result.details', kind: 'map', size: 1 },
               { read: 'result.details.size', kind: 'number' },
               { read: 'task.results', kind: 'map', size: 1 },
+              // An item of a list is recorded by its kind, also where its
+              // schema declares an enum: `prefixItems` can give the same
+              // place another schema.
+              { read: 'result.steps[0]', kind: 'text', size: 5 },
             ],
           )
           assert.deepInclude(condition?.payload as object, { value: true })
           assert.include(yield* typesOf(id), 'stage.passed')
+        }),
+      ),
+  )
+
+  it.effect(
+    'records a value at an enum by its kind when it is none of its values',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            process(`      passes: result.kind != "docs"`),
+          )
+          const { id } = yield* createTask(newTask(project))
+          // A result that no check held to its schema.
+          yield* succeed(id, { ...plan, kind: 'private' })
+          const [condition] = yield* conditions(id)
+          assert.deepStrictEqual(
+            (condition?.payload as { reads: unknown } | undefined)?.reads,
+            [{ read: 'result.kind', kind: 'text', size: 7 }],
+          )
         }),
       ),
   )
