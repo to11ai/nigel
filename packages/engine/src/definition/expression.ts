@@ -768,22 +768,36 @@ function checkIn(
   return environment.check(checked)
 }
 
+// The shape of the value that one step below a value of this shape names:
+// a field of an object, an item of a list, and a key of a map that a macro
+// walks, which is text. Nothing where the shape does not say: a field that
+// it does not declare, a field of a list, and every step below a value of
+// which nothing is known. Every walk of a read below a shape takes its
+// steps here, so that the check of types and the checks of guards agree on
+// what a read names.
+export function shapeAfter(
+  shape: ValueShape,
+  step: ReadStep,
+): ValueShape | undefined {
+  if (shape.type === 'list') {
+    return step.kind === 'field' ? undefined : shape.items
+  }
+  if (shape.type !== 'object') return undefined
+  if (step.kind === 'field') return shape.fields.get(step.name)
+  return step.kind === 'each' ? { type: 'text' } : undefined
+}
+
 // The shape of the value that these steps below a value of this shape
-// name, as the checker of the library types it: a field of an object, an
-// item of a list, and a key of a map that a macro walks. Nothing is known
-// about every other one.
+// name, as the checker of the library types it. Nothing is known about a
+// value that the shape does not say.
 function shapeBelow(
   shape: ValueShape | undefined,
   steps: ReadonlyArray<ReadStep>,
 ): ValueShape {
   let at = shape
   for (const step of steps) {
-    if (at?.type === 'list' && step.kind !== 'field') at = at.items
-    else if (at?.type === 'object' && step.kind === 'field') {
-      at = at.fields.get(step.name)
-    } else if (at?.type === 'object' && step.kind === 'each') {
-      at = { type: 'text' }
-    } else return { type: 'unknown' }
+    if (at === undefined) break
+    at = shapeAfter(at, step)
   }
   return at ?? { type: 'unknown' }
 }

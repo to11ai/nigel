@@ -1,5 +1,5 @@
 import type { ValueShape } from '../declared-schema.ts'
-import type { ReadStep } from '../expression.ts'
+import { type ReadStep, shapeAfter } from '../expression.ts'
 import type { GraphStage } from './graph.ts'
 
 // The steps of a read below a result: which value each step names, how a
@@ -28,9 +28,10 @@ export function place(
 
 // The shape of the value after each step of a read below a value of this
 // shape: the fields of the objects and the items of the lists that the
-// schema declares. It ends before the first step of which the shape says
-// nothing, such as a field that it does not declare, a field of a list,
-// and every step below a value of which nothing is known.
+// schema declares, and the keys of a map that a macro walks. It ends before
+// the first step of which the shape says nothing, such as a field that it
+// does not declare, a field of a list, and every step below a value of
+// which nothing is known.
 export function shapesBelow(
   shape: ValueShape,
   steps: ReadonlyArray<ReadStep>,
@@ -38,14 +39,7 @@ export function shapesBelow(
   const found: Array<ValueShape> = []
   let at = shape
   for (const step of steps) {
-    const next =
-      at.type === 'list'
-        ? step.kind === 'field'
-          ? undefined
-          : at.items
-        : at.type === 'object' && step.kind === 'field'
-          ? at.fields.get(step.name)
-          : undefined
+    const next = shapeAfter(at, step)
     if (next === undefined) break
     found.push(next)
     at = next

@@ -336,6 +336,41 @@ describe('the check of types takes a comparison with null', () => {
     ])
   })
 
+  test('a key of a map that a macro walks is text and can never be null', async () => {
+    const files = await changes(
+      checkKey(`when: 'task.visits.exists(k, k != null)'`),
+    )
+    expect(found(files, 'type_mismatch')).toEqual([
+      `error type_mismatch project.yaml ${check}/when`,
+    ])
+    expect(said(files, 'type_mismatch')).toEqual({
+      message:
+        'the key "k" can never be null, so this comparison always gives the same answer',
+      hint: 'Drop the comparison.',
+    })
+  })
+
+  test('a key of an object of a result can never be null, and the hint names no type', async () => {
+    const files = await changes(
+      fields,
+      planKey(`passes: 'result.details.exists(k, null == k)'`),
+    )
+    expect(said(files, 'type_mismatch')).toEqual({
+      message:
+        'the key "k" can never be null, so this comparison always gives the same answer',
+      hint: 'Drop the comparison.',
+    })
+  })
+
+  test('an item of a list of texts that a macro walks can never be null', async () => {
+    const files = await changes(
+      checkKey(`when: 'task.labels.exists(l, l != null)'`),
+    )
+    expect(said(files, 'type_mismatch').message).toBe(
+      '"l" can never be null, so this comparison always gives the same answer',
+    )
+  })
+
   test('the payload of a signal gate, of which nothing is known, gets nothing', async () => {
     const files = await changes([
       '      passes: result.payload.merged\n',

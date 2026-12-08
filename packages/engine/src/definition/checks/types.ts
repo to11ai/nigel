@@ -72,6 +72,16 @@ export const types: CrossCheck = ({ read }) => {
       const shape = below.at(-1) ?? root
       if (shape.canBeNull === true) continue
       if (shape.type === 'unknown' && shape.number !== true) continue
+      const written = quoted(each.written.at(-1) ?? variable)
+      // A key of a map that a macro walks is text, whatever the map
+      // declares, and no schema gives it a type.
+      if (
+        steps.at(-1)?.kind === 'each' &&
+        (below.at(-2) ?? root).type === 'object'
+      ) {
+        neverNull.set(`the key ${written}`, undefined)
+        continue
+      }
       // A field that a schema declares can be given a type with `"null"`.
       const result =
         each.stage === undefined ? undefined : declared.ofStage(each.stage.path)
@@ -82,7 +92,7 @@ export const types: CrossCheck = ({ read }) => {
         first?.kind === 'field' &&
         result.shape.fields.has(first.name)
       neverNull.set(
-        ofSchema ? fieldOf(each) : quoted(each.written.at(-1) ?? variable),
+        ofSchema ? fieldOf(each) : written,
         ofSchema ? schemaType(shape) : undefined,
       )
     }
