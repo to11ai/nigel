@@ -367,6 +367,7 @@ describe('where each result came from', () => {
 describe('the declared result of a stage', () => {
   test('gives the shape that its schema declares, and the parts of which nothing is known', async () => {
     const files = await sharedReport(`type: object
+required: [pr_url]
 properties:
   pr_url: { type: string }
   count: { type: integer }
@@ -395,12 +396,22 @@ properties:
               items: {
                 type: 'object',
                 fields: new Map([['path', { type: 'text' }]]),
+                optional: new Set(['path']),
               },
             },
           ],
           ['notes', { type: 'unknown' }],
           ['either', { type: 'unknown' }],
           ['size', { type: 'unknown' }],
+        ]),
+        // The fields that `required` does not list.
+        optional: new Set([
+          'count',
+          'draft',
+          'files',
+          'notes',
+          'either',
+          'size',
         ]),
       },
       unknownParts: [

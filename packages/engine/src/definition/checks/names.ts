@@ -510,9 +510,15 @@ function stageResult(
       if (shape.type !== 'object') {
         return { status: 'known', shape: { ...object(engine), open: true } }
       }
+      // What the engine sets is always there, and what the schema declares
+      // keeps the fields that it does not require.
+      const fields = object([...engine, ...shape.fields])
       return {
         status: 'known',
-        shape: object([...engine, ...shape.fields]),
+        shape:
+          shape.optional === undefined
+            ? fields
+            : { ...fields, optional: shape.optional },
       }
     }
     default:

@@ -337,6 +337,9 @@ export type ValueShape =
       readonly fields: ReadonlyMap<string, ValueShape>
       // True when it holds other fields as well, of which nothing is known.
       readonly open?: boolean
+      // The fields that a valid value may leave out: the declared ones that
+      // `required` does not list. Nothing when every field is always there.
+      readonly optional?: ReadonlySet<string>
     }
   | { readonly type: 'list'; readonly items: ValueShape }
   | { readonly type: 'text' | 'integer' | 'boolean' | 'unknown' }
@@ -415,15 +418,21 @@ export function shapeOf(schema: unknown): DeclaredShape {
           })
           return unknown
         }
-        return {
-          type: 'object',
-          fields: new Map(
-            Object.entries(properties).map(([name, inner]) => [
-              name,
-              walk(inner, [...path, 'properties', name]),
-            ]),
-          ),
-        }
+        const fields = new Map(
+          Object.entries(properties).map(([name, inner]) => [
+            name,
+            walk(inner, [...path, 'properties', name]),
+          ]),
+        )
+        const required: ReadonlyArray<unknown> = Array.isArray(part.required)
+          ? part.required
+          : []
+        const optional = new Set(
+          [...fields.keys()].filter((name) => !required.includes(name)),
+        )
+        return optional.size === 0
+          ? { type: 'object', fields }
+          : { type: 'object', fields, optional }
       }
       case undefined:
         unknownParts.push({ path: [...path, 'type'], keyword: 'type' })
