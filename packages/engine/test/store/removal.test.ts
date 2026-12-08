@@ -412,6 +412,7 @@ describe('a removal empties the copies of the state', () => {
               needs: [],
               number: 1,
               definition: { version: 1, digest: 'a'.repeat(64) },
+              start: 'planning',
             },
             actor: alice,
           })
@@ -432,6 +433,7 @@ describe('a removal empties the copies of the state', () => {
             needs: [],
             number: 1,
             definition: { version: 1, digest: 'a'.repeat(64) },
+            start: 'planning',
           })
         }),
       ),
@@ -449,6 +451,7 @@ describe('a removal empties the copies of the state', () => {
             needs: [],
             number: 1,
             definition: { version: 1, digest: 'a'.repeat(64) },
+            start: 'planning',
           },
           actor: alice,
         })
@@ -721,6 +724,7 @@ describe('a removal deletes stored content', () => {
               needs: [],
               number: 1,
               definition: { version: 1, digest: 'a'.repeat(64) },
+              start: 'planning',
             },
             actor: alice,
           })

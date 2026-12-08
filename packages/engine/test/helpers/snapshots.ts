@@ -63,6 +63,7 @@ export const insertStartedTask = (
           needs: [],
           number,
           definition: { version: 1, digest: snapshot.digest },
+          start: 'planning',
         },
         actor: alice,
       }),
