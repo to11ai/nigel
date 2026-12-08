@@ -1,9 +1,15 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { endRun } from '../../src/engine/end-run.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
+import { newId } from '../../src/store/ids.ts'
+import { migrate, readMigrations } from '../../src/store/migrate.ts'
+import { loadDefinition } from '../../src/store/snapshots.ts'
+import { withTask } from '../../src/store/with-task.ts'
+import { testTransactionClock } from '../helpers/clock.ts'
+import { testDatabaseUpTo } from '../helpers/database.ts'
 import {
   applyProcess,
   chain,
@@ -12,7 +18,7 @@ import {
   queuedRun,
   typesOf,
 } from '../helpers/engine.ts'
-import { withStore } from '../helpers/store.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 // A plan that a person approves before it is built.
 const gated = `process:
@@ -52,6 +58,89 @@ const succeed = (task: string, result: unknown, activeMs = 1000) =>
   Effect.flatMap(queuedRun(task), (run) =>
     endRun({ run, outcome: { state: 'succeeded', result }, activeMs }),
   )
+
+describe('an upgrade', () => {
+  it.effect('takes on a task that was created before its course was kept', () =>
+    Effect.gen(function* () {
+      const database = yield* testDatabaseUpTo('0008_tasks.sql')
+      const test = Effect.gen(function* () {
+        const { project, version } = yield* applyProcess(chain)
+        const snapshot = yield* loadDefinition(database.app, project, version)
+        // What creating a task wrote before 0009_walk.sql.
+        const task = yield* newId('tsk', DateTime.makeUnsafe(0))
+        const run = yield* newId('run', DateTime.makeUnsafe(0))
+        const key = 'a'.repeat(64)
+        yield* database.owner.query(
+          `insert into tasks
+               (id, project, number, definition_version, title, inputs, labels,
+                state, stage, visits, created_at, updated_at)
+             values ($1, $2, 1, $3, 'Add a health check',
+                     '{"body":"","trust":"person"}', '[]', 'open', 'plan',
+                     '{"plan":1}', $4, $4)`,
+          [task, project, version, new Date(0)],
+        )
+        yield* database.owner.query(
+          `insert into entries (task, stage, number, key)
+             values ($1, 'plan', 1, $2)`,
+          [task, key],
+        )
+        yield* database.owner.query(
+          `insert into runs (id, task, stage, entry, kind, key, state)
+             values ($1, $2, 'plan', 1, 'agent', $3, 'queued')`,
+          [run, task, key],
+        )
+        yield* withTask(task, ({ append }) =>
+          Effect.gen(function* () {
+            yield* append({
+              type: 'task.created',
+              payload: {
+                title: 'Add a health check',
+                body: '',
+                labels: [],
+                needs: [],
+                number: 1,
+                definition: { version, digest: snapshot.digest },
+                start: 'plan',
+              },
+              actor: alice,
+            })
+            yield* append({
+              type: 'stage.entered',
+              payload: { stage: 'plan', entry: 1 },
+              actor: alice,
+            })
+            yield* append({
+              type: 'run.queued',
+              payload: { stage: 'plan', entry: 1, kind: 'agent' },
+              actor: alice,
+              run,
+            })
+          }),
+        )
+        yield* migrate(yield* readMigrations).pipe(
+          Effect.provideService(Database, database.owner),
+        )
+        yield* endRun({
+          run,
+          outcome: { state: 'succeeded', result: { plan: 'Add GET /health.' } },
+          activeMs: 1000,
+        })
+        const events = yield* eventsOf(task)
+        assert.deepStrictEqual(events.slice(4, 6), [
+          { type: 'stage.passed', payload: { stage: 'plan', entry: 1 } },
+          {
+            type: 'stage.entered',
+            payload: { stage: 'implement', entry: 1 },
+          },
+        ])
+      })
+      yield* test.pipe(
+        Effect.provideService(Database, database.app),
+        Effect.provide(testTransactionClock),
+      )
+    }),
+  )
+})
 
 describe('the end of a run', () => {
   it.effect(

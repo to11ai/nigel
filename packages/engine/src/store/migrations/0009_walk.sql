@@ -15,3 +15,7 @@ alter table tasks add column active_ms bigint not null default 0
   check (active_ms >= 0);
 
 grant update (course, verdicts, reason, active_ms) on tasks to nigel_app;
+
+-- A task that was created before this file stands at its start, the only
+-- stage that it entered, and its course begins there.
+update tasks set course = stage where course is null and stage is not null;
