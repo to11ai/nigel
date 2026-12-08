@@ -8,6 +8,7 @@ import {
   type Definition,
   type DefinitionFiles,
   parseDefinition,
+  type ReadDefinition,
 } from '../definition/parse.ts'
 import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
@@ -59,6 +60,11 @@ export const snapshotDigest = (fields: SnapshotFields) =>
 export interface Snapshot extends SnapshotFields {
   readonly digest: string
   readonly definition: Definition
+  /**
+   * What the parser read. The checks of a definition read it, and the graph
+   * of the process is built from it. The same snapshot gives the same object.
+   */
+  readonly read: ReadDefinition
 }
 
 export interface ApplyOptions {
@@ -367,8 +373,8 @@ export const loadDefinition = Effect.fnUntraced(function* (
   const files = row.files as DefinitionFiles
   const digest = String(row.digest)
   const key = `${project}:${version}:${digest}`
-  let definition = parsed.get(key)
-  if (definition === undefined) {
+  let found = parsed.get(key)
+  if (found === undefined) {
     const result = parseDefinition(files)
     if (result.definition === undefined) {
       return yield* Effect.die(
@@ -378,9 +384,10 @@ export const loadDefinition = Effect.fnUntraced(function* (
         ),
       )
     }
-    definition = result.definition
-    parsed.set(key, definition)
+    found = { definition: result.definition, read: result.read }
+    parsed.set(key, found)
   }
+  const { definition, read } = found
   return {
     project,
     version,
@@ -390,17 +397,21 @@ export const loadDefinition = Effect.fnUntraced(function* (
     defaults: row.defaults,
     digest,
     definition,
+    read,
   } satisfies Snapshot
 })
 
-// The parsed definitions of the versions that were loaded last, by the
-// project, the version and the digest. Why the digest too: a snapshot never
-// changes, and two databases can hold the same project id and version. Why a
-// limit: every apply makes a version, and a definition can hold 16 MB of
-// files. A version that was dropped is parsed again from its stored files.
-// The limit is a number of the code and no default number of the design:
-// nobody who writes a definition meets it.
-const parsed = recentlyUsed<string, Definition>(32)
+// The parsed definitions of the versions that were loaded last, each with
+// what the parser read, by the project, the version and the digest. Why the
+// digest too: a snapshot never changes, and two databases can hold the same
+// project id and version. Why a limit: every apply makes a version, and a
+// definition can hold 16 MB of files. A version that was dropped is parsed
+// again from its stored files. The limit is a number of the code and no
+// default number of the design: nobody who writes a definition meets it.
+const parsed = recentlyUsed<
+  string,
+  { readonly definition: Definition; readonly read: ReadDefinition }
+>(32)
 
 /** The active snapshot of a project that its id or its name names. */
 export const activeDefinition = Effect.fnUntraced(function* (

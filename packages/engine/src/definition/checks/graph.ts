@@ -128,6 +128,13 @@ export interface ProcessGraph {
   ) => boolean | undefined
 }
 
+// Whether a task can start at the stage: it stands at the top of the
+// process and needs nothing. The check of the shape and the engine both ask
+// this.
+export function isStart(stage: GraphStage): boolean {
+  return stage.loops.length === 0 && stage.needs?.length === 0
+}
+
 // The graph of the process that the parser read, built once for each read
 // definition.
 export const processGraph: (read: ReadDefinition) => ProcessGraph =
