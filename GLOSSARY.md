@@ -66,6 +66,10 @@ The typed value that a stage ends with. Expressions read it. A loop has none.
 **Subject**:
 What a person is asked to approve at an approval: the result of a stage, or one field of it.
 
+**Guard**:
+The part of an expression that asks whether a value is there before the expression reads it. `has()` asks it of a result or a field that can be left out, and a comparison with `null` asks it of a field that can be `null`.
+_Avoid_: check, condition
+
 ### Tasks and the thread
 
 **Signal**:
