@@ -20,26 +20,31 @@ const file = 'project.yaml'
 const code = 'field_not_required'
 
 // One field below a result, by the steps that lead to it. An item of a
-// list at an index and an item that a macro walks are two places, so that
-// `has(result.steps[0].file)` does not guard every item.
-function place(stage: GraphStage, steps: ReadonlyArray<ReadStep>): string {
-  const below = steps.map((step) =>
-    step.kind === 'field'
-      ? `.${JSON.stringify(step.name)}`
-      : step.kind === 'index'
-        ? '[]'
-        : '[*]',
-  )
-  return `${stage.path}\n${below.join('')}`
+// list is one place only where it is known which item it is: the item at
+// a written index, and the items that one macro walks. Nothing for a way
+// through any other index, which names no item that another read is known
+// to name as well.
+function place(
+  stage: GraphStage,
+  steps: ReadonlyArray<ReadStep>,
+): string | undefined {
+  let below = ''
+  for (const step of steps) {
+    if (step.kind === 'field') below += `.${JSON.stringify(step.name)}`
+    else if (step.kind === 'each') below += `[each ${step.macro}]`
+    else if (step.at !== undefined) below += `[${step.at}]`
+    else return undefined
+  }
+  return `${stage.path}\n${below}`
 }
 
 // The fields that the expression asks about with `has()`.
 function guardsOf({ reads }: NamedExpression): ReadonlySet<string> {
   const guards = new Set<string>()
   for (const { guarded, stage, field } of reads) {
-    if (guarded && stage !== undefined && field.length > 0) {
-      guards.add(place(stage, field))
-    }
+    if (!guarded || stage === undefined || field.length === 0) continue
+    const at = place(stage, field)
+    if (at !== undefined) guards.add(at)
   }
   return guards
 }
@@ -47,7 +52,8 @@ function guardsOf({ reads }: NamedExpression): ReadonlySet<string> {
 // A field that a read finds on its way and that its result does not
 // require: its place, how a message writes it, and its own name.
 interface Optional {
-  readonly at: string
+  // Nothing when its way names no one item, so that no `has()` guards it.
+  readonly at: string | undefined
   readonly written: string
   readonly name: string
 }
@@ -107,21 +113,22 @@ export const required: CrossCheck = ({ read }) => {
     if (expression.key === 'when') {
       whenGuards.set(expression.stage.path, guards)
     }
-    // The fields without a guard, each once, by the stage of their result.
+    // The fields without a guard by the stage of their result, each once
+    // as a message writes it.
     const unguarded = new Map<GraphStage, Map<string, Optional>>()
     for (const { stage, field, guarded } of expression.reads) {
       if (stage === undefined) continue
       const result = resultOf(stage)
       if (result.status !== 'known') continue
       for (const each of optionalOn(stage, result.shape, field, guarded)) {
-        if (guards.has(each.at)) continue
+        if (each.at !== undefined && guards.has(each.at)) continue
         const fields = unguarded.get(stage) ?? new Map<string, Optional>()
-        if (!fields.has(each.at)) fields.set(each.at, each)
+        if (!fields.has(each.written)) fields.set(each.written, each)
         unguarded.set(stage, fields)
       }
     }
-    for (const [stage, byPlace] of unguarded) {
-      const fields = [...byPlace.values()]
+    for (const [stage, written] of unguarded) {
+      const fields = [...written.values()]
       const one = fields.length === 1
       problems.push({
         level: 'error',
@@ -150,7 +157,8 @@ export const required: CrossCheck = ({ read }) => {
       { kind: 'field', name: subject.field },
     ]
     const fields = optionalOn(stage, result.shape, steps, false).filter(
-      ({ at }) => whenGuards.get(approval.path)?.has(at) !== true,
+      ({ at }) =>
+        at === undefined || whenGuards.get(approval.path)?.has(at) !== true,
     )
     if (fields.length === 0) continue
     problems.push({

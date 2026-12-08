@@ -296,6 +296,7 @@ It warns about a stage of the top that needs nothing and that no start names, be
 
 - The check follows a read down the objects and the items of lists that the schema declares, so `result.details.kind` needs `kind` under the `required` of `details`. One problem for each expression and result names every such field.
 - The guard is `has()` of the same field anywhere in the same expression, as in `has(result.note) && result.note != ""`. `has()` asks about its last field only, so `has(result.details.kind)` still reads `details`.
+- A guard names one item of a list. `has(result.steps[0].file)` guards a read of the item at the same written index, and `has()` inside a macro guards the reads inside that macro, as in `result.steps.exists(s, has(s.file) && s.file == "a.ts")`. It guards no other item, and `has()` at an index that is not written as a whole number guards nothing.
 - A `subject` that names such a field gets the error at the subject, unless the own `when` of the approval holds the guard.
 - A field that the engine sets, such as `ok` of an action or `approved` of an approval, is always there. Where nothing is known about a value, such as the `payload` of a signal gate, nothing is objected.
 - **Why an error.** A warning can be passed over, and the task then still stops. An author who lists the field loses nothing: an agent that leaves it out is told so and hands the result in again.

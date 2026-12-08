@@ -339,6 +339,138 @@ describe('has() of the field is its guard', () => {
   })
 })
 
+describe('a guard names one item of a list', () => {
+  const steps = (more: Record<string, unknown> = {}) =>
+    withFields(
+      {
+        plan: text,
+        steps: {
+          type: 'array',
+          maxItems: 20,
+          items: { type: 'object', properties: { file: text } },
+          ...more,
+        },
+      },
+      ['plan', 'steps'],
+    )
+
+  test('has() of the item at one index guards the read at the same index', async () => {
+    expect(
+      found(
+        await changes(
+          steps(),
+          planKey(
+            `passes: 'has(result.steps[0].file) && result.steps[0].file != ""'`,
+          ),
+        ),
+      ),
+    ).toEqual([])
+  })
+
+  test('has() of the item at one index is no guard for another index', async () => {
+    const files = await changes(
+      steps(),
+      planKey(
+        `passes: 'has(result.steps[0].file) && result.steps[1].file != ""'`,
+      ),
+    )
+    expect(found(files)).toEqual([`error ${code} project.yaml ${plan}/passes`])
+    expect(said(files).message).toBe(
+      'the result of "plan" does not require the field "steps[].file", so it may not be there when this expression is read',
+    )
+  })
+
+  test('the field of two items is named once', async () => {
+    expect(
+      said(
+        await changes(
+          steps(),
+          planKey(
+            `passes: 'result.steps[0].file != "" && result.steps[1].file != "" && result.steps.exists(s, s.file == "a.ts")'`,
+          ),
+        ),
+      ).message,
+    ).toBe(
+      'the result of "plan" does not require the field "steps[].file", so it may not be there when this expression is read',
+    )
+  })
+
+  test('has() at an index that is not written as a number is no guard', async () => {
+    expect(
+      found(
+        await changes(
+          steps(),
+          planKey(
+            `passes: 'has(result.steps[task.visits.plan].file) && result.steps[task.visits.plan].file != ""'`,
+          ),
+        ),
+      ),
+    ).toEqual([`error ${code} project.yaml ${plan}/passes`])
+  })
+
+  test('has() inside one macro is no guard for a read inside another', async () => {
+    expect(
+      found(
+        await changes(
+          steps(),
+          planKey(
+            `passes: 'result.steps.exists(s, has(s.file)) && result.steps.exists(t, t.file == "a.ts")'`,
+          ),
+        ),
+      ),
+    ).toEqual([`error ${code} project.yaml ${plan}/passes`])
+  })
+
+  test('has() inside a macro guards a read in a macro inside it', async () => {
+    expect(
+      found(
+        await changes(
+          withFields(
+            {
+              plan: text,
+              steps: {
+                type: 'array',
+                maxItems: 20,
+                items: {
+                  type: 'object',
+                  required: ['files'],
+                  properties: {
+                    kind: text,
+                    files: { type: 'array', maxItems: 20, items: text },
+                  },
+                },
+              },
+            },
+            ['plan', 'steps'],
+          ),
+          planKey(
+            `passes: 'result.steps.all(s, has(s.kind) && s.files.exists(f, f == s.kind))'`,
+          ),
+        ),
+      ),
+    ).toEqual([])
+  })
+
+  test('a list that declares prefixItems is not checked, and says so', async () => {
+    const files = await changes(
+      steps({
+        prefixItems: [
+          { type: 'object', required: ['file'], properties: { file: text } },
+        ],
+      }),
+      planKey(`passes: 'result.steps[0].file != ""'`),
+    )
+    expect(found(files)).toEqual([])
+    expect(
+      validateDefinition(files)
+        .problems.filter((problem) => problem.code === 'schema_part_unchecked')
+        .map(({ level, path, message }) => `${level} ${path}: ${message}`),
+    ).toEqual([
+      `unchecked ${plan}/result/properties/steps/prefixItems: the names and the types below this part of the schema are not checked, because of the keyword "prefixItems"`,
+    ])
+  })
+})
+
 describe('what is always there, and what is not known', () => {
   test('a field that the engine sets needs no guard', async () => {
     expect(
