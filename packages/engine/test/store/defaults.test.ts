@@ -55,3 +55,7 @@ test('the entries of one stage are the ones of the table of default numbers', ()
     `${defaults.engine.stageEntries}`,
   )
 })
+
+test('one result is the one of the table of default numbers', () => {
+  expect(defaultOf('One result')).toBe(`${defaults.run.resultBytes / 1024} KB`)
+})

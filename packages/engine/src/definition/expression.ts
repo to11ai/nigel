@@ -344,13 +344,16 @@ export const evaluateCondition = (
   )
 
 // Evaluates an expression to a text, such as a value of `with`. Any other
-// value fails: nothing is turned into text in silence.
+// value fails: nothing is turned into text in silence. `textBytes` is the
+// limit of the text that it gives; only the `document` of an artifact has
+// another one, the limit of one result.
 export const evaluateText = (
   text: string,
   variables: ExpressionVariables,
+  textBytes: number = expressionLimits.textBytes,
 ): Effect.Effect<string, ExpressionError> =>
   Effect.filterOrFail(
-    evaluate(text, variables),
+    evaluate(text, variables, textBytes),
     (value): value is string => typeof value === 'string',
     (value) =>
       new ExpressionError({
@@ -1108,6 +1111,7 @@ function parseFault(error: unknown): ExpressionFault {
 const evaluate = (
   text: string,
   variables: ExpressionVariables,
+  textBytes: number = expressionLimits.textBytes,
 ): Effect.Effect<unknown, ExpressionError> =>
   Effect.suspend(() => {
     const compiled = compile(text)
@@ -1132,7 +1136,7 @@ const evaluate = (
             context.result = toLibrary(variables.result)
           }
           const value = run(context)
-          limitTexts(value)
+          limitTexts(value, textBytes)
           return value
         }),
       catch: asError,
@@ -1252,15 +1256,15 @@ function limitLists(name: string, value: unknown): void {
 // A text that an evaluation gives over the limit fails the evaluation, and
 // is never cut: the value itself, and each text inside a list or a map that
 // it gives, a key included.
-function limitTexts(value: unknown): void {
+function limitTexts(value: unknown, textBytes: number): void {
   const pending: Array<unknown> = [value]
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (typeof next === 'string') {
       const bytes = Buffer.byteLength(next, 'utf8')
-      if (bytes > expressionLimits.textBytes) {
+      if (bytes > textBytes) {
         throw new EvaluationFault(
           'limit',
-          `a text that an expression gives is at most ${kilobytes(expressionLimits.textBytes)}, and this one has ${counted(bytes)} bytes`,
+          `a text that an expression gives is at most ${kilobytes(textBytes)}, and this one has ${counted(bytes)} bytes`,
         )
       }
     } else if (Array.isArray(next)) {
