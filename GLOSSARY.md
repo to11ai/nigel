@@ -89,7 +89,7 @@ The intake step that decides what a signal means.
 One unit of work. It keeps its identity from intake to the end, and its id is unique everywhere.
 
 **Course**:
-The stage at which a task was last put, by its creation or by a move, and every stage that follows from it. A task is finished when every stage of its course has passed or was skipped.
+The stage at which a task was last put, by its creation or by a move, and every stage that follows from it. A loop that holds that stage belongs to the course as well, with every stage that follows from the loop. A task is finished when every stage of its course has passed or was skipped.
 _Avoid_: path
 
 **Background action**:

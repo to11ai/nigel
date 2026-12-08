@@ -307,6 +307,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
 | One value of `with`, and any text that an evaluation gives | 32 KB, counted as the bytes of its UTF-8 form; a longer one fails as an expression that passed a limit, and is never cut |
+| The `document` of an artifact | as long as one result |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
 | One update, one question or one agent message | 64 KB |
