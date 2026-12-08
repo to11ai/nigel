@@ -371,6 +371,37 @@ describe('the check of types takes a comparison with null', () => {
     )
   })
 
+  test('beside a name of the CEL library, the comparison with null fits and the other types are checked at their place', async () => {
+    const files = await changes(
+      fields,
+      planKey(
+        `passes: 'result.note != null && result.plan == string && result.count == "2"'`,
+      ),
+    )
+    expect(
+      validateDefinition(files)
+        .problems.filter((problem) =>
+          ['unknown_name', 'type_mismatch', code].includes(problem.code),
+        )
+        .map((problem) => `${problem.code} ${problem.message}`),
+    ).toEqual([
+      'unknown_name "string" is not a variable: passes reads result and task',
+      // `==` takes a value that can be null, so `count` needs no guard.
+      'type_mismatch the types do not fit: no such overload: int == string, at character 49',
+    ])
+  })
+
+  test('a name of the CEL library compared with null gets unknown_name alone', async () => {
+    const files = await changes(
+      fields,
+      planKey(`passes: 'string != null && null == optional'`),
+    )
+    expect(found(files, 'unknown_name', 'type_mismatch', code)).toEqual([
+      `error unknown_name project.yaml ${plan}/passes`,
+      `error unknown_name project.yaml ${plan}/passes`,
+    ])
+  })
+
   test('the payload of a signal gate, of which nothing is known, gets nothing', async () => {
     const files = await changes([
       '      passes: result.payload.merged\n',

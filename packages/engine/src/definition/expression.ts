@@ -99,6 +99,9 @@ export type ReadStep =
 export interface ExpressionRead {
   // The name at the root, also one that no key has, such as `gates`.
   readonly variable: string
+  // The place of that name in the text. A read through a variable of a
+  // macro has the place of the variable that the macro walks.
+  readonly variableAt: number
   readonly steps: ReadonlyArray<ReadStep>
   // True when the read is the argument of `has()`, which asks whether the
   // last field is there.
@@ -136,7 +139,10 @@ export function readsOf(
   // What each variable of a macro stands for: the chain that it walks, or
   // nothing when it walks a value that no variable holds.
   type Bound = ReadonlyMap<string, Chain | undefined>
-  type Chain = Pick<ExpressionRead, 'variable' | 'steps' | 'written' | 'scoped'>
+  type Chain = Pick<
+    ExpressionRead,
+    'variable' | 'variableAt' | 'steps' | 'written' | 'scoped'
+  >
   // The text of a part. Nothing for one whose place in the text cuts a
   // pair of parentheses in two, as the place of `(a).b` does.
   const textOf = (node: ExpressionTree): string | undefined => {
@@ -164,6 +170,7 @@ export function readsOf(
       if (!bound.has(node.args)) {
         return {
           variable: node.args,
+          variableAt: node.start,
           steps: [],
           written: [node.args],
           scoped: false,
@@ -631,6 +638,24 @@ for (const pair of ['int == double', 'int == uint', 'uint == double']) {
   )
 }
 
+// For a call on a value of which nothing is known, the checker takes the
+// type of the result from every function of that name. `of` and `none` are
+// functions of the namespace `optional` of the library only, and `value`
+// is one of an optional value only. So the checker would read every such
+// value as that namespace or as an optional value, neither of which an
+// expression has, and give the call an optional type or a type that it
+// never fills in, on which it then fails. With a second function of each
+// name whose result is not known, nothing is known of what such a call
+// gives. The type that these functions belong to is one that no value has,
+// so on a value of a known type they stay no function of it. They are
+// never called.
+const noValue = 'nigel.NoValue'
+checker
+  .registerType({ name: noValue, fields: {} })
+  .registerFunction(`${noValue}.of(dyn): dyn`, () => null)
+  .registerFunction(`${noValue}.none(): dyn`, () => null)
+  .registerFunction(`${noValue}.value(): dyn`, () => null)
+
 // What the checker knows about the type of a whole expression.
 export interface ExpressionType {
   readonly kind:
@@ -663,7 +688,8 @@ export function checkTypes(
   variables: ReadonlyMap<string, ValueShape>,
   nulls: ReadonlyArray<NullComparison> = [],
 ): Result.Result<ExpressionType, string> {
-  const typed = checkIn(parsed.text, variables, nulls, 'fields')
+  const { text, declared } = withoutLibraryNames(parsed, variables)
+  const typed = checkIn(text, declared, nulls, 'fields')
   if (typed.valid) return Result.succeed(typeOfWhole(typed.type))
   if (typed.error instanceof ParseError || isNameFault(typed.error)) {
     return Result.succeed(unknownType)
@@ -676,7 +702,7 @@ export function checkTypes(
   // names an object, the same expression is checked with each object as a
   // map whose values are not known. The type that it gives is the type of
   // the whole.
-  const maps = checkIn(parsed.text, variables, nulls, 'maps')
+  const maps = checkIn(text, declared, nulls, 'maps')
   if (maps.valid) return Result.succeed(typeOfWhole(maps.type))
   if (maps.error instanceof ParseError || isNameFault(maps.error)) {
     return Result.succeed(unknownType)
@@ -685,6 +711,51 @@ export function checkTypes(
 }
 
 const unknownType: ExpressionType = { kind: 'unknown', words: 'not known' }
+
+// The text and the variables of an expression as the checker takes them.
+// A name that the library knows itself, such as the type `string`, is no
+// variable of an expression: the check of names gives it `unknown_name`.
+// The library declares no such name a second time, and it would check the
+// name as its own. So each read of such a name is checked as a variable of
+// which nothing is known, like every other name that nothing declares, and
+// the other types of the expression are still checked. The variable has a
+// name that the text does not hold and that is as long as the name that it
+// stands for, so that every place in a message of the checker stays the
+// place in the text of the author.
+function withoutLibraryNames(
+  parsed: ParsedExpression,
+  variables: ReadonlyMap<string, ValueShape>,
+): {
+  readonly text: string
+  readonly declared: ReadonlyMap<string, ValueShape>
+} {
+  const ofLibrary = [...variables.keys()].filter((name) =>
+    checker.hasVariable(name),
+  )
+  if (ofLibrary.length === 0) return { text: parsed.text, declared: variables }
+  const declared = new Map(variables)
+  const standIns = new Map<string, string>()
+  let next = 0
+  for (const name of ofLibrary) {
+    let standIn = name
+    while (parsed.text.includes(standIn)) {
+      standIn = `_${(next++).toString(36).padStart(name.length - 1, '0')}`
+    }
+    standIns.set(name, standIn)
+    declared.delete(name)
+    declared.set(standIn, { type: 'unknown' })
+  }
+  let text = parsed.text
+  for (const { variable, variableAt } of readsOf(parsed)) {
+    const standIn = standIns.get(variable)
+    // A place that holds the stand-in already was the root of another read.
+    if (standIn === undefined || !text.startsWith(variable, variableAt)) {
+      continue
+    }
+    text = `${text.slice(0, variableAt)}${standIn}${text.slice(variableAt + variable.length)}`
+  }
+  return { text, declared }
+}
 
 // A name that nothing declares is the fault of the check of names, which
 // gives it the code `unknown_name`, so no type is objected for it.

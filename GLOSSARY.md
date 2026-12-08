@@ -70,6 +70,13 @@ What a person, or from 0.2 an agent, is asked to approve at an approval: the res
 The part of an expression that asks whether a value is there before the expression reads it. `has()` asks it of a result or a field that can be left out, and a comparison with `null` asks it of a field that can be `null`.
 _Avoid_: check, condition
 
+**Condition**:
+The `when`, `passes` or `stops` of a stage: an expression that decides whether the stage runs, whether it has passed, or whether the task stops for a person.
+
+**Verdict**:
+Whether a stage passed or did not pass. A run that succeeded gets one, and a run that failed gets none.
+_Avoid_: outcome
+
 ### Tasks and the thread
 
 **Signal**:
@@ -80,6 +87,13 @@ The intake step that decides what a signal means.
 
 **Task**:
 One unit of work. It keeps its identity from intake to the end, and its id is unique everywhere.
+
+**Course**:
+The stage at which a task was last put, by its creation or by a move, and every stage that follows from it. A loop that holds that stage belongs to the course as well, with every stage that follows from the loop. A task is finished when every stage of its course has passed or was skipped.
+_Avoid_: path
+
+**Background action**:
+Something that the engine does after the change that asked for it, such as unblocking a task that waited. It can happen twice without harm.
 
 **Thread**:
 The ordered history of one task. It is made of events.
