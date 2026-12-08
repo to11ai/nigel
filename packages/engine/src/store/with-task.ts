@@ -363,13 +363,18 @@ const append = Effect.fnUntraced(function* (
       new Error(`the event type ${event.type} is not registered`),
     )
   }
-  // The run of an event that opens, continues or ends a stream chain, locked
-  // after the task.
+  // The run that the event names, locked after the task. Why every event:
+  // a removal of the event gives up the transcripts of the run that it
+  // names, so a run of another task would lose them.
   const opens = event.type === 'run.started'
-  const run =
-    opens || type.class === 'stream' || type.endsAttempt
-      ? yield* lockRun(tx, change.task, event.run)
-      : undefined
+  const run = yield* lockRun(tx, change.task, event.run)
+  if (event.run !== undefined && run === undefined) {
+    return yield* Effect.die(
+      new Error(
+        `the event ${event.type} names the run ${event.run}, which is no run of the task ${change.task}`,
+      ),
+    )
+  }
   const attempt = event.attempt
   if (
     opens &&

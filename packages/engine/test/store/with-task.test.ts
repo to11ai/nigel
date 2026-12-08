@@ -9,7 +9,14 @@ import { NotFoundError } from '../../src/store/not-found.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
-import { alice, comment, ids, withStore } from '../helpers/store.ts'
+import {
+  alice,
+  comment,
+  ids,
+  insertRun,
+  insertTask,
+  withStore,
+} from '../helpers/store.ts'
 
 const zeros = '0'.repeat(64)
 
@@ -84,8 +91,9 @@ describe('a change to a task', () => {
   )
 
   it.effect('gives an event the trust level, the run and the attempt', () =>
-    withStore(() =>
+    withStore(({ owner }) =>
       Effect.gen(function* () {
+        yield* insertRun(owner)
         const event = yield* withTask(ids.task, ({ append }) =>
           append({
             type: 'comment.added',
@@ -102,6 +110,39 @@ describe('a change to a task', () => {
         assert.deepStrictEqual(yield* thread, [event])
       }),
     ),
+  )
+
+  it.effect(
+    'dies when an event names a run that is not a run of its task, and writes nothing',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          // A run of a second task: a removal of an event that named it
+          // would give up the transcripts of that other task.
+          const other = yield* newId('tsk', DateTime.makeUnsafe(0))
+          yield* insertTask(owner, { id: other, number: 2 })
+          yield* insertRun(owner, { task: other })
+          const queued = (run: string) =>
+            withTask(ids.task, ({ append }) =>
+              append({
+                type: 'run.queued',
+                payload: { stage: 'plan', entry: 1, kind: 'agent' },
+                actor: alice,
+                run,
+              }),
+            )
+          assert.include(
+            yield* defectOf(queued(ids.run)),
+            `names the run ${ids.run}, which is no run of the task ${ids.task}`,
+          )
+          const missing = 'run_01m904j938e4ysf3bc1z9s07zk'
+          assert.include(
+            yield* defectOf(queued(missing)),
+            `names the run ${missing}, which is no run of the task ${ids.task}`,
+          )
+          assert.deepStrictEqual(yield* thread, [])
+        }),
+      ),
   )
 
   it.effect('fails with NotFoundError for a task that is not there', () =>
