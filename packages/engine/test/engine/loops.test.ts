@@ -1,9 +1,15 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { endRun } from '../../src/engine/end-run.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
+import { newId } from '../../src/store/ids.ts'
+import { migrate, readMigrations } from '../../src/store/migrate.ts'
+import { loadDefinition } from '../../src/store/snapshots.ts'
+import { withTask } from '../../src/store/with-task.ts'
+import { testTransactionClock } from '../helpers/clock.ts'
+import { testDatabaseUpTo } from '../helpers/database.ts'
 import {
   applyProcess,
   eventsOf,
@@ -11,8 +17,9 @@ import {
   queuedRun,
   succeed,
 } from '../helpers/engine.ts'
+import { driftOf } from '../helpers/fold.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
-import { withStore } from '../helpers/store.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 // The loop `build` of the fixture with another `max`, and a stage after it.
 // `when` and `stops` of `check` come from each test.
@@ -377,5 +384,89 @@ describe('a loop', () => {
           })
         }),
       ),
+  )
+})
+
+describe('an upgrade', () => {
+  it.effect(
+    'starts round 1 of a loop that a task entered before its rounds were kept',
+    () =>
+      Effect.gen(function* () {
+        const database = yield* testDatabaseUpTo('0009_walk.sql')
+        const test = Effect.gen(function* () {
+          const { project, version } = yield* applyProcess(build(3))
+          const snapshot = yield* loadDefinition(database.app, project, version)
+          // What the walk wrote before 0010_loops.sql: it entered the loop
+          // and stood still at it.
+          const task = yield* newId('tsk', DateTime.makeUnsafe(0))
+          yield* database.owner.query(
+            `insert into tasks
+                 (id, project, number, definition_version, title, inputs,
+                  labels, state, stage, course, visits, created_at, updated_at)
+               values ($1, $2, 1, $3, 'Add a health check',
+                       '{"body":"","trust":"person"}', '[]', 'open', 'build',
+                       'build', '{"build":1}', $4, $4)`,
+            [task, project, version, new Date(0)],
+          )
+          yield* database.owner.query(
+            `insert into entries (task, stage, number, key)
+               values ($1, 'build', 1, $2)`,
+            [task, 'a'.repeat(64)],
+          )
+          yield* withTask(task, ({ append }) =>
+            Effect.gen(function* () {
+              yield* append({
+                type: 'task.created',
+                payload: {
+                  title: 'Add a health check',
+                  body: '',
+                  labels: [],
+                  needs: [],
+                  number: 1,
+                  definition: { version, digest: snapshot.digest },
+                  start: 'build',
+                },
+                actor: alice,
+              })
+              yield* append({
+                type: 'stage.entered',
+                payload: { stage: 'build', entry: 1 },
+                actor: alice,
+              })
+            }),
+          )
+          yield* migrate(yield* readMigrations).pipe(
+            Effect.provideService(Database, database.owner),
+          )
+          yield* walkTask(task)
+          assert.deepStrictEqual(yield* eventsFrom(task, 2), [
+            {
+              type: 'loop.round_started',
+              payload: { loop: 'build', entry: 1, round: 1 },
+            },
+            {
+              type: 'stage.entered',
+              payload: { stage: 'implement', entry: 1 },
+            },
+            {
+              type: 'run.queued',
+              payload: { stage: 'implement', entry: 1, kind: 'agent' },
+            },
+          ])
+          // A stage of the loop passes and one does not: the next round
+          // opens both, in the row and in the fold.
+          yield* succeed(task, { pr_url: 'https://example.com/acme/api/1' })
+          yield* succeed(task, failed)
+          assert.deepInclude(yield* rowOf(task), {
+            verdicts: {},
+            rounds: { build: 2 },
+          })
+          assert.deepStrictEqual(yield* driftOf(database.owner), [])
+        })
+        yield* test.pipe(
+          Effect.provideService(Database, database.app),
+          Effect.provide(testTransactionClock),
+        )
+      }),
   )
 })

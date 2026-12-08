@@ -47,6 +47,16 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
     )
   }
   const at = state.stage === undefined ? undefined : graph.stage(state.stage)
+  // A task that the walk left at a loop before 0010_loops.sql entered it
+  // without a round: its first round starts now.
+  if (
+    at !== undefined &&
+    isLoop(at) &&
+    byStage(state.verdicts, at.name) === undefined &&
+    byStage(state.rounds, at.name) === undefined
+  ) {
+    yield* startRound(context, state, at, 1)
+  }
   // The level in which the walk takes the next stage.
   let level = at === undefined ? course.level : levelAt(graph, at, state)
   if (
@@ -182,17 +192,7 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
     if (!isLoop(next)) return
     // A loop starts its first round, and the task stands at the stage
     // inside it that it enters next.
-    state.rounds = { ...state.rounds, [next.name]: 1 }
-    yield* save({ rounds: state.rounds })
-    yield* append({
-      type: 'loop.round_started',
-      payload: {
-        loop: next.name,
-        entry: byStage(state.visits, next.name) ?? 1,
-        round: 1,
-      },
-      actor: engine,
-    })
+    yield* startRound(context, state, next, 1)
     level = innerLevel(graph, next)
   }
 })
@@ -232,14 +232,30 @@ const endRound = Effect.fnUntraced(function* (
   state.verdicts = Object.fromEntries(
     Object.entries(state.verdicts).filter(([name]) => !inside.has(name)),
   )
-  state.rounds = { ...state.rounds, [loop.name]: round + 1 }
-  yield* context.save({ verdicts: state.verdicts, rounds: state.rounds })
+  yield* context.save({ verdicts: state.verdicts })
+  yield* startRound(context, state, loop, round + 1)
+  return true
+})
+
+// Starts a round of a loop: the round is kept with the task, and
+// `loop.round_started` names the loop, its entry and the round.
+const startRound = Effect.fnUntraced(function* (
+  context: TaskContext,
+  state: ProcessState,
+  loop: GraphStage,
+  round: number,
+) {
+  state.rounds = { ...state.rounds, [loop.name]: round }
+  yield* context.save({ rounds: state.rounds })
   yield* context.append({
     type: 'loop.round_started',
-    payload: { loop: loop.name, entry, round: round + 1 },
+    payload: {
+      loop: loop.name,
+      entry: byStage(state.visits, loop.name) ?? 1,
+      round,
+    },
     actor: engine,
   })
-  return true
 })
 
 // Whether a stage is a loop.
