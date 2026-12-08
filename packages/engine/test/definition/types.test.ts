@@ -469,3 +469,174 @@ describe('an expression with an unknown name', () => {
     ).toEqual(['unknown_name', 'type_mismatch'])
   })
 })
+
+// A name that the CEL library knows itself, such as a type, is no variable
+// of an expression. The check of names reports it, and the check of types
+// neither throws on it nor adds a problem that only follows from it.
+describe('an expression that reads a name of the CEL library', () => {
+  const said = async (when: string) =>
+    validateDefinition(await changes([checkWhen(when)]))
+      .problems.filter(({ code }) =>
+        ['unknown_name', 'type_mismatch'].includes(code),
+      )
+      .map(({ code, path, message }) => `${code} ${path} ${message}`)
+
+  test.each([
+    'string',
+    'int',
+    'uint',
+    'double',
+    'bool',
+    'bytes',
+    'list',
+    'map',
+    'type',
+    'null_type',
+    'optional',
+    'cel',
+    'google',
+  ])('%s gets unknown_name once, and no type_mismatch', async (name) => {
+    expect(await said(`task.results.plan.plan == ${name}`)).toEqual([
+      `unknown_name ${check}/when "${name}" is not a variable: when reads task`,
+    ])
+  })
+
+  test('as the type that type() is compared with', async () => {
+    expect(await said('type(task.results.plan.plan) == string')).toEqual([
+      `unknown_name ${check}/when "string" is not a variable: when reads task`,
+    ])
+  })
+
+  const unknown = (name: string) =>
+    `unknown_name ${check}/when "${name}" is not a variable: when reads task`
+
+  test('the other types of the expression are still checked, at their place in the text', async () => {
+    expect(
+      await said(
+        "task.results.plan.plan == string && task.visits.plan == ''2''",
+      ),
+    ).toEqual([
+      unknown('string'),
+      `type_mismatch ${check}/when the types do not fit: no such overload: int == string, at character 37`,
+    ])
+  })
+
+  test('a name of three letters keeps the places in the text as well', async () => {
+    expect(
+      await said("task.visits.plan == int || task.visits.plan == ''2''"),
+    ).toEqual([
+      unknown('int'),
+      `type_mismatch ${check}/when the types do not fit: no such overload: int == string, at character 28`,
+    ])
+  })
+
+  test('inside type() the other types are still checked', async () => {
+    expect(
+      await said(
+        "type(task.results.plan.plan) == string && task.visits.plan == ''2''",
+      ),
+    ).toEqual([
+      unknown('string'),
+      expect.stringMatching(/^type_mismatch .*int == string/u),
+    ])
+  })
+
+  test('a name that is read twice is reported once, and the other types are checked', async () => {
+    expect(
+      await said(
+        "task.results.plan.plan == bool && task.labels[0] == bool && task.visits.plan == ''2''",
+      ),
+    ).toEqual([
+      unknown('bool'),
+      expect.stringMatching(/^type_mismatch .*int == string/u),
+    ])
+  })
+
+  test('beside a macro whose variable has the same name, only the read outside is no variable', async () => {
+    expect(
+      await said(
+        'task.labels.exists(string, string == 1) && task.results.plan.plan == string',
+      ),
+    ).toEqual([
+      unknown('string'),
+      expect.stringMatching(/^type_mismatch .*string == int/u),
+    ])
+  })
+
+  test('cel beside cel.bind is no variable, and the types inside the bind are checked', async () => {
+    expect(
+      await said(
+        "cel.bind(n, task.visits.plan, n == ''2'') && task.results.plan.plan == cel",
+      ),
+    ).toEqual([
+      unknown('cel'),
+      expect.stringMatching(/^type_mismatch .*int == string/u),
+    ])
+  })
+
+  test('as the variable of a macro it is a variable, and the types are checked', async () => {
+    expect(await said('task.labels.exists(string, string == "bug")')).toEqual(
+      [],
+    )
+    expect(await said('task.labels.exists(string, string == 1)')).toEqual([
+      expect.stringMatching(/^type_mismatch .*string == int/u),
+    ])
+  })
+})
+
+// The checker of the library takes the type of a call on a value of which
+// nothing is known from every function of that name. `of` and `none` are
+// functions of its namespace `optional` only, and `value` is one of an
+// optional value only. An expression has neither, so nothing is known of
+// what such a call gives.
+describe('of(), none() and value() on a value of which nothing is known', () => {
+  const said = async (when: string) =>
+    validateDefinition(await changes([checkWhen(when)]))
+      .problems.filter(({ code }) =>
+        ['unknown_name', 'type_mismatch'].includes(code),
+      )
+      .map(({ code, message }) => `${code} ${message}`)
+
+  test.each([
+    ['optional.of(1) == 1', 'optional'],
+    ['optional.none() == 1', 'optional'],
+    ['gates.of(1) == 1', 'gates'],
+    ['gates.x.none() == 1', 'gates'],
+    ['gates.value() == 1', 'gates'],
+    ['!gates.value()', 'gates'],
+    ['optional.of(1).value() == 1', 'optional'],
+  ])('%s gets unknown_name and no type_mismatch', async (when, name) => {
+    expect(await said(when)).toEqual([
+      `unknown_name "${name}" is not a variable: when reads task`,
+    ])
+  })
+
+  test('on the payload of a signal gate nothing is objected', async () => {
+    expect(await said('task.results.merged.payload.of(1) == 1')).toEqual([])
+    expect(await said('!task.results.merged.payload.value()')).toEqual([])
+    expect(
+      await said('task.results.merged.payload.value().merged == 1'),
+    ).toEqual([])
+  })
+
+  test('the other types of the expression are still checked', async () => {
+    expect(
+      await said("optional.of(1) == 1 && task.visits.plan == ''2''"),
+    ).toEqual([
+      'unknown_name "optional" is not a variable: when reads task',
+      'type_mismatch the types do not fit: no such overload: int == string, at character 24',
+    ])
+  })
+
+  test('on a value of a known type they are still no function of it', async () => {
+    expect(await said('task.results.plan.plan.of(1) == 1')).toEqual([
+      expect.stringMatching(/^type_mismatch .*string\.of\(int\)/u),
+    ])
+    expect(await said('task.visits.plan.none() == 1')).toEqual([
+      expect.stringMatching(/^type_mismatch .*int\.none\(\)/u),
+    ])
+    expect(await said('task.labels.value() == 1')).toEqual([
+      expect.stringMatching(/^type_mismatch .*list\.value\(\)/u),
+    ])
+  })
+})
