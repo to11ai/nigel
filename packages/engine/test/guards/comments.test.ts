@@ -329,6 +329,31 @@ describe('the guard reads the comments of YAML', () => {
       ],
     ],
     [
+      'a comment behind a value of several lines, deeper than its key',
+      'prompt: |\n    text\n  # one\nname: api\n',
+      [[3, 'one']],
+    ],
+    [
+      'a value of several lines that sets its own indentation',
+      'prompt: |2\n    # no\n  text\n# one\n',
+      [[4, 'one']],
+    ],
+    [
+      'a script whose key has a space before the colon',
+      '      - run : |\n          # one\n          pnpm check\n',
+      [[2, 'one']],
+    ],
+    [
+      'a quoted value of several lines',
+      'description: "a\n  # no"\nname: api # one\n',
+      [[3, 'one']],
+    ],
+    [
+      'a comment inside a map in braces',
+      'budget: { tokens: 5, # one\n  duration: 6h }\n',
+      [[1, 'one']],
+    ],
+    [
       'an action with its version',
       '      - uses: actions/checkout@3d3c42e # v7.0.1\n',
       [[1, 'v7.0.1']],

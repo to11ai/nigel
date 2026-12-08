@@ -1,3 +1,4 @@
+import { Parser } from 'yaml'
 import { isCode } from './source.ts'
 
 // One line of a comment, without the marks that begin and end the comment.
@@ -9,9 +10,10 @@ export interface Comment {
 // The comments of a file. The name of the file says how it writes a
 // comment. Nothing for a kind of file that this reader does not know.
 //
-// No parser is a dependency of the tests, so the reader walks the text. It
-// knows the places where the mark of a comment is no comment: a string, a
-// template, a pattern and a quoted name.
+// No parser of TypeScript or of SQL is a dependency, so the reader walks
+// their text. It knows the places where the mark of a comment is no comment:
+// a string, a template, a pattern and a quoted name. YAML is read by the
+// YAML library.
 export function commentsOf(path: string, text: string): Comment[] | undefined {
   if (isCode(path)) return commentsOfCode(text)
   if (/\.sql$/.test(path)) return commentsOfSql(text)
@@ -194,59 +196,94 @@ function commentsOfSql(text: string): Comment[] {
   return comments
 }
 
-// The first line of a value of several lines: `key: |` or `key: >`, also as
-// an item of a list.
-const opensValue =
-  /^(\s*)(-\s+)?(?:([^\s#'"][^:#]*):\s+)?[|>][-+0-9]*\s*(?:#.*)?$/
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// YAML is read line by line: a comment begins at a `#` that begins the line
-// or follows a space, outside a quoted value.
+// The comment of one line of a script: it begins at a `#` that begins the
+// line or follows a space, outside a quoted text.
+function commentOfScriptLine(line: string): string | undefined {
+  let quote: string | undefined
+  for (let at = 0; at < line.length; at++) {
+    const char = line[at]
+    const before = line[at - 1]
+    if (quote !== undefined) {
+      if (quote === '"' && char === '\\') at += 1
+      else if (char === quote) quote = undefined
+    } else if (
+      (char === '"' || char === "'") &&
+      (before === undefined || /[\s=(]/.test(before))
+    ) {
+      // Why the quote must begin a word: the apostrophe of "it's" begins no
+      // quoted text, and would hide a comment behind it.
+      quote = char
+    } else if (char === '#' && (before === undefined || /\s/.test(before))) {
+      return line.slice(at + 1).trim()
+    }
+  }
+  return undefined
+}
+
+// The YAML library reads the file into its tokens, and a comment is a token
+// of its own. Why the library: a value of several lines, a quoted value and
+// a map in braces each hold a `#` that is no comment, and the library
+// knows where each of them ends.
 //
-// The lines of a value of several lines are text and hold no comment. Why
-// `run` is read all the same: it holds the script of a step of a workflow,
-// and a shell writes a comment as YAML does.
+// A value of several lines is text and holds no comment. Why `run` is read
+// all the same: it holds the script of a step of a workflow, and a shell
+// writes a comment as YAML does.
 function commentsOfYaml(text: string): Comment[] {
   const comments: Comment[] = []
-  // The value of several lines that is open: the column that its lines lie
-  // behind, and whether it is a script.
-  let value: { column: number; script: boolean } | undefined
-  for (const [index, line] of text.split('\n').entries()) {
-    const indent = line.length - line.trimStart().length
-    if (value !== undefined && line.trim() !== '' && indent <= value.column) {
-      value = undefined
+
+  const script = (scalar: Record<string, unknown>): void => {
+    if (typeof scalar.source !== 'string' || !Array.isArray(scalar.props)) {
+      return
     }
-    if (value !== undefined && !value.script) continue
-    if (value === undefined) {
-      const opened = opensValue.exec(line)
-      if (opened !== null) {
-        const [, spaces = '', dash = '', key] = opened
-        value = {
-          column: spaces.length + (key === undefined ? 0 : dash.length),
-          script: key === 'run',
-        }
+    // The script begins behind the line that opens the value.
+    let start = 0
+    for (const part of scalar.props) {
+      if (
+        isRecord(part) &&
+        typeof part.offset === 'number' &&
+        typeof part.source === 'string'
+      ) {
+        start = Math.max(start, part.offset + part.source.length)
       }
     }
-    let quote: string | undefined
-    for (let at = 0; at < line.length; at++) {
-      const char = line[at]
-      const before = line[at - 1]
-      if (quote !== undefined) {
-        if (quote === '"' && char === '\\') at += 1
-        else if (quote === "'" && char === "'" && line[at + 1] === "'") at += 1
-        else if (char === quote) quote = undefined
-      } else if (
-        (char === '"' || char === "'") &&
-        (before === undefined || /[\s[{,:]/.test(before))
-      ) {
-        // Why the quote must begin a value: the apostrophe of "it's" begins
-        // no quoted value, and would hide a comment behind it.
-        quote = char
-      } else if (char === '#' && (before === undefined || /\s/.test(before))) {
-        const comment = line.slice(at + 1).trim()
-        if (comment !== '') comments.push({ line: index + 1, text: comment })
-        break
+    const first = text.slice(0, start).split('\n').length
+    for (const [index, line] of scalar.source.split('\n').entries()) {
+      const comment = commentOfScriptLine(line)
+      if (comment !== undefined && comment !== '') {
+        comments.push({ line: first + index, text: comment })
       }
     }
   }
-  return comments
+
+  const walk = (token: unknown): void => {
+    if (Array.isArray(token)) {
+      for (const part of token) walk(part)
+      return
+    }
+    if (!isRecord(token)) return
+    const { type, offset, source, key, value } = token
+    if (
+      type === 'comment' &&
+      typeof offset === 'number' &&
+      typeof source === 'string'
+    ) {
+      comments.push(...linesBetween(text, offset + 1, offset + source.length))
+      return
+    }
+    if (
+      isRecord(key) &&
+      key.source === 'run' &&
+      isRecord(value) &&
+      value.type === 'block-scalar'
+    ) {
+      script(value)
+    }
+    for (const part of Object.values(token)) walk(part)
+  }
+
+  for (const token of new Parser().parse(text)) walk(token)
+  return comments.sort((a, b) => a.line - b.line)
 }
