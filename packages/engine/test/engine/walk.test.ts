@@ -16,6 +16,7 @@ import {
   eventsOf,
   newTask,
   queuedRun,
+  succeed,
   typesOf,
 } from '../helpers/engine.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -52,12 +53,6 @@ const rowOf = (task: string) =>
     )
     return row
   })
-
-// Ends the newest queued run of the task with a result.
-const succeed = (task: string, result: unknown, activeMs = 1000) =>
-  Effect.flatMap(queuedRun(task), (run) =>
-    endRun({ run, outcome: { state: 'succeeded', result }, activeMs }),
-  )
 
 describe('an upgrade', () => {
   it.effect('takes on a task that was created before its course was kept', () =>
