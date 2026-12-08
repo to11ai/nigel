@@ -54,6 +54,16 @@ export interface TaskPatch {
   readonly stage?: string | null
   /** The count of the entries of each stage. */
   readonly visits?: Readonly<Record<string, number>>
+  /** The stage at which the course of the task begins. */
+  readonly course?: string
+  /** What became of each stage in the current round. */
+  readonly verdicts?: Readonly<Record<string, string>>
+  /** Why the task needs a decision, or null. */
+  readonly reason?: string | null
+  /** The latest result of each stage. */
+  readonly results?: Readonly<Record<string, unknown>>
+  /** The active time of the task in milliseconds. */
+  readonly activeMs?: number
 }
 
 const patchColumns = {
@@ -61,6 +71,11 @@ const patchColumns = {
   state: 'state',
   stage: 'stage',
   visits: 'visits',
+  course: 'course',
+  verdicts: 'verdicts',
+  reason: 'reason',
+  results: 'results',
+  activeMs: 'active_ms',
 } as const satisfies Record<keyof TaskPatch, string>
 
 /** What the body of a change gets. */

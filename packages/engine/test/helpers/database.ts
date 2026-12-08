@@ -18,27 +18,36 @@ export interface TestDatabaseService {
  * scope closes: at the end of the test for `it.effect`, and at the end of the
  * block for `layer(TestDatabase.layer)`.
  */
-export const testDatabase = Effect.gen(function* () {
-  // The name is hex behind a fixed prefix, so it needs no quoting.
-  const name = `t_${randomBytes(6).toString('hex')}`
-  // Why the connections come before the database: the scope closes in the
-  // reverse order, so the forced drop runs first and ends a statement that
-  // still hangs, which closing the connections would wait for. The
-  // connections open only with their first statement.
-  const owner = deadlockIsDefect(
-    yield* Database.connect(inDatabase('databaseOwnerAddress', name)),
-  )
-  const app = deadlockIsDefect(
-    yield* Database.connect(inDatabase('databaseAppAddress', name)),
-  )
-  yield* Effect.acquireRelease(onServer(`create database ${name}`), () =>
-    onServer(`drop database ${name} with (force)`).pipe(Effect.orDie),
-  )
-  yield* migrate(yield* readMigrations).pipe(
-    Effect.provideService(Database, owner),
-  )
-  return { name, owner, app } satisfies TestDatabaseService
-})
+export const testDatabase = Effect.suspend(() => testDatabaseUpTo())
+
+/**
+ * A fresh database as `testDatabase` makes it, on which only the migrations
+ * up to the one of that name have run, for a test of an upgrade. The rest
+ * runs with `migrate(yield* readMigrations)`.
+ */
+export const testDatabaseUpTo = (last?: string) =>
+  Effect.gen(function* () {
+    // The name is hex behind a fixed prefix, so it needs no quoting.
+    const name = `t_${randomBytes(6).toString('hex')}`
+    // Why the connections come before the database: the scope closes in the
+    // reverse order, so the forced drop runs first and ends a statement that
+    // still hangs, which closing the connections would wait for. The
+    // connections open only with their first statement.
+    const owner = deadlockIsDefect(
+      yield* Database.connect(inDatabase('databaseOwnerAddress', name)),
+    )
+    const app = deadlockIsDefect(
+      yield* Database.connect(inDatabase('databaseAppAddress', name)),
+    )
+    yield* Effect.acquireRelease(onServer(`create database ${name}`), () =>
+      onServer(`drop database ${name} with (force)`).pipe(Effect.orDie),
+    )
+    const migrations = (yield* readMigrations).filter(
+      (migration) => last === undefined || migration.name <= last,
+    )
+    yield* migrate(migrations).pipe(Effect.provideService(Database, owner))
+    return { name, owner, app } satisfies TestDatabaseService
+  })
 
 // Why: a change waits for the lock of its own task alone, so two changes can
 // never wait for each other. A deadlock that the server reports (40P01) is

@@ -1,0 +1,61 @@
+// Where a task stands in its process, as the walk reads and changes it (see
+// Where a task stands in the spec of #5).
+
+import { Effect } from 'effect'
+import type { Statements } from '../store/database.ts'
+
+/** What became of a stage in the current round. */
+export type Verdict = 'passed' | 'skipped' | 'not_passed'
+
+/** Why a task needs a decision. */
+export type DecisionReason =
+  | 'not_passed'
+  | 'stopped'
+  | 'max_visits'
+  | 'expression_error'
+  | 'budget_time'
+  | 'needed_task_cancelled'
+  | 'engine_fault'
+  | `run_failed:${string}`
+
+export interface ProcessState {
+  /** The stage at which the task stands, or nothing before its first. */
+  stage: string | undefined
+  /** The stage at which its course begins. */
+  course: string | undefined
+  visits: Readonly<Record<string, number>>
+  verdicts: Readonly<Record<string, Verdict>>
+  results: Readonly<Record<string, unknown>>
+  activeMs: number
+}
+
+/** The state of a task in its process, as its row holds it. */
+export const readState = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+) {
+  const [row] = yield* tx.query(
+    `select stage, course, visits, verdicts, results, active_ms from tasks
+      where id = $1`,
+    [task],
+  )
+  return {
+    stage: row?.stage === null ? undefined : String(row?.stage),
+    course: row?.course === null ? undefined : String(row?.course),
+    visits: (row?.visits ?? {}) as ProcessState['visits'],
+    verdicts: (row?.verdicts ?? {}) as ProcessState['verdicts'],
+    results: (row?.results ?? {}) as ProcessState['results'],
+    activeMs: Number(row?.active_ms ?? 0),
+  } satisfies ProcessState
+})
+
+/**
+ * The value of a map of the state by the name of a stage. Why `hasOwn`: a
+ * stage can be named like a member of every object, such as `constructor`.
+ */
+export function byStage<T>(
+  map: Readonly<Record<string, T>>,
+  stage: string,
+): T | undefined {
+  return Object.hasOwn(map, stage) ? map[stage] : undefined
+}

@@ -117,7 +117,7 @@ const taskWithOutput = (
     const ended = yield* withTask(task, ({ append }) =>
       append({
         type: 'run.ended',
-        payload: { state: 'succeeded' },
+        payload: { state: 'succeeded', active_ms: 0 },
         actor: engine,
         run,
         attempt: 1,
@@ -363,7 +363,7 @@ describe('retention', () => {
           yield* withTask(task, ({ append }) =>
             append({
               type: 'run.ended',
-              payload: { state: 'failed' },
+              payload: { state: 'failed', active_ms: 0 },
               actor: engine,
               run,
               attempt,
@@ -665,7 +665,7 @@ describe('retention', () => {
           yield* withTask(task, ({ append }) =>
             append({
               type: 'run.ended',
-              payload: { state: 'failed' },
+              payload: { state: 'failed', active_ms: 0 },
               ...second,
             }),
           )
@@ -834,7 +834,7 @@ describe('the check of a thread after retention', () => {
           yield* withTask(task, ({ append }) =>
             append({
               type: 'run.ended',
-              payload: { state: 'succeeded' },
+              payload: { state: 'succeeded', active_ms: 0 },
               ...second,
             }),
           )
@@ -919,7 +919,7 @@ describe('the check of a thread after retention', () => {
           const ended = yield* withTask(task, ({ append }) =>
             append({
               type: 'run.ended',
-              payload: { state: 'succeeded' },
+              payload: { state: 'succeeded', active_ms: 0 },
               ...later,
             }),
           )

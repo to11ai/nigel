@@ -33,7 +33,7 @@ const ended = (attempt: number, run: string = ids.run) =>
   withTask(ids.task, ({ append }) =>
     append({
       type: 'run.ended',
-      payload: { state: 'succeeded' },
+      payload: { state: 'succeeded', active_ms: 0 },
       actor: engine,
       run,
       attempt,
@@ -149,6 +149,7 @@ describe('the chains of a thread', () => {
           const end = yield* ended(1)
           assert.deepStrictEqual(end.payload, {
             state: 'succeeded',
+            active_ms: 0,
             stream_events: 2,
             stream_hash: two.hash,
           })
@@ -168,6 +169,7 @@ describe('the chains of a thread', () => {
         const end = yield* ended(1)
         assert.deepStrictEqual(end.payload, {
           state: 'succeeded',
+          active_ms: 0,
           stream_events: 0,
           stream_hash: start.hash,
         })
@@ -185,12 +187,15 @@ describe('the chains of a thread', () => {
           const end = yield* withTask(ids.task, ({ append }) =>
             append({
               type: 'run.ended',
-              payload: { state: 'cancelled' },
+              payload: { state: 'cancelled', active_ms: 0 },
               actor: engine,
               run: ids.run,
             }),
           )
-          assert.deepStrictEqual(end.payload, { state: 'cancelled' })
+          assert.deepStrictEqual(end.payload, {
+            state: 'cancelled',
+            active_ms: 0,
+          })
           assert.strictEqual(end.attempt, undefined)
         }),
       ),
@@ -203,7 +208,10 @@ describe('the chains of a thread', () => {
         yield* started(1)
         yield* ended(1)
         const again = yield* ended(1)
-        assert.deepStrictEqual(again.payload, { state: 'succeeded' })
+        assert.deepStrictEqual(again.payload, {
+          state: 'succeeded',
+          active_ms: 0,
+        })
       }),
     ),
   )
@@ -398,6 +406,7 @@ describe('the chains of a thread', () => {
           const end = yield* ended(1)
           assert.deepStrictEqual(end.payload, {
             state: 'succeeded',
+            active_ms: 0,
             stream_events: 1,
             stream_hash: one.hash,
           })
@@ -441,7 +450,7 @@ describe('the chains of a thread', () => {
               withTask(ids.task, ({ append }) =>
                 append({
                   type: 'run.ended',
-                  payload: { state: 'succeeded', ...member },
+                  payload: { state: 'succeeded', active_ms: 0, ...member },
                   actor: engine,
                   run: ids.run,
                   attempt: 1,

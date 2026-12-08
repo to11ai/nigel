@@ -1,8 +1,10 @@
 import { Effect } from 'effect'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
+import type { NewTask } from '../../src/engine/create.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyFiles, fixtureFiles } from './snapshots.ts'
+import { alice } from './store.ts'
 
 /**
  * The files of the fixture `issue-to-pr` with another process in
@@ -58,6 +60,29 @@ export const chain = `process:
       run: npm run triage
       environment: docker-node
 `
+
+/** A task of `alice` in the project, with the text of a person. */
+export const newTask = (project: string, more: Partial<NewTask> = {}) =>
+  ({
+    project,
+    title: 'Add a health check',
+    body: 'GET /health answers 200.',
+    labels: ['agent'],
+    writer: 'person',
+    actor: alice,
+    ...more,
+  }) satisfies NewTask
+
+/** The run of the newest `run.queued` event of a thread. */
+export const queuedRun = (task: string) =>
+  Effect.gen(function* () {
+    const events = yield* readThread(yield* Database, task)
+    const run = events.findLast(({ type }) => type === 'run.queued')?.run
+    if (run === undefined) {
+      return yield* Effect.die(new Error(`the task ${task} queued no run`))
+    }
+    return run
+  })
 
 /** The type and the payload of each event of a thread, oldest first. */
 export const eventsOf = (task: string) =>
