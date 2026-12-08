@@ -78,6 +78,16 @@ export const severalEvents = {
     'a gate that names several events comes with 0.3. 0.1 does not accept a list under "on".',
 }
 
+// The annotation of the `who` of an approval, which names a role and takes
+// a map that names an agent from 0.2.
+export const agentApproves = {
+  laterMap: {
+    key: 'agent',
+    message:
+      'an approval that an agent gives comes with 0.2. 0.1 does not accept a map with "agent" under "who".',
+  },
+}
+
 // What a later milestone says about a key that a map does not take: the
 // milestone that brings it, when one of the places of the map has the key.
 // Nothing for every other key. issues.ts asks this where an unexpected key
@@ -132,6 +142,23 @@ export function laterList(
   const message = ast.annotations?.laterList
   return typeof message === 'string' && Array.isArray(input)
     ? { code: 'later_milestone', message }
+    : undefined
+}
+
+// A map with the key of a later milestone where a value stands that takes
+// such a map then. Nothing for every other value.
+export function laterMap(
+  ast: SchemaAST.AST,
+  input: unknown,
+): { readonly code: string; readonly message: string } | undefined {
+  const later = ast.annotations?.laterMap as
+    | { readonly key: string; readonly message: string }
+    | undefined
+  if (later === undefined) return undefined
+  const isMap =
+    typeof input === 'object' && input !== null && !Array.isArray(input)
+  return isMap && Object.hasOwn(input, later.key)
+    ? { code: 'later_milestone', message: later.message }
     : undefined
 }
 

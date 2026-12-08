@@ -14,7 +14,7 @@ A report is in scope when something that the design promises does not hold. Thes
 
 - [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach): credentials, the network, the relay and the proxy.
 - [Control at the edges](docs/design/runs-and-sandboxes.md#control-at-the-edges): the sandbox, budgets and permissions.
-- [What an approval binds](docs/design/tasks-and-process.md#what-an-approval-binds): what a person approved, and what an agent cannot approve.
+- [What an approval binds](docs/design/tasks-and-process.md#what-an-approval-binds): what a person approved, and where an agent can and cannot approve.
 - [Trust levels](docs/design/tasks-and-process.md#trust-levels) and [What the thread proves](docs/design/tasks-and-process.md#what-the-thread-proves): which text counts as an instruction, and what the history of a task shows.
 - [People: watching and steering](docs/design/people-and-boards.md#people-watching-and-steering): roles, tokens and identity.
 

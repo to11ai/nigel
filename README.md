@@ -6,7 +6,7 @@ nigel is an open-source orchestration engine for AI agents. It turns signals fro
 
 ## What you can build with it
 
-A project on nigel is a factory. Work comes in, moves through stages and leaves as a finished result. An agent does a stage, or a plain command does, and a person approves where the process says so.
+A project on nigel is a factory. Work comes in, moves through stages and leaves as a finished result. An agent does a stage, or a plain command does, and a person or an agent approves where the process says so.
 
 - **A software factory** takes an issue to a merged pull request. It is the first one, because nigel is built with nigel. Milestone 0.1 builds it.
 - **A content factory** would take a brief to a published post. One agent writes the outline, a second writes the post, a third reviews it against the style guide, and a person approves it. This one is an example. No milestone builds it.
@@ -26,7 +26,7 @@ nigel is built for such a team. The engine enforces the process that the team de
 ## What nigel must be best at
 
 - **Proof.** The engine enforces the order of the work. Every step from one stage to the next is recorded with the values it read, so anyone can check why a task is where it is.
-- **Approvals that hold.** Rules that people would check by hand are gates. A named person in a role approves exact content, and the record says who approved and what.
+- **Approvals that hold.** Rules that people would check by hand are gates. A named person in a role approves exact content, and the record says who approved and what. From 0.2 a gate can name an agent in the place of a role, and the record is the same.
 - **Containment.** An agent reaches no long-lived credential and no network that was not allowed (see [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach)).
 - **Watching and steering.** Several people, each within a role, see the work live where they already talk, and they can steer it in the middle of a turn.
 - **Openness.** Self-hosted, Postgres only, and no fee per agent or per run. Users and roles are part of the open core.
@@ -89,7 +89,7 @@ The files of this example are in [Definitions and skills](docs/design/definition
 | Milestone | Who it is for, or what it proves |
 | --- | --- |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line |
-| **0.2 The boundary** | An agent that misbehaves cannot approve, cannot reach a long-lived credential and cannot send data where it likes |
+| **0.2 The boundary** | An agent that misbehaves cannot approve where a person was asked, cannot reach a long-lived credential and cannot send data where it likes |
 | **0.3 Teams** | A team in Slack and GitHub |
 | **0.4 Speed and scale** | Runs start fast, and more than one of everything works |
 | **0.5 Measure** | Teams that tune their agents |

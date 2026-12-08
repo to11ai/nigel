@@ -1,5 +1,5 @@
 import { SchemaAST, type SchemaIssue } from 'effect'
-import { laterKey, laterList } from './later.ts'
+import { laterKey, laterList, laterMap } from './later.ts'
 import { type Fault, type Problem, pointer } from './problem.ts'
 import { didYouMean, listed, quoted } from './words.ts'
 
@@ -125,7 +125,7 @@ function walk(
       if (issue.issues.length > 0) {
         return issue.issues.flatMap((inner) => walk(inner, path, map))
       }
-      return [wrongValue(issue.ast, issue.input, path)]
+      return [laterForm(issue.ast, issue.input, path)]
     case 'InvalidType': {
       // A form of a later milestone names its milestone (later.ts).
       const later = laterList(issue.ast, issue.input)
@@ -201,6 +201,17 @@ function isWholeNumberRule(
 
 function doesNotFit(path: ReadonlyArray<string>): string {
   return `${nameOf(path)} does not fit here`
+}
+
+// A value that no member of a union takes: a form of a later milestone
+// names its milestone (later.ts), and every other value is a wrong value.
+function laterForm(
+  ast: SchemaAST.AST,
+  input: unknown,
+  path: ReadonlyArray<string>,
+): Fault {
+  const later = laterMap(ast, input)
+  return later === undefined ? wrongValue(ast, input, path) : { path, ...later }
 }
 
 // A value that its place does not take: one that is not in a fixed list, or

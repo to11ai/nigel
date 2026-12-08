@@ -1,7 +1,12 @@
 import { Effect, Schema, SchemaGetter } from 'effect'
 import { DurationText, durationText } from './duration.ts'
 import type { UnexpectedKeyProblem } from './issues.ts'
-import { laterKinds, laterPlaces, severalEvents } from './later.ts'
+import {
+  agentApproves,
+  laterKinds,
+  laterPlaces,
+  severalEvents,
+} from './later.ts'
 import { definitionLimits } from './limits.ts'
 import { type ResultSchemas, StageResult } from './result.ts'
 import { Expression, kindByKey, listOf, mapOf, Needs, Text } from './values.ts'
@@ -289,6 +294,7 @@ export const WrittenApprovalStage = Schema.Struct({
   approval: Schema.Struct({
     who: Who.annotate({
       description: 'The role of the people who may approve: approver or owner.',
+      ...agentApproves,
     }),
     timeout: gateTimeout.pipe(
       Schema.annotateEncoded({

@@ -386,6 +386,43 @@ describe('a signal gate that names several events', () => {
   })
 })
 
+describe('an approval that names an agent', () => {
+  const who = `${stages}/planning/loop/stages/plan_approval/approval/who`
+  const withWho = (value: string) =>
+    example({
+      'project.yaml': (text) => text.replace('who: approver', `who: ${value}`),
+    })
+
+  test('is one problem at who that names its milestone', async () => {
+    const { definition, problems } = parseDefinition(
+      await withWho('{ agent: reviewer }'),
+    )
+    expect(definition).toBeUndefined()
+    expect(seen(problems)).toEqual([
+      later(
+        'project.yaml',
+        who,
+        'an approval that an agent gives comes with 0.2. 0.1 does not accept a map with "agent" under "who".',
+      ),
+    ])
+  })
+
+  test('is not what another wrong who is', async () => {
+    for (const value of ['reviewer', '{ group: leads }', '[approver]']) {
+      const { problems } = parseDefinition(await withWho(value))
+      expect(seen(problems)).toEqual([
+        {
+          level: 'error',
+          code: 'schema',
+          file: 'project.yaml',
+          path: who,
+          message: '"who" is "approver" or "owner"',
+        },
+      ])
+    }
+  })
+})
+
 describe('a file under processes/', () => {
   test('is one problem at / with the name of that file', async () => {
     const { definition, problems } = parseDefinition(
