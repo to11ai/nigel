@@ -194,12 +194,38 @@ function commentsOfSql(text: string): Comment[] {
   return comments
 }
 
+// The first line of a value of several lines: `key: |` or `key: >`, also as
+// an item of a list.
+const opensValue =
+  /^(\s*)(-\s+)?(?:([^\s#'"][^:#]*):\s+)?[|>][-+0-9]*\s*(?:#.*)?$/
+
 // YAML is read line by line: a comment begins at a `#` that begins the line
-// or follows a space, outside a quoted value. The lines of a script in a
-// workflow are read in the same way, and a shell writes a comment so too.
+// or follows a space, outside a quoted value.
+//
+// The lines of a value of several lines are text and hold no comment. Why
+// `run` is read all the same: it holds the script of a step of a workflow,
+// and a shell writes a comment as YAML does.
 function commentsOfYaml(text: string): Comment[] {
   const comments: Comment[] = []
+  // The value of several lines that is open: the column that its lines lie
+  // behind, and whether it is a script.
+  let value: { column: number; script: boolean } | undefined
   for (const [index, line] of text.split('\n').entries()) {
+    const indent = line.length - line.trimStart().length
+    if (value !== undefined && line.trim() !== '' && indent <= value.column) {
+      value = undefined
+    }
+    if (value !== undefined && !value.script) continue
+    if (value === undefined) {
+      const opened = opensValue.exec(line)
+      if (opened !== null) {
+        const [, spaces = '', dash = '', key] = opened
+        value = {
+          column: spaces.length + (key === undefined ? 0 : dash.length),
+          script: key === 'run',
+        }
+      }
+    }
     let quote: string | undefined
     for (let at = 0; at < line.length; at++) {
       const char = line[at]

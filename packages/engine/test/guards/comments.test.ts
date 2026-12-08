@@ -307,6 +307,28 @@ describe('the guard reads the comments of YAML', () => {
       [[1, 'one']],
     ],
     [
+      'a value of several lines',
+      'prompt: |\n  # Steps\n  Read the issue. # no\n\n  # TODO: no\nname: api # one\n',
+      [[6, 'one']],
+    ],
+    [
+      'a folded value in a list, with a comment behind its first line',
+      'stages:\n  - prompt: >- # one\n      # no\n    agent: planner # two\n',
+      [
+        [2, 'one'],
+        [4, 'two'],
+      ],
+    ],
+    [
+      'the script of a workflow',
+      '      - run: |\n          # one\n          pnpm check # two\n      - run: pnpm test # three\n',
+      [
+        [2, 'one'],
+        [3, 'two'],
+        [4, 'three'],
+      ],
+    ],
+    [
       'an action with its version',
       '      - uses: actions/checkout@3d3c42e # v7.0.1\n',
       [[1, 'v7.0.1']],
