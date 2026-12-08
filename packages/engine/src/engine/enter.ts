@@ -30,7 +30,10 @@ export const enterStage = Effect.fnUntraced(function* (
   stage: GraphStage,
 ) {
   const { tx, task, at, append, save } = context
-  const entry = (visits[stage.name] ?? 0) + 1
+  // Why `hasOwn`: a stage can be named like a member of every object, such
+  // as `constructor`.
+  const entry =
+    (Object.hasOwn(visits, stage.name) ? (visits[stage.name] ?? 0) : 0) + 1
   const key = yield* newKey
   yield* tx.query(
     'insert into entries (task, stage, number, key) values ($1, $2, $3, $4)',

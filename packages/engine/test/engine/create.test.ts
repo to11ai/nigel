@@ -90,6 +90,25 @@ describe('creating a task', () => {
       ),
   )
 
+  // Why: a name of a stage can be the name of a member of every object.
+  it.effect('enters a start that is named constructor', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(
+          chain.replaceAll('triage', 'constructor'),
+        )
+        const { id } = yield* createTask(
+          task(project, { start: 'constructor' }),
+        )
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(events[1]?.payload, {
+          stage: 'constructor',
+          entry: 1,
+        })
+      }),
+    ),
+  )
+
   it.effect('gives two entries two keys', () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
