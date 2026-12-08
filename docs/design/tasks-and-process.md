@@ -206,7 +206,7 @@ build:
 
 **How a task moves.** A task starts at a stage that needs nothing: the stage that its signal file or `nigel task create --start` names, or else `process.start`. From 0.4 a start can name several such stages, and the task starts at each of them (see [Checks, parallel stages and sub-processes](#checks-parallel-stages-and-sub-processes)). A stage starts when every stage that it needs has passed or was skipped; there is no other rule for a join. The task finishes when every stage that follows from its start has passed or was skipped. In 0.1 the engine runs one stage of a task at a time (see [Checks, parallel stages and sub-processes](#checks-parallel-stages-and-sub-processes)).
 
-**When a stage passes.** An agent stage passes when its run handed in a valid result, an action stage when its command ended with 0, an approval when a person approved it, and a signal gate when its signal came.
+**When a stage passes.** An agent stage passes when its run handed in a valid result, an action stage when its command ended with 0, an approval when it was approved, by a person or from 0.2 by the agent that the gate names, and a signal gate when its signal came.
 
 - `passes` adds a condition over `result`. In the example a review that hands in a blocking finding has not passed.
 - `stops` is read before `passes`. When it is true, the task needs a decision at once, also inside a loop. An agent that cannot go on then uses up no rounds.
@@ -336,13 +336,26 @@ spec_approval:
 
 | Kind | What it does |
 | --- | --- |
-| `approval` | Asks a person a yes or no question about a subject. Records who decided, in which role, when, and for which content (see [What an approval binds](#what-an-approval-binds)). |
+| `approval` | Asks a person, or from 0.2 an agent that the gate names, a yes or no question about a subject. Records who decided, in which role, when, and for which content (see [What an approval binds](#what-an-approval-binds)). |
 | `signal` | Waits for a JSON payload. A person can send it through the API or the CLI. A connector event about one named object can send it when the gate names the event with `on`. |
 
 - A gate has a `timeout`, 7 d when it declares none (see [Default numbers](implementation.md#default-numbers)).
 - **The result of a gate** is what expressions read in the place of the gate. An approval holds `approved` and `rejected`, and a signal gate holds `payload`. `passes` and `stops` of the gate read it as `result`, and a later stage reads it as `task.results.<gate>`, for example `task.results.plan_approval.approved`.
 - `who` is the role a person needs to answer. From 0.2 it can also name a group of the project, a list of users that an owner keeps. Only the members of the group answer such a gate, and the gate records the members that the group had when it opened. The record of a decision names the group next to the role. `nigel validate` refuses a group that the project does not have.
 - **More than one person** (from 0.2). A gate can ask for several approvals with `count`, and it can shut out the person who created the task with `not_creator: true`. Approvals of different users count, and one rejection closes the gate as rejected. Each approval is a `gate.decided` event that says how many are still missing, and the gate stays open until the last one. **Why.** An approver who also wrote the request is one pair of eyes.
+- **An agent at a gate** (from 0.2). `who` can name an agent in the place of a role:
+
+  ```yaml
+  plan_approval:
+    needs: plan_review
+    approval: { who: { agent: reviewer }, subject: task.results.plan }
+  ```
+
+  - When the gate opens, the engine starts a run of that agent and gives it the subject. The run hands in an approval or a rejection.
+  - The decision is bound to the digest as the decision of a person is, and its record names the agent and the run in the place of the person and the role (see [What an approval binds](#what-an-approval-binds)).
+  - `nigel validate` refuses a gate that names the agent of the stage that wrote the subject. **Why.** A second look by the writer is no second look. An author who wants a second view writes a second agent file.
+  - 0.1 refuses a map with `agent` under `who` with `later_milestone`.
+- **An agent decides in two ways.** The verdict of an agent stage, which `passes` reads, is an approval as well, and it exists in every milestone: a review stage hands in `blocking`, and `passes: "!result.blocking"` lets the task go on or not. It needs no gate. It is not bound to a digest of the content, and a board shows it as a result. An author uses the verdict where the check is a step of the work, and a gate that names an agent where the record must say who approved exactly what.
 - **A move past an open gate shows.** An owner can move a task by hand. A move that closes an open gate needs a comment that says why, and its event names the gates that it closed. Each such gate gets a `gate.closed` event and ends as closed, which is neither approved nor expired, and a board shows the move with the person and the reason.
 - **`on`** names the connector event that answers a signal gate: `{ connector, event }`.
 - **A gate with `object` waits for one object** (from 0.3). It names, with `object`, the artifact that it waits for, for example the pull request of an earlier stage. When the gate opens, the engine binds it to the key that the task owns for that object, and only an event about that object answers it. When the task does not own the key, the gate does not open and the task needs a decision.
@@ -371,7 +384,7 @@ An approval is worth as much as the link between the click and the content.
 - **The record.** A decision is recorded with the person, the role that allowed the answer, the board it came through, how the subject was shown (by a board, as the client declared, or not at all), the credential behind the decision (the id of the token, or the account on the board), the time and the digest. A role that is taken away later does not undo a decision.
 - **Used once.** A decision closes this gate for this entry of the stage, and nothing else. At a gate with `count` the approval that completes the count closes it. A move or a cancel closes the open gates of the entry, and a decision that arrives later is refused and recorded.
 - A `signal` gate that a person answers is bound in the same way. A gate that a connector event answers carries no digest. It is bound to one object, and its payload names the state of that object.
-- **An agent cannot decide.** The engine tools of a run hold no tool for it, and a decision needs the token of a user. This holds where the agent cannot reach a user's token (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
+- **An agent decides only where the definition names it.** The engine tools of a run hold no tool that decides a gate, and the decision of a person needs the token of a user. This holds where the agent cannot reach a user's token (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)). From 0.2 a gate can name an agent. Only the run that the engine starts for that gate decides it, by what it hands in, and for that gate and that digest alone. No other run can decide it, and that run can decide no other gate.
 - **A subject binds only what it contains.** A result that points at something outside names it by an identifier that cannot change, for example a commit and not a branch, and a later stage compares the two.
 
 From 0.3 a `signal` gate can declare a JSON Schema for its payload. The engine then refuses a payload that does not match, and a board shows the choices to the person. An approval answers yes or no. Such a gate carries a value, for example one of `ship`, `fix` and `abandon`, and its `passes`, its `stops` and the `when` of a later stage read it.

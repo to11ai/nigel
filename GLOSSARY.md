@@ -44,7 +44,7 @@ A configured agent: harness, model, instructions, tools, secrets, budget.
 A step that runs a command and needs no model.
 
 **Gate**:
-A stage that waits for a person or for an outside event.
+A stage that waits for a person or for an outside event. From 0.2 an approval can name an agent, and the gate then waits for the decision of that agent.
 
 **Entry**:
 One time that a task enters a stage. Expressions read the count as `task.visits.<stage>`. The count is 1 after the first entry.
@@ -64,7 +64,7 @@ A stage at which a task can begin. It stands at the top level of the process and
 The typed value that a stage ends with. Expressions read it. A loop has none.
 
 **Subject**:
-What a person is asked to approve at an approval: the result of a stage, or one field of it.
+What a person, or from 0.2 an agent, is asked to approve at an approval: the result of a stage, or one field of it.
 
 **Guard**:
 The part of an expression that asks whether a value is there before the expression reads it. `has()` asks it of a result or a field that can be left out, and a comparison with `null` asks it of a field that can be `null`.
