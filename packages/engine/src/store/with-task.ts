@@ -14,13 +14,25 @@ import {
   writeReferences,
 } from './content.ts'
 import { cursorOf } from './cursor.ts'
-import { Database, type DatabaseError, type Statements } from './database.ts'
+import {
+  Database,
+  type DatabaseError,
+  type Row,
+  type Statements,
+} from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, HashedEvent, Trust } from './event.ts'
 import { type EventType, eventTypeOf, type PayloadOf } from './event-types.ts'
 import { eventHash, newSalt, saltedHash } from './hash.ts'
+import { newId } from './ids.ts'
 import { NotFoundError } from './not-found.ts'
-import { type Task, type TaskState, taskColumns, taskOf } from './task.ts'
+import {
+  type Task,
+  type TaskInputs,
+  type TaskState,
+  taskColumns,
+  taskOf,
+} from './task.ts'
 import { TransactionClock } from './transaction-clock.ts'
 
 /** An event that a change appends. The control plane sets the actor. */
@@ -38,11 +50,17 @@ export interface NewEvent<T extends EventType = EventType> {
 export interface TaskPatch {
   readonly title?: string
   readonly state?: TaskState
+  /** The stage at which the task stands. */
+  readonly stage?: string | null
+  /** The count of the entries of each stage. */
+  readonly visits?: Readonly<Record<string, number>>
 }
 
 const patchColumns = {
   title: 'title',
   state: 'state',
+  stage: 'stage',
+  visits: 'visits',
 } as const satisfies Record<keyof TaskPatch, string>
 
 /** What the body of a change gets. */
@@ -129,24 +147,8 @@ export function withTask<A, E>(
           })
         }
         const at = yield* clock.time(tx)
-        const change: Change = {
-          task,
-          at,
-          saved: false,
-          appended: 0,
-          nextPosition: Number(row.next_position),
-          processHash:
-            row.process_hash === null ? zeros : String(row.process_hash),
-          stored: new Map(),
-        }
-        const result = yield* body({
-          tx,
-          task: taskOf(row),
-          at,
-          append: (event) => append(tx, change, event),
-          save: (patch) => save(tx, change, patch),
-          store: (text, options) => store(change, text, options),
-        })
+        const change = changeOf(row, at)
+        const result = yield* body(contextOf(tx, change, row))
         if (change.saved && change.appended === 0) {
           return yield* Effect.die(
             new Error(
@@ -159,6 +161,160 @@ export function withTask<A, E>(
     )
   })
 }
+
+/** What a new task is created with. */
+export interface NewTaskFields {
+  readonly title: string
+  readonly inputs: TaskInputs
+  readonly labels: ReadonlyArray<string>
+  /** The version of the definition snapshot of the project that it keeps. */
+  readonly definitionVersion: number
+}
+
+/** A project, locked by the creation of a task. */
+export interface LockedProject {
+  readonly id: string
+  readonly name: string
+  /** The version of its active snapshot, or nothing before the first apply. */
+  readonly activeVersion: number | undefined
+}
+
+/** What the body of a creation gets. */
+export interface NewTaskContext {
+  /** The connection of the transaction. */
+  readonly tx: Statements
+  readonly project: LockedProject
+  /** The time of the creation, read once after the lock was taken. */
+  readonly at: DateTime.Utc
+  /**
+   * Inserts the task with the next number of the project and a new id, and
+   * gives the context of a change to it. The body appends at least one event
+   * to it. A body calls it once at most.
+   */
+  readonly insert: (
+    fields: NewTaskFields,
+  ) => Effect.Effect<TaskContext, DatabaseError>
+}
+
+/**
+ * Locks the project that its id or its name names, reads the time once and
+ * runs `body`, which can insert a new task of the project, all in one
+ * transaction. The number of the task is the next one of the project, taken
+ * under the lock of the project row. A project that is not there is a
+ * `NotFoundError`. When `body` fails or is interrupted, nothing is written. A
+ * body that inserted a task and appended nothing to it is a fault of the
+ * engine.
+ *
+ * Why a function of its own: `withTask` locks a task that is there. Why the
+ * body takes no service: as for `withTask`, no input or output happens under
+ * the lock of a task.
+ */
+export function withNewTask<A, E>(
+  project: string,
+  body: (context: NewTaskContext) => Effect.Effect<A, E>,
+): Effect.Effect<
+  A,
+  E | NotFoundError | DatabaseError,
+  Database | TransactionClock
+> {
+  return Effect.gen(function* () {
+    const database = yield* Database
+    const clock = yield* TransactionClock
+    return yield* database.transaction((tx) =>
+      Effect.gen(function* () {
+        const [locked] = yield* tx.query(
+          `select id, name, active_version, last_number from projects
+            where id = $1 or name = $1 for update`,
+          [project],
+        )
+        if (locked === undefined) {
+          return yield* new NotFoundError({
+            what: 'project',
+            id: project,
+            message: `no project has the id or the name ${project}`,
+          })
+        }
+        const at = yield* clock.time(tx)
+        let change: Change | undefined
+        const result = yield* body({
+          tx,
+          at,
+          project: {
+            id: String(locked.id),
+            name: String(locked.name),
+            activeVersion:
+              locked.active_version === null
+                ? undefined
+                : Number(locked.active_version),
+          },
+          insert: (fields) =>
+            Effect.gen(function* () {
+              if (change !== undefined) {
+                return yield* Effect.die(
+                  new Error('a creation inserts one task'),
+                )
+              }
+              const number = Number(locked.last_number) + 1
+              const id = yield* newId('tsk', at)
+              yield* tx.query(
+                'update projects set last_number = $2 where id = $1',
+                [locked.id, number],
+              )
+              const [row] = yield* tx.query(
+                `insert into tasks
+                   (id, project, number, definition_version, title, inputs,
+                    labels, state, created_at, updated_at)
+                 values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $8)
+                 returning ${taskColumns}, next_position, process_hash`,
+                [
+                  id,
+                  locked.id,
+                  number,
+                  fields.definitionVersion,
+                  fields.title,
+                  JSON.stringify(fields.inputs),
+                  JSON.stringify(fields.labels),
+                  DateTime.toDate(at),
+                ],
+              )
+              const inserted = row as Row
+              change = changeOf(inserted, at)
+              return contextOf(tx, change, inserted)
+            }),
+        })
+        if (change !== undefined && change.appended === 0) {
+          return yield* Effect.die(
+            new Error(
+              `the creation of the task ${change.task} appended no event`,
+            ),
+          )
+        }
+        return result
+      }),
+    )
+  })
+}
+
+// A change that has done nothing yet, to the task of the row.
+const changeOf = (row: Row, at: DateTime.Utc): Change => ({
+  task: String(row.id),
+  at,
+  saved: false,
+  appended: 0,
+  nextPosition: Number(row.next_position),
+  processHash: row.process_hash === null ? zeros : String(row.process_hash),
+  stored: new Map(),
+})
+
+// The context of a change to the task of the row.
+const contextOf = (tx: Statements, change: Change, row: Row): TaskContext => ({
+  tx,
+  task: taskOf(row),
+  at: change.at,
+  append: (event) => append(tx, change, event),
+  save: (patch) => save(tx, change, patch),
+  store: (text, options) => store(change, text, options),
+})
 
 const save = (tx: Statements, change: Change, patch: TaskPatch) =>
   Effect.suspend(() => {
@@ -177,7 +333,13 @@ const save = (tx: Statements, change: Change, patch: TaskPatch) =>
         [
           change.task,
           DateTime.toDate(change.at),
-          ...fields.map(([, value]) => value),
+          // A map is written as JSON: the driver would write a list as an
+          // array of the database.
+          ...fields.map(([, value]) =>
+            typeof value === 'object' && value !== null
+              ? JSON.stringify(value)
+              : value,
+          ),
         ],
       )
       .pipe(Effect.asVoid)
@@ -201,13 +363,18 @@ const append = Effect.fnUntraced(function* (
       new Error(`the event type ${event.type} is not registered`),
     )
   }
-  // The run of an event that opens, continues or ends a stream chain, locked
-  // after the task.
+  // The run that the event names, locked after the task. Why every event:
+  // a removal of the event gives up the transcripts of the run that it
+  // names, so a run of another task would lose them.
   const opens = event.type === 'run.started'
-  const run =
-    opens || type.class === 'stream' || type.endsAttempt
-      ? yield* lockRun(tx, change.task, event.run)
-      : undefined
+  const run = yield* lockRun(tx, change.task, event.run)
+  if (event.run !== undefined && run === undefined) {
+    return yield* Effect.die(
+      new Error(
+        `the event ${event.type} names the run ${event.run}, which is no run of the task ${change.task}`,
+      ),
+    )
+  }
   const attempt = event.attempt
   if (
     opens &&

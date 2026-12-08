@@ -44,6 +44,16 @@ const runId = Schema.String.check(
   Schema.isPattern(/^run_[0-9a-hjkmnp-tv-z]{26}$/u),
 )
 
+// The name of a stage of the process of the task.
+const stageName = Schema.String.annotate({
+  description: 'The name of a stage of the process.',
+})
+
+// The number of an entry of a stage, counted from 1 for each stage.
+const entryNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate(
+  { description: 'The number of the entry of the stage, counted from 1.' },
+)
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -208,11 +218,32 @@ export const eventTypes = {
     content: ['result'],
     endsAttempt: true,
   }),
+  'run.queued': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the run.
+    payload: Schema.Struct({
+      stage: stageName,
+      entry: entryNumber,
+      kind: Schema.Literals(['agent', 'action']).annotate({
+        description: 'The kind of the run: of an agent stage or of an action.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'run.started': eventType({
     class: 'process',
     v: 1,
     // No member.
     payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.entered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({ stage: stageName, entry: entryNumber }),
     content: [],
     endsAttempt: false,
   }),
@@ -252,6 +283,10 @@ export const eventTypes = {
         ).annotate({ description: 'The digest of the definition snapshot.' }),
       }).annotate({
         description: 'The definition snapshot that the task started with.',
+      }),
+      start: Schema.String.annotate({
+        description:
+          'The stage of the top of the process that the task starts at.',
       }),
     }),
     content: ['title', 'body'],

@@ -19,6 +19,14 @@ export const newSalt: Effect.Effect<string> = Effect.sync(() =>
 )
 
 /**
+ * A new idempotency key of an entry: 32 random bytes as 64 hex characters.
+ * Nobody can work it out from the task and the stage.
+ */
+export const newKey: Effect.Effect<string> = Effect.sync(() =>
+  randomBytes(32).toString('hex'),
+)
+
+/**
  * The SHA-256 of the bytes of the salt, followed by the payload in the
  * canonical form.
  */

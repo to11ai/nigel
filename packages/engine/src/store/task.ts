@@ -30,6 +30,8 @@ export interface Task {
   readonly definitionVersion: number
   readonly title: string
   readonly inputs: TaskInputs
+  /** Set when the task is created. No function changes them. */
+  readonly labels: ReadonlyArray<string>
   readonly state: TaskState
   readonly createdAt: DateTime.Utc
   readonly updatedAt: DateTime.Utc
@@ -40,7 +42,7 @@ const highestNumber = 2_147_483_647
 
 /** The columns of a task that `taskOf` reads. */
 export const taskColumns =
-  'id, project, number, definition_version, title, inputs, state, created_at, updated_at'
+  'id, project, number, definition_version, title, inputs, labels, state, created_at, updated_at'
 
 /**
  * The id of the task that a text names: the id of a task, or the short form
@@ -83,6 +85,7 @@ export function taskOf(row: Row): Task {
     definitionVersion: Number(row.definition_version),
     title: String(row.title),
     inputs: row.inputs as TaskInputs,
+    labels: row.labels as ReadonlyArray<string>,
     state: row.state as TaskState,
     createdAt: DateTime.makeUnsafe(row.created_at as Date),
     updatedAt: DateTime.makeUnsafe(row.updated_at as Date),

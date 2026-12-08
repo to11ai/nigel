@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "stage": {
+      "type": "string",
+      "description": "The name of a stage of the process."
+    },
+    "entry": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The number of the entry of the stage, counted from 1."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "action"
+      ],
+      "description": "The kind of the run: of an agent stage or of an action."
+    }
+  },
+  "required": [
+    "stage",
+    "entry",
+    "kind"
+  ],
+  "additionalProperties": false
+}
