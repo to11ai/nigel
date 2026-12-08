@@ -59,10 +59,10 @@ const approvalKey = (key: string, value: string): [string, string] => [
   `            description: A person approves every plan.\n            ${key}: '${value}'\n`,
 ]
 
-// A second field `risk` in the result of `plan`.
+// A second field `risk` in the result of `plan`, required as `plan` is.
 const planRisk: [string, string] = [
-  '                plan: { type: string }\n',
-  '                plan: { type: string }\n                risk: { type: string }\n',
+  '              required: [plan]\n              properties:\n                plan: { type: string }\n',
+  '              required: [plan, risk]\n              properties:\n                plan: { type: string }\n                risk: { type: string }\n',
 ]
 
 // Stages added at the end of the loop `build`, after `check`.

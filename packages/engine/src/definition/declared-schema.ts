@@ -337,6 +337,9 @@ export type ValueShape =
       readonly fields: ReadonlyMap<string, ValueShape>
       // True when it holds other fields as well, of which nothing is known.
       readonly open?: boolean
+      // The fields that a valid value may leave out: the declared ones that
+      // `required` does not list. Nothing when every field is always there.
+      readonly optional?: ReadonlySet<string>
     }
   | { readonly type: 'list'; readonly items: ValueShape }
   | { readonly type: 'text' | 'integer' | 'boolean' | 'unknown' }
@@ -344,8 +347,9 @@ export type ValueShape =
 // A part of a schema below which names and types are not checked, and the
 // keyword that stands in the way: `oneOf`, `anyOf`, `allOf`, `$ref`,
 // `additionalProperties`, `patternProperties`, `properties` for an object
-// that declares none, `items` for a list that declares none, or `type` for
-// a part that declares no single type. `path` names that keyword, or the
+// that declares none, `items` for a list that declares none, `prefixItems`
+// for a list that declares its first items apart, or `type` for a part that
+// declares no single type. `path` names that keyword, or the
 // key that the part does not have.
 export interface UnknownPart {
   readonly path: ReadonlyArray<string>
@@ -362,7 +366,8 @@ export interface DeclaredShape {
 // `items`, and a text, a whole number and true or false give their type.
 // Nothing is known about everything else: a number, a schema without one
 // `type`, a part under `anyOf`, `oneOf`, `allOf` or `$ref`, an object
-// without `properties`, and an object that allows other properties.
+// without `properties`, an object that allows other properties, and the
+// items of a list with `prefixItems`.
 export function shapeOf(schema: unknown): DeclaredShape {
   const unknownParts: Array<UnknownPart> = []
   const unknown: ValueShape = { type: 'unknown' }
@@ -389,6 +394,15 @@ export function shapeOf(schema: unknown): DeclaredShape {
       case 'boolean':
         return { type: 'boolean' }
       case 'array':
+        // `prefixItems` declares the first items apart, so `items` is not
+        // the schema of every item.
+        if (Object.hasOwn(part, 'prefixItems')) {
+          unknownParts.push({
+            path: [...path, 'prefixItems'],
+            keyword: 'prefixItems',
+          })
+          return { type: 'list', items: unknown }
+        }
         if (!isMap(part.items)) {
           unknownParts.push({ path: [...path, 'items'], keyword: 'items' })
           return { type: 'list', items: unknown }
@@ -415,15 +429,21 @@ export function shapeOf(schema: unknown): DeclaredShape {
           })
           return unknown
         }
-        return {
-          type: 'object',
-          fields: new Map(
-            Object.entries(properties).map(([name, inner]) => [
-              name,
-              walk(inner, [...path, 'properties', name]),
-            ]),
-          ),
-        }
+        const fields = new Map(
+          Object.entries(properties).map(([name, inner]) => [
+            name,
+            walk(inner, [...path, 'properties', name]),
+          ]),
+        )
+        const required: ReadonlyArray<unknown> = Array.isArray(part.required)
+          ? part.required
+          : []
+        const optional = new Set(
+          [...fields.keys()].filter((name) => !required.includes(name)),
+        )
+        return optional.size === 0
+          ? { type: 'object', fields }
+          : { type: 'object', fields, optional }
       }
       case undefined:
         unknownParts.push({ path: [...path, 'type'], keyword: 'type' })

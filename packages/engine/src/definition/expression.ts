@@ -82,11 +82,14 @@ export type ReadStep =
   // A field, written `.name` or `["name"]`.
   | { readonly kind: 'field'; readonly name: string }
   // An item of a list, or the value of a map, at an index that is not a
-  // literal name, such as `[0]` or `[x]`.
-  | { readonly kind: 'index' }
+  // literal name, such as `[0]` or `[x]`. `at` is the index as it is
+  // written when it is a whole number, and nothing for every other index,
+  // of which nobody knows which item it names.
+  | { readonly kind: 'index'; readonly at?: string }
   // What a macro such as `exists` or `map` walks through: an item of a list,
-  // or a key of a map.
-  | { readonly kind: 'each' }
+  // or a key of a map. `macro` is the place of that macro in the text, so
+  // that the items of one walk are told from those of another.
+  | { readonly kind: 'each'; readonly macro: number }
 
 // A value that an expression reads: a variable and the steps below it, as
 // far as they are written as one chain, such as `task.results.plan.plan`.
@@ -136,9 +139,13 @@ export function readsOf(
       const below = chainOf(node.args[0], bound)
       const index = node.args[1]
       const step: ReadStep =
-        index.op === 'value' && typeof index.args === 'string'
-          ? { kind: 'field', name: index.args }
-          : { kind: 'index' }
+        index.op !== 'value'
+          ? { kind: 'index' }
+          : typeof index.args === 'string'
+            ? { kind: 'field', name: index.args }
+            : typeof index.args === 'bigint' || typeof index.args === 'number'
+              ? { kind: 'index', at: String(index.args) }
+              : { kind: 'index' }
       return below === undefined
         ? undefined
         : { ...below, steps: [...below.steps, step] }
@@ -202,7 +209,10 @@ export function readsOf(
           variable.args,
           walked === undefined
             ? undefined
-            : { ...walked, steps: [...walked.steps, { kind: 'each' }] },
+            : {
+                ...walked,
+                steps: [...walked.steps, { kind: 'each', macro: part.start }],
+              },
         )
         visit(rest, inner, false)
         return
