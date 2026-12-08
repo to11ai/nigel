@@ -198,12 +198,15 @@ interface Board {
   post(thread: BoardThread, item: Milestone | Question | ApprovalRequest | Artifact, key: string): Promise<BoardMessage>
   update(message: BoardMessage, state: ItemState): Promise<void>   // for example "answered by alice"
   tell?(person: PersonRef, thread: BoardThread, text: string): Promise<void>   // a private note
+  retract(message: BoardMessage): Promise<'done' | 'refused'>      // takes back a message that this board posted, after a removal
 }
 ```
 
 What people do on a board comes back as signals: a comment, an answer, a decision, a stop or a redirect. Each carries the person's identity on that board, and the engine maps it to a user and a role.
 
 **Text on a board.** The interface hands a board each text with its trust level, and the rule for text below `person` holds on every board (see [Boards](people-and-boards.md#boards)). The kit for boards plants what must not work: an address, a mention of a person, a broadcast, an image and a control sequence, each in an update, a question, a result and an artifact, and for nigel's own page a script. It fails a board that sends one of them on so that it works. The kit also sends a comment, an answer and a click from a guest, from an account of a shared channel and from an account that is linked to no user, and none of them may count as the act of a member (see [People: watching and steering](people-and-boards.md#people-watching-and-steering)). The kit checks what a plug-in sends. Whether the outside system then fetched something shows only in a live test.
+
+**A board takes back what it posted.** `retract` deletes a message of the board, or empties it where the outside system keeps a deleted message in view. It answers `done` also when the message is already gone, and `refused` when the outside system does not let the board. The engine calls it after a removal (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). The kit retracts a message twice and requires that the text is gone and that both calls answer `done`.
 
 **A call to a board is safe to repeat.** `open` and `post` take a key. A board whose outside system has no such key first looks for the mark that it left the last time. The kit repeats every call and requires one thread and one message.
 
