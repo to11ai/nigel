@@ -131,15 +131,28 @@ export const canBeNull: CrossCheck = ({ read }) => {
         const name = writtenBelow(steps)
         const fields = unguarded.get(stage) ?? new Map<string, Unguarded>()
         unguarded.set(stage, fields)
-        // The first read that writes the value gives its text.
-        if (fields.get(name)?.text !== undefined) continue
-        fields.set(name, {
+        const here: Unguarded = {
           name,
           text: each.written[above + index + 1],
           scoped: each.scoped,
           asked: at !== undefined && asked.has(at),
           placed: at !== undefined,
-        })
+        }
+        // One name stands for every item of a list, so several reads can
+        // share it. The first read that writes the value gives its text.
+        // The hint is the one for a value that no comparison guards when
+        // one of the reads is such a value.
+        const before = fields.get(name)
+        fields.set(
+          name,
+          before === undefined
+            ? here
+            : {
+                ...(before.text === undefined ? here : before),
+                asked: before.asked || here.asked,
+                placed: before.placed && here.placed,
+              },
+        )
       }
     }
     for (const [stage, named] of unguarded) {

@@ -745,6 +745,28 @@ describe('an item of a list that can be null', () => {
     )
   })
 
+  test('at an index that is a fraction has no guard, as it is no whole number', async () => {
+    expect(
+      found(
+        await stepsPass(
+          'result.steps[0.5] != null && result.steps[0.5].url != ""',
+        ),
+      ),
+    ).toEqual([`error ${code} project.yaml ${plan}/passes`])
+  })
+
+  test('the hint names the index that no comparison guards, also when a written index comes first', async () => {
+    expect(
+      said(
+        await stepsPass(
+          'result.steps[0].url != "" && result.steps[task.visits.plan].url != ""',
+        ),
+      ).hint,
+    ).toBe(
+      'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+    )
+  })
+
   test('at a written index is not guarded by a comparison at another index', async () => {
     expect(
       found(

@@ -432,6 +432,19 @@ describe('a guard names one item of a list', () => {
     ).toEqual([`error ${code} project.yaml ${plan}/passes`])
   })
 
+  test('has() at an index that is a fraction is no guard', async () => {
+    expect(
+      found(
+        await changes(
+          steps(),
+          planKey(
+            `passes: 'has(result.steps[0.5].file) && result.steps[0.5].file != ""'`,
+          ),
+        ),
+      ),
+    ).toEqual([`error ${code} project.yaml ${plan}/passes`])
+  })
+
   test('has() inside one macro is no guard for a read inside another', async () => {
     expect(
       found(

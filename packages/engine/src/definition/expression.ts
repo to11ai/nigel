@@ -188,7 +188,10 @@ export function readsOf(
           ? { kind: 'index' }
           : typeof index.args === 'string'
             ? { kind: 'field', name: index.args }
-            : typeof index.args === 'bigint' || typeof index.args === 'number'
+            : // The parser gives a whole number as a bigint. A number is
+              // one with a fraction, also `1.0`, and no list has such an
+              // index.
+              typeof index.args === 'bigint'
               ? { kind: 'index', at: String(index.args) }
               : { kind: 'index' }
       return below === undefined ? undefined : step(below, node, next)
