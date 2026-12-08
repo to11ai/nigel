@@ -122,6 +122,60 @@ export const eventTypes = {
     content: ['text'],
     endsAttempt: false,
   }),
+  'condition.evaluated': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      stage: stageName,
+      key: Schema.Literals(['when', 'passes', 'stops']).annotate({
+        description: 'The key of the stage that holds the condition.',
+      }),
+      expression: Schema.String.annotate({
+        description: 'The text of the expression, as the definition holds it.',
+      }),
+      value: Schema.optionalKey(
+        Schema.Boolean.annotate({ description: 'The value of the condition.' }),
+      ),
+      fault: Schema.optionalKey(
+        Schema.String.annotate({
+          description:
+            'Why the condition could not be evaluated, in the place of a value.',
+        }),
+      ),
+      reads: Schema.Array(
+        Schema.Union([
+          Schema.Struct({
+            read: Schema.String,
+            value: Schema.Union([
+              Schema.Boolean,
+              Schema.Null,
+              Schema.Finite,
+              Schema.String,
+            ]),
+          }),
+          Schema.Struct({
+            read: Schema.String,
+            kind: Schema.Literals([
+              'integer',
+              'number',
+              'text',
+              'list',
+              'map',
+              'missing',
+            ]),
+            size: Schema.optionalKey(
+              Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+            ),
+          }),
+        ]),
+      ).annotate({
+        description:
+          'Each name that the expression read: true or false, null, a count of task.visits and a value of an enum as they are, and every other value by its kind and its size.',
+      }),
+    }),
+    content: ['reads', 'fault'],
+    endsAttempt: false,
+  }),
   'payload.removed': eventType({
     class: 'process',
     v: 1,
@@ -272,6 +326,13 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: verdict,
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.skipped': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({ stage: stageName }),
     content: [],
     endsAttempt: false,
   }),

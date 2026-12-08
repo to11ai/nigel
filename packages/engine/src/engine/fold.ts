@@ -51,15 +51,18 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
   const results: Record<string, unknown> = {}
   let activeMs = 0
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
-  const verdict = (payload: Members, given: Verdict) => {
-    const name = String(payload.stage)
-    verdicts[name] = given
-    // The result of the stage is the result of its newest run of the entry.
+  // The result of a stage is the result of its newest run of the entry.
+  const keepResult = (name: string, entry: unknown) => {
     const run = [...runs.values()].findLast(
-      (run) => run.stage === name && run.entry === payload.entry,
+      (run) => run.stage === name && run.entry === entry,
     )
     if (run?.hasResult === true) results[name] = run.result
     else delete results[name]
+  }
+  const verdict = (payload: Members, given: Verdict) => {
+    const name = String(payload.stage)
+    verdicts[name] = given
+    keepResult(name, payload.entry)
   }
   for (const event of withStructure(events)) {
     if (event.class !== 'process' || !isObject(event.payload)) continue
@@ -103,6 +106,17 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
         })
         break
       }
+      case 'condition.evaluated': {
+        // The walk keeps the result of a run before `stops` and `passes`
+        // read it. The key stays when the payload is removed.
+        if (payload.key !== 'stops' && payload.key !== 'passes') break
+        const name = String(payload.stage)
+        keepResult(name, Object.hasOwn(visits, name) ? visits[name] : undefined)
+        break
+      }
+      case 'stage.skipped':
+        verdicts[String(payload.stage)] = 'skipped'
+        break
       case 'stage.passed':
         verdict(payload, 'passed')
         break
