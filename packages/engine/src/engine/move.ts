@@ -85,7 +85,10 @@ export const moveTask = (input: TaskMove) =>
       yield* endLiveRuns(context, 'moved')
       yield* append({
         type: 'task.moved',
-        payload: { from: stage ?? target.name, to: target.name },
+        payload: {
+          ...(stage === undefined ? {} : { from: stage }),
+          to: target.name,
+        },
         actor: input.actor,
       })
       yield* addComment(context, input)

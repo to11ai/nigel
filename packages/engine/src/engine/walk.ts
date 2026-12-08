@@ -49,7 +49,7 @@ export const walk = Effect.fnUntraced(function* (
     task.definitionVersion,
   )
   const graph = graphOf(snapshot)
-  const course =
+  let course =
     state.course === undefined ? undefined : graph.stage(state.course)
   if (course === undefined) {
     return yield* Effect.die(
@@ -141,6 +141,7 @@ export const walk = Effect.fnUntraced(function* (
         return yield* needDecision(context, 'not_passed', at.name)
       }
       if (!(yield* endRound(context, graph, state, loop))) return
+      course = graph.stage(state.course ?? course.name) ?? course
       level = innerLevel(graph, loop)
     }
   }
@@ -262,7 +263,15 @@ const endRound = Effect.fnUntraced(function* (
   state.verdicts = Object.fromEntries(
     Object.entries(state.verdicts).filter(([name]) => !inside.has(name)),
   )
-  yield* context.save({ verdicts: state.verdicts })
+  // A move into the loop passed the stages before its target for one
+  // round only: from the next round on, the whole loop is on the course.
+  const course =
+    state.course === undefined ? undefined : graph.stage(state.course)
+  if (course?.loops.includes(loop) === true) state.course = loop.name
+  yield* context.save({
+    verdicts: state.verdicts,
+    ...(state.course === undefined ? {} : { course: state.course }),
+  })
   yield* startRound(context, state, loop, round + 1)
   return true
 })

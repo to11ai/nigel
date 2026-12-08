@@ -262,6 +262,73 @@ describe('a move', () => {
   )
 
   it.effect(
+    'passes the stages before it for one round only: a round that did not pass starts at the first stage of the loop',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          // Two moves into one loop: the second passes what the first
+          // entered.
+          yield* move(id, 'implement')
+          yield* move(id, 'check')
+          assert.deepInclude((yield* rowsOf(id)).task, {
+            verdicts: { planning: 'passed', implement: 'passed' },
+          })
+          yield* succeed(id, { ok: false, exit_code: 1 })
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(-4), [
+            { type: 'stage.not_passed', payload: { stage: 'check', entry: 1 } },
+            {
+              type: 'loop.round_started',
+              payload: { loop: 'build', entry: 2, round: 2 },
+            },
+            {
+              type: 'stage.entered',
+              payload: { stage: 'implement', entry: 2 },
+            },
+            {
+              type: 'run.queued',
+              payload: { stage: 'implement', entry: 2, kind: 'agent' },
+            },
+          ])
+          assert.deepInclude((yield* rowsOf(id)).task, {
+            course: 'build',
+            verdicts: { planning: 'passed' },
+          })
+        }),
+      ),
+  )
+
+  it.effect('names no stage that the task left when it stood at none', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        // The start cannot be entered: its `when` cannot be evaluated.
+        const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      when: int(task.labels[0]) > 0
+      agent: planner
+      prompt: Write a short plan.
+    triage:
+      run: npm run triage
+      environment: docker-node
+`)
+        const { id } = yield* createTask(newTask(project))
+        assert.deepInclude((yield* rowsOf(id)).task, {
+          state: 'needs_decision',
+          stage: null,
+        })
+        yield* move(id, 'triage')
+        assert.deepInclude(yield* eventsOf(id), {
+          type: 'task.moved',
+          payload: { to: 'triage' },
+        })
+      }),
+    ),
+  )
+
+  it.effect(
     'takes on a task that needs a decision, and makes an entry beyond the limit',
     () =>
       withStore(() =>

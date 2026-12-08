@@ -419,9 +419,12 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      from: stageName.annotate({
-        description: 'The stage that the task stood at.',
-      }),
+      from: Schema.optionalKey(
+        stageName.annotate({
+          description:
+            'The stage that the task stood at; nothing when it stood at none, as a task whose start was never entered.',
+        }),
+      ),
       to: stageName.annotate({
         description: 'The stage where the course of the task now begins.',
       }),

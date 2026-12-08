@@ -111,8 +111,17 @@ export function foldEvents(
         leave(name)
         // Every stage inside the loop is open again in a new round. A new
         // entry finds them open already.
-        for (const opened of inside.get(name) ?? []) delete verdicts[opened]
         if (Number(payload.round) > 1) {
+          for (const opened of inside.get(name) ?? []) delete verdicts[opened]
+          // From the round after a move into the loop on, the whole loop is
+          // on the course.
+          if (
+            course !== null &&
+            graph?.stage(course)?.loops.some((loop) => loop.name === name) ===
+              true
+          ) {
+            course = name
+          }
           for (const stage of graph?.stages ?? []) {
             if (stage.loops.some((loop) => loop.name === name)) {
               delete verdicts[stage.name]
@@ -200,8 +209,10 @@ export function foldEvents(
         if (target !== undefined) {
           Object.assign(verdicts, movedVerdicts(graph as ProcessGraph, target))
         }
-        // The task left every loop that it was inside.
+        // The task left every loop that it was inside, and what it did in
+        // them opens nothing in a later round.
         loops.splice(0)
+        inside.clear()
         break
       }
     }
