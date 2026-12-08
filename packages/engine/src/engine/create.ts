@@ -6,9 +6,9 @@ import { listed, quoted } from '../definition/words.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { withNewTask } from '../store/with-task.ts'
-import { enterStage } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf, startNamed } from './graph.ts'
+import { walk } from './walk.ts'
 
 /**
  * Who wrote the title and the body of a task. The layer that calls knows it:
@@ -94,7 +94,9 @@ export const createTask = (input: NewTask) =>
         actor: input.actor,
         trust: trustOf[input.writer],
       })
-      yield* enterStage(context, {}, start.success)
+      // The course begins at the start, and the walk enters it.
+      yield* context.save({ course: start.success.name })
+      yield* walk(context)
       return {
         id: context.task.id,
         number: context.task.number,

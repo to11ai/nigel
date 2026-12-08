@@ -54,6 +54,12 @@ const entryNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate(
   { description: 'The number of the entry of the stage, counted from 1.' },
 )
 
+// Why a run ended without a result, as a word such as `no_result`.
+const runReason = Schema.String.check(Schema.isPattern(/^[a-z][a-z_]*$/u))
+
+// A verdict on one entry of a stage.
+const verdict = Schema.Struct({ stage: stageName, entry: entryNumber })
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -202,6 +208,14 @@ export const eventTypes = {
           description: 'The result of the run: a JSON value or a reference.',
         }),
       ),
+      reason: Schema.optionalKey(
+        runReason.annotate({
+          description: 'Why a run that failed or was cancelled ended.',
+        }),
+      ),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
       // `append` adds these two when the chain of the attempt is open.
       stream_events: Schema.optionalKey(
         Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -244,6 +258,20 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({ stage: stageName, entry: entryNumber }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.not_passed': eventType({
+    class: 'process',
+    v: 1,
+    payload: verdict,
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.passed': eventType({
+    class: 'process',
+    v: 1,
+    payload: verdict,
     content: [],
     endsAttempt: false,
   }),
@@ -297,6 +325,25 @@ export const eventTypes = {
     v: 1,
     // No member.
     payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'task.needs_decision': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      reason: Schema.String.check(
+        Schema.isPattern(
+          /^(?:not_passed|stopped|max_visits|expression_error|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+        ),
+      ).annotate({
+        description:
+          'Why the task needs a decision; run_failed names the reason of the run after a colon.',
+      }),
+      stage: Schema.optionalKey(
+        stageName.annotate({ description: 'The stage that the reason is at.' }),
+      ),
+    }),
     content: [],
     endsAttempt: false,
   }),

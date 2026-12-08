@@ -350,7 +350,7 @@ const appendOne = <T extends EventType>(event: NewEvent<T>) =>
 const attempt = (
   run: string,
   number: number,
-  ended: PayloadOf<'run.ended'> = { state: 'succeeded' },
+  ended: PayloadOf<'run.ended'> = { state: 'succeeded', active_ms: 0 },
 ) =>
   Effect.gen(function* () {
     yield* appendOne({
@@ -488,6 +488,7 @@ describe('a removal empties the copies of the state', () => {
           )
           const { end } = yield* attempt(secondRun, 1, {
             state: 'succeeded',
+            active_ms: 0,
             result,
           })
           const submitted = yield* appendOne({
@@ -732,6 +733,7 @@ describe('a removal deletes stored content', () => {
           const document = yield* documentOf(secret)
           const { message, end } = yield* attempt(ids.run, 1, {
             state: 'succeeded',
+            active_ms: 0,
             result: secret,
           })
           const submitted = yield* appendOne({
@@ -790,6 +792,7 @@ describe('withStructure', () => {
           yield* insertRun(owner)
           const { end } = yield* attempt(ids.run, 1, {
             state: 'failed',
+            active_ms: 0,
             result: 'no',
           })
           yield* TestClock.adjust('1 minute')
@@ -804,6 +807,7 @@ describe('withStructure', () => {
             events.find((event) => event.cursor === cursor)?.payload
           assert.deepStrictEqual(at(end.cursor), {
             state: 'failed',
+            active_ms: 0,
             stream_events: 1,
             stream_hash: (end.payload as Members).stream_hash,
             // Its removal event was removed, and the reason went with it.
@@ -818,6 +822,7 @@ describe('withStructure', () => {
             type: 'run.ended',
             kept: {
               state: 'failed',
+              active_ms: 0,
               stream_events: 1,
               stream_hash: (end.payload as Members).stream_hash,
             },

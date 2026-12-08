@@ -8,6 +8,7 @@ import type { Actor } from '../store/event.ts'
 import { newKey } from '../store/hash.ts'
 import { newId } from '../store/ids.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { byStage } from './state.ts'
 
 /** The actor of every event that the engine appends by itself. */
 export const engine: Actor = { kind: 'engine', id: 'engine' }
@@ -30,10 +31,7 @@ export const enterStage = Effect.fnUntraced(function* (
   stage: GraphStage,
 ) {
   const { tx, task, at, append, save } = context
-  // Why `hasOwn`: a stage can be named like a member of every object, such
-  // as `constructor`.
-  const entry =
-    (Object.hasOwn(visits, stage.name) ? (visits[stage.name] ?? 0) : 0) + 1
+  const entry = (byStage(visits, stage.name) ?? 0) + 1
   const key = yield* newKey
   yield* tx.query(
     'insert into entries (task, stage, number, key) values ($1, $2, $3, $4)',
