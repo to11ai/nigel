@@ -204,8 +204,11 @@ export const walk = Effect.fnUntraced(function* (
     }
     // The limit of the entries of a stage holds across rounds and loops,
     // and not for an entry that a person decided with a move.
+    // By the place in the file: the graph of the walk can be another
+    // object than the one that the move read.
     const decided =
-      moved !== undefined && (next === moved || moved.loops.includes(next))
+      moved !== undefined &&
+      [moved, ...moved.loops].some(({ path }) => path === next.path)
     if (
       !decided &&
       (byStage(state.visits, next.name) ?? 0) >= defaults.engine.stageEntries
