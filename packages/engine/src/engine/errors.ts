@@ -8,7 +8,7 @@ import { Schema } from 'effect'
 export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
   'TaskRefusedError',
   {
-    input: Schema.Literals(['project', 'start']),
+    input: Schema.Literals(['project', 'start', 'stage', 'state']),
     message: Schema.String,
   },
 ) {}

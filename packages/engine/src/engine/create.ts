@@ -18,7 +18,7 @@ export type Writer = 'person' | 'agent' | 'unknown'
 
 // The trust level of the text of each writer. Nobody that is known gives the
 // lowest level, which is the default.
-const trustOf: Record<Writer, Trust> = {
+export const trustOf: Record<Writer, Trust> = {
   person: 'person',
   agent: 'agent',
   unknown: 'external',

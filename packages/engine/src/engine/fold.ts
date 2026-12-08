@@ -4,11 +4,14 @@
 // event, and it reads a removed event by its structure.
 
 import { Effect } from 'effect'
+import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
 import type { Event } from '../store/event.ts'
+import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
+import { graphOf, movedVerdicts } from './graph.ts'
 import type { Verdict } from './state.ts'
 
 /** A run of a task, as the fold gives it. */
@@ -42,8 +45,17 @@ export interface FoldedTask {
 
 type Members = Readonly<Record<string, unknown>>
 
-/** Folds the process events of a whole thread, oldest first. */
-export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
+/**
+ * Folds the process events of a whole thread, oldest first. `graph` is the
+ * graph of the definition of the task: a move passes stages without an
+ * event, and a round of a loop opens stages that the thread may never have
+ * named, so only the graph tells which. Without it, a move opens every
+ * stage, and a round opens the stages that the thread names inside it.
+ */
+export function foldEvents(
+  events: ReadonlyArray<Event>,
+  graph?: ProcessGraph,
+): FoldedTask {
   let state: TaskState = 'open'
   let reason: string | null = null
   let stage: string | null = null
@@ -100,6 +112,13 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
         // Every stage inside the loop is open again in a new round. A new
         // entry finds them open already.
         for (const opened of inside.get(name) ?? []) delete verdicts[opened]
+        if (Number(payload.round) > 1) {
+          for (const stage of graph?.stages ?? []) {
+            if (stage.loops.some((loop) => loop.name === name)) {
+              delete verdicts[stage.name]
+            }
+          }
+        }
         const stages = new Set<string>()
         inside.set(name, stages)
         loops.push({ name, inside: stages })
@@ -131,7 +150,9 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
           reason: typeof payload.reason === 'string' ? payload.reason : null,
           activeMs: run.activeMs + spent,
           result: hasResult ? payload.result : null,
-          over: true,
+          // A claimed run that a change cancelled is not yet known to be
+          // over: its runner confirms that, or its lease runs out (#7).
+          over: !(payload.state === 'cancelled' && event.attempt !== undefined),
           hasResult,
         })
         // The walk keeps the result of a run that succeeded before it reads
@@ -167,7 +188,22 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
         break
       case 'task.cancelled':
         state = 'cancelled'
+        reason = null
         break
+      case 'task.moved': {
+        state = 'open'
+        reason = null
+        stage = null
+        course = String(payload.to)
+        for (const name of Object.keys(verdicts)) delete verdicts[name]
+        const target = graph?.stage(course)
+        if (target !== undefined) {
+          Object.assign(verdicts, movedVerdicts(graph as ProcessGraph, target))
+        }
+        // The task left every loop that it was inside.
+        loops.splice(0)
+        break
+      }
     }
   }
   return {
@@ -196,5 +232,20 @@ export const foldTask = Effect.fnUntraced(function* (
       where task = $1 and class = 'process' order by position`,
     [task],
   )
-  return foldEvents(rows.map(eventOf))
+  const [row] = yield* on.query(
+    'select project, definition_version from tasks where id = $1',
+    [task],
+  )
+  const snapshot =
+    row === undefined
+      ? undefined
+      : yield* loadDefinition(
+          on,
+          String(row.project),
+          Number(row.definition_version),
+        ).pipe(Effect.orDie)
+  return foldEvents(
+    rows.map(eventOf),
+    snapshot === undefined ? undefined : graphOf(snapshot),
+  )
 })
