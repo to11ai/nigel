@@ -78,6 +78,13 @@ export const severalEvents = {
     'a gate that names several events comes with 0.3. 0.1 does not accept a list under "on".',
 }
 
+// The annotation of a start, which names one stage and takes a list of
+// stages from 0.4.
+export const severalStarts = {
+  laterList:
+    'a start that names several stages comes with 0.4. 0.1 does not accept a list under "start".',
+}
+
 // What a later milestone says about a key that a map does not take: the
 // milestone that brings it, when one of the places of the map has the key.
 // Nothing for every other key. issues.ts asks this where an unexpected key
@@ -123,8 +130,8 @@ export function laterMilestone(
   }
 }
 
-// A list where a map stands that takes a list in a later milestone. Nothing
-// for every other value.
+// A list where a value stands that takes a list in a later milestone.
+// Nothing for every other value.
 export function laterList(
   ast: SchemaAST.AST,
   input: unknown,

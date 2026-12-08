@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { parseDefinition } from '../../src/definition/parse.ts'
 import type { Problem } from '../../src/definition/problem.ts'
+import { validateDefinition } from '../../src/definition/validate.ts'
 import { fixture } from '../helpers/fixtures.ts'
 
 // The fixture with the text of each named file changed.
@@ -383,6 +384,59 @@ describe('a signal gate that names several events', () => {
     expect(problems).toMatchObject([
       { code: 'schema', path: `${stages}/merged/signal/on` },
     ])
+  })
+})
+
+describe('a start that names several stages', () => {
+  const message =
+    'a start that names several stages comes with 0.4. 0.1 does not accept a list under "start".'
+
+  test('is one problem at the start of the process', async () => {
+    const { definition, problems } = parseDefinition(
+      await example({
+        'project.yaml': (text) =>
+          text.replace('start: planning', 'start: [planning, build]'),
+      }),
+    )
+    expect(definition).toBeUndefined()
+    expect(seen(problems)).toEqual([
+      later('project.yaml', '/process/start', message),
+    ])
+  })
+
+  test('is one problem at the start of a signal file', async () => {
+    const { definition, problems } = parseDefinition(
+      await example({
+        'signals/labeled-issue.yaml': (text) =>
+          text.replace('start: planning', 'start: [planning, build]'),
+      }),
+    )
+    expect(definition).toBeUndefined()
+    expect(seen(problems)).toEqual([
+      later('signals/labeled-issue.yaml', '/start', message),
+    ])
+  })
+
+  test('is the only problem that the cross-checks leave', async () => {
+    const { problems } = validateDefinition(
+      await example({
+        'project.yaml': (text) =>
+          text.replace('start: planning', 'start: [planning, build]'),
+      }),
+    )
+    const unchanged = validateDefinition(await example()).problems
+    expect(seen(problems)).toEqual(
+      seen([...unchanged, later('project.yaml', '/process/start', message)]),
+    )
+  })
+
+  test('is not what a start of another wrong form is', async () => {
+    const { problems } = parseDefinition(
+      await example({
+        'project.yaml': (text) => text.replace('start: planning', 'start: 3'),
+      }),
+    )
+    expect(problems).toMatchObject([{ code: 'schema', path: '/process/start' }])
   })
 })
 

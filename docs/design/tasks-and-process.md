@@ -204,7 +204,7 @@ build:
 | `signal`: `who`, `on`, `timeout` | Signal gate | `passes`, `stops` |
 | `loop`: `max`, `stages` | Loop | none |
 
-**How a task moves.** A task starts at a stage that needs nothing: the stage that its signal file or `nigel task create --start` names, or else `process.start`. A stage starts when every stage that it needs has passed or was skipped; there is no other rule for a join. The task finishes when every stage that follows from its start has passed or was skipped. In 0.1 the engine runs one stage of a task at a time (see [Checks, parallel stages and sub-processes](#checks-parallel-stages-and-sub-processes)).
+**How a task moves.** A task starts at a stage that needs nothing: the stage that its signal file or `nigel task create --start` names, or else `process.start`. From 0.4 a start can name several such stages, and the task starts at each of them (see [Checks, parallel stages and sub-processes](#checks-parallel-stages-and-sub-processes)). A stage starts when every stage that it needs has passed or was skipped; there is no other rule for a join. The task finishes when every stage that follows from its start has passed or was skipped. In 0.1 the engine runs one stage of a task at a time (see [Checks, parallel stages and sub-processes](#checks-parallel-stages-and-sub-processes)).
 
 **When a stage passes.** An agent stage passes when its run handed in a valid result, an action stage when its command ended with 0, an approval when a person approved it, and a signal gate when its signal came.
 
@@ -274,13 +274,13 @@ A stage can declare what it **reads** (from 0.3): `reads: [plan, implement]` nam
 - A part of a result of which nothing is known accepts every name below it: a number, a schema without one `type`, a part under `oneOf`, `anyOf`, `allOf` or `$ref`, an object without `properties`, and an object that allows additional properties. Each such part of a result but a number, below which nothing has a name, is a problem with the level `unchecked` and the code `schema_part_unchecked`, which names the keyword that stands in the way. A list without `items` is such a part as well.
 - When the result of a stage is not known, because its `result` was not read or does not compile, or because the kind of the stage is not known, the names that read it are not checked. The stage gets one problem with the level `unchecked` and the code `result_unchecked`, which names the error. An expression that does not parse gets `expression` and no second problem.
 
-**The shape of a process is checked as well.** A **level** is the top of the process or the inside of one loop, and a loop counts as one stage of its level. A stage **follows from** another stage of its level when it needs it, directly or through other stages. A start is `process.start` or the `start` of a signal file. `nigel validate` refuses:
+**The shape of a process is checked as well.** A **level** is the top of the process or the inside of one loop, and a loop counts as one stage of its level. A stage **follows from** another stage of its level when it needs it, directly or through other stages. A start is `process.start` or the `start` of a signal file. In 0.1 it names one stage, and a list of stages is refused with `later_milestone`. `nigel validate` refuses:
 
 - a `needs` or a start that names no stage (`unknown_stage`), and a `needs` that names a stage of another level (`need_outside_loop`). A stage outside a loop needs the loop and not a stage inside it, and what a whole loop waits for stands in the `needs` of the loop;
 - a cycle of `needs` (`needs_cycle`), and a name of a stage that comes twice in the process, at any depth (`stage_twice`);
 - a process or a loop that holds no stage (`no_stages`);
 - a start that names a stage inside a loop, or a stage that needs something (`start_needs`);
-- a stage that follows from two or more stages of the top that need nothing (`needs_other_start`). A task has one start, so it runs only one of them, and the stage would never start. This holds after 0.4 as well. The first stage in which such stages meet gets one problem at its `needs`, and the message names each of them that meets another one there for the first time;
+- a stage that follows from two or more stages of the top that need nothing (`needs_other_start`). A task has one start, so in 0.1 it runs only one of them, and the stage would never start. From 0.4 a start can name several stages, and such a stage is refused only when a start from which it follows does not name all of them. The first stage in which such stages meet gets one problem at its `needs`, and the message names each of them that meets another one there for the first time;
 - in 0.1, two stages that nothing orders (`parallel_stages`). On the top of the process, `needs` puts in order every pair of the stages that follow from one start. Inside a loop it puts in order every pair of the loop, so a loop has exactly one stage that needs nothing. A branch in 0.1 is therefore a chain of stages with `when`, and two chains with a start each are valid;
 - an approval without `subject` that does not need exactly one stage, or that needs a loop, which has no result to show (`approval_needs`).
 
@@ -461,6 +461,27 @@ pull_request:
 - A stage whose `when` is false is skipped and has no result. `nigel validate` refuses an expression or a subject that reads the result of a stage that can be skipped without checking that it exists.
 - Stages that change the same outside object, for example one branch, get in each other's way. Stages at the same time fit work that only reads, such as two reviews, or work that writes to places of its own.
 - In 0.1 the engine runs one stage of a task at a time, and `nigel validate` refuses a graph in which two stages could run at the same time.
+
+**A start that names several stages** (from 0.4). `process.start` and the `start` of a signal file take the name of one stage or a list of names, and `nigel task create` takes `--start` more than once. The task starts at every stage of the list, and these stages run at the same time.
+
+```yaml
+process:
+  start: [lint, test, build]
+  stages:
+    lint: { run: npm run lint, environment: docker-node }
+    test: { run: npm test, environment: docker-node }
+    build: { run: npm run build, environment: docker-node }
+    merge:
+      needs: [lint, test, build]
+      run: scripts/merge.sh
+      environment: docker-node
+```
+
+- Each stage of the list is a stage of the top that needs nothing, as every start is.
+- A task still has one start. It names one stage or several.
+- A start with one name stays valid, so no definition has to change.
+
+**Why.** Without the list, three stages that open a process need a first stage that does no work, and that stage is still a run: it waits for a runner and starts a sandbox. An author who knows a tool in which every stage without a need runs first expects the process above to work.
 
 **One run for each item** (from 0.4). A stage with `for_each` runs once for each item of a list:
 
