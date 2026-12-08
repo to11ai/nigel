@@ -9,6 +9,7 @@ import type { Statements } from '../store/database.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
+import { judge, variablesOf } from './conditions.ts'
 import { needDecision } from './decision.ts'
 import { engine, enterStage, runKindOf } from './enter.ts'
 import { graphOf } from './graph.ts'
@@ -53,12 +54,32 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
       // #125 queues the next run of a cancelled one.
       if (run.state !== 'succeeded') return
       const entry = byStage(state.visits, at.name) ?? 1
+      // The result is kept first, so the conditions read it.
       state.results = { ...state.results, [at.name]: run.result }
-      const passed =
+      yield* save({ results: state.results })
+      const variables = variablesOf(graph, task.labels, state, run.result)
+      // `stops` is read before the verdict, and a true one needs a decision
+      // also where the stage would not pass.
+      const stops = yield* judge(context, graph, at, 'stops', variables)
+      if (stops?.fault !== undefined) {
+        return yield* needDecision(context, 'expression_error', at.name)
+      }
+      if (stops?.value === true) {
+        return yield* needDecision(context, 'stopped', at.name)
+      }
+      let passed =
         kind === 'agent' || (isObject(run.result) && run.result.ok === true)
+      // `passes` is read only for a stage that passed by its kind.
+      if (passed) {
+        const passes = yield* judge(context, graph, at, 'passes', variables)
+        if (passes?.fault !== undefined) {
+          return yield* needDecision(context, 'expression_error', at.name)
+        }
+        passed = passes?.value !== false
+      }
       const verdict: Verdict = passed ? 'passed' : 'not_passed'
       state.verdicts = { ...state.verdicts, [at.name]: verdict }
-      yield* save({ results: state.results, verdicts: state.verdicts })
+      yield* save({ verdicts: state.verdicts })
       yield* append({
         type: passed ? 'stage.passed' : 'stage.not_passed',
         payload: { stage: at.name, entry },
@@ -88,6 +109,28 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
       yield* save({ state: 'finished' })
       yield* append({ type: 'task.finished', payload: {}, actor: engine })
       return
+    }
+    // A stage whose `when` is false is skipped: it is not entered and has
+    // no run, and it counts as passed for the stages that need it.
+    const when = yield* judge(
+      context,
+      graph,
+      next,
+      'when',
+      variablesOf(graph, task.labels, state),
+    )
+    if (when?.fault !== undefined) {
+      return yield* needDecision(context, 'expression_error', next.name)
+    }
+    if (when?.value === false) {
+      state.verdicts = { ...state.verdicts, [next.name]: 'skipped' }
+      yield* save({ verdicts: state.verdicts })
+      yield* append({
+        type: 'stage.skipped',
+        payload: { stage: next.name },
+        actor: engine,
+      })
+      continue
     }
     state.visits = yield* enterStage(context, state.visits, next)
     state.stage = next.name

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "stage": {
+      "type": "string",
+      "description": "The name of a stage of the process."
+    }
+  },
+  "required": [
+    "stage"
+  ],
+  "additionalProperties": false
+}

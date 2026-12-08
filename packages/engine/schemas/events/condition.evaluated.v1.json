@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "stage": {
+      "type": "string",
+      "description": "The name of a stage of the process."
+    },
+    "key": {
+      "type": "string",
+      "enum": [
+        "when",
+        "passes",
+        "stops"
+      ],
+      "description": "The key of the stage that holds the condition."
+    },
+    "expression": {
+      "type": "string",
+      "description": "The text of the expression, as the definition holds it."
+    },
+    "value": {
+      "type": "boolean",
+      "description": "The value of the condition."
+    },
+    "fault": {
+      "type": "string",
+      "description": "Why the condition could not be evaluated, in the place of a value."
+    },
+    "reads": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "read": {
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "read",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "read": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "integer",
+                  "number",
+                  "text",
+                  "list",
+                  "map",
+                  "missing"
+                ]
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "read",
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "description": "Each name that the expression read: true or false, null, a count of task.visits and a value of an enum as they are, and every other value by its kind and its size."
+    }
+  },
+  "required": [
+    "stage",
+    "key",
+    "expression",
+    "reads"
+  ],
+  "additionalProperties": false
+}
