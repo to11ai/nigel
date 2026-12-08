@@ -833,6 +833,25 @@ describe('an item of a list that can be null', () => {
     )
   })
 
+  test('two lists read at an index that no comparison guards are both named', async () => {
+    const texts = {
+      type: 'array',
+      maxItems: 20,
+      items: { type: ['string', 'null'] },
+    }
+    const files = await changes(
+      withFields({ plan: text, a: texts, b: texts }),
+      planKey(
+        `passes: 'size(result.a[task.visits.plan]) + size(result.b[task.visits.plan]) > 0'`,
+      ),
+    )
+    expect(said(files)).toEqual({
+      message:
+        'the fields "a[]" and "b[]" of the result of "plan" can be null, so this expression fails when one of them is',
+      hint: 'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+    })
+  })
+
   test('another field of the same problem keeps its guard beside an index that no comparison guards', async () => {
     const files = await changes(
       withFields({

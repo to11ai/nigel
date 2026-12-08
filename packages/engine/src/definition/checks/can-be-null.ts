@@ -149,8 +149,8 @@ export const canBeNull: CrossCheck = ({ read }) => {
       whenGuards.set(expression.stage.path, there)
     }
     // The values without a guard by the stage of their result, each once
-    // by its place. Those that no comparison guards have no place, and are
-    // one value here.
+    // by its place. Those that no comparison guards have no place, and
+    // those of one name in a message are one value here.
     const unguarded = new Map<GraphStage, Map<string, Unguarded>>()
     for (const each of expression.reads) {
       const { stage, field } = each
@@ -170,10 +170,14 @@ export const canBeNull: CrossCheck = ({ read }) => {
         if (at !== undefined && guards.has(at)) continue
         const values = unguarded.get(stage) ?? new Map<string, Unguarded>()
         unguarded.set(stage, values)
+        const name = writtenBelow(steps)
+        // A place starts with the path of its stage, so no place is the
+        // key of a value without one.
+        const key = at ?? `no place ${name}`
         // The first read that writes the value gives its text.
-        if (values.get(at ?? '')?.text !== undefined) continue
-        values.set(at ?? '', {
-          name: writtenBelow(steps),
+        if (values.get(key)?.text !== undefined) continue
+        values.set(key, {
+          name,
           text: each.written[above + index + 1],
           scoped: each.scoped,
           asked: at !== undefined && asked.has(at),
