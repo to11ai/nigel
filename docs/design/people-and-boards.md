@@ -8,6 +8,8 @@ A **board** is a place where people see tasks, read along, answer, approve and s
 
 - **nigel has its own board.** It needs no outside account. Until 0.6 it is the API and the CLI. From 0.3 it also has a web page that shows one thread and changes nothing. The console of 0.6 is a web UI on top of it.
 - **Other boards are plug-ins.** A Slack thread, a GitHub issue or a Vercel Board can show the same task. A project can use several boards at once, and a task has the same state on each.
+- **Every board of a project shows the same items.** A project chooses its boards, and no setting says what one board shows. **Why.** A task has the same state on each board, and a person who reads one board misses nothing that another shows.
+- **A result shows on a board as an artifact.** A stage that wants people to read its result declares the text as a document (see [The process](tasks-and-process.md#the-process)), and every board posts it. A board also shows a result as the subject of a gate. No board posts the result of every stage. **Why.** The author chooses the text that people read, and a stage whose result nobody reads, such as a test run, posts nothing.
 - **One interface.** Every board implements the interface in [Plug-in interfaces](plug-ins.md#plug-in-interfaces) and passes its conformance kit.
 - **The rules live in the engine.** Who may answer, that the first answer wins, and that typed text never approves are decided in one place. A board only translates, so the rules are the same on every board.
 - **A board says what it can do:** buttons, private notes, verified identity, files. The engine uses what is there. A board that cannot verify who acted cannot carry an approval.
