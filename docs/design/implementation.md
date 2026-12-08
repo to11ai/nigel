@@ -4,7 +4,7 @@ This document records the choices for milestone 0.1. A choice changes here first
 
 ## API and CLI
 
-- **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move); threads (history from a cursor, live stream, a check of the hashes, the removal of a payload); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets. From 0.3 it also serves one typed stream of milestones over the tasks that the reader may see, which boards and the console read.
+- **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move, raise); threads (history from a cursor, live stream, a check of the hashes, the removal of a payload); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets. From 0.3 it also serves one typed stream of milestones over the tasks that the reader may see, which boards and the console read.
 - **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish, release. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease. One append carries several events and is one write. From 0.2 the protocol carries a version, and the control plane refuses a runner whose version it does not speak. When its messages are decided, one of them carries a blob for an attempt: the raw transcript and a file that an agent attached.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move, verify, remove-payload), and store skills.
 - **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
@@ -188,14 +188,14 @@ type Trust = 'person' | 'agent' | 'external'
 // a process event moves or explains the task
 type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
-  | 'stage.entered' | 'transition.evaluated'
+  | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
   | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended'
   | 'permission.decided'
   | 'skill.skipped' | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
   | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
   | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired' | 'gate.closed'
-  | 'payload.removed' | 'retention.applied' | 'background.failed'
+  | 'payload.removed' | 'retention.applied' | 'background.failed' | 'budget.raised'
   | 'run.late_report' | 'permission.requested' | 'budget.part_booked' | 'usage.late' | 'outbox.failed' | 'thread.checkpoint' | 'task.read'   // these seven from 0.2
 
 // a stream event is what a run puts out
@@ -230,7 +230,9 @@ interface Event {
 
 // why a task needs a decision
 type DecisionReason =
-  | 'no_transition' | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'
+  | 'not_passed'             // a stage outside a loop did not pass, or a loop used up its rounds
+  | 'stopped'                // `stops` was true
+  | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'
   | 'engine_fault'           // a background action failed every time
   | 'budget_tokens' | 'budget_money' | 'publish_failed' | 'no_runner'   // from 0.2
   | 'question_expired'       // from 0.3
@@ -305,6 +307,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
 | One value of `with`, and any text that an evaluation gives | 32 KB, counted as the bytes of its UTF-8 form; a longer one fails as an expression that passed a limit, and is never cut |
+| The `document` of an artifact | as long as one result |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
 | One update, one question or one agent message | 64 KB |
@@ -365,6 +368,7 @@ nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
 nigel task signal <id> <gate> --digest <digest> --payload <json>
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
 nigel task retry <id> [--comment <text>]
+nigel task raise <id> --duration <duration> [--comment <text>]      # the new limit of the active time of the task
 nigel task result <id> <stage> --result <json> --comment <text>
 nigel task cancel <id> [--comment <text>]
 nigel task verify <id> [--head <cursor>:<hash>]

@@ -25,7 +25,7 @@ nigel is built for such a team. The engine enforces the process that the team de
 
 ## What nigel must be best at
 
-- **Proof.** The engine enforces the order of the work. Every step from one stage to the next is recorded with the values it read, so anyone can check why a task is where it is.
+- **Proof.** The engine enforces the order of the work. Every step from one stage to the next is recorded with what it read, so anyone can check why a task is where it is.
 - **Approvals that hold.** Rules that people would check by hand are gates. A named person in a role approves exact content, and the record says who approved and what. From 0.2 a gate can name an agent in the place of a role, and the record is the same.
 - **Containment.** An agent reaches no long-lived credential and no network that was not allowed (see [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach)).
 - **Watching and steering.** Several people, each within a role, see the work live where they already talk, and they can steer it in the middle of a turn.

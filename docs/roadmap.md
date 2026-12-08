@@ -58,7 +58,7 @@ From 0.4 the stages that one agent does one after another share one session (see
 - The agent that builds then knows more than the plan that the person approved. `conformance` still compares the commit with the approved plan, in a session of its own.
 - Every review stage and `outcome` keep a session of their own, because they judge the work.
 
-The loop around `implement` has four rounds at most, so the stage is entered four times at most. When a loop has used up its rounds, and whenever a stage outside a loop does not pass, the task needs a decision from the person. `nigel task tail <id> --from-start` replays the whole history, including each condition and the values it read.
+The loop around `implement` has four rounds at most, so the stage is entered four times at most. When a loop has used up its rounds, and whenever a stage outside a loop does not pass, the task needs a decision from the person. `nigel task tail <id> --from-start` replays the whole history, including each condition and what it read.
 
 The stages `grill`, `spec` and `plan` use three skills from [mattpocock/skills](https://github.com/mattpocock/skills), unchanged: `grilling`, `to-spec` and `domain-modeling`. The last one keeps the project's glossary up to date. Each review stage has a rules file that says what to check, what blocks, what only warns and what must not be flagged.
 
@@ -112,7 +112,7 @@ This is the acceptance test for the first version. It uses the example definitio
 5. The task moves to `implement`. The agent pushes the branch `task/<task id>`, opens a pull request with the tool of the connector and hands in `{ pr_url, commit }`. The engine attaches the pull request as an artifact, and the task owns its key.
 6. The `check` action runs the tests on the commit that was handed in, in a fresh sandbox, without a model and without a way to write to the code host. On failure the next round starts at `implement`, three rounds at most. On success the connector sets the status of the commit, and the task waits for the pull request.
 7. A person merges the pull request. The GitHub event answers the gate. Its head commit is the commit that `check` tested, and the task finishes. Slack and the issue get the pull request link.
-8. `nigel task tail <id> --from-start` replays the whole history, including each condition and the values it read.
+8. `nigel task tail <id> --from-start` replays the whole history, including each condition and what it read.
 
 The following checks must also pass:
 
