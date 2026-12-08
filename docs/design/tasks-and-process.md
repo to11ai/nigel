@@ -236,6 +236,23 @@ An agent stage hands in a **typed result**. `result` declares its JSON Schema, i
 
 A stage can declare **artifacts** that come from its result, as `implement` does in the example of [Definition files](definitions.md#definition-files). The engine attaches them once the result is valid, so this does not depend on the agent remembering. An artifact is a link (`url`) or a document (`document`, the text itself), for example a spec or a plan, and never both. A link is an `http` or `https` address without white space, so that no board gets a link that runs a script when a person follows it. A link can have a `title`, and a document has one. For each artifact with a URL, the engine asks the project's connectors for a correlation key. The task owns that key once the connector has confirmed the URL (see [Signals and triage](#signals-and-triage)).
 
+An artifact is also how the result of a stage reaches people. Every board of the project posts an artifact when it is attached (see [Boards](people-and-boards.md#boards)), so a stage declares as a document the text of its result that people should read:
+
+```yaml
+triage:
+  agent: triager
+  prompt: Classify the issue.
+  result:
+    type: object
+    required: [kind, rationale]
+    properties:
+      kind: { type: string, enum: [bug, feature, question] }
+      rationale: { type: string }
+  artifacts:
+    - document: result.rationale
+      title: Classification
+```
+
 A stage can declare a **status** that the engine reports to an outside system once the result is valid (from 0.3), for example the verdict of a check on the commit that it tested. The connector sets it through the outbox, with a credential that no attempt holds. A repository can then require that status from the connector's identity before a merge. **Why.** The merge happens at the code host. Without the status the verdict of the process stays in nigel, and the code host lets a pull request through that the process sent back.
 
 A stage can declare what it **reads** (from 0.3): `reads: [plan, implement]` names the earlier stages whose results the stage gets. `get_task` and the text for a fresh session then hold these results, the inputs of the task and the text of people, and nothing else of the thread: no update of another agent and no outside event.
