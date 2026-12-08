@@ -36,6 +36,9 @@ const conditions: ReadonlyArray<ExpressionKey> = ['when', 'passes', 'stops']
 const exampleLength = 120
 
 // A value that can be `null` and that an expression uses without a guard.
+// One name of a message can stand for several of them: `steps[]` is the
+// item at each written index, the items that each macro walks, and every
+// item at an index that no comparison guards.
 interface Unguarded {
   // How a message writes it: `details.kind`, or `steps[]` for an item.
   readonly name: string
@@ -68,29 +71,65 @@ function guardsOf({ reads }: NamedExpression) {
   return { guards, there, asked }
 }
 
-// The way out, with an example made from the expression where each value
-// is written in a way that means the same in front of the expression.
+const unplaced =
+  'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.'
+
+// The way out, for every value that still needs a guard. A value that is
+// written in a way which means the same in front of the expression gets its
+// guard there, and when every value is such a one and the expression is
+// short, the example holds the whole expression. A value that a variable
+// of a macro or of `cel.bind` holds gets its guard where it is read, and a
+// value that no comparison guards gets the way around it.
 function hint(
-  fields: ReadonlyArray<Unguarded>,
+  values: ReadonlyArray<Unguarded>,
   { key, expression }: NamedExpression,
 ): string {
-  if (fields.some(({ placed }) => !placed)) {
-    return 'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.'
-  }
-  const it = fields.length === 1 ? 'it' : 'each'
-  const texts = fields.flatMap(({ text }) => (text === undefined ? [] : [text]))
-  if (texts.length < fields.length) return `Compare ${it} with null first.`
-  const guard = texts.map((text) => `${text} != null`).join(' && ')
+  const placed = values.filter(({ placed }) => placed)
+  const guardOf = (scoped: boolean) =>
+    [
+      ...new Set(
+        placed.flatMap((value) =>
+          value.text === undefined || value.scoped !== scoped
+            ? []
+            : [`${value.text} != null`],
+        ),
+      ),
+    ].join(' && ')
+  const inFront = guardOf(false)
+  const whereRead = guardOf(true)
+  // The values whose guard stands in front of the expression, those that
+  // no read writes included, and those whose guard stands where they are
+  // read.
+  const first = placed.filter(({ scoped }) => !scoped)
+  const later = placed.filter(({ scoped }) => scoped)
+  // "it" for one field as the message names it, also at several places.
+  const it = (of: ReadonlyArray<Unguarded>) =>
+    new Set(of.map(({ name }) => name)).size === 1 ? 'it' : 'each'
   const whole = asOperand(expression)
-  if (fields.some(({ scoped }) => scoped) || whole.length > exampleLength) {
-    const where = fields.some(({ scoped }) => scoped)
-      ? ', where it is read'
-      : ''
-    return `Compare ${it} with null first${where}, such as ${guard} && ...`
+  if (
+    first.length === values.length &&
+    first.every(({ text }) => text !== undefined) &&
+    whole.length <= exampleLength
+  ) {
+    return conditions.includes(key)
+      ? `Compare ${it(first)} with null first, such as ${inFront} && ${whole}.`
+      : `Compare ${it(first)} with null first, such as ${inFront} ? ${whole} : "".`
   }
-  return conditions.includes(key)
-    ? `Compare ${it} with null first, such as ${guard} && ${whole}.`
-    : `Compare ${it} with null first, such as ${guard} ? ${whole} : "".`
+  const sentences: Array<string> = []
+  if (first.length > 0) {
+    sentences.push(
+      inFront === ''
+        ? `Compare ${it(first)} with null first.`
+        : `Compare ${it(first)} with null first, such as ${inFront} && ...`,
+    )
+  }
+  if (later.length > 0) {
+    sentences.push(
+      `Compare ${it(later)} with null first, where it is read, such as ${whereRead} && ...`,
+    )
+  }
+  if (placed.length < values.length) sentences.push(unplaced)
+  return sentences.join(' ')
 }
 
 export const canBeNull: CrossCheck = ({ read }) => {
@@ -110,7 +149,8 @@ export const canBeNull: CrossCheck = ({ read }) => {
       whenGuards.set(expression.stage.path, there)
     }
     // The values without a guard by the stage of their result, each once
-    // as a message writes it.
+    // by its place. Those that no comparison guards have no place, and are
+    // one value here.
     const unguarded = new Map<GraphStage, Map<string, Unguarded>>()
     for (const each of expression.reads) {
       const { stage, field } = each
@@ -128,37 +168,25 @@ export const canBeNull: CrossCheck = ({ read }) => {
         const steps = field.slice(0, index + 1)
         const at = place(stage, steps)
         if (at !== undefined && guards.has(at)) continue
-        const name = writtenBelow(steps)
-        const fields = unguarded.get(stage) ?? new Map<string, Unguarded>()
-        unguarded.set(stage, fields)
-        const here: Unguarded = {
-          name,
+        const values = unguarded.get(stage) ?? new Map<string, Unguarded>()
+        unguarded.set(stage, values)
+        // The first read that writes the value gives its text.
+        if (values.get(at ?? '')?.text !== undefined) continue
+        values.set(at ?? '', {
+          name: writtenBelow(steps),
           text: each.written[above + index + 1],
           scoped: each.scoped,
           asked: at !== undefined && asked.has(at),
           placed: at !== undefined,
-        }
-        // One name stands for every item of a list, so several reads can
-        // share it. The first read that writes the value gives its text.
-        // The hint is the one for a value that no comparison guards when
-        // one of the reads is such a value.
-        const before = fields.get(name)
-        fields.set(
-          name,
-          before === undefined
-            ? here
-            : {
-                ...(before.text === undefined ? here : before),
-                asked: before.asked || here.asked,
-                placed: before.placed && here.placed,
-              },
-        )
+        })
       }
     }
-    for (const [stage, named] of unguarded) {
-      const fields = [...named.values()]
-      const one = fields.length === 1
-      const has = fields.some(({ asked }) => asked)
+    for (const [stage, found] of unguarded) {
+      const values = [...found.values()]
+      // A message names each value once as it writes it.
+      const names = [...new Set(values.map(({ name }) => name))]
+      const one = names.length === 1
+      const has = values.some(({ asked }) => asked)
         ? '; has() is true for null, so it is no guard here'
         : ''
       problems.push({
@@ -167,10 +195,10 @@ export const canBeNull: CrossCheck = ({ read }) => {
         file,
         path: expression.path,
         message: `the ${one ? 'field' : 'fields'} ${listed(
-          fields.map(({ name }) => quoted(name)),
+          names.map((name) => quoted(name)),
           'and',
         )} of the result of ${quoted(stage.name)} can be null, so this expression fails when ${one ? 'it' : 'one of them'} is${has}`,
-        hint: hint(fields, expression),
+        hint: hint(values, expression),
       })
     }
   }

@@ -755,7 +755,7 @@ describe('an item of a list that can be null', () => {
     ).toEqual([`error ${code} project.yaml ${plan}/passes`])
   })
 
-  test('the hint names the index that no comparison guards, also when a written index comes first', async () => {
+  test('the hint holds the guard of a written index and the way out of an index that no comparison guards', async () => {
     expect(
       said(
         await stepsPass(
@@ -763,8 +763,61 @@ describe('an item of a list that can be null', () => {
         ),
       ).hint,
     ).toBe(
-      'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+      'Compare it with null first, such as result.steps[0] != null && ... No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
     )
+  })
+
+  test('the hint holds a guard for a written index and one for the variable of a macro', async () => {
+    const files = await stepsPass(
+      'result.steps[0].url != "" && result.steps.exists(s, s.url == "a")',
+    )
+    expect(said(files)).toEqual({
+      message:
+        'the field "steps[]" of the result of "plan" can be null, so this expression fails when it is',
+      hint: 'Compare it with null first, such as result.steps[0] != null && ... Compare it with null first, where it is read, such as s != null && ...',
+    })
+  })
+
+  test('the guards of that hint, each where it says, leave no error', async () => {
+    expect(
+      found(
+        await stepsPass(
+          'result.steps[0] != null && result.steps[0].url != "" && result.steps.exists(s, s != null && s.url == "a")',
+        ),
+        code,
+        'type_mismatch',
+      ),
+    ).toEqual([])
+  })
+
+  test('two macros with a variable of the same name get one guard in the hint', async () => {
+    expect(
+      said(
+        await stepsPass(
+          'result.steps.exists(s, s.url == "a") && result.steps.all(s, s.url != "b")',
+        ),
+      ).hint,
+    ).toBe(
+      'Compare it with null first, where it is read, such as s != null && ...',
+    )
+  })
+
+  test('another field of the same problem keeps its guard beside an index that no comparison guards', async () => {
+    const files = await changes(
+      withFields({
+        plan: text,
+        flag: { type: ['boolean', 'null'] },
+        steps: { type: 'array', maxItems: 20, items: pullRequest() },
+      }),
+      planKey(
+        `passes: '!result.flag && result.steps[task.visits.plan].url != ""'`,
+      ),
+    )
+    expect(said(files)).toEqual({
+      message:
+        'the fields "flag" and "steps[]" of the result of "plan" can be null, so this expression fails when one of them is',
+      hint: 'Compare it with null first, such as result.flag != null && ... No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+    })
   })
 
   test('at a written index is not guarded by a comparison at another index', async () => {
