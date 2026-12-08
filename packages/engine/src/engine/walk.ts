@@ -4,8 +4,13 @@
 // reads only the database, and a second call appends nothing.
 
 import { Effect } from 'effect'
-import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import type {
+  GraphStage,
+  Level,
+  ProcessGraph,
+} from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
@@ -34,69 +39,85 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
   )
   const graph = graphOf(snapshot)
   const state: ProcessState = yield* readState(tx, task.id)
-  for (;;) {
-    const at = state.stage === undefined ? undefined : graph.stage(state.stage)
-    if (at !== undefined && byStage(state.verdicts, at.name) === undefined) {
-      // A gate waits until #6 opens it.
-      const kind = runKindOf(at)
-      if (kind === undefined) return
-      const run = yield* latestRun(
-        tx,
-        task.id,
-        at.name,
-        byStage(state.visits, at.name) ?? 0,
-      )
-      if (run === undefined || live.has(run.state)) return
-      // A run that failed is no verdict on the work.
-      if (run.state === 'failed') {
-        return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
-      }
-      // #125 queues the next run of a cancelled one.
-      if (run.state !== 'succeeded') return
-      const entry = byStage(state.visits, at.name) ?? 1
-      // The result is kept first, so the conditions read it.
-      state.results = { ...state.results, [at.name]: run.result }
-      yield* save({ results: state.results })
-      const variables = variablesOf(graph, task.labels, state, run.result)
-      // `stops` is read before the verdict, and a true one needs a decision
-      // also where the stage would not pass.
-      const stops = yield* judge(context, graph, at, 'stops', variables)
-      if (stops?.fault !== undefined) {
+  const course =
+    state.course === undefined ? undefined : graph.stage(state.course)
+  if (course === undefined) {
+    return yield* Effect.die(
+      new Error(`the task ${task.id} has no course to walk`),
+    )
+  }
+  const at = state.stage === undefined ? undefined : graph.stage(state.stage)
+  // The level in which the walk takes the next stage.
+  let level = at === undefined ? course.level : levelAt(graph, at, state)
+  if (
+    at !== undefined &&
+    byStage(state.verdicts, at.name) === undefined &&
+    !isLoop(at)
+  ) {
+    // A gate waits until #6 opens it.
+    const kind = runKindOf(at)
+    if (kind === undefined) return
+    const run = yield* latestRun(
+      tx,
+      task.id,
+      at.name,
+      byStage(state.visits, at.name) ?? 0,
+    )
+    if (run === undefined || live.has(run.state)) return
+    // A run that failed is no verdict on the work, also inside a loop.
+    if (run.state === 'failed') {
+      return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
+    }
+    // #125 queues the next run of a cancelled one.
+    if (run.state !== 'succeeded') return
+    const entry = byStage(state.visits, at.name) ?? 1
+    // The result is kept first, so the conditions read it.
+    state.results = { ...state.results, [at.name]: run.result }
+    yield* save({ results: state.results })
+    const variables = variablesOf(graph, task.labels, state, run.result)
+    // `stops` is read before the verdict, and a true one needs a decision
+    // also where the stage would not pass, and inside a loop uses up no
+    // round.
+    const stops = yield* judge(context, graph, at, 'stops', variables)
+    if (stops?.fault !== undefined) {
+      return yield* needDecision(context, 'expression_error', at.name)
+    }
+    if (stops?.value === true) {
+      return yield* needDecision(context, 'stopped', at.name)
+    }
+    let passed =
+      kind === 'agent' || (isObject(run.result) && run.result.ok === true)
+    // `passes` is read only for a stage that passed by its kind.
+    if (passed) {
+      const passes = yield* judge(context, graph, at, 'passes', variables)
+      if (passes?.fault !== undefined) {
         return yield* needDecision(context, 'expression_error', at.name)
       }
-      if (stops?.value === true) {
-        return yield* needDecision(context, 'stopped', at.name)
-      }
-      let passed =
-        kind === 'agent' || (isObject(run.result) && run.result.ok === true)
-      // `passes` is read only for a stage that passed by its kind.
-      if (passed) {
-        const passes = yield* judge(context, graph, at, 'passes', variables)
-        if (passes?.fault !== undefined) {
-          return yield* needDecision(context, 'expression_error', at.name)
-        }
-        passed = passes?.value !== false
-      }
-      const verdict: Verdict = passed ? 'passed' : 'not_passed'
-      state.verdicts = { ...state.verdicts, [at.name]: verdict }
-      yield* save({ verdicts: state.verdicts })
-      yield* append({
-        type: passed ? 'stage.passed' : 'stage.not_passed',
-        payload: { stage: at.name, entry },
-        actor: engine,
-      })
-      if (!passed) return yield* needDecision(context, 'not_passed', at.name)
+      passed = passes?.value !== false
     }
-    const course =
-      state.course === undefined ? undefined : graph.stage(state.course)
-    if (course === undefined) {
-      return yield* Effect.die(
-        new Error(`the task ${task.id} has no course to walk`),
-      )
+    const verdict: Verdict = passed ? 'passed' : 'not_passed'
+    state.verdicts = { ...state.verdicts, [at.name]: verdict }
+    yield* save({ verdicts: state.verdicts })
+    yield* append({
+      type: passed ? 'stage.passed' : 'stage.not_passed',
+      payload: { stage: at.name, entry },
+      actor: engine,
+    })
+    if (!passed) {
+      // Outside a loop the task needs a decision. Inside one the round of
+      // the nearest loop ends.
+      const [loop] = at.loops
+      if (loop === undefined) {
+        return yield* needDecision(context, 'not_passed', at.name)
+      }
+      if (!(yield* endRound(context, graph, state, loop))) return
+      level = innerLevel(graph, loop)
     }
-    const next = nextStage(graph, course, state)
+  }
+  for (;;) {
+    const next = nextStage(graph, course, level, state)
     if (next === undefined) {
-      const open = onCourse(graph, course).filter(
+      const open = onLevel(graph, course, level).filter(
         ({ name }) => !done(byStage(state.verdicts, name)),
       )
       if (open.length > 0) {
@@ -106,12 +127,30 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
           ),
         )
       }
-      yield* save({ state: 'finished' })
-      yield* append({ type: 'task.finished', payload: {}, actor: engine })
-      return
+      const loop = level.loop
+      if (loop === undefined) {
+        yield* save({ state: 'finished' })
+        yield* append({ type: 'task.finished', payload: {}, actor: engine })
+        return
+      }
+      // A round in which every stage passed or was skipped: the loop has
+      // passed, and the walk goes on in the level around it.
+      state.verdicts = { ...state.verdicts, [loop.name]: 'passed' }
+      yield* save({ verdicts: state.verdicts })
+      yield* append({
+        type: 'stage.passed',
+        payload: {
+          stage: loop.name,
+          entry: byStage(state.visits, loop.name) ?? 1,
+        },
+        actor: engine,
+      })
+      level = loop.level
+      continue
     }
     // A stage whose `when` is false is skipped: it is not entered and has
-    // no run, and it counts as passed for the stages that need it.
+    // no run, and it counts as passed for the stages that need it. It is
+    // read again in every round.
     const when = yield* judge(
       context,
       graph,
@@ -132,36 +171,142 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
       })
       continue
     }
+    // The limit of the entries of a stage holds across rounds and loops.
+    if (
+      (byStage(state.visits, next.name) ?? 0) >= defaults.engine.stageEntries
+    ) {
+      return yield* needDecision(context, 'max_visits', next.name)
+    }
     state.visits = yield* enterStage(context, state.visits, next)
     state.stage = next.name
+    if (!isLoop(next)) return
+    // A loop starts its first round, and the task stands at the stage
+    // inside it that it enters next.
+    state.rounds = { ...state.rounds, [next.name]: 1 }
+    yield* save({ rounds: state.rounds })
+    yield* append({
+      type: 'loop.round_started',
+      payload: {
+        loop: next.name,
+        entry: byStage(state.visits, next.name) ?? 1,
+        round: 1,
+      },
+      actor: engine,
+    })
+    level = innerLevel(graph, next)
   }
 })
+
+// Ends the round of a loop. After its last round the loop has not passed,
+// and the task needs a decision with its rounds: a loop around it starts no
+// new round. Otherwise every stage inside it is open again, those of a loop
+// inside it as well, and the next round starts. True when it started one.
+const endRound = Effect.fnUntraced(function* (
+  context: TaskContext,
+  graph: ProcessGraph,
+  state: ProcessState,
+  loop: GraphStage,
+) {
+  const round = byStage(state.rounds, loop.name) ?? 1
+  const entry = byStage(state.visits, loop.name) ?? 1
+  const declared: Readonly<Record<string, unknown>> = loop.stage
+  const written = isObject(declared.loop) ? declared.loop.max : undefined
+  const max =
+    typeof written === 'number' ? written : defaults.definition.loopRounds
+  if (round >= max) {
+    state.verdicts = { ...state.verdicts, [loop.name]: 'not_passed' }
+    yield* context.save({ verdicts: state.verdicts })
+    yield* context.append({
+      type: 'stage.not_passed',
+      payload: { stage: loop.name, entry, rounds: round },
+      actor: engine,
+    })
+    yield* needDecision(context, 'not_passed', loop.name, { rounds: round })
+    return false
+  }
+  const inside = new Set(
+    graph.stages
+      .filter((stage) => stage.loops.includes(loop))
+      .map(({ name }) => name),
+  )
+  state.verdicts = Object.fromEntries(
+    Object.entries(state.verdicts).filter(([name]) => !inside.has(name)),
+  )
+  state.rounds = { ...state.rounds, [loop.name]: round + 1 }
+  yield* context.save({ verdicts: state.verdicts, rounds: state.rounds })
+  yield* context.append({
+    type: 'loop.round_started',
+    payload: { loop: loop.name, entry, round: round + 1 },
+    actor: engine,
+  })
+  return true
+})
+
+// Whether a stage is a loop.
+const isLoop = (stage: GraphStage) => stage.stage.kind === 'loop'
+
+// The level inside a loop.
+function innerLevel(graph: ProcessGraph, loop: GraphStage): Level {
+  const level = graph.levels.find((level) => level.loop === loop)
+  if (level === undefined) {
+    throw new Error(`the loop ${loop.name} has no stages that were read`)
+  }
+  return level
+}
+
+// The level in which the walk goes on from the stage that the task stands
+// at: the level of that stage, or the level around a loop that has its
+// verdict already. A loop that the task entered and that has no verdict
+// goes on inside.
+function levelAt(
+  graph: ProcessGraph,
+  at: GraphStage,
+  state: ProcessState,
+): Level {
+  let level =
+    isLoop(at) && byStage(state.verdicts, at.name) === undefined
+      ? innerLevel(graph, at)
+      : at.level
+  while (
+    level.loop !== undefined &&
+    byStage(state.verdicts, level.loop.name) !== undefined
+  ) {
+    level = level.loop.level
+  }
+  return level
+}
 
 // Whether a stage counts as passed for the stages that need it.
 const done = (verdict: Verdict | undefined) =>
   verdict === 'passed' || verdict === 'skipped'
 
-// The stages of the level of the course that are on it: the stage at which
-// it begins and every stage that follows from it, in the order of the file.
-function onCourse(
+// The stages of a level that are on the course of the task, in the order of
+// the file. In the level of the stage at which the course begins, or of the
+// loop that holds it, they are that stage and every stage that follows from
+// it. In every other level they are all its stages.
+function onLevel(
   graph: ProcessGraph,
   course: GraphStage,
+  level: Level,
 ): ReadonlyArray<GraphStage> {
-  return course.level.stages.filter(
-    (stage) => stage === course || graph.followsFrom(stage, course) === true,
+  const from = [course, ...course.loops].find((stage) => stage.level === level)
+  if (from === undefined) return level.stages
+  return level.stages.filter(
+    (stage) => stage === from || graph.followsFrom(stage, from) === true,
   )
 }
 
-// The next stage to enter: the first one on the course, in the order of the
-// file, that has no verdict in this round and whose needs have all passed or
-// were skipped. 0.1 refuses a process in which two could be ready, so the
-// order only makes the walk the same every time.
+// The next stage to enter in a level: the first one on the course, in the
+// order of the file, that has no verdict in this round and whose needs have
+// all passed or were skipped. 0.1 refuses a process in which two could be
+// ready, so the order only makes the walk the same every time.
 function nextStage(
   graph: ProcessGraph,
   course: GraphStage,
+  level: Level,
   state: ProcessState,
 ): GraphStage | undefined {
-  return onCourse(graph, course).find(
+  return onLevel(graph, course, level).find(
     (stage) =>
       byStage(state.verdicts, stage.name) === undefined &&
       (stage.needs ?? []).every(

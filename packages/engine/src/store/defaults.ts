@@ -17,4 +17,6 @@ export const defaults = {
   definition: definitionLimits,
   // The limits of an expression.
   expression: expressionLimits,
+  // The entries of one stage per task, across rounds and loops.
+  engine: { stageEntries: 5 },
 } as const

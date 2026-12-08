@@ -32,6 +32,8 @@ export interface FoldedTask {
   readonly course: string | null
   readonly visits: Readonly<Record<string, number>>
   readonly verdicts: Readonly<Record<string, Verdict>>
+  /** The round of each loop that the task entered. */
+  readonly rounds: Readonly<Record<string, number>>
   readonly results: Readonly<Record<string, unknown>>
   readonly activeMs: number
   /** The runs by their id. */
@@ -48,6 +50,19 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
   let course: string | null = null
   const visits: Record<string, number> = {}
   const verdicts: Record<string, Verdict> = {}
+  const rounds: Record<string, number> = {}
+  // The loops that the task is inside, the outermost first, each with the
+  // stages that it entered or judged since it was entered. The thread
+  // names no level, so a new round opens what happened inside the loop.
+  const loops: Array<{ name: string; inside: Set<string> }> = []
+  const inside = new Map<string, Set<string>>()
+  const happened = (name: string) => {
+    for (const loop of loops) if (loop.name !== name) loop.inside.add(name)
+  }
+  const leave = (name: string) => {
+    const at = loops.findIndex((loop) => loop.name === name)
+    if (at >= 0) loops.splice(at)
+  }
   const results: Record<string, unknown> = {}
   let activeMs = 0
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
@@ -62,6 +77,8 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
   const verdict = (payload: Members, given: Verdict) => {
     const name = String(payload.stage)
     verdicts[name] = given
+    happened(name)
+    leave(name)
     keepResult(name, payload.entry)
   }
   for (const event of withStructure(events)) {
@@ -74,7 +91,20 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
       case 'stage.entered':
         stage = String(payload.stage)
         visits[stage] = Number(payload.entry)
+        happened(stage)
         break
+      case 'loop.round_started': {
+        const name = String(payload.loop)
+        rounds[name] = Number(payload.round)
+        leave(name)
+        // Every stage inside the loop is open again in a new round. A new
+        // entry finds them open already.
+        for (const opened of inside.get(name) ?? []) delete verdicts[opened]
+        const stages = new Set<string>()
+        inside.set(name, stages)
+        loops.push({ name, inside: stages })
+        break
+      }
       case 'run.queued':
         if (event.run === undefined) break
         runs.set(event.run, {
@@ -116,6 +146,7 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
       }
       case 'stage.skipped':
         verdicts[String(payload.stage)] = 'skipped'
+        happened(String(payload.stage))
         break
       case 'stage.passed':
         verdict(payload, 'passed')
@@ -142,6 +173,7 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
     course,
     visits,
     verdicts,
+    rounds,
     results,
     activeMs,
     runs: Object.fromEntries(

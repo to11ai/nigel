@@ -49,3 +49,9 @@ test('the size of a stored content is the one of the table of default numbers', 
     ),
   )
 })
+
+test('the entries of one stage are the ones of the table of default numbers', () => {
+  expect(defaultOf('Entries of one stage per task')).toBe(
+    `${defaults.engine.stageEntries}`,
+  )
+})
