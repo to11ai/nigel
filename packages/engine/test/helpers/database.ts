@@ -3,6 +3,7 @@ import { Context, Effect, Layer } from 'effect'
 import { inject, type ProvidedContext } from 'vitest'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
+import { driftOf, forget } from './fold.ts'
 
 export interface TestDatabaseService {
   readonly name: string
@@ -46,6 +47,26 @@ export const testDatabaseUpTo = (last?: string) =>
       (migration) => last === undefined || migration.name <= last,
     )
     yield* migrate(migrations).pipe(Effect.provideService(Database, owner))
+    // Before the drop, every task of the database is folded and compared with
+    // its rows: the thread gives the state again. Why only after all the
+    // migrations: the fold reads columns that the latest ones add.
+    if (last === undefined) {
+      yield* Effect.addFinalizer(() =>
+        driftOf(owner).pipe(
+          Effect.flatMap((drift) =>
+            drift.length === 0
+              ? Effect.void
+              : Effect.die(
+                  new Error(
+                    `the fold of the thread does not give the rows of a task:\n${drift.join('\n')}`,
+                  ),
+                ),
+          ),
+          Effect.ensuring(Effect.sync(() => forget(name))),
+          Effect.orDie,
+        ),
+      )
+    }
     return { name, owner, app } satisfies TestDatabaseService
   })
 

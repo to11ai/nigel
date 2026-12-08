@@ -1,0 +1,150 @@
+// The fold: the process events of a task, in their order, give the state
+// that the tables hold for it (see The thread gives the state again in
+// docs/design/tasks-and-process.md#the-event-contract). It reads no stream
+// event, and it reads a removed event by its structure.
+
+import { Effect } from 'effect'
+import type { Statements } from '../store/database.ts'
+import type { Event } from '../store/event.ts'
+import { isObject, withStructure } from '../store/structure.ts'
+import type { TaskState } from '../store/task.ts'
+import { eventColumns, eventOf } from '../store/thread.ts'
+import type { Verdict } from './state.ts'
+
+/** A run of a task, as the fold gives it. */
+export interface FoldedRun {
+  readonly stage: string
+  readonly entry: number
+  readonly kind: 'agent' | 'action'
+  readonly state: string
+  readonly reason: string | null
+  readonly activeMs: number
+  /** Its result, or null when it has none or the result was removed. */
+  readonly result: unknown
+  readonly over: boolean
+}
+
+/** A task, as the fold gives it. */
+export interface FoldedTask {
+  readonly state: TaskState
+  readonly reason: string | null
+  readonly stage: string | null
+  readonly course: string | null
+  readonly visits: Readonly<Record<string, number>>
+  readonly verdicts: Readonly<Record<string, Verdict>>
+  readonly results: Readonly<Record<string, unknown>>
+  readonly activeMs: number
+  /** The runs by their id. */
+  readonly runs: Readonly<Record<string, FoldedRun>>
+}
+
+type Members = Readonly<Record<string, unknown>>
+
+/** Folds the process events of a whole thread, oldest first. */
+export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
+  let state: TaskState = 'open'
+  let reason: string | null = null
+  let stage: string | null = null
+  let course: string | null = null
+  const visits: Record<string, number> = {}
+  const verdicts: Record<string, Verdict> = {}
+  const results: Record<string, unknown> = {}
+  let activeMs = 0
+  const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
+  const verdict = (payload: Members, given: Verdict) => {
+    const name = String(payload.stage)
+    verdicts[name] = given
+    // The result of the stage is the result of its newest run of the entry.
+    const run = [...runs.values()].findLast(
+      (run) => run.stage === name && run.entry === payload.entry,
+    )
+    if (run?.hasResult === true) results[name] = run.result
+    else delete results[name]
+  }
+  for (const event of withStructure(events)) {
+    if (event.class !== 'process' || !isObject(event.payload)) continue
+    const payload = event.payload
+    switch (event.type) {
+      case 'task.created':
+        course = typeof payload.start === 'string' ? payload.start : null
+        break
+      case 'stage.entered':
+        stage = String(payload.stage)
+        visits[stage] = Number(payload.entry)
+        break
+      case 'run.queued':
+        if (event.run === undefined) break
+        runs.set(event.run, {
+          stage: String(payload.stage),
+          entry: Number(payload.entry),
+          kind: payload.kind as FoldedRun['kind'],
+          state: 'queued',
+          reason: null,
+          activeMs: 0,
+          result: null,
+          over: false,
+          hasResult: false,
+        })
+        break
+      case 'run.ended': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        const hasResult = Object.hasOwn(payload, 'result')
+        runs.set(event.run, {
+          ...run,
+          state: String(payload.state),
+          reason: typeof payload.reason === 'string' ? payload.reason : null,
+          activeMs: run.activeMs + spent,
+          result: hasResult ? payload.result : null,
+          over: true,
+          hasResult,
+        })
+        break
+      }
+      case 'stage.passed':
+        verdict(payload, 'passed')
+        break
+      case 'stage.not_passed':
+        verdict(payload, 'not_passed')
+        break
+      case 'task.needs_decision':
+        state = 'needs_decision'
+        reason = String(payload.reason)
+        break
+      case 'task.finished':
+        state = 'finished'
+        break
+      case 'task.cancelled':
+        state = 'cancelled'
+        break
+    }
+  }
+  return {
+    state,
+    reason,
+    stage,
+    course,
+    visits,
+    verdicts,
+    results,
+    activeMs,
+    runs: Object.fromEntries(
+      [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
+    ),
+  }
+}
+
+/** Folds the process events of a task, as the database holds them. */
+export const foldTask = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+) {
+  const rows = yield* on.query(
+    `select ${eventColumns} from events
+      where task = $1 and class = 'process' order by position`,
+    [task],
+  )
+  return foldEvents(rows.map(eventOf))
+})

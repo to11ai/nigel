@@ -1,6 +1,7 @@
 import { Effect } from 'effect'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import type { NewTask } from '../../src/engine/create.ts'
+import { endRun } from '../../src/engine/end-run.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyFiles, fixtureFiles } from './snapshots.ts'
@@ -83,6 +84,12 @@ export const queuedRun = (task: string) =>
     }
     return run
   })
+
+/** Ends the newest queued run of the task with a result. */
+export const succeed = (task: string, result: unknown, activeMs = 1000) =>
+  Effect.flatMap(queuedRun(task), (run) =>
+    endRun({ run, outcome: { state: 'succeeded', result }, activeMs }),
+  )
 
 /** The type and the payload of each event of a thread, oldest first. */
 export const eventsOf = (task: string) =>
