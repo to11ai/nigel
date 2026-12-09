@@ -85,6 +85,17 @@ test('the lost attempts and the check of the leases are the ones of the table of
   )
 })
 
+test('a late check and its graces are the ones of the table of default numbers', () => {
+  expect(
+    defaultOf('A check of the engine counts as late when it comes more than'),
+  ).toBe(
+    `${defaults.lease.lateAfterChecks} intervals after the check before it`,
+  )
+  expect(defaultOf('Times in a row that a late check moves a deadline')).toBe(
+    `${defaults.lease.graces}`,
+  )
+})
+
 test('the give-backs and the tries of a run that could not run are the ones of the table of default numbers', () => {
   expect(defaultOf('Times a run can be given back')).toBe(
     `${defaults.lease.giveBacks}`,

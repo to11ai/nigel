@@ -30,13 +30,17 @@ export const defaults = {
   // as long.
   run: { resultBytes: 256 * 1024 },
   // The lease of an attempt, the interval at which a runner renews it, the
-  // lost attempts after which a run fails, the interval at which the control
-  // loop checks the leases, and the times a run can be given back.
+  // lost attempts after which a run fails, the interval at which the
+  // control loop checks the leases, the intervals after the check before
+  // beyond which a check is late, the graces in a row that late checks
+  // give a lease, and the times a run can be given back.
   lease: {
     leaseMs: 60_000,
     heartbeatMs: 15_000,
     lostAttempts: 2,
     checkMs: 5_000,
+    lateAfterChecks: 2,
+    graces: 3,
     giveBacks: 5,
   },
   // The pause before the next try of a run that could not run: it starts at
