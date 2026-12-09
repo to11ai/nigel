@@ -6,7 +6,7 @@ import { DateTime, Effect } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { quoted } from '../definition/words.ts'
 import { canonical } from '../store/canonical.ts'
-import { Database, type Statements } from '../store/database.ts'
+import { Database, type Row, type Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { NotFoundError } from '../store/not-found.ts'
@@ -280,11 +280,23 @@ export interface OpenGate {
 
 /**
  * An answer that the engine did not take, with its reason. A read of a
- * gate answers only `not_open`.
+ * gate answers only `not_open` and `subject_removed`.
  */
 export interface GateRefusal {
-  readonly refused: 'not_open' | 'digest_missing' | 'digest_mismatch'
+  readonly refused:
+    | 'not_open'
+    | 'subject_removed'
+    | 'digest_missing'
+    | 'digest_mismatch'
 }
+
+/**
+ * Whether a removal emptied the subject of an open approval. Such a gate can
+ * no longer be decided: a person cannot approve what can no longer be shown.
+ * A signal gate has no subject.
+ */
+export const subjectRemoved = (kind: GateKind, row: Row) =>
+  kind === 'approval' && row.subject === null
 
 /** A read of the gate of a task, by the name of the gate. */
 export interface GateRead {
@@ -295,7 +307,8 @@ export interface GateRead {
 /**
  * Reads the open gate of a name at the entry at which the task stands, and
  * changes nothing. A gate at which the task does not wait, or without an
- * open row at that entry, answers `not_open`. A name that is no gate of the
+ * open row at that entry, answers `not_open`, and an approval whose subject
+ * a removal emptied answers `subject_removed`. A name that is no gate of the
  * process of the task is refused as an input, and a task that is not there
  * is a `NotFoundError`.
  */
@@ -337,6 +350,9 @@ export const readGate = (input: GateRead) =>
           return { refused: 'not_open' } satisfies GateRefusal
         }
         const { entry, row } = open
+        if (subjectRemoved(gate.kind, row)) {
+          return { refused: 'subject_removed' } satisfies GateRefusal
+        }
         const description = stage.stage.description
         return {
           kind: gate.kind,

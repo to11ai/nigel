@@ -11,7 +11,12 @@ import { type Head, threadHead } from '../store/thread.ts'
 import { withTask } from '../store/with-task.ts'
 import { trustOf, type Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
-import { type GateRefusal, gateStage, openRow } from './gates.ts'
+import {
+  type GateRefusal,
+  gateStage,
+  openRow,
+  subjectRemoved,
+} from './gates.ts'
 import { graphOf } from './graph.ts'
 import { gateKey, readState } from './state.ts'
 import { walk } from './walk.ts'
@@ -43,7 +48,8 @@ export interface GateAnswered {
  * the process, the name of a signal gate, an actor that is no user and a
  * note that is too long are refused as an input, and nothing is written.
  * Then a gate without an open row at the entry at which the task stands
- * answers `not_open`, a missing or empty digest `digest_missing`, and any
+ * answers `not_open`, a gate whose subject a removal emptied
+ * `subject_removed`, a missing or empty digest `digest_missing`, and any
  * other digest than the stored one `digest_mismatch`: such a refusal is a
  * reply, and the gate and the task stay as they were. The deadline refuses
  * nothing. Otherwise the row of the gate keeps the answer, the change
@@ -89,6 +95,9 @@ export const decideGate = (input: GateDecision) =>
       )
       if (open === undefined) {
         return { refused: 'not_open' } satisfies GateRefusal
+      }
+      if (subjectRemoved(gate.kind, open.row)) {
+        return { refused: 'subject_removed' } satisfies GateRefusal
       }
       if (input.digest === undefined || input.digest === '') {
         return { refused: 'digest_missing' } satisfies GateRefusal

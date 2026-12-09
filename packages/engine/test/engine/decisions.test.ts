@@ -4,7 +4,9 @@ import { TestClock } from 'effect/testing'
 import { decideGate, type GateDecision } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
+import { readGate } from '../../src/engine/gates.ts'
 import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
@@ -494,6 +496,38 @@ describe('a decision that the engine refuses', () => {
           assert.deepStrictEqual(
             yield* decideGate(decision(id, 'plan_approval', { digest: stale })),
             { refused: 'digest_mismatch' },
+          )
+          assert.deepStrictEqual(yield* snapshotOf(id), before)
+        }),
+      ),
+  )
+
+  it.effect(
+    'answers subject_removed once a removal emptied the subject, before the digest',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const id = yield* waitingTask
+          const { digest } = yield* readOpenGate(id, 'plan_approval')
+          const ended = (yield* readThread(yield* Database, id)).find(
+            ({ type }) => type === 'run.ended',
+          )
+          yield* removePayload(id, ended?.cursor ?? '', 'A secret leaked.', {
+            kind: 'user',
+            id: 'bob',
+          })
+          const before = yield* snapshotOf(id)
+          for (const sent of [digest, undefined, 'a'.repeat(64)]) {
+            assert.deepStrictEqual(
+              yield* decideGate(
+                decision(id, 'plan_approval', { digest: sent }),
+              ),
+              { refused: 'subject_removed' },
+            )
+          }
+          assert.deepStrictEqual(
+            yield* readGate({ task: id, gate: 'plan_approval' }),
+            { refused: 'subject_removed' },
           )
           assert.deepStrictEqual(yield* snapshotOf(id), before)
         }),
