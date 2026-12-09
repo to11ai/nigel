@@ -103,6 +103,11 @@ export const walk = Effect.fnUntraced(function* (
         yield* openGate(context, state, at, entered)
         return
       }
+      // An expired gate gets no verdict, also inside a loop. Why: nobody
+      // judged the work, and another round would ask the same person.
+      if (gate.state === 'expired') {
+        return yield* needDecision(context, 'gate_expired', at.name)
+      }
       if (gate.result === undefined) return
       result = gate.result
     } else {

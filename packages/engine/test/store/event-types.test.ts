@@ -91,6 +91,34 @@ describe('the registry of event types', () => {
     expect(fits({ ...refused, digest: 'a'.repeat(65) })).toBe(false)
   })
 
+  test('holds gate.expired, a process event of structure with the refusals of its gate', () => {
+    const { payload, ...entry } = eventTypes['gate.expired']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: [],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    const expired = { gate: 'plan_approval', entry: 1, reason: 'timeout' }
+    expect(fits(expired)).toBe(true)
+    expect(fits({ ...expired, reason: 'subject_removed' })).toBe(true)
+    expect(fits({ ...expired, reason: 'moved' })).toBe(false)
+    expect(fits({ ...expired, entry: 0 })).toBe(false)
+    const refusals = [{ actor: { kind: 'user', id: 'alice' }, count: 1 }]
+    expect(fits({ ...expired, refusals })).toBe(true)
+    expect(fits({ ...expired, refusals: [] })).toBe(false)
+  })
+
+  test('holds gate_expired as a reason of task.needs_decision, and expire as a kind of background.failed', () => {
+    const needs = Schema.is(eventTypes['task.needs_decision'].payload)
+    expect(needs({ reason: 'gate_expired', stage: 'plan_approval' })).toBe(true)
+    const failed = Schema.is(eventTypes['background.failed'].payload)
+    expect(
+      failed({ kind: 'expire', attempts: 8, fault: 'DatabaseError' }),
+    ).toBe(true)
+  })
+
   test('holds artifact.added: a link that can have a title, or a document that has one', () => {
     const { payload, ...entry } = eventTypes['artifact.added']
     expect(entry).toEqual({

@@ -370,6 +370,16 @@ export function foldEvents(
         )
         break
       }
+      case 'gate.expired': {
+        const key = gateKey(String(payload.gate), Number(payload.entry))
+        const opened = gates[key]
+        if (opened === undefined) break
+        // An expired gate has no result, so the results keep what an
+        // earlier entry left.
+        gates[key] = { ...opened, state: 'expired' }
+        state = 'open'
+        break
+      }
       case 'task.needs_decision':
         state = 'needs_decision'
         reason = String(payload.reason)

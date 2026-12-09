@@ -365,8 +365,9 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      kind: Schema.Literals(['unblock']).annotate({
-        description: 'The kind of the action in the background.',
+      kind: Schema.Literals(['unblock', 'expire']).annotate({
+        description:
+          'The kind of the action in the background: the unblock of a task, or the expiry of a gate.',
       }),
       attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
         description: 'The attempts that failed.',
@@ -498,6 +499,21 @@ export const eventTypes = {
       refusals: Schema.optionalKey(gateRefusals),
     }),
     content: ['note'],
+    endsAttempt: false,
+  }),
+  'gate.expired': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      reason: Schema.Literals(['timeout', 'subject_removed']).annotate({
+        description:
+          'Why the gate expired: its timeout passed, or a removal emptied its subject.',
+      }),
+      refusals: Schema.optionalKey(gateRefusals),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'gate.opened': eventType({
@@ -1096,7 +1112,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:

@@ -14,6 +14,7 @@ export type DecisionReason =
   | 'stopped'
   | 'max_visits'
   | 'expression_error'
+  | 'gate_expired'
   | 'budget_time'
   | 'needed_task_cancelled'
   | 'engine_fault'
