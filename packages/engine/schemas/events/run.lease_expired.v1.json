@@ -10,9 +10,10 @@
     "reason": {
       "type": "string",
       "enum": [
-        "deadline"
+        "deadline",
+        "runner_gone"
       ],
-      "description": "Why the attempt ended: its deadline passed without a heartbeat."
+      "description": "Why the attempt ended: its deadline passed without a heartbeat, or its runner is known to be gone."
     },
     "outcome": {
       "type": "string",
