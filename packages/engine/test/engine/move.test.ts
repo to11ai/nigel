@@ -156,7 +156,7 @@ describe('a move', () => {
           // The walk waits while the run is not known to be over.
           yield* walkTask(id)
           assert.strictEqual((yield* rowsOf(id)).runs.length, 1)
-          // Its runner confirms that it is gone (#7 writes this).
+          // Its runner confirms that it is gone.
           const database = yield* Database
           yield* database.query(`update runs set over = true where task = $1`, [
             id,

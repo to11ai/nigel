@@ -1,6 +1,6 @@
-// An owner moves, cancels or raises the time budget of a task (see Move,
-// cancel and raise in the spec of #5). A move and a cancel end the live runs
-// of the task in the same change.
+// An owner moves, cancels or raises the time budget of a task (see The
+// process in docs/design/tasks-and-process.md). A move and a cancel end the
+// live runs of the task in the same change.
 
 import { Effect } from 'effect'
 import { quoted } from '../definition/words.ts'

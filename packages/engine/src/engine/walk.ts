@@ -1,5 +1,5 @@
 // The walk: the one function that takes a task on along the graph of its
-// process (see The walk and When a stage passes in the spec of #5). Every
+// process (see The process in docs/design/tasks-and-process.md). Every
 // change of the engine ends with it. It runs under the lock of the task,
 // reads only the database, and a second call appends nothing.
 
@@ -45,7 +45,7 @@ export const walk = Effect.fnUntraced(function* (
 ) {
   const { tx, task, append, save } = context
   // A task that is finished, cancelled or needs a decision is left alone,
-  // and so is one that is blocked (#127) or waits at a gate (#6). Why the
+  // and so is one that is blocked or waits at a gate. Why the
   // state of the row: a move in the same change sets the task open.
   const state: ProcessState = yield* readState(tx, task.id)
   if (state.state !== 'open') return
@@ -81,7 +81,7 @@ export const walk = Effect.fnUntraced(function* (
     byStage(state.verdicts, at.name) === undefined &&
     !isLoop(at)
   ) {
-    // A gate waits until #6 opens it.
+    // A gate starts no run.
     const kind = runKindOf(at)
     if (kind === undefined) return
     const entered = byStage(state.visits, at.name) ?? 0
@@ -229,7 +229,7 @@ export const walk = Effect.fnUntraced(function* (
     if (!isLoop(next)) {
       const kind = runKindOf(next)
       const entry = byStage(state.visits, next.name) ?? 1
-      // A gate waits until #6 opens it.
+      // A gate starts no run.
       if (kind !== undefined) {
         yield* queue(context, state, snapshot, next, kind, entry)
       }
@@ -243,11 +243,12 @@ export const walk = Effect.fnUntraced(function* (
 })
 
 // Queues the run of an entry, after the checks that come before a run (see
-// The walk in the spec of #5): while an earlier run of the task is not yet
-// known to be over, nothing happens, and a later walk queues it. A task
-// whose active time has reached its limit needs a decision instead. The
-// limit is what a raise set, or else the budget of the project in the
-// snapshot of the task; a project without `budget.duration` sets none.
+// The process in docs/design/tasks-and-process.md): while an earlier run of
+// the task is not yet known to be over, nothing happens, and a later walk
+// queues it. A task whose active time has reached its limit needs a
+// decision instead. The limit is what a raise set, or else the budget of the
+// project in the snapshot of the task; a project without `budget.duration`
+// sets none.
 const queue = Effect.fnUntraced(function* (
   context: TaskContext,
   state: ProcessState,

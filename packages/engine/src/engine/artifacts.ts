@@ -1,6 +1,5 @@
 // The artifacts of a stage, attached by the engine once its result is kept
-// (see Results and artifacts in the spec of #5 and The process in
-// docs/design/tasks-and-process.md).
+// (see The process in docs/design/tasks-and-process.md).
 
 import { Effect, Result } from 'effect'
 import type { GraphStage } from '../definition/checks/graph.ts'
