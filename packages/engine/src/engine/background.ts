@@ -84,7 +84,7 @@ export const workStep = Effect.gen(function* () {
     Effect.gen(function* () {
       const at = yield* clock.time(tx)
       const [row] = yield* tx.query(
-        `select task, kind, key from background
+        `select task, kind, key, attempts from background
           where not failed and at <= $1
           order by at, task collate "C", kind, key collate "C" limit 1`,
         [DateTime.toDate(at)],
@@ -103,7 +103,7 @@ export const workStep = Effect.gen(function* () {
     if (Cause.hasInterruptsOnly(exit.cause)) {
       return yield* Effect.failCause(exit.cause)
     }
-    yield* countFailure(action, faultOf(exit.cause))
+    yield* countFailure(action, Number(row.attempts), faultOf(exit.cause))
   }
   return true
 })
@@ -170,21 +170,24 @@ const faultOf = (cause: Cause.Cause<unknown>): string => {
   return fault instanceof Error ? fault.constructor.name : 'Defect'
 }
 
-// Counts a failed attempt of the row under the lock of its task. Before the
-// last attempt the row waits for its pause. After it, the row has failed for
-// good: the change appends `background.failed`, and a task that is open or
-// blocked needs a decision.
-const countFailure = (action: BackgroundAction, fault: string) =>
+// Counts a failed attempt of the row under the lock of its task, when the row
+// still has the attempts that the worker saw when it took it. Why: two
+// workers can take the same row, and the attempt that failed for both counts
+// once. Before the last attempt the row waits for its pause. After it, the
+// row has failed for good: the change appends `background.failed`, and a
+// task that is open or blocked needs a decision.
+const countFailure = (action: BackgroundAction, seen: number, fault: string) =>
   withTask(action.task, (context) =>
     Effect.gen(function* () {
       const { tx, task } = context
       const [row] = yield* tx.query(
         `select attempts from background
-          where task = $1 and kind = $2 and key = $3 and not failed`,
-        [action.task, action.kind, action.key],
+          where task = $1 and kind = $2 and key = $3 and not failed
+            and attempts = $4`,
+        [action.task, action.kind, action.key, seen],
       )
       if (row === undefined) return
-      const attempts = Number(row.attempts) + 1
+      const attempts = seen + 1
       const last = attempts >= defaults.background.attempts
       yield* tx.query(
         `update background set attempts = $4, failed = $5, at = $6

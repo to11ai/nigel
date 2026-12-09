@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Clock, Effect } from 'effect'
+import { Clock, Deferred, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import {
   armActions,
@@ -11,6 +11,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { TaskRefusedError } from '../../src/engine/errors.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
+import { withTask } from '../../src/store/with-task.ts'
 import { applyProcess, eventsOf, newTask, succeed } from '../helpers/engine.ts'
 import { driftOf } from '../helpers/fold.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -39,6 +40,14 @@ const rowsOf = Effect.gen(function* () {
        from background order by task, kind, key`,
   )
 })
+
+const waitingForLock = (owner: Database['Service']) =>
+  owner
+    .query(
+      `select count(*)::int as n from pg_locks l join pg_stat_activity a using (pid)
+        where not l.granted and a.datname = current_database()`,
+    )
+    .pipe(Effect.map(([row]) => Number(row?.n)))
 
 const stateOf = (task: string) =>
   Effect.gen(function* () {
@@ -192,6 +201,38 @@ describe('a background action that fails', () => {
           assert.deepInclude((yield* rowsOf)[0], { attempts: 8, failed: true })
         }),
       ),
+  )
+
+  // Why: two workers can take the same row, and both attempts can fail
+  // before either is counted. The row then still waits for its pause.
+  it.effect('counts one failure when two workers ran the same attempt', () =>
+    withStore(({ owner }) =>
+      Effect.gen(function* () {
+        const id = yield* failingUnblock(owner)
+        const held = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const holder = yield* Effect.forkChild(
+          withTask(id, () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(held, undefined)
+              yield* Deferred.await(release)
+            }),
+          ),
+        )
+        yield* Deferred.await(held)
+        const workers = [
+          yield* Effect.forkChild(workStep),
+          yield* Effect.forkChild(workStep),
+        ]
+        while ((yield* waitingForLock(owner)) < 2) yield* Effect.yieldNow
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(holder)
+        for (const worker of workers) yield* Fiber.join(worker)
+        assert.deepStrictEqual(yield* rowsOf, [
+          { kind: 'unblock', attempts: 1, failed: false, at: 5 },
+        ])
+      }),
+    ),
   )
 
   it.effect('cannot be armed when the task was cancelled', () =>
