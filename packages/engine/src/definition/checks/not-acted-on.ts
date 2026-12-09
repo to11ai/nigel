@@ -1,3 +1,4 @@
+import { JsonPointer } from 'effect'
 import type { Problem } from '../problem.ts'
 import { listed, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
@@ -62,6 +63,27 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
     }
   }
 
+  // Each declared variable whose name starts with `NIGEL_`. Why a warning:
+  // nigel sets six such variables, and each takes the place of a declared
+  // one with its name.
+  const nigelNames = (
+    file: string,
+    path: string,
+    variables: Readonly<Record<string, unknown>> | undefined,
+  ) => {
+    for (const name of Object.keys(variables ?? {})) {
+      if (!name.startsWith('NIGEL_')) continue
+      add(
+        'warning',
+        'nigel_variable',
+        file,
+        `${path}/${JsonPointer.escapeToken(name)}`,
+        `${quoted(name)} starts with NIGEL_, as the variables that nigel sets, and a variable that nigel sets takes the place of this value`,
+        'Give the variable a name that does not start with NIGEL_.',
+      )
+    }
+  }
+
   const project = read.project
   if (project !== undefined) {
     tokens('project.yaml', project.budget)
@@ -85,6 +107,10 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
         `${path}/signal/on`,
         'the gate is answered by hand in 0.1',
       )
+    }
+    if (stage.kind === 'run' || stage.kind === 'agent') {
+      nigelNames('project.yaml', `${path}/env`, stage.env)
+      nigelNames('project.yaml', `${path}/with`, stage.with)
     }
     if (stage.kind !== 'run') continue
     if (typeof stage.run === 'string') {
@@ -182,6 +208,7 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
       )
     }
     secrets(file, '/secrets', environment.secrets)
+    nigelNames(file, '/env', environment.env)
   }
 
   for (const name of Object.keys(read.signals)) {

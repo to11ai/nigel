@@ -5,6 +5,7 @@ import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
+import { isObject } from '../../src/store/structure.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { claimed, passing, report } from '../helpers/runner.ts'
@@ -190,7 +191,7 @@ describe('the spec of a run', () => {
 
 describe('a definition that passes its check', () => {
   it.effect(
-    'gets its run claimed when its stage gives almost as much as one event holds',
+    'gets its run claimed when its stage gives almost as much as one event holds, its long values by reference',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -217,11 +218,22 @@ describe('a definition that passes its check', () => {
           const { id } = yield* createTask(newTask(project))
           const reply = yield* claimed
           assert.strictEqual(reply.task, id)
+          // Each value is longer than 16 KB, so run.spec holds it by a
+          // reference to its stored content.
           const [spec] = yield* eventsOfType(id, 'run.spec')
-          const bytes = Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
-          const limit = defaults.thread.payload
-          assert.isAtMost(bytes, limit)
-          assert.isAbove(bytes, limit - 4 * 1024)
+          const values = (spec?.payload ?? {}) as {
+            readonly values?: Readonly<Record<string, unknown>>
+          }
+          assert.deepStrictEqual(
+            [values.values?.A, values.values?.B].map((held) =>
+              isObject(held) ? held.size : held,
+            ),
+            [1000 * 512, 1046 * 512],
+          )
+          assert.isAtMost(
+            Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8'),
+            defaults.thread.payload,
+          )
         }),
       ),
   )
