@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
@@ -183,6 +184,45 @@ describe('the spec of a run', () => {
               { name: 'NIGEL_TASK_ID', value: task, trust: person },
             ],
           })
+        }),
+      ),
+  )
+})
+
+describe('a definition that passes its check', () => {
+  it.effect(
+    'gets its run claimed when its stage gives almost as much as one event holds',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          // Double quotes in a single-quoted YAML scalar: each is 1 byte in
+          // the file and 2 bytes in an event.
+          const quotes = (kilobytes: number) =>
+            `'${'"'.repeat(kilobytes * 512)}'`
+          const files = withProcess(
+            yield* fixtureFiles,
+            `process:
+  start: check
+  stages:
+    check:
+      run: npm test
+      environment: big-env
+      env:
+        B: ${quotes(1046)}
+`,
+          )
+          const { project } = yield* applyFiles({
+            ...files,
+            'environments/big-env.yaml': `sandbox: docker\nenv:\n  A: ${quotes(1000)}\n`,
+          })
+          const { id } = yield* createTask(newTask(project))
+          const reply = yield* claimed
+          assert.strictEqual(reply.task, id)
+          const [spec] = yield* eventsOfType(id, 'run.spec')
+          const bytes = Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
+          const limit = defaults.thread.payload
+          assert.isAtMost(bytes, limit)
+          assert.isAbove(bytes, limit - 4 * 1024)
         }),
       ),
   )

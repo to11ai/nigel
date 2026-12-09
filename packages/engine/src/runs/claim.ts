@@ -3,9 +3,10 @@
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { Cause, DateTime, Effect, Exit } from 'effect'
+import { type RunSpec, recordOf } from '../definition/run-spec.ts'
 import { faultOf } from '../engine/background.ts'
 import { engine } from '../engine/enter.ts'
-import { buildSpec, type RunSpec, recordOf } from '../engine/spec.ts'
+import { buildSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
