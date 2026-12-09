@@ -653,6 +653,12 @@ describe('a removal empties the copies of the state', () => {
             { key: 'plan_approval:1', at: '1970-01-01T01:00:00.000Z' },
             { key: 'plan_approval:2', at: '1970-01-04T00:00:00.000Z' },
           ])
+          // The agent handed the result in with result.submitted, which
+          // holds the same text.
+          const submitted = (yield* thread(task)).find(
+            ({ type, run }) => type === 'result.submitted' && run === first,
+          )
+          yield* remove(task, submitted?.cursor ?? '')
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
         }),
       ),

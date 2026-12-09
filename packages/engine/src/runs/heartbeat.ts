@@ -54,15 +54,16 @@ export type Liveness =
 
 /**
  * Renews the lease of each attempt that is alive: its deadline becomes the
- * time of the change plus one lease, and the run keeps the largest active
- * time that the runner reported for the attempt. It marks the steering
- * messages that the runner confirmed as delivered, and answers the ones that
- * are not, marking each as handed the first time. It handles the attempts of
- * one task in one change to that task, one task after another. It saves no
- * task, and appends no event unless the runner confirmed a message. It
- * answers for each attempt in the order of the heartbeat. An active time or
- * an id that does not fit, a run that is not there and an attempt that never
- * started fail the whole heartbeat before it renews anything.
+ * time of the change plus one lease, its graces are 0, and the run keeps
+ * the largest active time that the runner reported for the attempt. It
+ * marks the steering messages that the runner confirmed as delivered, and
+ * answers the ones that are not, marking each as handed the first time. It
+ * handles the attempts of one task in one change to that task, one task
+ * after another. It saves no task, and appends no event unless the runner
+ * confirmed a message. It answers for each attempt in the order of the
+ * heartbeat. An active time or an id that does not fit, a run that is not
+ * there and an attempt that never started fail the whole heartbeat before it
+ * renews anything.
  */
 export const heartbeat = (beat: Heartbeat) =>
   Effect.gen(function* () {
@@ -130,7 +131,7 @@ export const heartbeat = (beat: Heartbeat) =>
             // Why the largest: the active time of an attempt only grows, and
             // an older heartbeat can arrive after a newer one.
             yield* context.tx.query(
-              `update runs set deadline = $2,
+              `update runs set deadline = $2, graces = 0,
                       reported_ms = greatest(reported_ms, $3)
                 where id = $1`,
               [run, deadline, one.activeMs],
