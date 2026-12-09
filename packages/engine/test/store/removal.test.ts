@@ -1,6 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
+import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
@@ -907,6 +908,43 @@ describe('a removal deletes stored content', () => {
             answered_by: alice,
           })
           assert.deepStrictEqual(yield* tablesHolding(owner, note), [])
+        }),
+      ),
+  )
+
+  it.effect(
+    'of gate.refused: the digest that the caller sent, and empties nothing of the refusals',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const sent = 'not a digest but [REDACTED:sk-secret]'
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* succeed(task, { plan: 'Add GET /health.' })
+          yield* decideGate({
+            task,
+            gate: 'plan_approval',
+            decision: 'approved',
+            digest: sent,
+            writer: 'person',
+            actor: alice,
+            board: 'api',
+            shown: 'client',
+          })
+          const refused = (yield* thread(task)).find(
+            ({ type }) => type === 'gate.refused',
+          )
+          assert.deepInclude(refused?.payload as object, { digest: sent })
+          const reply = yield* remove(task, refused?.cursor ?? '')
+          assert.deepStrictEqual(reply.removed && reply.emptied, [])
+          assert.deepStrictEqual(
+            yield* owner.query(
+              'select gate, entry, person, count from refusals where task = $1',
+              [task],
+            ),
+            [{ gate: 'plan_approval', entry: 1, person: 'alice', count: 1 }],
+          )
+          assert.deepStrictEqual(yield* tablesHolding(owner, sent), [])
         }),
       ),
   )

@@ -6,7 +6,7 @@
 
 import { Schema } from 'effect'
 import { ContentReference } from './content.ts'
-import { Trust } from './event.ts'
+import { Actor, Trust } from './event.ts'
 
 // A member of any of the shapes that a payload can take.
 type MemberOf<T> = T extends unknown ? keyof T & string : never
@@ -85,6 +85,27 @@ const subjectReference = {
     }),
   ),
 }
+
+/**
+ * The characters that `gate.refused` keeps of the digest that a refused
+ * answer carried: as many as a digest has.
+ */
+export const refusedDigestCharacters = 64
+
+// How often each person was refused at a gate and its entry, which the event
+// that closes the gate carries. Why at least one item: the member is left
+// out when nobody was refused.
+const gateRefusals = Schema.Array(
+  Schema.Struct({
+    actor: Actor,
+    count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  }),
+)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'How often each person was refused at the gate and its entry, in the order of the ids of the actors. Left out when nobody was refused.',
+  })
 
 // The rounds of a loop that used them up.
 const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
@@ -399,6 +420,7 @@ export const eventTypes = {
         description:
           'How the subject was shown: client when the client declared that it showed the whole subject, none when it declared nothing.',
       }),
+      refusals: Schema.optionalKey(gateRefusals),
     }),
     content: ['note'],
     endsAttempt: false,
@@ -439,6 +461,37 @@ export const eventTypes = {
       ),
     }),
     content: [],
+    endsAttempt: false,
+  }),
+  'gate.refused': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      reason: Schema.Literals([
+        'not_open',
+        'subject_removed',
+        'digest_missing',
+        'digest_mismatch',
+      ]).annotate({
+        description:
+          'Why the answer was refused: the gate had no open row at the entry at which the task stood, a removal emptied its subject, the answer carried no digest, or another digest than the stored one.',
+      }),
+      digest: Schema.optionalKey(
+        Schema.String.check(
+          Schema.makeFilter(
+            (text: string) => [...text].length <= refusedDigestCharacters,
+            {
+              expected: `a text of at most ${refusedDigestCharacters} characters`,
+              toJsonSchema: () => ({ maxLength: refusedDigestCharacters }),
+            },
+          ),
+        ).annotate({
+          description: `The digest that the answer carried, cut at ${refusedDigestCharacters} characters. None when it carried none or an empty one.`,
+        }),
+      ),
+    }),
+    content: ['digest'],
     endsAttempt: false,
   }),
   'loop.round_started': eventType({
