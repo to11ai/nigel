@@ -262,11 +262,13 @@ describe('a move', () => {
             rounds: { planning: 1, build: 1 },
           })
           yield* succeed(id, { ok: true, exit_code: 0 })
-          assert.deepStrictEqual((yield* eventsOf(id)).slice(-3), [
+          const events = yield* eventsOf(id)
+          assert.deepStrictEqual(events.slice(-4, -1), [
             { type: 'stage.passed', payload: { stage: 'check', entry: 1 } },
             { type: 'stage.passed', payload: { stage: 'build', entry: 1 } },
             { type: 'stage.entered', payload: { stage: 'merged', entry: 1 } },
           ])
+          assert.strictEqual(events.at(-1)?.type, 'gate.opened')
         }),
       ),
   )

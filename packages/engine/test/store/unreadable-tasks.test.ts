@@ -76,7 +76,7 @@ describe('the tasks that the engine cannot read', () => {
           const newerEvent = yield* created(project)
           yield* unknownEvent(owner, newerEvent, { v: 2 })
           const unknownType = yield* created(project)
-          yield* unknownEvent(owner, unknownType, { type: 'gate.opened' })
+          yield* unknownEvent(owner, unknownType, { type: 'later.type' })
           yield* unknownEvent(owner, both, { v: 2 })
 
           // Neither a task that has ended nor a task that can be read.
@@ -88,7 +88,7 @@ describe('the tasks that the engine cannot read', () => {
           const expected: Array<UnreadableTask> = [
             { task: oldSchema, reason: 'schema_version', version: 'v0' },
             { task: newerEvent, reason: 'event', type: 'comment.added', v: 2 },
-            { task: unknownType, reason: 'event', type: 'gate.opened', v: 1 },
+            { task: unknownType, reason: 'event', type: 'later.type', v: 1 },
             { task: both, reason: 'schema_version', version: 'v0' },
             { task: both, reason: 'event', type: 'comment.added', v: 2 },
           ]

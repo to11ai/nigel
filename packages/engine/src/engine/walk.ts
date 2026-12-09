@@ -24,6 +24,7 @@ import {
   queueRun,
   runKindOf,
 } from './enter.ts'
+import { openGate } from './gates.ts'
 import { graphOf } from './graph.ts'
 import { wakeNeeding } from './needs.ts'
 import {
@@ -250,8 +251,10 @@ export const walk = Effect.fnUntraced(function* (
     if (!isLoop(next)) {
       const kind = runKindOf(next)
       const entry = byStage(state.visits, next.name) ?? 1
-      // A gate starts no run.
-      if (kind !== undefined) {
+      // A gate starts no run: it opens in the same change.
+      if (kind === undefined) {
+        yield* openGate(context, state, next, entry)
+      } else {
         yield* queue(context, state, snapshot, next, kind, entry)
       }
       return

@@ -5,6 +5,7 @@
 
 import { Effect } from 'effect'
 import { foldTask } from '../../src/engine/fold.ts'
+import { gateKey } from '../../src/engine/state.ts'
 import type { Statements } from '../../src/store/database.ts'
 
 // The tasks that tests said they changed by hand, by the name of their test
@@ -63,6 +64,12 @@ export const driftOf = (on: Statements) =>
       for (const run of ids) {
         compare(`the run ${run}`, rows.runs[run], folded.runs[run])
       }
+      const gates = [
+        ...new Set([...Object.keys(rows.gates), ...Object.keys(folded.gates)]),
+      ].sort()
+      for (const gate of gates) {
+        compare(`the gate ${gate}`, rows.gates[gate], folded.gates[gate])
+      }
       if (differences.length > 0) {
         drift.push(`the task ${task}: ${differences.join('; ')}`)
       }
@@ -81,6 +88,11 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
   const runs = yield* on.query(
     `select id, stage, entry, kind, state, reason, active_ms, result, over
        from runs where task = $1`,
+    [task],
+  )
+  // Why not the subject: the thread holds only its reference and its size.
+  const gates = yield* on.query(
+    'select gate, entry, state, digest, role, deadline from gates where task = $1',
     [task],
   )
   return {
@@ -111,6 +123,17 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
           activeMs: Number(run.active_ms),
           result: run.result,
           over: run.over,
+        },
+      ]),
+    ),
+    gates: Object.fromEntries(
+      gates.map((gate) => [
+        gateKey(String(gate.gate), Number(gate.entry)),
+        {
+          state: gate.state,
+          digest: gate.digest,
+          role: gate.role,
+          deadline: (gate.deadline as Date).toISOString(),
         },
       ]),
     ),

@@ -92,13 +92,17 @@ describe('a loop', () => {
           })
           yield* succeed(id, { plan: 'Add GET /health.' })
           const events = yield* eventsOf(id)
-          assert.deepStrictEqual(events.slice(6), [
+          assert.deepStrictEqual(events.slice(6, 8), [
             { type: 'stage.passed', payload: { stage: 'plan', entry: 1 } },
             {
               type: 'stage.entered',
               payload: { stage: 'plan_approval', entry: 1 },
             },
           ])
+          assert.deepStrictEqual(
+            events.slice(8).map(({ type }) => type),
+            ['gate.opened'],
+          )
           assert.deepInclude(yield* rowOf(id), { stage: 'plan_approval' })
           // The gate waits, and nothing more happens.
           yield* walkTask(id)

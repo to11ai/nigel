@@ -303,7 +303,7 @@ describe('the end of a run', () => {
   )
 
   it.effect(
-    'stops at a gate: the task enters it, stays open, and nothing follows',
+    'stops at a gate: the task enters it, the gate opens, the task waits, and nothing follows',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -312,15 +312,15 @@ describe('the end of a run', () => {
           yield* succeed(id, { plan: 'Add GET /health.' })
           yield* walkTask(id)
           const events = yield* eventsOf(id)
-          assert.deepStrictEqual(events.slice(-2), [
-            { type: 'stage.passed', payload: { stage: 'plan', entry: 1 } },
-            {
-              type: 'stage.entered',
-              payload: { stage: 'plan_approval', entry: 1 },
-            },
-          ])
+          assert.deepStrictEqual(
+            events.slice(-3).map(({ type }) => type),
+            ['stage.passed', 'stage.entered', 'gate.opened'],
+          )
+          assert.deepInclude(events.at(-2), {
+            payload: { stage: 'plan_approval', entry: 1 },
+          })
           assert.deepInclude(yield* rowOf(id), {
-            state: 'open',
+            state: 'waiting',
             stage: 'plan_approval',
           })
         }),
