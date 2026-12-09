@@ -14,6 +14,17 @@
     "result": {
       "description": "The result of the run: a JSON value or a reference."
     },
+    "reason": {
+      "type": "string",
+      "pattern": "^[a-z][a-z_]*$",
+      "description": "Why a run that failed or was cancelled ended."
+    },
+    "active_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "The active time of the attempt in milliseconds."
+    },
     "stream_events": {
       "type": "integer",
       "minimum": 0,
@@ -27,7 +38,8 @@
     }
   },
   "required": [
-    "state"
+    "state",
+    "active_ms"
   ],
   "additionalProperties": false
 }

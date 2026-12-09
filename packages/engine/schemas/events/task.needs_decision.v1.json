@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "pattern": "^(?:not_passed|stopped|max_visits|expression_error|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$",
+      "description": "Why the task needs a decision; run_failed names the reason of the run after a colon."
+    },
+    "stage": {
+      "type": "string",
+      "description": "The stage that the reason is at."
+    },
+    "rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The rounds of the loop, when a loop used them up."
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "additionalProperties": false
+}

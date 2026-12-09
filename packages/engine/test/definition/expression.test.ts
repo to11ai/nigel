@@ -296,6 +296,59 @@ describe('a fault is never read as false', () => {
     }),
   )
 
+  // What `nigel validate` promises for a field that can be null: its guard
+  // may stand on either side of the read.
+  it.effect(
+    'a comparison with null guards a read on either side of && and ||',
+    () =>
+      Effect.gen(function* () {
+        const none = variables({ result: { pull_request: null, count: null } })
+        const some = variables({
+          result: { pull_request: { url: 'https://example.com/1' }, count: 2 },
+        })
+        for (const [text, whenNull] of [
+          [
+            'result.pull_request != null && result.pull_request.url != ""',
+            false,
+          ],
+          [
+            'result.pull_request.url != "" && result.pull_request != null',
+            false,
+          ],
+          [
+            'result.pull_request == null || result.pull_request.url != ""',
+            true,
+          ],
+          [
+            'result.pull_request.url != "" || null == result.pull_request',
+            true,
+          ],
+          [
+            '(result.pull_request == null ? "" : result.pull_request.url) != ""',
+            false,
+          ],
+          ['result.count in [1, 2]', false],
+        ] as const) {
+          assert.strictEqual(
+            yield* evaluateCondition(text, none),
+            whenNull,
+            text,
+          )
+          assert.isTrue(yield* evaluateCondition(text, some), text)
+        }
+      }),
+  )
+
+  it.effect('a read through null without its guard fails', () =>
+    Effect.gen(function* () {
+      const none = variables({ result: { pull_request: null, flag: null } })
+      for (const text of ['result.pull_request.url != ""', '!result.flag']) {
+        const error = yield* Effect.flip(evaluateCondition(text, none))
+        assert.include(['evaluation', 'type_mismatch'], error.code, text)
+      }
+    }),
+  )
+
   it.effect('an expression that does not parse fails with parse', () =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(

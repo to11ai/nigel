@@ -52,6 +52,10 @@
       ],
       "additionalProperties": false,
       "description": "The definition snapshot that the task started with."
+    },
+    "start": {
+      "type": "string",
+      "description": "The stage of the top of the process that the task starts at."
     }
   },
   "required": [
@@ -60,7 +64,8 @@
     "labels",
     "needs",
     "number",
-    "definition"
+    "definition",
+    "start"
   ],
   "additionalProperties": false
 }

@@ -10,8 +10,8 @@
         },
         "url": {
           "type": "string",
-          "pattern": "^https?:\\/\\/\\S+$",
-          "description": "The link: an http or https address without white space."
+          "pattern": "^https?:\\/\\/[^\\s\"<>\\p{Cc}]+$",
+          "description": "The link: an http or https address without white space, quotes, angle brackets or control characters."
         }
       },
       "required": [

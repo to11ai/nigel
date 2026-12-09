@@ -17,4 +17,9 @@ export const defaults = {
   definition: definitionLimits,
   // The limits of an expression.
   expression: expressionLimits,
+  // The entries of one stage per task, across rounds and loops.
+  engine: { stageEntries: 5 },
+  // The bytes of one result in UTF-8. The `document` of an artifact can be
+  // as long.
+  run: { resultBytes: 256 * 1024 },
 } as const

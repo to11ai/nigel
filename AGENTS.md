@@ -87,6 +87,7 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - Tickets that build on each other are stacked pull requests: each is based on the branch of the ticket before it and names that pull request. When the one below merges, the next is based on `main`. Each merges in the order of the stack.
 - An agent commits and pushes each finished fix to the branch of an open pull request, and does not ask again for each push.
 - A pull request is merged, by a person or by an agent, when `pnpm check` passes on its last commit and every review comment is settled: its finding is fixed, or the answer says why it is not. An objection of a person stands until that person lifts it, and no answer of an agent settles it.
+- An agent may merge only while nigel is built as it is today: by agents that work under the login of a maintainer. When nigel builds nigel, its agents use an account of their own that has no right to merge, as the Fence check of the [roadmap](docs/roadmap.md#01-nigel-builds-nigel) says, and a person merges.
 - An agent does not force-push.
 - Never commit a secret, a token or a private name.
 

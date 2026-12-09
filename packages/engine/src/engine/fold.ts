@@ -1,0 +1,274 @@
+// The fold: the process events of a task, in their order, give the state
+// that the tables hold for it (see The thread gives the state again in
+// docs/design/tasks-and-process.md#the-event-contract). It reads no stream
+// event, and it reads a removed event by its structure.
+
+import { Effect } from 'effect'
+import type { ProcessGraph } from '../definition/checks/graph.ts'
+import type { Statements } from '../store/database.ts'
+import type { Event } from '../store/event.ts'
+import { loadDefinition } from '../store/snapshots.ts'
+import { isObject, withStructure } from '../store/structure.ts'
+import type { TaskState } from '../store/task.ts'
+import { eventColumns, eventOf } from '../store/thread.ts'
+import { graphOf, movedVerdicts } from './graph.ts'
+import type { Verdict } from './state.ts'
+
+/** A run of a task, as the fold gives it. */
+export interface FoldedRun {
+  readonly stage: string
+  readonly entry: number
+  readonly kind: 'agent' | 'action'
+  readonly state: string
+  readonly reason: string | null
+  readonly activeMs: number
+  /** Its result, or null when it has none or the result was removed. */
+  readonly result: unknown
+  readonly over: boolean
+}
+
+/** A task, as the fold gives it. */
+export interface FoldedTask {
+  readonly state: TaskState
+  readonly reason: string | null
+  readonly stage: string | null
+  readonly course: string | null
+  readonly visits: Readonly<Record<string, number>>
+  readonly verdicts: Readonly<Record<string, Verdict>>
+  /** The round of each loop that the task entered. */
+  readonly rounds: Readonly<Record<string, number>>
+  readonly results: Readonly<Record<string, unknown>>
+  readonly activeMs: number
+  /** The limit of the active time that a raise set, or null. */
+  readonly timeLimitMs: number | null
+  /** The runs by their id. */
+  readonly runs: Readonly<Record<string, FoldedRun>>
+}
+
+type Members = Readonly<Record<string, unknown>>
+
+/**
+ * Folds the process events of a whole thread, oldest first. `graph` is the
+ * graph of the definition of the task: a move passes stages without an
+ * event, and a round of a loop opens stages that the thread may never have
+ * named, so only the graph tells which. Without it, a move opens every
+ * stage, and a round opens the stages that the thread names inside it.
+ */
+export function foldEvents(
+  events: ReadonlyArray<Event>,
+  graph?: ProcessGraph,
+): FoldedTask {
+  let state: TaskState = 'open'
+  let reason: string | null = null
+  let stage: string | null = null
+  let course: string | null = null
+  const visits: Record<string, number> = {}
+  const verdicts: Record<string, Verdict> = {}
+  const rounds: Record<string, number> = {}
+  // The loops that the task is inside, the outermost first, each with the
+  // stages that it entered or judged since it was entered. The thread
+  // names no level, so a new round opens what happened inside the loop.
+  const loops: Array<{ name: string; inside: Set<string> }> = []
+  const inside = new Map<string, Set<string>>()
+  const happened = (name: string) => {
+    for (const loop of loops) if (loop.name !== name) loop.inside.add(name)
+  }
+  const leave = (name: string) => {
+    const at = loops.findIndex((loop) => loop.name === name)
+    if (at >= 0) loops.splice(at)
+  }
+  const results: Record<string, unknown> = {}
+  let activeMs = 0
+  let timeLimitMs: number | null = null
+  const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
+  // The result of a stage is the result of its newest run of the entry.
+  const keepResult = (name: string, entry: unknown) => {
+    const run = [...runs.values()].findLast(
+      (run) => run.stage === name && run.entry === entry,
+    )
+    if (run?.hasResult === true) results[name] = run.result
+    else delete results[name]
+  }
+  const verdict = (payload: Members, given: Verdict) => {
+    const name = String(payload.stage)
+    verdicts[name] = given
+    happened(name)
+    leave(name)
+    keepResult(name, payload.entry)
+  }
+  for (const event of withStructure(events)) {
+    if (event.class !== 'process' || !isObject(event.payload)) continue
+    const payload = event.payload
+    switch (event.type) {
+      case 'task.created':
+        course = typeof payload.start === 'string' ? payload.start : null
+        break
+      case 'stage.entered':
+        stage = String(payload.stage)
+        visits[stage] = Number(payload.entry)
+        happened(stage)
+        break
+      case 'loop.round_started': {
+        const name = String(payload.loop)
+        rounds[name] = Number(payload.round)
+        leave(name)
+        // Every stage inside the loop is open again in a new round. A new
+        // entry finds them open already.
+        if (Number(payload.round) > 1) {
+          for (const opened of inside.get(name) ?? []) delete verdicts[opened]
+          // From the round after a move into the loop on, the whole loop is
+          // on the course.
+          if (
+            course !== null &&
+            graph?.stage(course)?.loops.some((loop) => loop.name === name) ===
+              true
+          ) {
+            course = name
+          }
+          for (const stage of graph?.stages ?? []) {
+            if (stage.loops.some((loop) => loop.name === name)) {
+              delete verdicts[stage.name]
+            }
+          }
+        }
+        const stages = new Set<string>()
+        inside.set(name, stages)
+        loops.push({ name, inside: stages })
+        break
+      }
+      case 'run.queued':
+        if (event.run === undefined) break
+        runs.set(event.run, {
+          stage: String(payload.stage),
+          entry: Number(payload.entry),
+          kind: payload.kind as FoldedRun['kind'],
+          state: 'queued',
+          reason: null,
+          activeMs: 0,
+          result: null,
+          over: false,
+          hasResult: false,
+        })
+        break
+      case 'run.ended': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        const hasResult = Object.hasOwn(payload, 'result')
+        runs.set(event.run, {
+          ...run,
+          state: String(payload.state),
+          reason: typeof payload.reason === 'string' ? payload.reason : null,
+          activeMs: run.activeMs + spent,
+          result: hasResult ? payload.result : null,
+          // A claimed run that a change cancelled is not yet known to be
+          // over: its runner confirms that, or its lease runs out (#7).
+          over: !(payload.state === 'cancelled' && event.attempt !== undefined),
+          hasResult,
+        })
+        // The walk keeps the result of a run that succeeded before it reads
+        // anything of it: while the task is open and stands at the entry of
+        // the run, and the stage has no verdict yet.
+        if (
+          state === 'open' &&
+          payload.state === 'succeeded' &&
+          stage === run.stage &&
+          visits[run.stage] === run.entry &&
+          !Object.hasOwn(verdicts, run.stage)
+        ) {
+          keepResult(run.stage, run.entry)
+        }
+        break
+      }
+      case 'stage.skipped':
+        verdicts[String(payload.stage)] = 'skipped'
+        happened(String(payload.stage))
+        break
+      case 'stage.passed':
+        verdict(payload, 'passed')
+        break
+      case 'stage.not_passed':
+        verdict(payload, 'not_passed')
+        break
+      case 'task.needs_decision':
+        state = 'needs_decision'
+        reason = String(payload.reason)
+        break
+      case 'task.finished':
+        state = 'finished'
+        break
+      case 'budget.raised':
+        timeLimitMs = Number(payload.new_ms)
+        // A task that needed a decision for its time budget goes on.
+        if (state === 'needs_decision' && reason === 'budget_time') {
+          state = 'open'
+          reason = null
+        }
+        break
+      case 'task.cancelled':
+        state = 'cancelled'
+        reason = null
+        break
+      case 'task.moved': {
+        state = 'open'
+        reason = null
+        stage = null
+        course = String(payload.to)
+        for (const name of Object.keys(verdicts)) delete verdicts[name]
+        const target = graph?.stage(course)
+        if (target !== undefined) {
+          Object.assign(verdicts, movedVerdicts(graph as ProcessGraph, target))
+        }
+        // The task left every loop that it was inside, and what it did in
+        // them opens nothing in a later round.
+        loops.splice(0)
+        inside.clear()
+        break
+      }
+    }
+  }
+  return {
+    state,
+    reason,
+    stage,
+    course,
+    visits,
+    verdicts,
+    rounds,
+    results,
+    activeMs,
+    timeLimitMs,
+    runs: Object.fromEntries(
+      [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
+    ),
+  }
+}
+
+/** Folds the process events of a task, as the database holds them. */
+export const foldTask = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+) {
+  const rows = yield* on.query(
+    `select ${eventColumns} from events
+      where task = $1 and class = 'process' order by position`,
+    [task],
+  )
+  const [row] = yield* on.query(
+    'select project, definition_version from tasks where id = $1',
+    [task],
+  )
+  const snapshot =
+    row === undefined
+      ? undefined
+      : yield* loadDefinition(
+          on,
+          String(row.project),
+          Number(row.definition_version),
+        ).pipe(Effect.orDie)
+  return foldEvents(
+    rows.map(eventOf),
+    snapshot === undefined ? undefined : graphOf(snapshot),
+  )
+})

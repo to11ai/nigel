@@ -5,6 +5,7 @@ import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from './clock.ts'
 import { type TestDatabaseService, testDatabase } from './database.ts'
+import { byHand } from './fold.ts'
 
 /** The actor of the tests: the one local user. */
 export const alice: Actor = { kind: 'user', id: 'alice', name: 'alice' }
@@ -75,6 +76,7 @@ export const insertTask = (
         start,
       ],
     )
+    yield* byHand(on, id, 'insertTask makes the row of the task by hand')
     return id
   })
 
@@ -97,6 +99,11 @@ export const insertRun = (
       run.task ?? ids.task,
       run.stage ?? 'planning',
     ])
+    yield* byHand(
+      on,
+      run.task ?? ids.task,
+      'insertRun makes the row of a run by hand',
+    )
     return id
   })
 

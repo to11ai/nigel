@@ -15,6 +15,7 @@ import {
 import type { CrossCheck } from './check.ts'
 import {
   type GraphStage,
+  isStart,
   type Level,
   type Need,
   processGraph,
@@ -140,7 +141,7 @@ export const shape: CrossCheck = ({ read }) => {
   if (graph.startsKnown && graph.starts.every(({ notRead }) => !notRead)) {
     const named = new Set(graph.starts.map(({ stage }) => stage))
     for (const stage of graph.top?.stages ?? []) {
-      if (stage.needs?.length !== 0 || named.has(stage)) continue
+      if (!isStart(stage) || named.has(stage)) continue
       problems.push({
         level: 'warning',
         code: 'start_by_hand',

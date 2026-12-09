@@ -108,12 +108,15 @@ describe('the registry of event types', () => {
       needs: ['tsk_01m904g9m0fparxt416r4hcvvb'],
       number: 2,
       definition: { version: 1, digest: 'a'.repeat(64) },
+      start: 'planning',
     }
     const decode = Schema.decodeUnknownExit(payload, {
       onExcessProperty: 'error',
     })
     expect(Exit.isSuccess(decode(created))).toBe(true)
     expect(Exit.isSuccess(decode({ ...created, stage: 'plan' }))).toBe(false)
+    const { start: _, ...withoutStart } = created
+    expect(Exit.isSuccess(decode(withoutStart))).toBe(false)
     expect(
       Exit.isSuccess(
         decode({ ...created, definition: { version: 1, digest: 'a' } }),

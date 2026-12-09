@@ -44,6 +44,36 @@ const runId = Schema.String.check(
   Schema.isPattern(/^run_[0-9a-hjkmnp-tv-z]{26}$/u),
 )
 
+// The name of a stage of the process of the task.
+const stageName = Schema.String.annotate({
+  description: 'The name of a stage of the process.',
+})
+
+// The number of an entry of a stage, counted from 1 for each stage.
+const entryNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate(
+  { description: 'The number of the entry of the stage, counted from 1.' },
+)
+
+// Why a run ended without a result, as a word such as `no_result`.
+const runReason = Schema.String.check(Schema.isPattern(/^[a-z][a-z_]*$/u))
+
+/**
+ * The form of a link that a board shows: an http or https address without
+ * white space, quotes, angle brackets or control characters. Why: a person
+ * follows the link, so a `javascript:` or `data:` link would run there, and
+ * a quote or an angle bracket would leave an attribute that holds it. No
+ * valid address holds them unencoded.
+ */
+export const linkPattern = /^https?:\/\/[^\s"<>\p{Cc}]+$/u
+
+// A verdict on one entry of a stage.
+const verdict = Schema.Struct({ stage: stageName, entry: entryNumber })
+
+// The rounds of a loop that used them up.
+const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+  description: 'The rounds of the loop, when a loop used them up.',
+})
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -77,13 +107,9 @@ export const eventTypes = {
     payload: Schema.Union([
       Schema.Struct({
         title: Schema.optionalKey(artifactTitle),
-        // Why the pattern: a board shows a link so that a person can
-        // follow it, and a `javascript:` or `data:` link would run there.
-        url: Schema.String.check(
-          Schema.isPattern(/^https?:\/\/\S+$/u),
-        ).annotate({
+        url: Schema.String.check(Schema.isPattern(linkPattern)).annotate({
           description:
-            'The link: an http or https address without white space.',
+            'The link: an http or https address without white space, quotes, angle brackets or control characters.',
         }),
       }),
       Schema.Struct({
@@ -97,6 +123,23 @@ export const eventTypes = {
     references: ['document'],
     endsAttempt: false,
   }),
+  'budget.raised': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      old_ms: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+          description:
+            'The limit of the active time before the raise, in milliseconds; nothing when the task had none.',
+        }),
+      ),
+      new_ms: Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+        description: 'The new limit of the active time, in milliseconds.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'comment.added': eventType({
     class: 'process',
     v: 1,
@@ -104,6 +147,73 @@ export const eventTypes = {
       text: Schema.String.annotate({ description: 'The text of the comment.' }),
     }),
     content: ['text'],
+    endsAttempt: false,
+  }),
+  'condition.evaluated': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      stage: stageName,
+      key: Schema.Literals(['when', 'passes', 'stops']).annotate({
+        description: 'The key of the stage that holds the condition.',
+      }),
+      expression: Schema.String.annotate({
+        description: 'The text of the expression, as the definition holds it.',
+      }),
+      value: Schema.optionalKey(
+        Schema.Boolean.annotate({ description: 'The value of the condition.' }),
+      ),
+      fault: Schema.optionalKey(
+        Schema.String.annotate({
+          description:
+            'Why the condition could not be evaluated, in the place of a value.',
+        }),
+      ),
+      reads: Schema.Array(
+        Schema.Union([
+          Schema.Struct({
+            read: Schema.String,
+            value: Schema.Union([
+              Schema.Boolean,
+              Schema.Null,
+              Schema.Finite,
+              Schema.String,
+            ]),
+          }),
+          Schema.Struct({
+            read: Schema.String,
+            kind: Schema.Literals([
+              'integer',
+              'number',
+              'text',
+              'list',
+              'map',
+              'missing',
+            ]),
+            size: Schema.optionalKey(
+              Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+            ),
+          }),
+        ]),
+      ).annotate({
+        description:
+          'Each name that the expression read: true or false, null, a count of task.visits and a value of an enum as they are, and every other value by its kind and its size.',
+      }),
+    }),
+    content: ['reads', 'fault'],
+    endsAttempt: false,
+  }),
+  'loop.round_started': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      loop: stageName,
+      entry: entryNumber,
+      round: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description: 'The round that starts, counted from 1 in each entry.',
+      }),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'payload.removed': eventType({
@@ -192,6 +302,14 @@ export const eventTypes = {
           description: 'The result of the run: a JSON value or a reference.',
         }),
       ),
+      reason: Schema.optionalKey(
+        runReason.annotate({
+          description: 'Why a run that failed or was cancelled ended.',
+        }),
+      ),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
       // `append` adds these two when the chain of the attempt is open.
       stream_events: Schema.optionalKey(
         Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -208,11 +326,56 @@ export const eventTypes = {
     content: ['result'],
     endsAttempt: true,
   }),
+  'run.queued': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the run.
+    payload: Schema.Struct({
+      stage: stageName,
+      entry: entryNumber,
+      kind: Schema.Literals(['agent', 'action']).annotate({
+        description: 'The kind of the run: of an agent stage or of an action.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'run.started': eventType({
     class: 'process',
     v: 1,
     // No member.
     payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.entered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({ stage: stageName, entry: entryNumber }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.not_passed': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      ...verdict.fields,
+      rounds: Schema.optionalKey(rounds),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.passed': eventType({
+    class: 'process',
+    v: 1,
+    payload: verdict,
+    content: [],
+    endsAttempt: false,
+  }),
+  'stage.skipped': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({ stage: stageName }),
     content: [],
     endsAttempt: false,
   }),
@@ -253,6 +416,10 @@ export const eventTypes = {
       }).annotate({
         description: 'The definition snapshot that the task started with.',
       }),
+      start: Schema.String.annotate({
+        description:
+          'The stage of the top of the process that the task starts at.',
+      }),
     }),
     content: ['title', 'body'],
     endsAttempt: false,
@@ -262,6 +429,43 @@ export const eventTypes = {
     v: 1,
     // No member.
     payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'task.moved': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      from: Schema.optionalKey(
+        stageName.annotate({
+          description:
+            'The stage that the task stood at; nothing when it stood at none, as a task whose start was never entered.',
+        }),
+      ),
+      to: stageName.annotate({
+        description: 'The stage where the course of the task now begins.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'task.needs_decision': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      reason: Schema.String.check(
+        Schema.isPattern(
+          /^(?:not_passed|stopped|max_visits|expression_error|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+        ),
+      ).annotate({
+        description:
+          'Why the task needs a decision; run_failed names the reason of the run after a colon.',
+      }),
+      stage: Schema.optionalKey(
+        stageName.annotate({ description: 'The stage that the reason is at.' }),
+      ),
+      rounds: Schema.optionalKey(rounds),
+    }),
     content: [],
     endsAttempt: false,
   }),

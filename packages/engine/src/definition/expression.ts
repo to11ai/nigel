@@ -99,10 +99,32 @@ export type ReadStep =
 export interface ExpressionRead {
   // The name at the root, also one that no key has, such as `gates`.
   readonly variable: string
+  // The place of that name in the text. A read through a variable of a
+  // macro has the place of the variable that the macro walks.
+  readonly variableAt: number
   readonly steps: ReadonlyArray<ReadStep>
   // True when the read is the argument of `has()`, which asks whether the
   // last field is there.
   readonly guarded: boolean
+  // True when `==` or `!=` compares the read with another value, or when
+  // it stands on the left of `in`: the uses that take a value which is
+  // `null`. Every other use of a value fails on `null`.
+  readonly compared: boolean
+  // The comparison of the read with the literal `null`, in either order:
+  // the guard of a value that can be `null`. `at` is the place of that
+  // `null` in the text. Nothing for every other read.
+  readonly withNull?: {
+    readonly operator: '==' | '!='
+    readonly at: number
+  }
+  // The read as the author wrote it: `written[n]` is the text that gives
+  // the value after `n` steps, so the last one is the whole read. Nothing
+  // for a value that the text of this read does not write: each one that a
+  // variable of a macro or of `cel.bind` stands for.
+  readonly written: ReadonlyArray<string | undefined>
+  // True when the root of the read is a variable of a macro or of
+  // `cel.bind`, so its text means nothing outside of that one.
+  readonly scoped: boolean
 }
 
 // Every value that a parsed expression reads, in the order of the text,
@@ -117,38 +139,69 @@ export function readsOf(
   // What each variable of a macro stands for: the chain that it walks, or
   // nothing when it walks a value that no variable holds.
   type Bound = ReadonlyMap<string, Chain | undefined>
-  interface Chain {
-    readonly variable: string
-    readonly steps: ReadonlyArray<ReadStep>
+  type Chain = Pick<
+    ExpressionRead,
+    'variable' | 'variableAt' | 'steps' | 'written' | 'scoped'
+  >
+  // The text of a part. Nothing for one whose place in the text cuts a
+  // pair of parentheses in two, as the place of `(a).b` does.
+  const textOf = (node: ExpressionTree): string | undefined => {
+    const text = parsed.text.slice(node.start, node.end)
+    let open = 0
+    for (const char of text) {
+      if (char === '(') open++
+      else if (char === ')' && --open < 0) return undefined
+    }
+    return open === 0 ? text : undefined
   }
+  // A chain as a variable of a macro or of `cel.bind` holds it: the text
+  // of the read that it stands for is not the text of a read of it.
+  const held = (chain: Chain | undefined): Chain | undefined =>
+    chain === undefined
+      ? undefined
+      : { ...chain, written: chain.written.map(() => undefined), scoped: true }
+  const step = (below: Chain, node: ExpressionTree, next: ReadStep): Chain => ({
+    ...below,
+    steps: [...below.steps, next],
+    written: [...below.written, textOf(node)],
+  })
   const chainOf = (node: ExpressionTree, bound: Bound): Chain | undefined => {
     if (node.op === 'id') {
-      if (bound.has(node.args)) return bound.get(node.args)
-      return { variable: node.args, steps: [] }
+      if (!bound.has(node.args)) {
+        return {
+          variable: node.args,
+          variableAt: node.start,
+          steps: [],
+          written: [node.args],
+          scoped: false,
+        }
+      }
+      const chain = bound.get(node.args)
+      return chain === undefined
+        ? undefined
+        : { ...chain, written: [...chain.written.slice(0, -1), node.args] }
     }
     if (node.op === '.') {
       const below = chainOf(node.args[0], bound)
       return below === undefined
         ? undefined
-        : {
-            ...below,
-            steps: [...below.steps, { kind: 'field', name: node.args[1] }],
-          }
+        : step(below, node, { kind: 'field', name: node.args[1] })
     }
     if (node.op === '[]') {
       const below = chainOf(node.args[0], bound)
       const index = node.args[1]
-      const step: ReadStep =
+      const next: ReadStep =
         index.op !== 'value'
           ? { kind: 'index' }
           : typeof index.args === 'string'
             ? { kind: 'field', name: index.args }
-            : typeof index.args === 'bigint' || typeof index.args === 'number'
+            : // The parser gives a whole number as a bigint. A number is
+              // one with a fraction, also `1.0`, and no list has such an
+              // index.
+              typeof index.args === 'bigint'
               ? { kind: 'index', at: String(index.args) }
               : { kind: 'index' }
-      return below === undefined
-        ? undefined
-        : { ...below, steps: [...below.steps, step] }
+      return below === undefined ? undefined : step(below, node, next)
     }
     return undefined
   }
@@ -160,16 +213,30 @@ export function readsOf(
       insideChain(node.args[0], bound)
     } else if (node.op === '[]') {
       insideChain(node.args[0], bound)
-      visit(node.args[1], bound, false)
+      visit(node.args[1], bound, plain)
     } else if (node.op !== 'id') {
-      visit(node, bound, false)
+      visit(node, bound, plain)
     }
   }
   const isChain = (node: ExpressionTree) =>
     node.op === 'id' || node.op === '.' || node.op === '[]'
-  const visit = (part: unknown, bound: Bound, guarded: boolean): void => {
+  // An operand of `==` or `!=`, beside the other one.
+  const operand = (
+    operator: '==' | '!=',
+    node: ExpressionTree,
+    other: ExpressionTree,
+    bound: Bound,
+  ): void =>
+    visit(
+      node,
+      bound,
+      other.op === 'value' && other.args === null
+        ? { ...compared, withNull: { operator, at: other.start } }
+        : compared,
+    )
+  const visit = (part: unknown, bound: Bound, use: Use): void => {
     if (Array.isArray(part)) {
-      for (const item of part) visit(item, bound, false)
+      for (const item of part) visit(item, bound, plain)
       return
     }
     if (!isNode(part)) return
@@ -177,30 +244,42 @@ export function readsOf(
       // A variable of a macro that walks a value that no variable holds
       // reads nothing.
       const chain = chainOf(part, bound)
-      if (chain !== undefined) reads.push({ ...chain, guarded })
+      if (chain !== undefined) reads.push({ ...chain, ...use })
       insideChain(part, bound)
       return
     }
+    if (part.op === '==' || part.op === '!=') {
+      const [left, right] = part.args
+      operand(part.op, left, right, bound)
+      operand(part.op, right, left, bound)
+      return
+    }
+    if (part.op === 'in') {
+      const [value, container] = part.args
+      visit(value, bound, compared)
+      visit(container, bound, plain)
+      return
+    }
     if (part.op === 'call' && part.args[0] === 'has') {
-      for (const argument of part.args[1]) visit(argument, bound, true)
+      for (const argument of part.args[1]) visit(argument, bound, asked)
       return
     }
     if (part.op === 'rcall') {
       const [name, receiver, args] = part.args
       if (name === 'bind' && receiver.op === 'id' && receiver.args === 'cel') {
         const [variable, value, body] = args
-        visit(value, bound, false)
+        visit(value, bound, plain)
         if (variable?.op === 'id' && value !== undefined) {
           const inner = new Map(bound)
           inner.set(
             variable.args,
-            isChain(value) ? chainOf(value, bound) : undefined,
+            isChain(value) ? held(chainOf(value, bound)) : undefined,
           )
-          visit(body, inner, false)
+          visit(body, inner, plain)
         }
         return
       }
-      visit(receiver, bound, false)
+      visit(receiver, bound, plain)
       const [variable, ...rest] = args
       if (macros.has(name) && variable?.op === 'id' && rest.length > 0) {
         const walked = isChain(receiver) ? chainOf(receiver, bound) : undefined
@@ -209,21 +288,33 @@ export function readsOf(
           variable.args,
           walked === undefined
             ? undefined
-            : {
-                ...walked,
-                steps: [...walked.steps, { kind: 'each', macro: part.start }],
-              },
+            : held(step(walked, part, { kind: 'each', macro: part.start })),
         )
-        visit(rest, inner, false)
+        visit(rest, inner, plain)
         return
       }
-      visit(args, bound, false)
+      visit(args, bound, plain)
       return
     }
-    visit(part.args, bound, false)
+    visit(part.args, bound, plain)
   }
-  visit(parsed.tree, new Map(), false)
+  visit(parsed.tree, new Map(), plain)
   return reads
+}
+
+// How a read is used, as far as it says whether `null` fails the use.
+type Use = Pick<ExpressionRead, 'guarded' | 'compared' | 'withNull'>
+const plain: Use = { guarded: false, compared: false }
+const asked: Use = { guarded: true, compared: false }
+const compared: Use = { guarded: false, compared: true }
+
+// The text of an expression as an operand of `&&`: in parentheses when its
+// outermost operator binds less tightly, so that a hint can put a guard in
+// front of it.
+export function asOperand(parsed: ParsedExpression): string {
+  const text = parsed.text.trim()
+  const { op } = parsed.tree
+  return op === '||' || op === '?:' ? `(${text})` : text
 }
 
 // The macros that bind a variable to each item of what they walk.
@@ -253,13 +344,16 @@ export const evaluateCondition = (
   )
 
 // Evaluates an expression to a text, such as a value of `with`. Any other
-// value fails: nothing is turned into text in silence.
+// value fails: nothing is turned into text in silence. `textBytes` is the
+// limit of the text that it gives; only the `document` of an artifact has
+// another one, the limit of one result.
 export const evaluateText = (
   text: string,
   variables: ExpressionVariables,
+  textBytes: number = expressionLimits.textBytes,
 ): Effect.Effect<string, ExpressionError> =>
   Effect.filterOrFail(
-    evaluate(text, variables),
+    evaluate(text, variables, textBytes),
     (value): value is string => typeof value === 'string',
     (value) =>
       new ExpressionError({
@@ -547,6 +641,24 @@ for (const pair of ['int == double', 'int == uint', 'uint == double']) {
   )
 }
 
+// For a call on a value of which nothing is known, the checker takes the
+// type of the result from every function of that name. `of` and `none` are
+// functions of the namespace `optional` of the library only, and `value`
+// is one of an optional value only. So the checker would read every such
+// value as that namespace or as an optional value, neither of which an
+// expression has, and give the call an optional type or a type that it
+// never fills in, on which it then fails. With a second function of each
+// name whose result is not known, nothing is known of what such a call
+// gives. The type that these functions belong to is one that no value has,
+// so on a value of a known type they stay no function of it. They are
+// never called.
+const noValue = 'nigel.NoValue'
+checker
+  .registerType({ name: noValue, fields: {} })
+  .registerFunction(`${noValue}.of(dyn): dyn`, () => null)
+  .registerFunction(`${noValue}.none(): dyn`, () => null)
+  .registerFunction(`${noValue}.value(): dyn`, () => null)
+
 // What the checker knows about the type of a whole expression.
 export interface ExpressionType {
   readonly kind:
@@ -560,15 +672,27 @@ export interface ExpressionType {
   readonly words: string
 }
 
+// A read that `==` or `!=` compares with the literal `null`, as the list of
+// reads of the expression gives it.
+export type NullComparison = Pick<ExpressionRead, 'variable' | 'steps'> & {
+  readonly nullAt: number
+}
+
 // Checks that a parsed expression fits the types of its variables, each
 // given by its shape, and gives the type of the whole expression. A fault is
 // the message of a type that does not fit, which holds the types. Nothing is
 // objected where nothing is known. It does not throw.
+//
+// A comparison of a read with `null` fits whatever the type of the read is.
+// Whether that read can be `null` at all is not checked here: the caller
+// knows it from the shape and names each such comparison in `nulls`.
 export function checkTypes(
   parsed: ParsedExpression,
   variables: ReadonlyMap<string, ValueShape>,
+  nulls: ReadonlyArray<NullComparison> = [],
 ): Result.Result<ExpressionType, string> {
-  const typed = checkIn(parsed.text, variables, 'fields')
+  const { text, declared } = withoutLibraryNames(parsed, variables)
+  const typed = checkIn(text, declared, nulls, 'fields')
   if (typed.valid) return Result.succeed(typeOfWhole(typed.type))
   if (typed.error instanceof ParseError || isNameFault(typed.error)) {
     return Result.succeed(unknownType)
@@ -581,7 +705,7 @@ export function checkTypes(
   // names an object, the same expression is checked with each object as a
   // map whose values are not known. The type that it gives is the type of
   // the whole.
-  const maps = checkIn(parsed.text, variables, 'maps')
+  const maps = checkIn(text, declared, nulls, 'maps')
   if (maps.valid) return Result.succeed(typeOfWhole(maps.type))
   if (maps.error instanceof ParseError || isNameFault(maps.error)) {
     return Result.succeed(unknownType)
@@ -590,6 +714,51 @@ export function checkTypes(
 }
 
 const unknownType: ExpressionType = { kind: 'unknown', words: 'not known' }
+
+// The text and the variables of an expression as the checker takes them.
+// A name that the library knows itself, such as the type `string`, is no
+// variable of an expression: the check of names gives it `unknown_name`.
+// The library declares no such name a second time, and it would check the
+// name as its own. So each read of such a name is checked as a variable of
+// which nothing is known, like every other name that nothing declares, and
+// the other types of the expression are still checked. The variable has a
+// name that the text does not hold and that is as long as the name that it
+// stands for, so that every place in a message of the checker stays the
+// place in the text of the author.
+function withoutLibraryNames(
+  parsed: ParsedExpression,
+  variables: ReadonlyMap<string, ValueShape>,
+): {
+  readonly text: string
+  readonly declared: ReadonlyMap<string, ValueShape>
+} {
+  const ofLibrary = [...variables.keys()].filter((name) =>
+    checker.hasVariable(name),
+  )
+  if (ofLibrary.length === 0) return { text: parsed.text, declared: variables }
+  const declared = new Map(variables)
+  const standIns = new Map<string, string>()
+  let next = 0
+  for (const name of ofLibrary) {
+    let standIn = name
+    while (parsed.text.includes(standIn)) {
+      standIn = `_${(next++).toString(36).padStart(name.length - 1, '0')}`
+    }
+    standIns.set(name, standIn)
+    declared.delete(name)
+    declared.set(standIn, { type: 'unknown' })
+  }
+  let text = parsed.text
+  for (const { variable, variableAt } of readsOf(parsed)) {
+    const standIn = standIns.get(variable)
+    // A place that holds the stand-in already was the root of another read.
+    if (standIn === undefined || !text.startsWith(variable, variableAt)) {
+      continue
+    }
+    text = `${text.slice(0, variableAt)}${standIn}${text.slice(variableAt + variable.length)}`
+  }
+  return { text, declared }
+}
 
 // A name that nothing declares is the fault of the check of names, which
 // gives it the code `unknown_name`, so no type is objected for it.
@@ -603,6 +772,7 @@ const objectType = 'nigel.Object'
 function checkIn(
   text: string,
   variables: ReadonlyMap<string, ValueShape>,
+  nulls: ReadonlyArray<NullComparison>,
   objects: 'fields' | 'maps',
 ) {
   const environment = checker.clone()
@@ -644,7 +814,69 @@ function checkIn(
   for (const [name, shape] of variables) {
     environment.registerVariable(name, typeOf(shape))
   }
-  return environment.check(text)
+  // Why the `null` of such a comparison is replaced: the checker of the
+  // library takes `== null` only for a value of which it knows nothing,
+  // and it has no type that is "a text or null". Each such `null` is
+  // checked as a value of the type of the read beside it, which every
+  // type compares with. The stand-in is a variable with a name as long as
+  // `null`, so that every place in a message of the checker stays the
+  // place in the text of the author. It is a name that the text does not
+  // hold, so it is no variable of the expression and none of a macro.
+  const standIns = new Map<string, string>()
+  let next = 0
+  const free = (): string => {
+    for (;;) {
+      const name = `_n${(next++).toString(36).padStart(2, '0')}`
+      if (!text.includes(name)) return name
+    }
+  }
+  let checked = text
+  for (const { variable, steps, nullAt } of nulls) {
+    if (!text.startsWith('null', nullAt)) continue
+    const type = typeOf(shapeBelow(variables.get(variable), steps))
+    let standIn = standIns.get(type)
+    if (standIn === undefined) {
+      standIn = free()
+      standIns.set(type, standIn)
+      environment.registerVariable(standIn, type)
+    }
+    checked = `${checked.slice(0, nullAt)}${standIn}${checked.slice(nullAt + 4)}`
+  }
+  return environment.check(checked)
+}
+
+// The shape of the value that one step below a value of this shape names:
+// a field of an object, an item of a list, and a key of a map that a macro
+// walks, which is text. Nothing where the shape does not say: a field that
+// it does not declare, a field of a list, and every step below a value of
+// which nothing is known. Every walk of a read below a shape takes its
+// steps here, so that the check of types and the checks of guards agree on
+// what a read names.
+export function shapeAfter(
+  shape: ValueShape,
+  step: ReadStep,
+): ValueShape | undefined {
+  if (shape.type === 'list') {
+    return step.kind === 'field' ? undefined : shape.items
+  }
+  if (shape.type !== 'object') return undefined
+  if (step.kind === 'field') return shape.fields.get(step.name)
+  return step.kind === 'each' ? { type: 'text' } : undefined
+}
+
+// The shape of the value that these steps below a value of this shape
+// name, as the checker of the library types it. Nothing is known about a
+// value that the shape does not say.
+function shapeBelow(
+  shape: ValueShape | undefined,
+  steps: ReadonlyArray<ReadStep>,
+): ValueShape {
+  let at = shape
+  for (const step of steps) {
+    if (at === undefined) break
+    at = shapeAfter(at, step)
+  }
+  return at ?? { type: 'unknown' }
 }
 
 // The message of a type that does not fit, with an object named a map.
@@ -879,6 +1111,7 @@ function parseFault(error: unknown): ExpressionFault {
 const evaluate = (
   text: string,
   variables: ExpressionVariables,
+  textBytes: number = expressionLimits.textBytes,
 ): Effect.Effect<unknown, ExpressionError> =>
   Effect.suspend(() => {
     const compiled = compile(text)
@@ -903,7 +1136,7 @@ const evaluate = (
             context.result = toLibrary(variables.result)
           }
           const value = run(context)
-          limitTexts(value)
+          limitTexts(value, textBytes)
           return value
         }),
       catch: asError,
@@ -1023,15 +1256,15 @@ function limitLists(name: string, value: unknown): void {
 // A text that an evaluation gives over the limit fails the evaluation, and
 // is never cut: the value itself, and each text inside a list or a map that
 // it gives, a key included.
-function limitTexts(value: unknown): void {
+function limitTexts(value: unknown, textBytes: number): void {
   const pending: Array<unknown> = [value]
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (typeof next === 'string') {
       const bytes = Buffer.byteLength(next, 'utf8')
-      if (bytes > expressionLimits.textBytes) {
+      if (bytes > textBytes) {
         throw new EvaluationFault(
           'limit',
-          `a text that an expression gives is at most ${kilobytes(expressionLimits.textBytes)}, and this one has ${counted(bytes)} bytes`,
+          `a text that an expression gives is at most ${kilobytes(textBytes)}, and this one has ${counted(bytes)} bytes`,
         )
       }
     } else if (Array.isArray(next)) {
