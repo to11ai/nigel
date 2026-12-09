@@ -96,7 +96,7 @@ export const claimRun = (claim: Claim) =>
             run: run.id,
             attempt,
           })
-          const spec = yield* buildSpec(context, run, attempt)
+          const spec = yield* buildSpec(context, run, attempt, claim.harnesses)
           yield* append({
             type: 'run.spec',
             payload: recordOf(spec),

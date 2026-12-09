@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
@@ -7,7 +8,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
-import { claimed, passing, report } from '../helpers/runner.ts'
+import { claim, claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -38,7 +39,47 @@ const process = `process:
       needs: check
       agent: planner
       prompt: Write a short plan.
+      skills: [tdd, review]
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
 `
+
+// The agent of the stage `plan`: it names one skill that the stage names
+// too, and a secret besides its credential.
+const planner = `---
+harness: { type: claude-code, model: claude-sonnet-5-5, auth: ANTHROPIC_API_KEY }
+environment: docker-node
+budget: { duration: 45m, tokens: 2000000 }
+permissions:
+  - { kind: execute, match: "git push --force*", decision: deny }
+  - { kind: "*", match: "*", decision: ask }
+skills: [conventions, tdd]
+secrets: [SENTRY_TOKEN, LINEAR_TOKEN]
+---
+You plan changes for the acme/api repository.
+`
+
+// The skills by their files, as the definition holds them.
+const skills = {
+  conventions: { 'SKILL.md': '# Conventions\n\nUse tabs.\n' },
+  tdd: {
+    'SKILL.md': '# TDD\n\nWrite the failing test first.\n',
+    'scripts/red.sh': '#!/bin/sh\nnpm test\n',
+  },
+  review: { 'SKILL.md': '# Review\n\nRead the diff.\n' },
+}
+
+const skillFiles = Object.fromEntries(
+  Object.entries(skills).flatMap(([name, files]) =>
+    Object.entries(files).map(([path, text]) => [
+      `skills/${name}/${path}`,
+      text,
+    ]),
+  ),
+)
 
 const environment = `sandbox: docker
 image: node:24
@@ -61,10 +102,26 @@ const created = Effect.gen(function* () {
   const { project } = yield* applyFiles({
     ...files,
     'environments/node-env.yaml': environment,
+    'agents/planner.md': planner,
+    ...skillFiles,
   })
   const { id } = yield* createTask(newTask(project))
   return { project, task: id }
 })
+
+// Ends the action of `created` with a result, which queues the agent run.
+const checked = Effect.gen(function* () {
+  const check = yield* claimed
+  yield* report(check, {
+    state: 'succeeded',
+    result: { ok: true, exit_code: 0, file: { coverage: 90 } },
+  })
+})
+
+// The SHA-256 of the text of a file, as 64 hex characters, worked out
+// apart from the engine.
+const digestOf = (text: string) =>
+  createHash('sha256').update(text, 'utf8').digest('hex')
 
 // The key of an entry of a stage, as the engine made it.
 const keyOf = (task: string, stage: string, entry: number) =>
@@ -144,22 +201,43 @@ describe('the spec of a run', () => {
   )
 
   it.effect(
-    'gives an agent run its environment and the six variables of nigel',
+    'gives an agent run its agent, its harness, its instructions, its skills, its environment and its variables',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const { project, task } = yield* created
-          const check = yield* claimed
-          yield* report(check, {
-            state: 'succeeded',
-            result: { ok: true, exit_code: 0, file: { coverage: 90 } },
-          })
+          yield* checked
           const run = yield* queuedRun(task)
           const key = yield* keyOf(task, 'plan', 1)
           const reply = yield* claimed
           assert.strictEqual(reply.run, run)
           assert.deepStrictEqual(reply.spec, {
             kind: 'agent',
+            agent: 'planner',
+            prompt: 'Write a short plan.',
+            instructions: 'You plan changes for the acme/api repository.\n',
+            harness: {
+              type: 'claude-code',
+              model: 'claude-sonnet-5-5',
+              auth: 'ANTHROPIC_API_KEY',
+              versions: ['1.0.0'],
+            },
+            result: {
+              type: 'object',
+              required: ['plan'],
+              properties: { plan: { type: 'string' } },
+            },
+            permissions: [
+              { kind: 'execute', match: 'git push --force*', decision: 'deny' },
+              { kind: '*', match: '*', decision: 'ask' },
+            ],
+            // The skills of the agent, then those of the stage, each once.
+            skills: [
+              { name: 'conventions', files: skills.conventions },
+              { name: 'tdd', files: skills.tdd },
+              { name: 'review', files: skills.review },
+            ],
+            secrets: ['LINEAR_TOKEN', 'SENTRY_TOKEN'],
             environment: {
               name: 'docker-node',
               provider: 'docker',
@@ -287,6 +365,106 @@ describe('run.spec', () => {
           })
         }),
       ),
+  )
+
+  it.effect(
+    'holds the agent, its harness, and its instructions and skills by digests that fit the snapshot',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task } = yield* created
+          yield* checked
+          const run = yield* queuedRun(task)
+          yield* claimed
+          const [spec] = (yield* eventsOfType(task, 'run.spec')).filter(
+            (event) => event.run === run,
+          )
+          const db = yield* Database
+          const [row] = yield* db.query(
+            `select d.files from definitions d join tasks t
+                on t.project = d.project and t.definition_version = d.version
+              where t.id = $1`,
+            [task],
+          )
+          const files = row?.files as Readonly<Record<string, string>>
+          const fileDigest = (path: string) => digestOf(files[path] ?? '')
+          const {
+            environment: _,
+            variables,
+            values,
+            ...given
+          } = (spec?.payload ?? {}) as Record<string, unknown>
+          assert.deepStrictEqual(given, {
+            kind: 'agent',
+            agent: 'planner',
+            harness: {
+              type: 'claude-code',
+              model: 'claude-sonnet-5-5',
+              auth: 'ANTHROPIC_API_KEY',
+              versions: ['1.0.0'],
+            },
+            instructions: digestOf(
+              'You plan changes for the acme/api repository.\n',
+            ),
+            skills: [
+              {
+                name: 'conventions',
+                files: {
+                  'SKILL.md': fileDigest('skills/conventions/SKILL.md'),
+                },
+              },
+              {
+                name: 'tdd',
+                files: {
+                  'SKILL.md': fileDigest('skills/tdd/SKILL.md'),
+                  'scripts/red.sh': fileDigest('skills/tdd/scripts/red.sh'),
+                },
+              },
+              {
+                name: 'review',
+                files: { 'SKILL.md': fileDigest('skills/review/SKILL.md') },
+              },
+            ],
+            secrets: ['LINEAR_TOKEN', 'SENTRY_TOKEN'],
+          })
+          // The digests are those of the texts that were applied.
+          assert.strictEqual(
+            fileDigest('skills/tdd/scripts/red.sh'),
+            digestOf(skills.tdd['scripts/red.sh']),
+          )
+          assert.isArray(variables)
+          assert.isObject(values)
+          // No copy of the instructions or of a skill is stored for the task.
+          const texts = [
+            'You plan changes for the acme/api repository.\n',
+            ...Object.values(skills).flatMap((files) => Object.values(files)),
+          ]
+          const stored = yield* db.query(
+            'select digest from contents where task = $1 and text = any($2)',
+            [task, texts],
+          )
+          assert.deepStrictEqual(stored, [])
+        }),
+      ),
+  )
+
+  it.effect('holds no versions of a harness when the runner names none', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* created
+        yield* checked
+        const reply = yield* claim({ harnesses: {} })
+        assert.strictEqual(reply?.kind, 'agent')
+        const harness = {
+          type: 'claude-code',
+          model: 'claude-sonnet-5-5',
+          auth: 'ANTHROPIC_API_KEY',
+        }
+        assert.deepInclude(reply?.spec, { harness })
+        const specs = yield* eventsOfType(task, 'run.spec')
+        assert.deepInclude(specs.at(-1)?.payload, { harness })
+      }),
+    ),
   )
 
   it.effect(

@@ -4,6 +4,8 @@
 // claim records it with, so no second builder exists (see What a run was
 // given in docs/design/tasks-and-process.md#the-event-contract).
 
+import { sha256 } from '../store/hash.ts'
+import type { Agent } from './agent.ts'
 import type { Environment } from './environment.ts'
 import type { AgentStage, RunStage } from './stage.ts'
 
@@ -29,13 +31,46 @@ export interface EnvironmentSpec {
   readonly warmMs?: number
 }
 
+/** A skill, with the text of each of its files by its path in the skill. */
+export interface Skill {
+  readonly name: string
+  readonly files: Readonly<Record<string, string>>
+}
+
+/** The harness of an agent run. */
+export interface HarnessSpec {
+  readonly type: string
+  readonly model?: string
+  /** The name of the secret that holds the credential of the model. */
+  readonly auth?: string
+  /** The versions that the runner named for the type at the claim. */
+  readonly versions?: ReadonlyArray<string>
+}
+
+/** What an agent run is given besides its environment and its variables. */
+export interface AgentGiven {
+  readonly agent: string
+  /** The prompt of the stage. */
+  readonly prompt: string
+  /** The body of the agent file. */
+  readonly instructions: string
+  readonly harness: HarnessSpec
+  /** The result schema of the stage. */
+  readonly result: unknown
+  readonly permissions: Agent['permissions']
+  /** The skills of the agent, then those of the stage, each once. */
+  readonly skills: ReadonlyArray<Skill>
+  /** The secrets of the agent file besides the one of `auth`. */
+  readonly secrets: ReadonlyArray<string>
+}
+
 /** What a runner gets to start a run. The lists of names are sorted. */
 export type RunSpec =
-  | {
+  | ({
       readonly kind: 'agent'
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
-    }
+    } & AgentGiven)
   | {
       readonly kind: 'action'
       readonly command: string
@@ -50,9 +85,12 @@ export type RunSpec =
       readonly variables: ReadonlyArray<Variable>
     }
 
-/** What a stage declares for its run. */
+/**
+ * What a stage declares for its run. An agent stage brings what its agent
+ * and its skills give the run.
+ */
 export type RunStageKeys =
-  | Pick<AgentStage, 'kind' | 'env'>
+  | (Pick<AgentStage, 'kind' | 'env'> & { readonly given: AgentGiven })
   | Pick<
       RunStage,
       | 'kind'
@@ -64,6 +102,48 @@ export type RunStageKeys =
       | 'secrets'
       | 'env'
     >
+
+/** What an agent file declares for a run. */
+export type AgentKeys = Pick<
+  Agent,
+  'harness' | 'instructions' | 'permissions' | 'skills' | 'secrets'
+>
+
+/** The names of the skills of an agent, then those of its stage, each once. */
+export const skillNames = (
+  agent: ReadonlyArray<string>,
+  stage: ReadonlyArray<string>,
+): ReadonlyArray<string> => [...new Set([...agent, ...stage])]
+
+/**
+ * What an agent run is given by its agent, by its stage and by the runner
+ * that names the versions of its harness. `skills` holds the skills that
+ * `skillNames` names, in its order.
+ */
+export function agentGiven(
+  name: string,
+  agent: AgentKeys,
+  stage: Pick<AgentStage, 'prompt' | 'result'>,
+  skills: ReadonlyArray<Skill>,
+  versions: ReadonlyArray<string> | undefined,
+): AgentGiven {
+  const { type, model, auth } = agent.harness
+  return {
+    agent: name,
+    prompt: stage.prompt,
+    instructions: agent.instructions,
+    harness: {
+      type,
+      ...(model === undefined ? {} : { model }),
+      ...(auth === undefined ? {} : { auth }),
+      ...(versions === undefined || versions.length === 0 ? {} : { versions }),
+    },
+    result: stage.result,
+    permissions: agent.permissions,
+    skills,
+    secrets: [...agent.secrets].sort(byName),
+  }
+}
 
 /** What an environment file declares for a run. */
 export type EnvironmentKeys = Pick<
@@ -129,7 +209,9 @@ export function specOf(
     },
     variables,
   }
-  if (stage.kind === 'agent') return { kind: 'agent', ...common }
+  if (stage.kind === 'agent') {
+    return { kind: 'agent', ...stage.given, ...common }
+  }
   return {
     kind: 'action',
     command: stage.run,
@@ -145,8 +227,22 @@ export function specOf(
 }
 
 /**
+ * A skill as `run.spec` records it: each file by its path, with the SHA-256
+ * of its text. The text stays in the definition snapshot.
+ */
+export const skillRecordOf = (skill: Skill) => ({
+  name: skill.name,
+  files: Object.fromEntries(
+    Object.entries(skill.files).map(([path, text]) => [path, sha256(text)]),
+  ),
+})
+
+/**
  * The payload of `run.spec` for a spec: the names and the trust levels of
- * the variables are structure, and their values by name are content.
+ * the variables are structure, and their values by name are content. The
+ * instructions and the skills are recorded by digest alone, and the prompt
+ * of the stage, its result schema and the permission rules not at all: the
+ * definition snapshot of the task holds them.
  */
 export function recordOf(spec: RunSpec) {
   const { environment: env } = spec
@@ -164,7 +260,17 @@ export function recordOf(spec: RunSpec) {
     spec.variables.map(({ name, value }) => [name, value]),
   )
   if (spec.kind === 'agent') {
-    return { kind: 'agent' as const, environment, variables, values }
+    return {
+      kind: 'agent' as const,
+      agent: spec.agent,
+      harness: spec.harness,
+      instructions: sha256(spec.instructions),
+      skills: spec.skills.map(skillRecordOf),
+      secrets: spec.secrets,
+      environment,
+      variables,
+      values,
+    }
   }
   return {
     kind: 'action' as const,

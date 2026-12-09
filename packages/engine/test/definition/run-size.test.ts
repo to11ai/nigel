@@ -103,6 +103,34 @@ describe('what a stage gives its run', () => {
     ])
   })
 
+  test('counts the harness and the skills of the agent of an agent stage', async () => {
+    const files = await fixture('issue-to-pr')
+    const planner = (files['agents/planner.md'] ?? '')
+      .replace('environment: docker-node', 'environment: big-env')
+      .replace('model: claude-sonnet-5-5', `model: ${quotes(700 * KB)}`)
+      .replace('---\nYou plan', 'skills: [a]\n---\nYou plan')
+    const skill = `skills/${'s'.repeat(200)}`
+    const found = await limits(
+      `process:\n  start: plan\n  stages:\n    plan:\n      agent: planner\n      prompt: Write a short plan.\n      skills: [${'s'.repeat(200)}]\n`,
+      {
+        'agents/planner.md': planner,
+        'environments/big-env.yaml': environment(quotes(1200 * KB)),
+        'skills/a/SKILL.md': '# A\n',
+        [`${skill}/SKILL.md`]: '# S\n',
+        // 900 files whose paths are 200 characters long.
+        ...Object.fromEntries(
+          Array.from({ length: 900 }, (_, index) => [
+            `${skill}/${String(index).padStart(200, 'f')}`,
+            '',
+          ]),
+        ),
+      },
+    )
+    expect(found.map(({ file, path }) => `${file} ${path}`)).toEqual([
+      'project.yaml /process/stages/plan',
+    ])
+  })
+
   test('says nothing about the example', async () => {
     expect(
       validateDefinition(await fixture('issue-to-pr')).problems.filter(

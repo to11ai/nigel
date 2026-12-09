@@ -3,7 +3,13 @@
 // docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect } from 'effect'
-import { specOf } from '../definition/run-spec.ts'
+import {
+  agentGiven,
+  type RunStageKeys,
+  type Skill,
+  skillNames,
+  specOf,
+} from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
@@ -19,12 +25,16 @@ export interface SpecRun {
 /**
  * Builds the spec of an attempt of a run under the lock of its task, from the
  * definition snapshot of the task and the rows of the database alone. It
- * adds the six variables of nigel to what the definition gives the run.
+ * adds the six variables of nigel to what the definition gives the run. An
+ * agent run gets the versions that the runner named for the type of its
+ * harness in `harnesses`, and the instructions and the skills whole from the
+ * snapshot.
  */
 export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   run: SpecRun,
   attempt: number,
+  harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -44,15 +54,42 @@ export const buildSpec = Effect.fnUntraced(function* (
     )
   }
   const { definition } = snapshot
-  const environmentName =
-    stage.kind === 'agent'
-      ? definition.agents[stage.agent]?.environment
-      : stage.environment
-  const environment =
-    environmentName === undefined
-      ? undefined
-      : definition.environments[environmentName]
-  if (environmentName === undefined || environment === undefined) {
+  let keys: RunStageKeys
+  let environmentName: string
+  if (stage.kind === 'run') {
+    keys = stage
+    environmentName = stage.environment
+  } else {
+    const agent = definition.agents[stage.agent]
+    if (agent === undefined) {
+      return yield* Effect.die(
+        new Error(`the agent of the stage ${run.stage} is not defined`),
+      )
+    }
+    const skills: Array<Skill> = []
+    for (const name of skillNames(agent.skills, stage.skills)) {
+      const files = definition.skills[name]
+      if (files === undefined) {
+        return yield* Effect.die(
+          new Error(
+            `the skill ${name} of the stage ${run.stage} is not defined`,
+          ),
+        )
+      }
+      skills.push({ name, files })
+    }
+    const versions = Object.hasOwn(harnesses, agent.harness.type)
+      ? harnesses[agent.harness.type]
+      : undefined
+    keys = {
+      kind: 'agent',
+      env: stage.env,
+      given: agentGiven(stage.agent, agent, stage, skills, versions),
+    }
+    environmentName = agent.environment
+  }
+  const environment = definition.environments[environmentName]
+  if (environment === undefined) {
     return yield* Effect.die(
       new Error(`the environment of the stage ${run.stage} is not defined`),
     )
@@ -63,7 +100,7 @@ export const buildSpec = Effect.fnUntraced(function* (
       new Error(`the run ${run.id} has no idempotency key`),
     )
   }
-  return specOf(stage, environmentName, environment, {
+  return specOf(keys, environmentName, environment, {
     project: task.project,
     task: task.id,
     stage: run.stage,
