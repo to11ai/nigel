@@ -45,6 +45,20 @@ export const defaults = {
     graces: 3,
     giveBacks: 5,
   },
+  // What a runner appends: the agent messages and tool calls that one
+  // attempt stores, the bytes of the text of one agent message or one
+  // summary of a compaction in UTF-8, the bytes of one tool call event in
+  // its canonical form and of the text of one output event in UTF-8, the
+  // events of one batch, the bytes of the key of a batch in UTF-8, and the
+  // bytes of the usage of one attempt in its canonical form.
+  runs: {
+    messages: 50_000,
+    textBytes: 64 * 1024,
+    eventBytes: 16 * 1024,
+    batchEvents: 500,
+    keyBytes: 200,
+    usageBytes: 64 * 1024,
+  },
   // The pause before the next try of a run that could not run: it starts at
   // the first pause and doubles, up to the longest. The run fails once the
   // time since its first such end reaches the last value.

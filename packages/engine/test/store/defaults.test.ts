@@ -124,6 +124,36 @@ test('the note of a decision is the one of the table of default numbers', () => 
   )
 })
 
+test('the events that a runner appends are limited as the table of default numbers says', () => {
+  const { messages, textBytes, eventBytes } = defaults.runs
+  expect(defaultOf('Agent messages and tool calls of one attempt')).toMatch(
+    new RegExp(`^${messages.toLocaleString('en-US')} events;`),
+  )
+  expect(defaultOf('One tool call event')).toMatch(
+    new RegExp(`^${eventBytes / 1024} KB;`),
+  )
+  expect(defaultOf('One output event')).toBe(`${eventBytes / 1024} KB`)
+  expect(
+    defaultOf(
+      'One update, one question, one agent message or one summary of a compaction',
+    ),
+  ).toBe(`${textBytes / 1024} KB`)
+})
+
+test('one batch of a runner is limited as the table of default numbers says', () => {
+  expect(defaultOf('Events in one batch of a runner')).toBe(
+    `${defaults.runs.batchEvents}`,
+  )
+  expect(defaultOf('The usage of one attempt')).toMatch(
+    new RegExp(
+      `^${defaults.runs.usageBytes / 1024} KB, counted as the bytes of its canonical form;`,
+    ),
+  )
+  expect(defaultOf('The key of one batch of a runner')).toBe(
+    `${defaults.runs.keyBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
+})
+
 test('a value of a variable held by its digest is the one of the table of default numbers', () => {
   expect(
     defaultOf('A value of a variable that `run.spec` holds by its digest'),

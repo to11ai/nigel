@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "The command, as the definition names it."
+        },
+        "stream": {
+          "type": "string",
+          "enum": [
+            "out",
+            "error"
+          ],
+          "description": "The stream that the command wrote to."
+        },
+        "text": {
+          "type": "string",
+          "description": "A block of the output."
+        }
+      },
+      "required": [
+        "command",
+        "stream",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "left_out": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The bytes of output that the runner left out between the event before this one and the event after it."
+        }
+      },
+      "required": [
+        "left_out"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

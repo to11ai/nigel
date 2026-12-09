@@ -301,6 +301,9 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One file that an agent attaches | 10 MB |
 | Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
 | One tool call event | 16 KB; longer arguments are cut, and a mark says so |
+| Events in one batch of a runner | 500 |
+| The key of one batch of a runner | 200 bytes, counted as the bytes of its UTF-8 form |
+| The usage of one attempt | 64 KB, counted as the bytes of its canonical form; a usage event that would pass it refuses its batch |
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
 | Rounds of a loop that declares no `max` | 3 |
@@ -315,7 +318,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The `document` of an artifact | as long as one result |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
-| One update, one question or one agent message | 64 KB |
+| One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
 | One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
 | Requests that one attempt has open at the same time (from 0.2) | 64 |
