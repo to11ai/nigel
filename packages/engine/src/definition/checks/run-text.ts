@@ -17,6 +17,8 @@ export const runText: CrossCheck = ({ read }) => {
     path: string,
     value: string | undefined,
     what: 'text' | 'name' = 'text',
+    // The path as the file holds it, when `path` is not that.
+    written = path,
   ) => {
     const fault = value === undefined ? undefined : faultOf(value)
     if (fault === undefined) return
@@ -26,6 +28,7 @@ export const runText: CrossCheck = ({ read }) => {
       file,
       path,
       message: `the ${what} holds ${fault}, which the thread cannot record`,
+      ...(written === path ? {} : read.positionOf(file, written)),
     })
   }
   const list = (
@@ -45,10 +48,13 @@ export const runText: CrossCheck = ({ read }) => {
   ) => {
     for (const [name, value] of Object.entries(env ?? {})) {
       // Why U+FFFD in the path: a problem is written as JSON, and half of a
-      // character pair has no form there that every reader takes.
+      // character pair has no form there that every reader takes. Why the
+      // position is then looked up here: the file holds the name as it was
+      // written, and the changed path can name another key or none.
+      const written = `${above}${pointer(['env', name])}`
       const path = `${above}${pointer(['env', name.toWellFormed()])}`
-      text(file, path, name, 'name')
-      text(file, path, value)
+      text(file, path, name, 'name', written)
+      text(file, path, value, 'text', written)
     }
   }
 

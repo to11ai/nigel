@@ -68,6 +68,28 @@ env:
     ])
   })
 
+  test('stands at the key of a name with half of a character pair, not at a key that the printable path also names', async () => {
+    const files = {
+      ...withProcess(await fixture('issue-to-pr'), action()),
+      'environments/odd-env.yaml': `sandbox: docker
+env:
+  "B\ufffd": fine
+  "B\ud800": fine
+`,
+    }
+    const found = validateDefinition(files).problems.filter(
+      ({ code }) => code === 'unrecordable_text',
+    )
+    expect(found).toEqual([
+      expect.objectContaining({
+        file: 'environments/odd-env.yaml',
+        path: '/env/B\ufffd',
+        line: 4,
+        column: 3,
+      }),
+    ])
+  })
+
   test('is refused in an action stage', async () => {
     const found = await unrecordable(
       `process:
