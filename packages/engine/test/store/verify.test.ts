@@ -248,6 +248,10 @@ describe('the head of a thread', () => {
           )
           yield* leftOut(owner, empty, 'the task has no thread')
           assert.isUndefined(yield* threadHead(app, empty))
+          assert.deepStrictEqual(yield* verifyThread(app, empty), {
+            fits: true,
+            events: 0,
+          })
           const run = yield* queuedRun(task)
           const [, , third] = yield* threeComments(task)
           // A stream event by hand after it, which is not the head.
