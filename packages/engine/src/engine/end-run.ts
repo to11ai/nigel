@@ -4,8 +4,10 @@
 import { Effect } from 'effect'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
+import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
-import { readState } from './state.ts'
+import { engine } from './enter.ts'
+import { readState, timeLeft } from './state.ts'
 import { walk } from './walk.ts'
 
 /** How a run ended: with a result, or failed with its reason. */
@@ -33,7 +35,8 @@ export interface RunEnd {
  * the caller gives 0 ms, and `run.ended` holds no usage. With `held`, the
  * change ended an attempt that its runner still holds: the run keeps its
  * holder and is not yet over, and `run.ended` holds the usage of the
- * attempt, as for a move.
+ * attempt, as for a move. With `atTaskLimit`, the run stopped at the time
+ * limit of its task, and it keeps that its limit was the one of the task.
  */
 export const recordEnd = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -41,6 +44,7 @@ export const recordEnd = Effect.fnUntraced(function* (
     readonly actor: Actor
     readonly afterEnd?: boolean
     readonly held?: boolean
+    readonly atTaskLimit?: boolean
   },
 ) {
   const held = end.held === true
@@ -54,7 +58,8 @@ export const recordEnd = Effect.fnUntraced(function* (
   yield* tx.query(
     `update runs set state = $2, result = $3, reason = $4,
             active_ms = active_ms + $5, over = not $6,
-            holder = case when $6 then holder end
+            holder = case when $6 then holder end,
+            time_limit_of = case when $7 then 'task' else time_limit_of end
       where id = $1`,
     [
       end.run,
@@ -63,6 +68,7 @@ export const recordEnd = Effect.fnUntraced(function* (
       reason,
       end.activeMs,
       held,
+      end.atTaskLimit === true,
     ],
   )
   const { activeMs } = yield* readState(tx, task.id)
@@ -88,3 +94,49 @@ export const recordEnd = Effect.fnUntraced(function* (
   })
   yield* walk(context)
 })
+
+/**
+ * Whether the task has no time left after `moreMs` more, as the walk checks
+ * it before it queues a run. A change that queues a run again without the
+ * walk asks it first: when it is used up, it ends the run with
+ * `endAtTaskLimit` instead. Why: the next claim would otherwise give the run
+ * a time limit of nothing.
+ */
+export const taskTimeUsedUp = Effect.fnUntraced(function* (
+  context: TaskContext,
+  moreMs = 0,
+) {
+  const { tx, task } = context
+  const snapshot = yield* loadDefinition(
+    tx,
+    task.project,
+    task.definitionVersion,
+  ).pipe(Effect.orDie)
+  const left = timeLeft(
+    yield* readState(tx, task.id),
+    snapshot.definition.project,
+    moreMs,
+  )
+  return left !== undefined && left <= 0
+})
+
+/**
+ * Ends a run that would be queued again and whose task has no time left, as
+ * a stop at the limit of the task: it fails with `budget_time` and the
+ * engine as its actor, keeps that its limit was the one of the task, and the
+ * walk makes the task need a decision with `budget_time`. With `afterEnd`,
+ * the event before it ended the attempt and counted its time, and the
+ * caller gives 0 ms.
+ */
+export const endAtTaskLimit = (
+  context: TaskContext,
+  end: Pick<RunEnd, 'run' | 'attempt' | 'activeMs'> & {
+    readonly afterEnd?: boolean
+  },
+) =>
+  recordEnd(context, {
+    ...end,
+    outcome: { state: 'failed', reason: 'budget_time' },
+    actor: engine,
+    atTaskLimit: true,
+  })

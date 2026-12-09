@@ -228,6 +228,14 @@ const runSpecCommon = {
       }),
     ),
   }).annotate({ description: 'The environment of the run.' }),
+  time_limit_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description:
+      'The time limit of the run in milliseconds: its own limit, or what is left of the limit of the task when that is less.',
+  }),
+  time_limit_of: Schema.Literals(['run', 'task']).annotate({
+    description:
+      'Which limit the time limit is: run for the own limit of the run, task for what the task had left.',
+  }),
   variables: Schema.Array(
     Schema.Struct({
       name: Schema.String.annotate({ description: 'The name of a variable.' }),
@@ -868,9 +876,6 @@ export const eventTypes = {
         command: Schema.String.annotate({
           description: 'The command of the action, as the stage names it.',
         }),
-        timeout_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate(
-          { description: 'How long the command may run, in milliseconds.' },
-        ),
         repeatable: Schema.Boolean.annotate({
           description: 'Whether running the command twice does no harm.',
         }),

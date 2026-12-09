@@ -160,7 +160,6 @@ describe('the spec of a run', () => {
           assert.deepStrictEqual(reply.spec, {
             kind: 'action',
             command: 'npm test',
-            timeoutMs: 300_000,
             repeatable: true,
             couldNotRun: 75,
             result: {
@@ -178,6 +177,9 @@ describe('the spec of a run', () => {
               start: ['git fetch origin'],
               warmMs: 1_800_000,
             },
+            // The timeout of the stage is less than what the task has left.
+            timeLimitMs: 300_000,
+            timeLimitOf: 'run',
             // A value of the stage takes the place of the one of the
             // environment, and a variable of nigel the place of both.
             variables: [
@@ -253,6 +255,9 @@ describe('the spec of a run', () => {
                 'git checkout "task/$NIGEL_TASK_ID" 2>/dev/null || git checkout -b "task/$NIGEL_TASK_ID"',
               ],
             },
+            // The budget of the planner is less than what the task has left.
+            timeLimitMs: 2_700_000,
+            timeLimitOf: 'run',
             variables: [
               { name: 'NIGEL_ATTEMPT', value: '1', trust: person },
               { name: 'NIGEL_IDEMPOTENCY_KEY', value: key, trust: person },
@@ -269,7 +274,7 @@ describe('the spec of a run', () => {
 
 describe('a definition that passes its check', () => {
   it.effect.each(['action', 'agent'] as const)(
-    'of an %s stage gets its run claimed when its run.spec is 16 bytes below one event',
+    'of an %s stage gets its run claimed when its run.spec is 17 bytes below one event',
     (kind) =>
       withStore(() =>
         Effect.gen(function* () {
@@ -318,17 +323,18 @@ describe('a definition that passes its check', () => {
               const [spec] = yield* eventsOfType(id, 'run.spec')
               return Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
             })
-          // Fills the event up to 16 bytes below its limit with as many
-          // values of the stage as fit, and the rest in B. Why 16: the check
+          // Fills the event up to 17 bytes below its limit with as many
+          // values of the stage as fit, and the rest in B. Why 17: the check
           // counts the number of an attempt with 10 digits, 9 more than the
-          // first attempt has.
+          // first attempt has, and the time limit as one of the task, whose
+          // name is 1 byte longer than the one of the run.
           const none = yield* recorded('none', 0, 2)
           const each = (yield* recorded('one', 1, 2)) - none
-          const gap = limit - 16 - none
+          const gap = limit - 17 - none
           const count = Math.floor(gap / each)
           assert.strictEqual(
             yield* recorded('full', count, 2 + gap - count * each),
-            limit - 16,
+            limit - 17,
           )
         }),
       ),
@@ -405,7 +411,6 @@ describe('run.spec', () => {
           assert.deepStrictEqual(spec?.payload, {
             kind: 'action',
             command: 'npm test',
-            timeout_ms: 300_000,
             repeatable: true,
             could_not_run: 75,
             secrets: ['CODECOV_TOKEN', 'NPM_TOKEN'],
@@ -418,6 +423,8 @@ describe('run.spec', () => {
               start: ['git fetch origin'],
               warm_ms: 1_800_000,
             },
+            time_limit_ms: 300_000,
+            time_limit_of: 'run',
             variables: [
               { name: 'CI', trust: person },
               { name: 'LOG_LEVEL', trust: person },
@@ -504,6 +511,8 @@ describe('run.spec', () => {
               },
             ],
             secrets: ['LINEAR_TOKEN', 'SENTRY_TOKEN'],
+            time_limit_ms: 2_700_000,
+            time_limit_of: 'run',
           })
           // The digests are those of the texts that were applied.
           assert.strictEqual(

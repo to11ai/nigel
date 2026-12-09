@@ -9,6 +9,7 @@ import type {
   Level,
   ProcessGraph,
 } from '../definition/checks/graph.ts'
+import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { loadDefinition, type Snapshot } from '../store/snapshots.ts'
@@ -32,6 +33,7 @@ import {
   byStage,
   type ProcessState,
   readState,
+  timeLeft,
   undecidedResults,
   type Verdict,
 } from './state.ts'
@@ -46,11 +48,13 @@ export const walkTask = (task: string) => withTask(task, walk)
  * Takes the task of the change on, as far as it can go by itself. After a
  * move, `moved` is the stage that the move put the task at: its entry and
  * the entries of the loops around it are the decision of a person, and the
- * limit of entries does not refuse them.
+ * limit of entries does not refuse them. After a raise, `raised` is true: a
+ * run that stopped at the limit of the task is run again.
  */
 export const walk = Effect.fnUntraced(function* (
   context: TaskContext,
   moved?: GraphStage,
+  raised = false,
 ) {
   const { tx, task, append, save } = context
   // A task that is finished, cancelled or needs a decision is left alone,
@@ -114,6 +118,17 @@ export const walk = Effect.fnUntraced(function* (
         return
       }
       if (live.has(run.state)) return
+      // A run that stopped at the limit of the task needs a decision with
+      // `budget_time`. After a raise a new run of the entry is queued, after
+      // the check of the budget. Why not the check alone: a runner can
+      // count a little less than the limit at which it stopped the run.
+      if (stoppedAtTaskLimit(run)) {
+        if (!raised) {
+          return yield* needDecision(context, 'budget_time', at.name)
+        }
+        yield* queue(context, state, snapshot, at, kind, entered)
+        return
+      }
       // A run that failed is no verdict on the work, also inside a loop.
       if (run.state === 'failed') {
         return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
@@ -301,8 +316,8 @@ const queue = Effect.fnUntraced(function* (
   entry: number,
 ) {
   if (yield* earlierRunOpen(context)) return
-  const limit = state.timeLimitMs ?? snapshot.definition.project.budget.duration
-  if (limit !== undefined && state.activeMs >= limit) {
+  const left = timeLeft(state, snapshot.definition.project)
+  if (left !== undefined && left <= 0) {
     return yield* needDecision(context, 'budget_time', stage.name)
   }
   yield* queueRun(
@@ -467,7 +482,7 @@ const latestRun = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const [row] = yield* tx.query(
-    `select state, reason, result from runs
+    `select state, reason, result, time_limit_of from runs
       where task = $1 and stage = $2 and entry = $3
       order by id desc limit 1`,
     [task, stage, entry],
@@ -477,5 +492,19 @@ const latestRun = Effect.fnUntraced(function* (
     state: String(row.state),
     reason: row.reason === null ? undefined : String(row.reason),
     result: row.result as unknown,
+    timeLimitOf: row.time_limit_of as TimeLimit['timeLimitOf'] | null,
   }
 })
+
+// Whether a run failed because it stopped at the time limit of its task: its
+// time limit was the one of the task, and it failed with the reason of a
+// stop at a time limit, `budget_time` for an agent run and `timeout` for an
+// action.
+const stoppedAtTaskLimit = (run: {
+  readonly state: string
+  readonly reason: string | undefined
+  readonly timeLimitOf: TimeLimit['timeLimitOf'] | null
+}) =>
+  run.state === 'failed' &&
+  run.timeLimitOf === 'task' &&
+  (run.reason === 'budget_time' || run.reason === 'timeout')

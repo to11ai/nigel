@@ -1,6 +1,7 @@
 // Where a task stands in its process, as the walk reads and changes it.
 
 import { Effect } from 'effect'
+import type { Project } from '../definition/project.ts'
 import type { Statements } from '../store/database.ts'
 import type { TaskState } from '../store/task.ts'
 import type { KeptCopy } from '../store/with-task.ts'
@@ -66,6 +67,21 @@ export const readState = Effect.fnUntraced(function* (
         : Number(row.time_limit_ms),
   } satisfies ProcessState
 })
+
+/**
+ * What is left of the limit of the active time of the task, in milliseconds,
+ * after `moreMs` more: the limit is what a raise set, or else
+ * `budget.duration` of the project. Nothing when the task has no limit, and
+ * 0 or less when it is used up.
+ */
+export const timeLeft = (
+  state: Pick<ProcessState, 'activeMs' | 'timeLimitMs'>,
+  project: Pick<Project, 'budget'>,
+  moreMs = 0,
+) => {
+  const limit = state.timeLimitMs ?? project.budget.duration
+  return limit === undefined ? undefined : limit - state.activeMs - moreMs
+}
 
 /**
  * The stages whose result a removal emptied and no move has decided yet. An

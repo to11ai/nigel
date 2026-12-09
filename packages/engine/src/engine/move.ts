@@ -159,7 +159,8 @@ export const cancelTask = (input: TaskCancel) =>
  * limit is the whole limit, and it must be a whole number of milliseconds
  * above the time that is used. It appends `budget.raised` with the old and
  * the new limit, and the comment. A task that needed a decision for
- * `budget_time` is open again, and the walk queues the run that waited. A
+ * `budget_time` is open again, and the walk queues the run that waited, or
+ * a new run of the entry whose run stopped at the limit of the task. A
  * task that needs a decision for another reason keeps it. A finished or
  * cancelled task and any other value are refused, and nothing is written.
  */
@@ -200,7 +201,7 @@ export const raiseBudget = (input: TaskRaise) =>
       ])
       if (state.state === 'needs_decision' && row?.reason === 'budget_time') {
         yield* save({ state: 'open', reason: null })
-        yield* walk(context)
+        yield* walk(context, undefined, true)
       }
     }),
   )

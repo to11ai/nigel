@@ -4,7 +4,7 @@
 // in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { DateTime, Effect } from 'effect'
-import { recordEnd } from '../engine/end-run.ts'
+import { endAtTaskLimit, recordEnd, taskTimeUsedUp } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { graphOf } from '../engine/graph.ts'
 import { readState } from '../engine/state.ts'
@@ -113,8 +113,9 @@ const endEach = (
 // kept a valid result succeeds with it. Any other agent run and a
 // repeatable action count a lost attempt and are queued again, up to the
 // last lost attempt, after which they fail with `runner_lost`. Any other
-// action fails with `outcome_unknown`. A run that ends for good ends in the
-// same change, and the walk takes the task on.
+// action fails with `outcome_unknown`. A run that would be queued again
+// fails with `budget_time` when its task has no time left. A run that ends
+// for good ends in the same change, and the walk takes the task on.
 const endLease = Effect.fnUntraced(function* (
   context: TaskContext,
   id: string,
@@ -167,8 +168,13 @@ const endLease = Effect.fnUntraced(function* (
   )
   if (ended === undefined) return
   const activeMs = Number(ended.reported_ms)
-  const outcome = ended.state as 'queued' | 'failed' | 'succeeded'
   yield* save({ activeMs: (yield* readState(tx, task.id)).activeMs + activeMs })
+  // A run that would be queued again fails when its task has no time left.
+  const atTaskLimit =
+    ended.state === 'queued' && (yield* taskTimeUsedUp(context))
+  const outcome = atTaskLimit
+    ? 'failed'
+    : (ended.state as 'queued' | 'failed' | 'succeeded')
   yield* append({
     type: 'run.lease_expired',
     payload: {
@@ -183,9 +189,10 @@ const endLease = Effect.fnUntraced(function* (
     attempt,
   })
   if (outcome === 'queued') return
+  const end = { run: id, attempt, activeMs: 0, afterEnd: true }
+  if (atTaskLimit) return yield* endAtTaskLimit(context, end)
   yield* recordEnd(context, {
-    run: id,
-    attempt,
+    ...end,
     outcome:
       outcome === 'succeeded'
         ? { state: 'succeeded', result: run.result }
@@ -193,9 +200,7 @@ const endLease = Effect.fnUntraced(function* (
             state: 'failed',
             reason: repeatable ? 'runner_lost' : 'outcome_unknown',
           },
-    activeMs: 0,
     actor: engine,
-    afterEnd: true,
   })
 })
 

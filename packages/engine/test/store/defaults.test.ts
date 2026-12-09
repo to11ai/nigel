@@ -118,6 +118,12 @@ test('the give-backs and the tries of a run that could not run are the ones of t
   )
 })
 
+test('the time limit of an agent run that names none is the one of the table of default numbers', () => {
+  expect(
+    defaultOf('Time limit of an agent run whose agent names no budget'),
+  ).toBe(`${defaults.run.agentTimeMs / 3_600_000} h`)
+})
+
 test('the note of a decision is the one of the table of default numbers', () => {
   expect(defaultOf('One note of a decision')).toBe(
     `${defaults.gate.noteBytes / 1024} KB, counted as the bytes of its UTF-8 form`,

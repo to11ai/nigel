@@ -110,13 +110,14 @@ export const claimRun = (claim: Claim) =>
           yield* tx.query(
             `update runs set state = 'running', holder = $2, deadline = $3,
                     usage = $4, reported_ms = 0, graces = 0, next_try = null,
-                    messages = 0
+                    messages = 0, time_limit_of = $5
               where id = $1`,
             [
               run.id,
               claim.runner,
               DateTime.toDate(DateTime.add(at, { milliseconds: leaseMs })),
               JSON.stringify(noUsage),
+              spec.timeLimitOf,
             ],
           )
           yield* append({

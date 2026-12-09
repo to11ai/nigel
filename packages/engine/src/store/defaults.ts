@@ -29,8 +29,13 @@ export const defaults = {
   // The bytes of one result in UTF-8, the refused results of one run, the
   // last of which fails it, and the valid results of one run, after which a
   // further one is refused. The `document` of an artifact can be as long as
-  // a result.
-  run: { resultBytes: 256 * 1024, refusedResults: 3, validResults: 20 },
+  // a result. The time limit of an agent run whose agent names no budget.
+  run: {
+    resultBytes: 256 * 1024,
+    refusedResults: 3,
+    validResults: 20,
+    agentTimeMs: 7_200_000,
+  },
   // The lease of an attempt, the interval at which a runner renews it, the
   // lost attempts after which a run fails, the interval at which the
   // control loop checks the leases, the intervals after the check before
