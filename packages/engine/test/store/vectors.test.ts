@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, Schema } from 'effect'
+import { gateDigest } from '../../src/engine/digest.ts'
 import { canonical } from '../../src/store/canonical.ts'
 import { cursorOf } from '../../src/store/cursor.ts'
 import { HashedEvent } from '../../src/store/event.ts'
-import { eventHash, payloadHash } from '../../src/store/hash.ts'
+import { eventHash, payloadHash, sha256 } from '../../src/store/hash.ts'
 
 // The vectors ship with the schemas of the events. They were worked out apart
 // from this code, so a vector that fails shows a fault of the code.
@@ -59,13 +60,35 @@ describe('the test vectors', () => {
     })
   }
 
+  for (const [index, vector] of vectors.gate_digest.entries()) {
+    it.effect(`gate digest ${index + 1} holds`, () =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* canonical(vector.input), vector.canonical)
+        assert.strictEqual(sha256(vector.canonical), vector.digest)
+        assert.strictEqual(yield* gateDigest(vector.input), vector.digest)
+      }),
+    )
+  }
+
   it('there are the vectors of the spec', () => {
     assert.deepStrictEqual(
-      [vectors.canonical, vectors.payload_hash, vectors.hash].map(
-        (list) => list.length,
-      ),
-      [2, 2, 3],
+      [
+        vectors.canonical,
+        vectors.payload_hash,
+        vectors.hash,
+        vectors.gate_digest,
+      ].map((list) => list.length),
+      [2, 2, 3, 3],
     )
+  })
+
+  it('the first two gate digests differ only in the entry', () => {
+    const [first, second] = vectors.gate_digest
+    assert.deepStrictEqual(
+      { ...second.input, entry: first.input.entry },
+      first.input,
+    )
+    assert.notStrictEqual(second.input.entry, first.input.entry)
   })
 
   it('each event vector names the hash of the one before it', () => {
