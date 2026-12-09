@@ -11,6 +11,7 @@ import { trustOf, type Writer } from './create.ts'
 import { endLiveRuns } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
+import { needsOf, wakeNeeding } from './needs.ts'
 import { readState } from './state.ts'
 import { walk } from './walk.ts'
 
@@ -83,6 +84,12 @@ export const moveTask = (input: TaskMove) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
       yield* refuseEnded(context, 'moved')
+      if (task.state === 'blocked') {
+        return yield* new TaskRefusedError({
+          input: 'state',
+          message: `the task ${task.id} is blocked by the tasks that it needs; wait for them or cancel it`,
+        })
+      }
       const graph = graphOf(
         yield* loadDefinition(tx, task.project, task.definitionVersion),
       )
@@ -94,12 +101,17 @@ export const moveTask = (input: TaskMove) =>
         })
       }
       const { stage } = yield* readState(tx, task.id)
+      // The task goes on without the needs that are not finished.
+      const unfinished = (yield* needsOf(tx, task.id))
+        .filter(({ state }) => state !== 'finished')
+        .map(({ id }) => String(id))
       yield* endLiveRuns(context, 'moved')
       yield* append({
         type: 'task.moved',
         payload: {
           ...(stage === undefined ? {} : { from: stage }),
           to: target.name,
+          ...(unfinished.length === 0 ? {} : { needs: unfinished }),
         },
         actor: input.actor,
       })
@@ -133,6 +145,7 @@ export const cancelTask = (input: TaskCancel) =>
         payload: {},
         actor: input.actor,
       })
+      yield* wakeNeeding(context)
     }),
   )
 

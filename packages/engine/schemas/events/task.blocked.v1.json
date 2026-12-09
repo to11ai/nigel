@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "needs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^tsk_[0-9a-hjkmnp-tv-z]{26}$"
+      },
+      "minItems": 1,
+      "description": "The ids of the tasks that the task needs and that are not finished."
+    }
+  },
+  "required": [
+    "needs"
+  ],
+  "additionalProperties": false
+}

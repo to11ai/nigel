@@ -9,6 +9,15 @@
     "to": {
       "type": "string",
       "description": "The stage where the course of the task now begins."
+    },
+    "needs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^tsk_[0-9a-hjkmnp-tv-z]{26}$"
+      },
+      "minItems": 1,
+      "description": "The tasks that the task needs and that were not finished: the move takes it on without them."
     }
   },
   "required": [
