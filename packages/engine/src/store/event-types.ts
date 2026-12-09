@@ -86,6 +86,11 @@ const emptiedCopy = Schema.Union([
   Schema.Struct({ what: Schema.Literal('body') }),
   Schema.Struct({ what: Schema.Literal('result'), stage: Schema.String }),
   Schema.Struct({ what: Schema.Literal('run_result'), run: runId }),
+  Schema.Struct({
+    what: Schema.Literal('gate_subject'),
+    gate: stageName,
+    entry: entryNumber,
+  }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
 /**
@@ -283,6 +288,47 @@ export const eventTypes = {
       }),
     }),
     content: ['reads', 'fault'],
+    endsAttempt: false,
+  }),
+  'gate.opened': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      kind: Schema.Literals(['approval', 'signal']).annotate({
+        description: 'The kind of the gate.',
+      }),
+      role: Schema.Literals(['approver', 'owner']).annotate({
+        description: 'The role that may answer the gate.',
+      }),
+      deadline: Schema.String.check(
+        Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u),
+      ).annotate({
+        description:
+          'When the timeout of the gate passes: the time of the opening plus its timeout.',
+      }),
+      digest: hash.annotate({
+        description:
+          'The digest of the task, the gate, the entry and the subject, which an answer carries.',
+      }),
+      subject: Schema.optionalKey(
+        Schema.Struct({
+          stage: stageName,
+          field: Schema.optionalKey(Schema.String),
+        }).annotate({
+          description:
+            'Where the subject of an approval comes from: the result of a stage, or one field of it. A signal gate has none.',
+        }),
+      ),
+      size: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description:
+            'The bytes of the canonical form of the subject in UTF-8. A signal gate has none.',
+        }),
+      ),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'loop.round_started': eventType({

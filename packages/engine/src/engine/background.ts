@@ -81,9 +81,10 @@ export const runAction = (action: BackgroundAction) =>
   )
 
 /**
- * One step of a worker: it runs the oldest row whose time has come and that
- * has not failed for good. When the run fails, it counts the attempt in a
- * change of its own. It gives false when no row is due.
+ * One step of a worker: it runs the oldest row of `unblock` whose time has
+ * come and that has not failed for good. When the run fails, it counts the
+ * attempt in a change of its own. It gives false when no row is due. Why
+ * only `unblock`: no action runs the timer of a gate, of the kind `expire`.
  */
 export const workStep = Effect.gen(function* () {
   const database = yield* Database
@@ -93,7 +94,7 @@ export const workStep = Effect.gen(function* () {
       const at = yield* clock.time(tx)
       const [row] = yield* tx.query(
         `select task, kind, key, attempts from background
-          where not failed and at <= $1
+          where kind = 'unblock' and not failed and at <= $1
           order by at, task collate "C", kind, key collate "C" limit 1`,
         [DateTime.toDate(at)],
       )

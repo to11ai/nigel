@@ -46,6 +46,10 @@ A step that runs a command and needs no model.
 **Gate**:
 A stage that waits for a person or for an outside event. From 0.2 an approval can name an agent, and the gate then waits for the decision of that agent.
 
+**Signal gate**:
+A gate that waits for a payload. A person sends it, and from 0.3 a connector event can.
+_Avoid_: signal, which is something that happened outside
+
 **Entry**:
 One time that a task enters a stage. Expressions read the count as `task.visits.<stage>`. The count is 1 after the first entry.
 
@@ -66,6 +70,16 @@ The typed value that a stage ends with. Expressions read it. A loop has none.
 **Subject**:
 What a person, or from 0.2 an agent, is asked to approve at an approval: the result of a stage, or one field of it.
 
+**Answer**:
+What closes an open gate: an approval, a rejection or a payload. A question has an answer as well, in words.
+
+**Decision**:
+The answer at an approval: approved or rejected. "Needs decision" is a state of a task, and what an owner then does is a move or a cancel.
+_Avoid_: decision, for a move or a cancel
+
+**Refusal**:
+An answer that the engine did not take. It has a reason, and the gate stays as it was.
+
 **Guard**:
 The part of an expression that asks whether a value is there before the expression reads it. `has()` asks it of a result or a field that can be left out, and a comparison with `null` asks it of a field that can be `null`.
 _Avoid_: check, condition
@@ -81,6 +95,7 @@ _Avoid_: outcome
 
 **Signal**:
 Something that happened outside: an issue was labelled, a message was posted.
+_Avoid_: signal, for the payload that answers a signal gate
 
 **Triage**:
 The intake step that decides what a signal means.

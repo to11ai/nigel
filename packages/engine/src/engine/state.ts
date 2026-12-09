@@ -86,3 +86,9 @@ export function byStage<T>(
 ): T | undefined {
   return Object.hasOwn(map, stage) ? map[stage] : undefined
 }
+
+/**
+ * The key of one opening of a gate, `<gate>:<entry>`: the key of its timer,
+ * and of the gate in the fold.
+ */
+export const gateKey = (gate: string, entry: number) => `${gate}:${entry}`

@@ -14,7 +14,7 @@ import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
-import type { Verdict } from './state.ts'
+import { gateKey, type Verdict } from './state.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -33,6 +33,18 @@ export interface FoldedRun {
   readonly holder: string | null
   /** What its newest attempt used, or null before the first one started. */
   readonly usage: unknown
+}
+
+/**
+ * A gate of a task, as the fold gives it. The subject is not in the thread,
+ * so the fold does not give the stored copy.
+ */
+export interface FoldedGate {
+  readonly state: string
+  readonly digest: string
+  readonly role: string
+  /** The deadline, as `gate.opened` writes it. */
+  readonly deadline: string
 }
 
 /** A task, as the fold gives it. */
@@ -55,6 +67,8 @@ export interface FoldedTask {
   readonly timeLimitMs: number | null
   /** The runs by their id. */
   readonly runs: Readonly<Record<string, FoldedRun>>
+  /** The gates by their name and their entry, as `<gate>:<entry>`. */
+  readonly gates: Readonly<Record<string, FoldedGate>>
 }
 
 type Members = Readonly<Record<string, unknown>>
@@ -95,6 +109,7 @@ export function foldEvents(
   let activeMs = 0
   let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
+  const gates: Record<string, FoldedGate> = {}
   // The result of a stage is the result of its newest run of the entry.
   const keepResult = (name: string, entry: unknown) => {
     const run = [...runs.values()].findLast(
@@ -238,6 +253,15 @@ export function foldEvents(
       case 'stage.not_passed':
         verdict(payload, 'not_passed')
         break
+      case 'gate.opened':
+        state = 'waiting'
+        gates[gateKey(String(payload.gate), Number(payload.entry))] = {
+          state: 'open',
+          digest: String(payload.digest),
+          role: String(payload.role),
+          deadline: String(payload.deadline),
+        }
+        break
       case 'task.needs_decision':
         state = 'needs_decision'
         reason = String(payload.reason)
@@ -307,6 +331,7 @@ export function foldEvents(
     runs: Object.fromEntries(
       [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
     ),
+    gates,
   }
 }
 

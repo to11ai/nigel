@@ -2,6 +2,7 @@ import { Effect } from 'effect'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { createTask, type NewTask } from '../../src/engine/create.ts'
 import { endRun } from '../../src/engine/end-run.ts'
+import { readGate } from '../../src/engine/gates.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyFiles, fixtureFiles } from './snapshots.ts'
@@ -101,6 +102,21 @@ export const succeed = (task: string, result: unknown, activeMs = 1000) =>
   Effect.flatMap(queuedRun(task), (run) =>
     endRun({ run, outcome: { state: 'succeeded', result }, activeMs }),
   )
+
+/**
+ * The open gate of that name at the entry at which the task stands, with its
+ * subject and its digest. A gate that is not open is a defect of the test.
+ */
+export const readOpenGate = (task: string, gate: string) =>
+  Effect.gen(function* () {
+    const read = yield* readGate({ task, gate })
+    if ('refused' in read) {
+      return yield* Effect.die(
+        new Error(`the gate ${gate} of the task ${task} is ${read.refused}`),
+      )
+    }
+    return read
+  })
 
 /** The type and the payload of each event of a thread, oldest first. */
 export const eventsOf = (task: string) =>
