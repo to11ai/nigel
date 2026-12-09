@@ -641,6 +641,45 @@ describe('evaluating a text', () => {
   )
 
   it.effect(
+    'a text that nigel cannot store fails the evaluation: a zero character, or half of a character pair',
+    () =>
+      Effect.gen(function* () {
+        const result = { name: 'a\ud800', names: ['fine', 'b\u0000'] }
+        for (const [text, words] of [
+          // An escape of the expression, which the file holds as plain text.
+          ['"a\\x00b"', 'a zero character'],
+          ['"a" + "\\u0000"', 'a zero character'],
+          ['result.name', 'half of a character pair'],
+        ] as const) {
+          const error = yield* Effect.flip(
+            evaluateText(text, variables({ result })),
+          )
+          assert.strictEqual(error._tag, 'ExpressionError', text)
+          assert.strictEqual(error.code, 'evaluation', text)
+          assert.strictEqual(
+            error.message,
+            `a text that an expression gives holds ${words}, which nigel cannot store`,
+            text,
+          )
+        }
+        // A text inside a list that the evaluation gives is refused too.
+        const inside = yield* Effect.flip(
+          evaluateValue('result.names', variables({ result })),
+        )
+        assert.strictEqual(inside.code, 'evaluation')
+        // A condition that reads such a text gives no text, and is judged.
+        assert.isTrue(
+          yield* evaluateCondition('result.name != "b"', variables({ result })),
+        )
+        // A whole character pair and another control character are text.
+        assert.strictEqual(
+          yield* evaluateText('"\\U0001F600\\a"', variables()),
+          '\u{1F600}\u0007',
+        )
+      }),
+  )
+
+  it.effect(
     'a value that is no text fails with type_mismatch, which names its type, and is never written out',
     () =>
       Effect.gen(function* () {

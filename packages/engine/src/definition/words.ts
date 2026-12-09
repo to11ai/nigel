@@ -20,6 +20,16 @@ export function megabytes(bytes: number): string {
   return `${bytes / (1024 * 1024)} MB`
 }
 
+// What a text holds that nigel cannot store, or nothing: a zero character,
+// which the database refuses, or half of a character pair, which the
+// canonical form of an event refuses.
+export function unstorable(
+  text: string,
+): 'a zero character' | 'half of a character pair' | undefined {
+  if (text.includes('\u0000')) return 'a zero character'
+  return text.isWellFormed() ? undefined : 'half of a character pair'
+}
+
 // Milliseconds in seconds: `1 s`.
 export function seconds(milliseconds: number): string {
   return `${milliseconds / 1000} s`

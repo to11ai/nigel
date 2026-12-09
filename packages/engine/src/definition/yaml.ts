@@ -14,7 +14,7 @@ import {
 } from 'yaml'
 import { definitionLimits, limitMessages } from './limits.ts'
 import { type Fault, type Problem, pointer } from './problem.ts'
-import { quoted } from './words.ts'
+import { quoted, unstorable } from './words.ts'
 
 // What one YAML text holds, as the reader read it.
 export interface ReadYaml {
@@ -36,9 +36,9 @@ export interface ParsedYaml {
 }
 
 // Reads one YAML text of a definition, or of anything else that must hold
-// plain data, for the file that the caller names. A tag, an alias or a key
-// that comes twice costs the value of its key, and the rest of the text is
-// read.
+// plain data, for the file that the caller names. A tag, an alias, a key
+// that comes twice, and a text or a name that nigel cannot store, each cost
+// the value of their key, and the rest of the text is read.
 export function readYaml(file: string, text: string): ReadYaml {
   const parsed = parseYaml(text)
   const { document, lineCounter } = parsed
@@ -60,7 +60,10 @@ export function readYaml(file: string, text: string): ReadYaml {
   const problems: Array<Problem> = faults.map(({ path, offset, ...fault }) => ({
     level: 'error',
     file,
-    path: pointer(path),
+    // Why U+FFFD in the path: a problem is written as JSON, and half of a
+    // character pair in a name has no form there that every reader takes.
+    // The position comes from the place in the text and not from the path.
+    path: pointer(path.map((key) => key.toWellFormed())),
     ...(offset === undefined ? start : positionAt(lineCounter, offset)),
     ...fault,
   }))
@@ -162,11 +165,12 @@ const tagMessage =
 
 // The faults of a node and of every node inside it. `offset` is where its
 // path stands: the key of a map or the item of a list, as position.ts finds
-// a path.
+// a path. `what` says whether the node is the name of a key.
 function faultsIn(
   node: Node | null,
   path: ReadonlyArray<string>,
   offset?: number,
+  what: 'text' | 'name' = 'text',
 ): ReadonlyArray<YamlFault> {
   if (node === null) return []
   // Why: a value that is written once and repeated elsewhere is no longer
@@ -182,10 +186,28 @@ function faultsIn(
       },
     ]
   }
-  const own: ReadonlyArray<YamlFault> =
-    node.tag === undefined
+  // Why: an event and the database hold neither a zero character nor half
+  // of a character pair, and a text of a definition can reach both. A
+  // double-quoted text can write either as an escape.
+  const held =
+    isScalar(node) && typeof node.value === 'string'
+      ? unstorable(node.value)
+      : undefined
+  const own: ReadonlyArray<YamlFault> = [
+    ...(node.tag === undefined
       ? []
-      : [{ path, code: 'yaml_tag', message: tagMessage, offset }]
+      : [{ path, code: 'yaml_tag', message: tagMessage, offset }]),
+    ...(held === undefined
+      ? []
+      : [
+          {
+            path,
+            code: 'unrecordable_text',
+            message: `the ${what} holds ${held}, which nigel cannot store`,
+            offset,
+          },
+        ]),
+  ]
   if (isMap(node)) {
     const seen = new Set<string>()
     return [
@@ -207,7 +229,7 @@ function faultsIn(
                 },
               ]
             : []),
-          ...faultsIn(pair.key as Node | null, at, keyOffset),
+          ...faultsIn(pair.key as Node | null, at, keyOffset, 'name'),
           ...faultsIn(pair.value as Node | null, at, keyOffset),
         ]
       }),

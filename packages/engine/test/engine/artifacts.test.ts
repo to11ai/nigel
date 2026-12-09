@@ -176,6 +176,27 @@ describe('an artifact', () => {
   )
 
   it.effect(
+    'needs a decision when its document holds a zero character that the expression wrote',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            process(`        - document: '"a\\x00b"'
+          title: Plan`),
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          assert.deepStrictEqual(yield* afterRun(id), [
+            {
+              type: 'task.needs_decision',
+              payload: { reason: 'expression_error', stage: 'plan' },
+            },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
     'attaches none when a later one fails, and stores no document',
     () =>
       withStore(() =>
