@@ -193,6 +193,11 @@ describe('a background action that fails', () => {
           yield* workStep
           assert.isFalse(yield* runAction(action))
           assert.deepInclude((yield* rowsOf)[0], { attempts: 1, failed: false })
+          // A worker that took the row before the first failure comes back
+          // after the pause: the row is due, and that attempt was counted.
+          yield* TestClock.adjust('5 seconds')
+          assert.isFalse(yield* runAction({ ...action, attempts: 0 }))
+          assert.deepInclude((yield* rowsOf)[0], { attempts: 1, failed: false })
           for (let attempt = 2; attempt <= 8; attempt++) {
             yield* TestClock.adjust('10 minutes')
             yield* workStep

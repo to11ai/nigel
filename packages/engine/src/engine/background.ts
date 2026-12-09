@@ -27,6 +27,8 @@ export interface BackgroundAction {
   readonly kind: 'unblock'
   /** For `unblock`, the id of the needed task that ended. */
   readonly key: string
+  /** The failed attempts of the row when a worker took it. */
+  readonly attempts?: number
 }
 
 /** An owner arms the actions of a task that failed for good again. */
@@ -51,8 +53,9 @@ export const pauseAfter = (attempt: number): number =>
 
 /**
  * Runs one action in one change to its task, under the lock of that task
- * alone. It deletes the row and, when the row was there, due and not failed
- * for good, does the action. It gives whether it ran. A row that runs twice
+ * alone. It deletes the row and, when the row was there, due, not failed for
+ * good and, when the action names them, with the attempts that the worker
+ * saw, does the action. It gives whether it ran. A row that runs twice
  * appends nothing the second time. Why the check under the lock: another
  * worker can have taken the same row and counted a failure since.
  */
@@ -62,9 +65,15 @@ export const runAction = (action: BackgroundAction) =>
       const deleted = yield* context.tx.query(
         `delete from background
           where task = $1 and kind = $2 and key = $3 and not failed
-            and at <= $4
+            and at <= $4 and ($5::integer is null or attempts = $5)
           returning task`,
-        [action.task, action.kind, action.key, DateTime.toDate(context.at)],
+        [
+          action.task,
+          action.kind,
+          action.key,
+          DateTime.toDate(context.at),
+          action.attempts ?? null,
+        ],
       )
       if (deleted.length === 0) return false
       yield* unblock(context)
@@ -97,13 +106,14 @@ export const workStep = Effect.gen(function* () {
     task: String(row.task),
     kind: row.kind as BackgroundAction['kind'],
     key: String(row.key),
+    attempts: Number(row.attempts),
   }
   const exit = yield* Effect.exit(runAction(action))
   if (Exit.isFailure(exit)) {
     if (Cause.hasInterruptsOnly(exit.cause)) {
       return yield* Effect.failCause(exit.cause)
     }
-    yield* countFailure(action, Number(row.attempts), faultOf(exit.cause))
+    yield* countFailure(action, action.attempts ?? 0, faultOf(exit.cause))
   }
   return true
 })
