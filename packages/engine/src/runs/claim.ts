@@ -3,10 +3,11 @@
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { Cause, DateTime, Effect, Exit } from 'effect'
-import { type RunSpec, recordOf } from '../definition/run-spec.ts'
+import type { RunSpec } from '../definition/run-spec.ts'
 import { faultOf } from '../engine/background.ts'
+import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
-import { buildSpec } from '../engine/spec.ts'
+import { buildSpec, recordSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
@@ -46,7 +47,11 @@ export interface Claimed {
  * run. It takes the first run that is still queued, whose time for a next
  * try has come, and that its task wants, and writes nothing for the others.
  * It gives nothing when it finds none. The change that takes the run builds
- * its spec and appends `run.spec` after `run.started`.
+ * its spec and appends `run.spec` after `run.started`. A spec that cannot be
+ * built, because a value of `with` cannot be worked out, starts no run: the
+ * change appends the `condition.evaluated` of the fault, the task needs a
+ * decision, which cancels the queued run, and the claim goes on with the next
+ * run.
  *
  * A run whose change fails is passed over: the change wrote nothing, so the
  * run stays queued, the log names the run, its task and the class of the
@@ -82,6 +87,20 @@ export const claimRun = (claim: Claim) =>
             return undefined
           }
           const attempt = (run.attempt ?? 0) + 1
+          const spec = yield* buildSpec(context, run, attempt).pipe(
+            Effect.catchTag('SpecRefusedError', (refused) =>
+              Effect.gen(function* () {
+                yield* append({
+                  type: 'condition.evaluated',
+                  payload: refused.evaluated,
+                  actor: engine,
+                })
+                yield* needDecision(context, refused.reason, refused.stage)
+                return undefined
+              }),
+            ),
+          )
+          if (spec === undefined) return undefined
           const { leaseMs, heartbeatMs } = defaults.lease
           yield* tx.query(
             `update runs set state = 'running', holder = $2, deadline = $3,
@@ -101,10 +120,9 @@ export const claimRun = (claim: Claim) =>
             run: run.id,
             attempt,
           })
-          const spec = yield* buildSpec(context, run, attempt)
           yield* append({
             type: 'run.spec',
-            payload: recordOf(spec),
+            payload: yield* recordSpec(context, spec),
             actor: engine,
             run: run.id,
             attempt,

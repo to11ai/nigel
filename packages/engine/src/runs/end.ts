@@ -210,20 +210,23 @@ const actionResult = (handed: ActionResult) => ({
 // What the canonical form of the result as a member adds around the result.
 const wrapper = '{"result":}'
 
-interface ResultError {
+/** A part of a result that does not fit: its JSON pointer and a message. */
+export interface ResultError {
   readonly path: string
   readonly message: string
 }
 
-// What does not fit in the result of an action: its size and its numbers
-// always, and its schema without `ok` and `exit_code` when `ok` is true. The
-// file of a failed command is not checked.
-const actionErrors = Effect.fnUntraced(function* (
-  context: TaskContext,
-  run: LockedRun,
-  handed: ActionResult,
+/**
+ * What does not fit in the form of a result, in the order of the checks:
+ * the canonical form takes it, it is at most the bytes of one result, and
+ * it holds only numbers that every language reads alike. It gives the first
+ * fault alone. `pushes` says who pushes a file that holds a long text, such
+ * as `the command pushes`.
+ */
+export const formErrors = Effect.fnUntraced(function* (
+  result: unknown,
+  pushes: string,
 ) {
-  const result = actionResult(handed)
   // Why the result as a member: `run.ended` holds it one level down, and
   // the canonical form of that payload must take it.
   const form = yield* Effect.result(canonical({ result }))
@@ -241,7 +244,7 @@ const actionErrors = Effect.fnUntraced(function* (
     return [
       {
         path: '/',
-        message: `the result is larger than ${limit / 1024} KB; put a long text into a file that the command pushes`,
+        message: `the result is larger than ${limit / 1024} KB; put a long text into a file that ${pushes}`,
       },
     ]
   }
@@ -255,26 +258,63 @@ const actionErrors = Effect.fnUntraced(function* (
       },
     ]
   }
-  if (!handed.ok) return []
-  if (handed.file !== undefined && !isObject(handed.file)) {
-    return [{ path: '/', message: 'the result file holds no JSON object' }]
-  }
+  return []
+})
+
+/**
+ * The declared stage of the definition of the task, as its snapshot holds
+ * it, or nothing for a stage that the definition does not have.
+ */
+export const declaredStage = Effect.fnUntraced(function* (
+  context: TaskContext,
+  stage: string,
+) {
   const { task } = context
   const snapshot = yield* loadDefinition(
     context.tx,
     task.project,
     task.definitionVersion,
   ).pipe(Effect.orDie)
-  const declared: Readonly<Record<string, unknown>> | undefined = graphOf(
-    snapshot,
-  ).stage(run.stage)?.stage
-  if (declared?.result === undefined) return []
-  const { schema } = compileSchema(declared.result)
+  const declared: Readonly<Record<string, unknown>> | undefined =
+    graphOf(snapshot).stage(stage)?.stage
+  return declared
+})
+
+/**
+ * Checks a value against a result schema of a stage with the one function
+ * that checks a value against a declared schema: nothing when it fits, and
+ * otherwise the first part that does not fit.
+ */
+export const schemaErrors = Effect.fnUntraced(function* (
+  stage: string,
+  declared: unknown,
+  value: unknown,
+) {
+  const { schema } = compileSchema(declared)
   if (schema === undefined) {
     return yield* Effect.die(
-      new Error(`the result schema of the stage ${run.stage} does not compile`),
+      new Error(`the result schema of the stage ${stage} does not compile`),
     )
   }
-  const mismatch = checkValue(schema, handed.file ?? {})
+  const mismatch = checkValue(schema, value)
   return mismatch === undefined ? [] : [mismatch]
+})
+
+// What does not fit in the result of an action: its form always, and its
+// schema without `ok` and `exit_code` when `ok` is true. The file of a
+// failed command is not checked.
+const actionErrors = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: LockedRun,
+  handed: ActionResult,
+) {
+  const form = yield* formErrors(actionResult(handed), 'the command pushes')
+  if (form.length > 0) return form
+  if (!handed.ok) return []
+  if (handed.file !== undefined && !isObject(handed.file)) {
+    return [{ path: '/', message: 'the result file holds no JSON object' }]
+  }
+  const declared = yield* declaredStage(context, run.stage)
+  if (declared?.result === undefined) return []
+  return yield* schemaErrors(run.stage, declared.result, handed.file ?? {})
 })

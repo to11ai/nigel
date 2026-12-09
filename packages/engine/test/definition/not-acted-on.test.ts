@@ -321,3 +321,28 @@ describe('the names of the stored secrets', () => {
     ])
   })
 })
+
+describe('a variable whose name starts with NIGEL_', () => {
+  test('is nigel_variable in an environment and in with and env of a stage, and the definition stays valid', async () => {
+    const validated = validateDefinition(
+      await changed(
+        'project.yaml',
+        '            environment: docker-node\n',
+        '            environment: docker-node\n            env: { NIGEL_STAGE: mine, LANG: en }\n            with: { NIGEL_PLAN: task.results.plan.plan }\n',
+        {
+          'environments/docker-node.yaml': `${(await fixture('issue-to-pr'))['environments/docker-node.yaml']}env:\n  NIGEL_TASK_ID: x\n  REGION: eu\n`,
+        },
+      ),
+    )
+    expect(validated.ok).toBe(true)
+    const found = withCode(validated.problems, 'nigel_variable')
+    expect(
+      found.map(({ level, file, path }) => `${level} ${file} ${path}`).sort(),
+    ).toEqual([
+      'warning environments/docker-node.yaml /env/NIGEL_TASK_ID',
+      `warning project.yaml ${check}/env/NIGEL_STAGE`,
+      `warning project.yaml ${check}/with/NIGEL_PLAN`,
+    ])
+    expect(found[0]?.message).toContain('NIGEL_')
+  })
+})

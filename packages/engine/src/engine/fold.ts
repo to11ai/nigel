@@ -238,7 +238,8 @@ export function foldEvents(
           ...run,
           state: payload.outcome === 'queued' ? 'queued' : run.state,
           holder: null,
-          lostAttempts: run.lostAttempts + 1,
+          lostAttempts:
+            run.lostAttempts + (payload.outcome === 'succeeded' ? 0 : 1),
           activeMs: run.activeMs + spent,
           usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
         })
@@ -264,17 +265,36 @@ export function foldEvents(
         })
         break
       }
+      case 'result.submitted': {
+        // A valid result that an agent handed in is kept on its run, and a
+        // later one takes its place. Removed, it is no longer kept.
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        if (run === undefined || event.run === undefined) break
+        runs.set(event.run, {
+          ...run,
+          result: Object.hasOwn(payload, 'result') ? payload.result : null,
+        })
+        break
+      }
       case 'run.ended': {
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
         if (run === undefined || event.run === undefined) break
         const hasResult = Object.hasOwn(payload, 'result')
-        // A claimed run that a change cancelled is not yet known to be
-        // over: its runner confirms that, or its lease runs out. Until then
-        // the runner holds its attempt. A run that was queued again after
-        // an attempt has no runner, and is over at once.
-        const over = !(payload.state === 'cancelled' && run.state !== 'queued')
+        // A claimed run that a change cancelled, and an agent run that the
+        // last refused result failed, are not yet known to be over: the
+        // runner confirms that, or its lease runs out. Until then the runner
+        // holds its attempt. A run that was queued again after an attempt
+        // has no runner, and a cancel makes it over at once. Why the engine
+        // as the actor: a runner can also report `result_invalid`, and its
+        // own report ends the attempt.
+        const over = !(
+          (payload.state === 'cancelled' && run.state !== 'queued') ||
+          (run.kind === 'agent' &&
+            payload.reason === 'result_invalid' &&
+            event.actor.kind === 'engine')
+        )
         runs.set(event.run, {
           ...run,
           holder: over ? null : run.holder,
@@ -378,7 +398,18 @@ export function foldEvents(
         break
       case 'payload.removed':
         if (Array.isArray(payload.emptied)) {
-          emptied.push(...(payload.emptied as ReadonlyArray<KeptCopy>))
+          const copies = payload.emptied as ReadonlyArray<KeptCopy>
+          emptied.push(...copies)
+          // Why here and not only through the removed event: a removal of
+          // result.submitted also empties the result that a run.ended which
+          // stays holds.
+          for (const copy of copies) {
+            if (copy.what === 'result') delete results[copy.stage]
+            const run = copy.what === 'run_result' && runs.get(copy.run)
+            if (run) {
+              runs.set(copy.run, { ...run, result: null, hasResult: false })
+            }
+          }
         }
         break
       case 'task.moved': {

@@ -1,5 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { readContent } from '../../src/store/content.ts'
@@ -116,12 +117,12 @@ describe('an artifact', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(process(both))
           const long = 'a'.repeat(40 * 1024)
-          const document = yield* createTask(newTask(project))
-          yield* succeed(document.id, { ...plan, plan: long })
-          assert.deepInclude((yield* afterRun(document.id))[1], {
-            type: 'artifact.added',
-          })
+          // Why the link first: a claim takes the run of the oldest task,
+          // and the task of the document goes on to a next run. Why the
+          // clock: an id holds the time to the millisecond.
           const link = yield* createTask(newTask(project))
+          yield* TestClock.adjust('1 millis')
+          const document = yield* createTask(newTask(project))
           yield* succeed(link.id, {
             ...plan,
             pr_url: `https://example.com/${long}`,
@@ -132,6 +133,10 @@ describe('an artifact', () => {
               payload: { reason: 'expression_error', stage: 'plan' },
             },
           ])
+          yield* succeed(document.id, { ...plan, plan: long })
+          assert.deepInclude((yield* afterRun(document.id))[1], {
+            type: 'artifact.added',
+          })
         }),
       ),
   )

@@ -2,10 +2,10 @@ import { Effect } from 'effect'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { decideGate, type GateDecision } from '../../src/engine/answer.ts'
 import { createTask, type NewTask } from '../../src/engine/create.ts'
-import { endRun } from '../../src/engine/end-run.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { claimed, report, submit } from './runner.ts'
 import { applyFiles, fixtureFiles } from './snapshots.ts'
 import { alice } from './store.ts'
 
@@ -98,11 +98,53 @@ export const queuedRun = (task: string) =>
     return run
   })
 
-/** Ends the newest queued run of the task with a result. */
+/**
+ * Claims the newest queued run of the task through the runner API, with a
+ * runner that has every provider, and gives its attempt. A claim that takes
+ * the run of another task, an older one, is a defect of the test.
+ */
+export const claimOf = (task: string) =>
+  Effect.gen(function* () {
+    const run = yield* queuedRun(task)
+    const attempt = yield* claimed
+    if (attempt.run !== run) {
+      return yield* Effect.die(
+        new Error(`the claim took the run of ${attempt.task}, not of ${task}`),
+      )
+    }
+    return attempt
+  })
+
+/**
+ * Ends the newest queued run of the task with a result, as a runner does:
+ * it claims the run, an agent hands in the result with `submit_result`, and
+ * the runner reports the end. The result of an action holds `ok` and
+ * `exit_code`, and the rest is what its command wrote to its file.
+ */
 export const succeed = (task: string, result: unknown, activeMs = 1000) =>
-  Effect.flatMap(queuedRun(task), (run) =>
-    endRun({ run, outcome: { state: 'succeeded', result }, activeMs }),
-  )
+  Effect.gen(function* () {
+    const attempt = yield* claimOf(task)
+    if (attempt.kind === 'agent') {
+      const reply = yield* submit(attempt, result)
+      if (!reply.ok) {
+        return yield* Effect.die(
+          new Error(
+            `submit_result refused the result: ${JSON.stringify(reply)}`,
+          ),
+        )
+      }
+      return yield* report(attempt, { state: 'succeeded' }, activeMs)
+    }
+    const { ok, exit_code, ...file } = result as {
+      ok: boolean
+      exit_code: number
+    }
+    return yield* report(
+      attempt,
+      { state: 'succeeded', result: { ok, exit_code, file } },
+      activeMs,
+    )
+  })
 
 /**
  * The open gate of that name at the entry at which the task stands, with its
@@ -145,11 +187,25 @@ export const approve = decide('approved')
 /** Rejects the open gate of that name as `alice`, with its digest. */
 export const reject = decide('rejected')
 
-/** The type and the payload of each event of a thread, oldest first. */
+/**
+ * The type and the payload of each event of a thread, oldest first. The
+ * payload leaves out the members of the stream chain of an attempt, which
+ * the tests of the store check.
+ */
 export const eventsOf = (task: string) =>
   Effect.gen(function* () {
     const events = yield* readThread(yield* Database, task)
-    return events.map(({ type, payload }) => ({ type, payload }))
+    return events.map(({ type, payload }) => {
+      if (typeof payload !== 'object' || payload === null) {
+        return { type, payload }
+      }
+      const {
+        stream_events: _,
+        stream_hash: __,
+        ...rest
+      } = payload as Record<string, unknown>
+      return { type, payload: rest }
+    })
   })
 
 /** The types of the events of a thread, oldest first. */
