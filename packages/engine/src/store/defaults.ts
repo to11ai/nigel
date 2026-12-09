@@ -38,6 +38,11 @@ export const defaults = {
     lostAttempts: 2,
     checkMs: 5_000,
   },
+  // What a runner appends: the agent messages and tool calls that one
+  // attempt stores, the bytes of the text of one agent message or one
+  // summary of a compaction in UTF-8, and the bytes of one tool call event in
+  // its canonical form and of the text of one output event in UTF-8.
+  runs: { messages: 50_000, textBytes: 64 * 1024, eventBytes: 16 * 1024 },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },
 } as const

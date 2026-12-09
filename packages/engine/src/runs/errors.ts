@@ -15,12 +15,21 @@ export class AttemptRefusedError extends Schema.TaggedError<AttemptRefusedError>
 
 /**
  * A call of a runner that the API refuses because of one of its inputs.
- * `input` names the input. Nothing was written.
+ * `input` names the input, and `event` the place of the event in its batch
+ * when one event refuses the batch. Nothing was written.
  */
 export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
   'RunnerInputError',
   {
-    input: Schema.Literals(['runner', 'reason', 'active_ms', 'result']),
+    input: Schema.Literals([
+      'runner',
+      'reason',
+      'active_ms',
+      'result',
+      'key',
+      'events',
+    ]),
+    event: Schema.optionalKey(Schema.Int),
     message: Schema.String,
   },
 ) {}

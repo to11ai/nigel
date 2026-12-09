@@ -90,3 +90,19 @@ test('the note of a decision is the one of the table of default numbers', () => 
     `${defaults.gate.noteBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
   )
 })
+
+test('the events that a runner appends are limited as the table of default numbers says', () => {
+  const { messages, textBytes, eventBytes } = defaults.runs
+  expect(defaultOf('Agent messages and tool calls of one attempt')).toMatch(
+    new RegExp(`^${messages.toLocaleString('en-US')} events;`),
+  )
+  expect(defaultOf('One tool call event')).toMatch(
+    new RegExp(`^${eventBytes / 1024} KB;`),
+  )
+  expect(defaultOf('One output event')).toBe(`${eventBytes / 1024} KB`)
+  expect(
+    defaultOf(
+      'One update, one question, one agent message or one summary of a compaction',
+    ),
+  ).toBe(`${textBytes / 1024} KB`)
+})

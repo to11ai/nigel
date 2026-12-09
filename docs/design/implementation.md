@@ -312,7 +312,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The `document` of an artifact | as long as one result |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
-| One update, one question or one agent message | 64 KB |
+| One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
 | One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
 | Requests that one attempt has open at the same time (from 0.2) | 64 |

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The id of the call within the session."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "other"
+      ],
+      "description": "The kind of the call."
+    },
+    "title": {
+      "type": "string",
+      "description": "What the call does, as the harness names it."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "started",
+        "completed",
+        "failed"
+      ],
+      "description": "Whether the call started, completed or failed."
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "title",
+    "status"
+  ],
+  "additionalProperties": false
+}
