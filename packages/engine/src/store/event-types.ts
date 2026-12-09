@@ -102,6 +102,11 @@ const emptiedCopy = Schema.Union([
     gate: stageName,
     entry: entryNumber,
   }),
+  Schema.Struct({
+    what: Schema.Literal('gate_answer'),
+    gate: stageName,
+    entry: entryNumber,
+  }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
 /**
@@ -299,6 +304,38 @@ export const eventTypes = {
       }),
     }),
     content: ['reads', 'fault'],
+    endsAttempt: false,
+  }),
+  'gate.answered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      state: Schema.Literals(['approved', 'rejected']).annotate({
+        description: 'The answer: an approval or a rejection.',
+      }),
+      note: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The note of the person who decided.',
+        }),
+      ),
+      digest: hash.annotate({
+        description:
+          'The digest of the open gate, which the answer carried and the engine compared.',
+      }),
+      role: Schema.Literals(['approver', 'owner']).annotate({
+        description: 'The role that the gate asks for.',
+      }),
+      board: Schema.Literals(['cli', 'api']).annotate({
+        description: 'The board that the answer came through.',
+      }),
+      shown: Schema.Literals(['client', 'none']).annotate({
+        description:
+          'How the subject was shown: client when the client declared that it showed the whole subject, none when it declared nothing.',
+      }),
+    }),
+    content: ['note'],
     endsAttempt: false,
   }),
   'gate.opened': eventType({
