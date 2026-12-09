@@ -255,8 +255,11 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
       if (line.trim() === heredocs[0]) heredocs.shift()
       continue
     }
+    // Whether a word begins here: at the start of the line, and after a
+    // space or an operator that no `\` takes as it is.
+    let boundary = true
     for (let at = 0; at < line.length; at++) {
-      const char = line[at]
+      const char = line[at] ?? ''
       const before = line[at - 1]
       heredoc.lastIndex = at
       const opened =
@@ -267,6 +270,8 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
         line[at + 2] !== '<'
           ? heredoc.exec(line)
           : null
+      const wasBoundary = boundary
+      boundary = false
       if (quote !== undefined) {
         if (quote === '"' && char === '\\') at += 1
         else if (char === quote) quote = undefined
@@ -275,20 +280,19 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
       else if (line.startsWith('((', at)) {
         arithmetic += 1
         at += 1
+        boundary = true
       } else if (arithmetic > 0 && line.startsWith('))', at)) {
         arithmetic -= 1
         at += 1
+        boundary = true
       } else if (opened !== null) {
         heredocs.push(opened[1] ?? opened[2] ?? opened[3] ?? '')
         at += opened[0].length - 1
-      } else if (
-        char === '#' &&
-        (before === undefined || /[\s;|&()<>]/.test(before))
-      ) {
+      } else if (char === '#' && wasBoundary) {
         const comment = line.slice(at + 1).trim()
         if (comment !== '') comments.push([index, comment])
         break
-      }
+      } else boundary = /[\s;|&()<>]/.test(char)
     }
   }
   return comments

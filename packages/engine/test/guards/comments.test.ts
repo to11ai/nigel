@@ -387,7 +387,7 @@ describe('the guard reads the comments of YAML', () => {
     ],
     [
       'a comment after an operator of a script',
-      'run: |\n  pnpm check;# one\n  ls |# two\n  (true)# three\n  echo a#no\n',
+      'run: |\n  pnpm check;# one\n  ls |# two\n  (true)# three\n  echo a#no\n  echo \\;#no \\ #no\n',
       [
         [2, 'one'],
         [3, 'two'],
