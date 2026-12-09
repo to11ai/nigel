@@ -1,6 +1,9 @@
-import { Effect } from 'effect'
+import { Duration, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { type Claim, claimRun } from '../../src/runs/claim.ts'
 import { type AttemptEnd, endAttempt } from '../../src/runs/end.ts'
+import { checkLeases } from '../../src/runs/leases.ts'
+import { defaults } from '../../src/store/defaults.ts'
 
 /** A runner that has every provider of the fixtures. */
 export const runner = {
@@ -26,3 +29,16 @@ export const report = (
   outcome: AttemptEnd['outcome'],
   activeMs = 1000,
 ) => endAttempt({ run: of.run, attempt: of.attempt, activeMs, outcome })
+
+/**
+ * Moves the test clock by `duration` in steps of the interval of the check
+ * of the leases, and runs the check after each step.
+ */
+export const passing = (duration: Duration.Input) =>
+  Effect.gen(function* () {
+    const step = defaults.lease.checkMs
+    for (let passed = 0; passed < Duration.toMillis(duration); passed += step) {
+      yield* TestClock.adjust(Duration.millis(step))
+      yield* checkLeases
+    }
+  })

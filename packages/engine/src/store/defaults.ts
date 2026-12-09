@@ -25,6 +25,13 @@ export const defaults = {
   // The bytes of one result in UTF-8. The `document` of an artifact can be
   // as long.
   run: { resultBytes: 256 * 1024 },
-  // The lease of an attempt, and the interval at which a runner renews it.
-  lease: { leaseMs: 60_000, heartbeatMs: 15_000 },
+  // The lease of an attempt, the interval at which a runner renews it, the
+  // lost attempts after which a run fails, and the interval at which the
+  // control loop checks the leases.
+  lease: {
+    leaseMs: 60_000,
+    heartbeatMs: 15_000,
+    lostAttempts: 2,
+    checkMs: 5_000,
+  },
 } as const

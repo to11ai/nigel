@@ -74,11 +74,71 @@ export const wantsRun = Effect.fnUntraced(function* (
 const held = new Set(['running', 'waiting'])
 
 /**
- * Runs `body` in one change to the task of the run, when the attempt is the
- * current one of the run, has not ended, and the task still wants the run.
- * Otherwise it writes nothing and fails with `AttemptRefusedError`, which
- * says why. No check reads the deadline. A run that is not there, and an
- * attempt that never started, are a `NotFoundError`.
+ * The fence of one attempt, in a change to the task of the run: it locks the
+ * run and gives it when the attempt is the current one of the run, has not
+ * ended, and the task still wants the run. Otherwise it writes nothing and
+ * fails with `AttemptRefusedError`, which says why. No check reads the
+ * deadline. A run of another task, and an attempt that never started, are a
+ * `NotFoundError`.
+ */
+export const checkAttempt = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: string,
+  attempt: number,
+) {
+  const locked = yield* lockRun(context.tx, context.task.id, run)
+  if (
+    locked === undefined ||
+    locked.attempt === undefined ||
+    attempt > locked.attempt
+  ) {
+    return yield* new NotFoundError({
+      what: 'attempt',
+      id: `${run}/${attempt}`,
+      message: `the run ${run} has no attempt ${attempt}`,
+    })
+  }
+  if (attempt < locked.attempt) {
+    return yield* new AttemptRefusedError({
+      why: 'superseded',
+      message: `the attempt ${locked.attempt} holds the run ${run}`,
+    })
+  }
+  if (!held.has(locked.state)) {
+    return yield* new AttemptRefusedError({
+      why: 'ended',
+      message: `the attempt ${attempt} of the run ${run} has ended`,
+    })
+  }
+  if (!(yield* wantsRun(context, locked))) {
+    return yield* new AttemptRefusedError({
+      why: 'unwanted',
+      message: `the task ${context.task.id} no longer wants the run ${run}`,
+    })
+  }
+  return locked
+})
+
+/** The task of a run, read without a lock. A run that is not there fails. */
+export const taskOfRun = Effect.fnUntraced(function* (run: string) {
+  const [found] = yield* (yield* Database).query(
+    'select task from runs where id = $1',
+    [run],
+  )
+  if (found === undefined) {
+    return yield* new NotFoundError({
+      what: 'run',
+      id: run,
+      message: `no run has the id ${run}`,
+    })
+  }
+  return String(found.task)
+})
+
+/**
+ * Runs `body` in one change to the task of the run, behind the fence of the
+ * attempt (see `checkAttempt`). A run that is not there is a
+ * `NotFoundError`.
  */
 export const withAttempt = <A, E>(
   run: string,
@@ -86,50 +146,10 @@ export const withAttempt = <A, E>(
   body: (context: TaskContext, run: LockedRun) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
-    const [found] = yield* (yield* Database).query(
-      'select task from runs where id = $1',
-      [run],
-    )
-    if (found === undefined) {
-      return yield* new NotFoundError({
-        what: 'run',
-        id: run,
-        message: `no run has the id ${run}`,
-      })
-    }
-    return yield* withTask(String(found.task), (context) =>
-      Effect.gen(function* () {
-        const locked = yield* lockRun(context.tx, context.task.id, run)
-        if (
-          locked === undefined ||
-          locked.attempt === undefined ||
-          attempt > locked.attempt
-        ) {
-          return yield* new NotFoundError({
-            what: 'attempt',
-            id: `${run}/${attempt}`,
-            message: `the run ${run} has no attempt ${attempt}`,
-          })
-        }
-        if (attempt < locked.attempt) {
-          return yield* new AttemptRefusedError({
-            why: 'superseded',
-            message: `the attempt ${locked.attempt} holds the run ${run}`,
-          })
-        }
-        if (!held.has(locked.state)) {
-          return yield* new AttemptRefusedError({
-            why: 'ended',
-            message: `the attempt ${attempt} of the run ${run} has ended`,
-          })
-        }
-        if (!(yield* wantsRun(context, locked))) {
-          return yield* new AttemptRefusedError({
-            why: 'unwanted',
-            message: `the task ${context.task.id} no longer wants the run ${run}`,
-          })
-        }
-        return yield* body(context, locked)
-      }),
+    const task = yield* taskOfRun(run)
+    return yield* withTask(task, (context) =>
+      Effect.flatMap(checkAttempt(context, run, attempt), (locked) =>
+        body(context, locked),
+      ),
     )
   })
