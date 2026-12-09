@@ -10,9 +10,16 @@ import { TaskRefusedError } from '../../src/engine/errors.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { withTask } from '../../src/store/with-task.ts'
-import { applyProcess, eventsOf, newTask, succeed } from '../helpers/engine.ts'
+import {
+  applyProcess,
+  eventsOf,
+  newTask,
+  succeed,
+  withProcess,
+} from '../helpers/engine.ts'
 import { driftOf } from '../helpers/fold.ts'
-import { alice, ids, withStore } from '../helpers/store.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 // One stage: a task finishes when its one run succeeds.
 const solo = `process:
@@ -118,11 +125,15 @@ describe('a task with needs', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
+          const api = yield* applyFiles(
+            named(withProcess(yield* fixtureFiles, solo), 'api'),
+          )
+          const elsewhere = yield* createTask(newTask(api.project))
           const { project } = yield* applyProcess(solo)
           const database = yield* Database
           // A task of another project, by its id and by its short form, and
           // a name of no task.
-          for (const need of [ids.task, 'api#1', 'issue-to-pr#7', 'plan']) {
+          for (const need of [elsewhere.id, 'api#1', 'issue-to-pr#7', 'plan']) {
             const refusal = yield* refusalOf(needing(project, [need]))
             assert.strictEqual(refusal.input, 'needs')
             assert.include(refusal.message, need)

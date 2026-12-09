@@ -6,19 +6,31 @@ import { type EventTypeEntry, eventTypes } from '../../src/store/event-types.ts'
 import { newId } from '../../src/store/ids.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
-import { comment, ids, insertRun, withStore } from '../helpers/store.ts'
+import { createProjectAndTask, queuedRun } from '../helpers/engine.ts'
+import { comment, withStore } from '../helpers/store.ts'
 
 const engine: Actor = { kind: 'engine', id: 'engine' }
 const planner: Actor = { kind: 'agent', id: 'planner' }
 
+// A task that the engine created, and the run that it queued.
+interface Of {
+  readonly task: string
+  readonly run: string
+}
+
+const taskAndRun = Effect.gen(function* () {
+  const { task } = yield* createProjectAndTask
+  return { task, run: yield* queuedRun(task) } satisfies Of
+})
+
 // The events of a run, each in a change of its own.
-const started = (attempt: number, run: string = ids.run) =>
-  withTask(ids.task, ({ append }) =>
+const started = (of: Of, attempt: number, run: string = of.run) =>
+  withTask(of.task, ({ append }) =>
     append({ type: 'run.started', payload: {}, actor: engine, run, attempt }),
   )
 
-const message = (text: string, attempt = 1, run: string = ids.run) =>
-  withTask(ids.task, ({ append }) =>
+const message = (of: Of, text: string, attempt = 1, run: string = of.run) =>
+  withTask(of.task, ({ append }) =>
     append({
       type: 'agent.message',
       payload: { text },
@@ -29,20 +41,31 @@ const message = (text: string, attempt = 1, run: string = ids.run) =>
     }),
   )
 
-const ended = (attempt: number, run: string = ids.run) =>
-  withTask(ids.task, ({ append }) =>
-    append({
-      type: 'run.ended',
-      payload: { state: 'succeeded', active_ms: 0 },
-      actor: engine,
-      run,
-      attempt,
-    }),
+// It writes the row of the run as the end of a run does, so that the row
+// and the fold of the thread agree.
+const ended = (of: Of, attempt: number, run: string = of.run) =>
+  withTask(of.task, ({ tx, append }) =>
+    Effect.andThen(
+      tx.query(
+        `update runs set state = 'succeeded', over = true where id = $1`,
+        [run],
+      ),
+      append({
+        type: 'run.ended',
+        payload: { state: 'succeeded', active_ms: 0 },
+        actor: engine,
+        run,
+        attempt,
+      }),
+    ),
   )
 
 // An event of a type of the test's own that ends an attempt, registered for
 // this change alone.
-const lost = (names: { readonly run?: string; readonly attempt?: number }) => {
+const lost = (
+  task: string,
+  names: { readonly run?: string; readonly attempt?: number },
+) => {
   const registry: Record<string, EventTypeEntry> = eventTypes
   return Effect.acquireUseRelease(
     Effect.sync(() => {
@@ -58,7 +81,7 @@ const lost = (names: { readonly run?: string; readonly attempt?: number }) => {
       }
     }),
     () =>
-      withTask(ids.task, ({ append }) =>
+      withTask(task, ({ append }) =>
         append({
           type: 'attempt.lost',
           payload: {},
@@ -70,10 +93,9 @@ const lost = (names: { readonly run?: string; readonly attempt?: number }) => {
   )
 }
 
-// The thread of the task of the helpers, as a client reads it.
-const thread = Effect.flatMap(Database, (database) =>
-  readThread(database, ids.task),
-)
+// The thread of the task, as a client reads it.
+const thread = (task: string) =>
+  Effect.flatMap(Database, (database) => readThread(database, task))
 
 // The message of the defect that an effect died with.
 const defectOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -102,14 +124,14 @@ describe('the chains of a thread', () => {
   it.effect(
     'a process event names the process event before it, whatever output lies between',
     () =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const first = yield* comment('first')
-          const start = yield* started(1)
-          yield* message('one')
-          yield* message('two')
-          const second = yield* comment('second')
+          const of = yield* taskAndRun
+          const first = yield* comment(of.task, 'first')
+          const start = yield* started(of, 1)
+          yield* message(of, 'one')
+          yield* message(of, 'two')
+          const second = yield* comment(of.task, 'second')
           assert.strictEqual(start.prev_hash, first.hash)
           assert.strictEqual(second.prev_hash, start.hash)
         }),
@@ -119,16 +141,16 @@ describe('the chains of a thread', () => {
   it.effect(
     'a stream event names the one before it in its attempt, and a new attempt starts a new chain',
     () =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const start = yield* started(1)
-          const one = yield* message('one')
-          yield* comment('between')
-          const two = yield* message('two')
-          yield* ended(1)
-          const restart = yield* started(2)
-          const three = yield* message('three', 2)
+          const of = yield* taskAndRun
+          const start = yield* started(of, 1)
+          const one = yield* message(of, 'one')
+          yield* comment(of.task, 'between')
+          const two = yield* message(of, 'two')
+          yield* ended(of, 1)
+          const restart = yield* started(of, 2)
+          const three = yield* message(of, 'three', 2)
           assert.strictEqual(one.class, 'stream')
           assert.strictEqual(one.prev_hash, start.hash)
           assert.strictEqual(two.prev_hash, one.hash)
@@ -142,18 +164,18 @@ describe('the chains of a thread', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          yield* started(1)
-          yield* message('one')
-          const two = yield* message('two')
-          const end = yield* ended(1)
+          const of = yield* taskAndRun
+          yield* started(of, 1)
+          yield* message(of, 'one')
+          const two = yield* message(of, 'two')
+          const end = yield* ended(of, 1)
           assert.deepStrictEqual(end.payload, {
             state: 'succeeded',
             active_ms: 0,
             stream_events: 2,
             stream_hash: two.hash,
           })
-          const [read] = yield* readThread(owner, ids.task, {
+          const [read] = yield* readThread(owner, of.task, {
             after: two.cursor,
           })
           assert.deepStrictEqual(read, end)
@@ -162,11 +184,11 @@ describe('the chains of a thread', () => {
   )
 
   it.effect('an attempt without output names its run.started event', () =>
-    withStore(({ owner }) =>
+    withStore(() =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        const start = yield* started(1)
-        const end = yield* ended(1)
+        const of = yield* taskAndRun
+        const start = yield* started(of, 1)
+        const end = yield* ended(of, 1)
         assert.deepStrictEqual(end.payload, {
           state: 'succeeded',
           active_ms: 0,
@@ -180,17 +202,24 @@ describe('the chains of a thread', () => {
   it.effect(
     'the end of a run that was never started holds neither member',
     () =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          // It names its run and no attempt: none has started.
-          const end = yield* withTask(ids.task, ({ append }) =>
-            append({
-              type: 'run.ended',
-              payload: { state: 'cancelled', active_ms: 0 },
-              actor: engine,
-              run: ids.run,
-            }),
+          const of = yield* taskAndRun
+          // It names its run and no attempt: none has started. The row of
+          // the run ends with it, as the end of a run writes it.
+          const end = yield* withTask(of.task, ({ tx, append }) =>
+            Effect.andThen(
+              tx.query(
+                `update runs set state = 'cancelled', over = true where id = $1`,
+                [of.run],
+              ),
+              append({
+                type: 'run.ended',
+                payload: { state: 'cancelled', active_ms: 0 },
+                actor: engine,
+                run: of.run,
+              }),
+            ),
           )
           assert.deepStrictEqual(end.payload, {
             state: 'cancelled',
@@ -202,12 +231,12 @@ describe('the chains of a thread', () => {
   )
 
   it.effect('the second end of an attempt holds neither member', () =>
-    withStore(({ owner }) =>
+    withStore(() =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        yield* started(1)
-        yield* ended(1)
-        const again = yield* ended(1)
+        const of = yield* taskAndRun
+        yield* started(of, 1)
+        yield* ended(of, 1)
+        const again = yield* ended(of, 1)
         assert.deepStrictEqual(again.payload, {
           state: 'succeeded',
           active_ms: 0,
@@ -217,18 +246,18 @@ describe('the chains of a thread', () => {
   )
 
   it.effect('a registered type that ends an attempt gets the two members', () =>
-    withStore(({ owner }) =>
+    withStore(() =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        yield* started(1)
-        const one = yield* message('one')
-        const end = yield* lost({ run: ids.run, attempt: 1 })
+        const of = yield* taskAndRun
+        yield* started(of, 1)
+        const one = yield* message(of, 'one')
+        const end = yield* lost(of.task, { run: of.run, attempt: 1 })
         assert.deepStrictEqual(end.payload, {
           stream_events: 1,
           stream_hash: one.hash,
         })
         // The chain is closed.
-        assert.include(yield* defectOf(message('two')), ids.run)
+        assert.include(yield* defectOf(message(of, 'two')), of.run)
       }),
     ),
   )
@@ -236,8 +265,8 @@ describe('the chains of a thread', () => {
   it.effect.each([
     {
       what: 'that names no run',
-      write: () =>
-        withTask(ids.task, ({ append }) =>
+      write: (of: Of) =>
+        withTask(of.task, ({ append }) =>
           append({
             type: 'agent.message',
             payload: { text: 'x' },
@@ -248,31 +277,31 @@ describe('the chains of a thread', () => {
     },
     {
       what: 'whose run is not there',
-      write: () =>
+      write: (of: Of) =>
         Effect.flatMap(newId('run', DateTime.makeUnsafe(0)), (run) =>
-          message('x', 1, run),
+          message(of, 'x', 1, run),
         ),
     },
     {
       what: 'whose attempt is not the newest of its run',
-      write: () =>
-        ended(1).pipe(
-          Effect.andThen(started(2)),
-          Effect.andThen(message('x', 1)),
+      write: (of: Of) =>
+        ended(of, 1).pipe(
+          Effect.andThen(started(of, 2)),
+          Effect.andThen(message(of, 'x', 1)),
         ),
     },
     {
       what: 'after the end of its attempt',
-      write: () => Effect.andThen(ended(1), message('x', 1)),
+      write: (of: Of) => Effect.andThen(ended(of, 1), message(of, 'x', 1)),
     },
   ])('refuses a stream event $what with a defect', ({ write }) =>
-    withStore(({ owner }) =>
+    withStore(() =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        yield* started(1)
-        const message = yield* defectOf(write())
+        const of = yield* taskAndRun
+        yield* started(of, 1)
+        const message = yield* defectOf(write(of))
         assert.include(message, 'agent.message')
-        const events = yield* thread
+        const events = yield* thread(of.task)
         assert.deepStrictEqual(
           events.filter((event) => event.class === 'stream'),
           [],
@@ -286,48 +315,57 @@ describe('the chains of a thread', () => {
   it.effect(
     'refuses an end that names an attempt of a run that never started, with a defect',
     () =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const defect = yield* defectOf(lost({ run: ids.run, attempt: 1 }))
+          const of = yield* taskAndRun
+          const before = yield* thread(of.task)
+          const defect = yield* defectOf(
+            lost(of.task, { run: of.run, attempt: 1 }),
+          )
           assert.include(defect, 'attempt.lost')
-          assert.deepStrictEqual(yield* thread, [])
+          assert.deepStrictEqual(yield* thread(of.task), before)
           // The end of such a run names the run alone.
-          const end = yield* lost({ run: ids.run })
-          assert.strictEqual(end.run, ids.run)
+          const end = yield* lost(of.task, { run: of.run })
+          assert.strictEqual(end.run, of.run)
           assert.strictEqual(end.attempt, undefined)
         }),
       ),
   )
 
   it.effect.each([
-    { what: 'that names no run', write: () => lost({ attempt: 1 }) },
+    {
+      what: 'that names no run',
+      write: (of: Of) => lost(of.task, { attempt: 1 }),
+    },
     {
       what: 'whose run is not there',
-      write: () =>
+      write: (of: Of) =>
         Effect.flatMap(newId('run', DateTime.makeUnsafe(0)), (run) =>
-          lost({ run, attempt: 1 }),
+          lost(of.task, { run, attempt: 1 }),
         ),
     },
-    { what: 'that names no attempt', write: () => lost({ run: ids.run }) },
+    {
+      what: 'that names no attempt',
+      write: (of: Of) => lost(of.task, { run: of.run }),
+    },
     {
       what: 'whose attempt is not the newest of its run',
       // The first attempt ends, so that the second one can start.
-      write: () =>
-        ended(1).pipe(
-          Effect.andThen(started(2)),
-          Effect.andThen(lost({ run: ids.run, attempt: 1 })),
+      write: (of: Of) =>
+        ended(of, 1).pipe(
+          Effect.andThen(started(of, 2)),
+          Effect.andThen(lost(of.task, { run: of.run, attempt: 1 })),
         ),
     },
   ])('refuses an end of an attempt $what with a defect', ({ write }) =>
-    withStore(({ owner }) =>
+    withStore(() =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        yield* started(1)
-        yield* message('one')
-        const defect = yield* defectOf(write())
+        const of = yield* taskAndRun
+        yield* started(of, 1)
+        yield* message(of, 'one')
+        const defect = yield* defectOf(write(of))
         assert.include(defect, 'attempt.lost')
-        const events = yield* thread
+        const events = yield* thread(of.task)
         assert.isFalse(events.some((event) => event.type === 'attempt.lost'))
       }),
     ),
@@ -336,23 +374,24 @@ describe('the chains of a thread', () => {
   it.effect.each([
     {
       what: 'whose run is not there',
-      write: () =>
+      write: (of: Of) =>
         Effect.flatMap(newId('run', DateTime.makeUnsafe(0)), (run) =>
-          started(1, run),
+          started(of, 1, run),
         ),
     },
     {
       what: 'of an attempt that is not newer than the newest',
-      write: () => Effect.andThen(started(2), started(2)),
+      write: (of: Of) => Effect.andThen(started(of, 2), started(of, 2)),
     },
   ])('refuses a run.started $what with a defect', ({ write }) =>
-    withStore(({ owner }) =>
+    withStore(() =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        const message = yield* defectOf(write())
+        const of = yield* taskAndRun
+        const before = (yield* thread(of.task)).length
+        const message = yield* defectOf(write(of))
         assert.include(message, 'run.started')
-        const events = yield* thread
-        assert.isAtMost(events.length, 1)
+        const events = yield* thread(of.task)
+        assert.isAtMost(events.length, before + 1)
       }),
     ),
   )
@@ -360,14 +399,15 @@ describe('the chains of a thread', () => {
   it.effect('locks the row of the run after the task for a stream event', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        const start = yield* started(1)
+        const of = yield* taskAndRun
+        const before = yield* thread(of.task)
+        const start = yield* started(of, 1)
         const locked = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
         const holder = yield* Effect.forkChild(
           owner.transaction((tx) =>
             tx
-              .query('select 1 from runs where id = $1 for update', [ids.run])
+              .query('select 1 from runs where id = $1 for update', [of.run])
               .pipe(
                 Effect.andThen(Deferred.succeed(locked, undefined)),
                 Effect.andThen(Deferred.await(release)),
@@ -375,16 +415,21 @@ describe('the chains of a thread', () => {
           ),
         )
         yield* Deferred.await(locked)
-        const writer = yield* Effect.forkChild(message('one'))
+        const writer = yield* Effect.forkChild(message(of, 'one'))
         yield* untilWaiting(owner, 1)
         // The writer holds the lock of the task while it waits for the run.
-        const other = yield* Effect.forkChild(comment('later'))
+        const other = yield* Effect.forkChild(comment(of.task, 'later'))
         yield* untilWaiting(owner, 2)
         yield* Deferred.succeed(release, undefined)
         yield* Fiber.join(holder)
         const one = yield* Fiber.join(writer)
         const later = yield* Fiber.join(other)
-        assert.deepStrictEqual(yield* thread, [start, one, later])
+        assert.deepStrictEqual(yield* thread(of.task), [
+          ...before,
+          start,
+          one,
+          later,
+        ])
       }),
     ),
   )
@@ -395,30 +440,31 @@ describe('the chains of a thread', () => {
   it.effect(
     'refuses a run.started while the attempt before it is open, and keeps its chain',
     () =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const start = yield* started(1)
-          const one = yield* message('one')
-          const refused = yield* defectOf(started(2))
+          const of = yield* taskAndRun
+          const before = yield* thread(of.task)
+          const start = yield* started(of, 1)
+          const one = yield* message(of, 'one')
+          const refused = yield* defectOf(started(of, 2))
           assert.include(refused, 'run.started')
           assert.include(refused, 'open')
-          const end = yield* ended(1)
+          const end = yield* ended(of, 1)
           assert.deepStrictEqual(end.payload, {
             state: 'succeeded',
             active_ms: 0,
             stream_events: 1,
             stream_hash: one.hash,
           })
-          const events = yield* thread
+          const events = yield* thread(of.task)
           assert.deepStrictEqual(
             events.map((event) => event.cursor),
-            [start.cursor, one.cursor, end.cursor],
+            [...before, start, one, end].map((event) => event.cursor),
           )
           const database = yield* Database
-          assert.deepStrictEqual(yield* verifyThread(database, ids.task), {
+          assert.deepStrictEqual(yield* verifyThread(database, of.task), {
             fits: true,
-            events: 3,
+            events: before.length + 3,
           })
         }),
       ),
@@ -428,31 +474,34 @@ describe('the chains of a thread', () => {
   // brought its own would be stored where no chain is open, and the check of
   // the thread would then refuse the thread.
   it.effect.each([
-    { what: 'of an open attempt', before: () => started(1) },
-    { what: 'of a run that was never started', before: () => Effect.void },
+    { what: 'of an open attempt', before: (of: Of) => started(of, 1) },
+    {
+      what: 'of a run that was never started',
+      before: (_: Of) => Effect.void,
+    },
     {
       what: 'of an attempt that has ended',
-      before: () => Effect.andThen(started(1), ended(1)),
+      before: (of: Of) => Effect.andThen(started(of, 1), ended(of, 1)),
     },
   ])(
     'refuses an end $what whose caller gives a member of the chain',
     ({ before }) =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          yield* before()
-          const count = (yield* thread).length
+          const of = yield* taskAndRun
+          yield* before(of)
+          const count = (yield* thread(of.task)).length
           for (const member of [
             { stream_events: 0 },
             { stream_hash: '0'.repeat(64) },
           ]) {
             const refused = yield* defectOf(
-              withTask(ids.task, ({ append }) =>
+              withTask(of.task, ({ append }) =>
                 append({
                   type: 'run.ended',
                   payload: { state: 'succeeded', active_ms: 0, ...member },
                   actor: engine,
-                  run: ids.run,
+                  run: of.run,
                   attempt: 1,
                 }),
               ),
@@ -460,24 +509,24 @@ describe('the chains of a thread', () => {
             assert.include(refused, 'run.ended')
             assert.include(refused, Object.keys(member)[0] ?? '')
           }
-          assert.strictEqual((yield* thread).length, count)
+          assert.strictEqual((yield* thread(of.task)).length, count)
         }),
       ),
   )
 
   it.effect('run.started writes one raw transcript row for each attempt', () =>
-    withStore(({ app, owner }) =>
+    withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        yield* started(1)
-        yield* ended(1)
-        yield* started(2)
+        const of = yield* taskAndRun
+        yield* started(of, 1)
+        yield* ended(of, 1)
+        yield* started(of, 2)
         const rows = yield* app.query(
           'select run, attempt, task, state from transcripts order by attempt',
         )
         assert.deepStrictEqual(rows, [
-          { run: ids.run, attempt: 1, task: ids.task, state: 'stored' },
-          { run: ids.run, attempt: 2, task: ids.task, state: 'stored' },
+          { run: of.run, attempt: 1, task: of.task, state: 'stored' },
+          { run: of.run, attempt: 2, task: of.task, state: 'stored' },
         ])
       }),
     ),
@@ -485,34 +534,40 @@ describe('the chains of a thread', () => {
 })
 
 // A thread with two attempts of one run and output in each.
-const twoAttempts = Effect.gen(function* () {
-  yield* comment('first')
-  yield* started(1)
-  const one = yield* message('one')
-  const two = yield* message('two')
-  const three = yield* message('three')
-  const end = yield* ended(1)
-  yield* started(2)
-  const four = yield* message('four', 2)
-  yield* ended(2)
-  return { one, two, three, end, four }
-})
+const twoAttempts = (of: Of) =>
+  Effect.gen(function* () {
+    yield* comment(of.task, 'first')
+    yield* started(of, 1)
+    const one = yield* message(of, 'one')
+    const two = yield* message(of, 'two')
+    const three = yield* message(of, 'three')
+    const end = yield* ended(of, 1)
+    yield* started(of, 2)
+    const four = yield* message(of, 'four', 2)
+    yield* ended(of, 2)
+    return { one, two, three, end, four }
+  })
 
-const deleteByHand = (owner: Database['Service'], cursor: string) =>
+const deleteByHand = (
+  owner: Database['Service'],
+  task: string,
+  cursor: string,
+) =>
   owner.query('delete from events where task = $1 and cursor = $2', [
-    ids.task,
+    task,
     cursor,
   ])
 
 describe('the check of the output of an attempt', () => {
   it.effect('fits a thread with two attempts and output in each', () =>
-    withStore(({ app, owner }) =>
+    withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        yield* twoAttempts
-        assert.deepStrictEqual(yield* verifyThread(app, ids.task), {
+        const of = yield* taskAndRun
+        const before = (yield* thread(of.task)).length
+        yield* twoAttempts(of)
+        assert.deepStrictEqual(yield* verifyThread(app, of.task), {
           fits: true,
-          events: 9,
+          events: before + 9,
         })
       }),
     ),
@@ -523,10 +578,10 @@ describe('the check of the output of an attempt', () => {
     () =>
       withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const { three, end } = yield* twoAttempts
-          yield* deleteByHand(owner, three.cursor)
-          assert.deepStrictEqual(yield* verifyThread(app, ids.task), {
+          const of = yield* taskAndRun
+          const { three, end } = yield* twoAttempts(of)
+          yield* deleteByHand(owner, of.task, three.cursor)
+          assert.deepStrictEqual(yield* verifyThread(app, of.task), {
             fits: false,
             cursor: end.cursor,
             type: 'run.ended',
@@ -541,12 +596,12 @@ describe('the check of the output of an attempt', () => {
     () =>
       withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const { one, two, three, end } = yield* twoAttempts
+          const of = yield* taskAndRun
+          const { one, two, three, end } = yield* twoAttempts(of)
           for (const event of [one, two, three]) {
-            yield* deleteByHand(owner, event.cursor)
+            yield* deleteByHand(owner, of.task, event.cursor)
           }
-          assert.deepStrictEqual(yield* verifyThread(app, ids.task), {
+          assert.deepStrictEqual(yield* verifyThread(app, of.task), {
             fits: false,
             cursor: end.cursor,
             type: 'run.ended',
@@ -559,10 +614,10 @@ describe('the check of the output of an attempt', () => {
   it.effect('names the stream event that follows a deleted one', () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        const { two, three } = yield* twoAttempts
-        yield* deleteByHand(owner, two.cursor)
-        assert.deepStrictEqual(yield* verifyThread(app, ids.task), {
+        const of = yield* taskAndRun
+        const { two, three } = yield* twoAttempts(of)
+        yield* deleteByHand(owner, of.task, two.cursor)
+        assert.deepStrictEqual(yield* verifyThread(app, of.task), {
           fits: false,
           cursor: three.cursor,
           type: 'agent.message',
@@ -577,13 +632,13 @@ describe('a thread with output', () => {
   it.effect(
     'has as its head its newest process event, also when a stream event is newer',
     () =>
-      withStore(({ app, owner }) =>
+      withStore(({ app }) =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const start = yield* started(1)
-          yield* message('one')
-          assert.deepStrictEqual(yield* threadHead(app, ids.task), {
-            task: ids.task,
+          const of = yield* taskAndRun
+          const start = yield* started(of, 1)
+          yield* message(of, 'one')
+          assert.deepStrictEqual(yield* threadHead(app, of.task), {
+            task: of.task,
             cursor: start.cursor,
             hash: start.hash,
           })
@@ -592,19 +647,20 @@ describe('a thread with output', () => {
   )
 
   it.effect('is read for one class alone', () =>
-    withStore(({ app, owner }) =>
+    withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        const first = yield* comment('first')
-        const start = yield* started(1)
-        const one = yield* message('one')
-        const end = yield* ended(1)
+        const of = yield* taskAndRun
+        const before = yield* thread(of.task)
+        const first = yield* comment(of.task, 'first')
+        const start = yield* started(of, 1)
+        const one = yield* message(of, 'one')
+        const end = yield* ended(of, 1)
         assert.deepStrictEqual(
-          yield* readThread(app, ids.task, { class: 'process' }),
-          [first, start, end],
+          yield* readThread(app, of.task, { class: 'process' }),
+          [...before, first, start, end],
         )
         assert.deepStrictEqual(
-          yield* readThread(app, ids.task, { class: 'stream' }),
+          yield* readThread(app, of.task, { class: 'stream' }),
           [one],
         )
       }),

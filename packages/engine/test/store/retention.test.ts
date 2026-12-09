@@ -2,28 +2,29 @@ import { assert, describe, it } from '@effect/vitest'
 import { Cause, DateTime, Deferred, Effect, Exit, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
+import { createTask } from '../../src/engine/create.ts'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import { sha256 } from '../../src/store/hash.ts'
-import { newId } from '../../src/store/ids.ts'
 import { applyRetention } from '../../src/store/retention.ts'
 import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
 import { type TestDatabaseService, testDatabase } from '../helpers/database.ts'
-import {
-  applyFiles,
-  fixtureFiles,
-  insertStartedTask,
-  named,
-} from '../helpers/snapshots.ts'
-import { insertRun } from '../helpers/store.ts'
+import { newTask, queuedRun } from '../helpers/engine.ts'
+import { byHand } from '../helpers/fold.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 
 const engine: Actor = { kind: 'engine', id: 'engine' }
 const planner: Actor = { kind: 'agent', id: 'planner' }
 
 const day = 86_400_000
+
+// The number of events that the engine writes when it creates a task of the
+// fixture: `task.created`, `stage.entered` of the loop, `loop.round_started`,
+// `stage.entered` of `plan` and `run.queued`.
+const created = 5
 
 /**
  * The files of the fixture with another `retention`: a time such as `1d`, or
@@ -74,22 +75,16 @@ const applyProject = (
   })
 
 /**
- * A task of the project with one attempt of one run that wrote `messages`,
- * and the events of the thread that the test needs.
+ * A task of the project with one attempt of the run that the engine queued,
+ * which wrote `messages`, and the events of the thread that the test needs.
  */
 const taskWithOutput = (
-  database: TestDatabaseService,
   project: string,
-  options: { readonly number?: number; readonly messages?: number } = {},
+  options: { readonly messages?: number } = {},
 ) =>
   Effect.gen(function* () {
-    const { task } = yield* insertStartedTask(
-      database,
-      project,
-      options.number ?? 1,
-    )
-    const run = yield* newId('run', yield* DateTime.now)
-    yield* insertRun(database.owner, { id: run, task })
+    const { id: task } = yield* createTask(newTask(project))
+    const run = yield* queuedRun(task)
     const started = yield* withTask(task, ({ append }) =>
       append({
         type: 'run.started',
@@ -114,17 +109,35 @@ const taskWithOutput = (
         ),
       )
     }
-    const ended = yield* withTask(task, ({ append }) =>
-      append({
-        type: 'run.ended',
-        payload: { state: 'succeeded', active_ms: 0 },
-        actor: engine,
-        run,
-        attempt: 1,
-      }),
-    )
+    const ended = yield* endAttempt(task, run, 1, 'succeeded')
     return { task, run, started, messages, ended }
   })
+
+/**
+ * Appends the end of an attempt. The change writes the row of the run as the
+ * end of a run does, so that the row and the fold of the thread agree.
+ */
+const endAttempt = (
+  task: string,
+  run: string,
+  attempt: number,
+  state: 'succeeded' | 'failed',
+) =>
+  withTask(task, ({ tx, append }) =>
+    Effect.andThen(
+      tx.query('update runs set state = $2, over = true where id = $1', [
+        run,
+        state,
+      ]),
+      append({
+        type: 'run.ended',
+        payload: { state, active_ms: 0 },
+        actor: engine,
+        run,
+        attempt,
+      }),
+    ),
+  )
 
 /** Ends a task: `finished` or `cancelled`. */
 const end = (task: string, state: 'finished' | 'cancelled' = 'finished') =>
@@ -171,7 +184,7 @@ describe('the function of the database that deletes the stream events of a task'
     withDatabase((database) =>
       Effect.gen(function* () {
         const project = yield* applyProject()
-        const { task } = yield* taskWithOutput(database, project)
+        const { task } = yield* taskWithOutput(project)
         yield* end(task)
         const error = yield* Effect.flip(deleteStreamEvents(database.app, task))
         assert.instanceOf(error, DatabaseError)
@@ -189,7 +202,7 @@ describe('the function of the database that deletes the stream events of a task'
     withDatabase((database) =>
       Effect.gen(function* () {
         const project = yield* applyProject()
-        const { task } = yield* taskWithOutput(database, project)
+        const { task } = yield* taskWithOutput(project)
         yield* appendApplied(task, 2)
         const error = yield* Effect.flip(deleteStreamEvents(database.app, task))
         assert.instanceOf(error, DatabaseError)
@@ -210,7 +223,7 @@ describe('the function of the database that deletes the stream events of a task'
     withDatabase((database) =>
       Effect.gen(function* () {
         const project = yield* applyProject()
-        const { task, run } = yield* taskWithOutput(database, project)
+        const { task, run } = yield* taskWithOutput(project)
         const second = { actor: engine, run, attempt: 2 } as const
         yield* withTask(task, ({ append }) =>
           append({ type: 'run.started', payload: {}, ...second }),
@@ -244,7 +257,7 @@ describe('the function of the database that deletes the stream events of a task'
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task } = yield* taskWithOutput(database, project)
+          const { task } = yield* taskWithOutput(project)
           yield* end(task)
           yield* TestClock.adjust(day)
           const applied = yield* appendApplied(task, 2)
@@ -299,10 +312,10 @@ describe('retention', () => {
   it.effect(
     'keeps the output until the time has passed: one second before nothing is deleted, and at the time it is',
     () =>
-      withDatabase(({ app, ...database }) =>
+      withDatabase(({ app }) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task } = yield* taskWithOutput({ app, ...database }, project)
+          const { task } = yield* taskWithOutput(project)
           yield* end(task)
           yield* TestClock.adjust(90 * day - 1_000)
           assert.strictEqual(yield* applyRetention(), 0)
@@ -320,7 +333,7 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task } = yield* taskWithOutput(database, project, {
+          const { task } = yield* taskWithOutput(project, {
             messages: 3,
           })
           yield* end(task)
@@ -348,7 +361,7 @@ describe('retention', () => {
     withDatabase((database) =>
       Effect.gen(function* () {
         const project = yield* applyProject()
-        const { task, run } = yield* taskWithOutput(database, project)
+        const { task, run } = yield* taskWithOutput(project)
         // A second attempt, and a third whose row was given up before.
         for (const attempt of [2, 3]) {
           yield* withTask(task, ({ append }) =>
@@ -360,15 +373,7 @@ describe('retention', () => {
               attempt,
             }),
           )
-          yield* withTask(task, ({ append }) =>
-            append({
-              type: 'run.ended',
-              payload: { state: 'failed', active_ms: 0 },
-              actor: engine,
-              run,
-              attempt,
-            }),
-          )
+          yield* endAttempt(task, run, attempt, 'failed')
         }
         yield* database.owner.query(
           `update transcripts set state = 'unwanted' where attempt = 3`,
@@ -401,10 +406,7 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, messages, ended } = yield* taskWithOutput(
-            database,
-            project,
-          )
+          const { task, messages, ended } = yield* taskWithOutput(project)
           // No stream type of this issue holds a reference, so the owner
           // writes the references by hand.
           const [one, two] = messages
@@ -443,10 +445,10 @@ describe('retention', () => {
   )
 
   it.effect('reads the time inside a transaction', () =>
-    withDatabase((database) =>
+    withDatabase(() =>
       Effect.gen(function* () {
         const project = yield* applyProject()
-        const { task } = yield* taskWithOutput(database, project)
+        const { task } = yield* taskWithOutput(project)
         yield* end(task)
         yield* TestClock.adjust(90 * day)
         // A clock that asks twice for the id of the transaction it reads on,
@@ -477,7 +479,7 @@ describe('retention', () => {
     withDatabase((database) =>
       Effect.gen(function* () {
         const project = yield* applyProject()
-        const { task } = yield* taskWithOutput(database, project)
+        const { task } = yield* taskWithOutput(project)
         yield* end(task)
         yield* TestClock.adjust(90 * day)
         assert.strictEqual(yield* applyRetention(), 1)
@@ -496,9 +498,9 @@ describe('retention', () => {
         Effect.gen(function* () {
           const project = yield* applyProject()
           const kept = yield* applyProject({ stream: null, name: 'kept' })
-          const cancelled = yield* taskWithOutput(database, project)
-          const open = yield* taskWithOutput(database, project, { number: 2 })
-          const other = yield* taskWithOutput(database, kept)
+          const cancelled = yield* taskWithOutput(project)
+          const open = yield* taskWithOutput(project)
+          const other = yield* taskWithOutput(kept)
           yield* end(cancelled.task, 'cancelled')
           yield* end(other.task)
           yield* TestClock.adjust(365 * day)
@@ -516,7 +518,7 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject({ stream: null })
-          const { task } = yield* taskWithOutput(database, project)
+          const { task } = yield* taskWithOutput(project)
           yield* end(task)
           yield* TestClock.adjust(2 * day)
           assert.strictEqual(yield* applyRetention(), 0)
@@ -533,7 +535,7 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task } = yield* taskWithOutput(database, project)
+          const { task } = yield* taskWithOutput(project)
           yield* end(task)
           yield* TestClock.adjust(90 * day)
           // Two rounds find the task and wait behind a holder of its lock.
@@ -573,11 +575,13 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task } = yield* taskWithOutput(database, project)
+          const { task } = yield* taskWithOutput(project)
           yield* end(task)
           yield* TestClock.adjust(90 * day)
           const locked = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
+          // Nothing opens a task again in 0.1, so the change does it by hand.
+          yield* byHand(database.owner, task, 'the task is opened by hand')
           const reopen = yield* Effect.forkChild(
             withTask(task, ({ append, save }) =>
               Effect.gen(function* () {
@@ -611,7 +615,7 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task } = yield* taskWithOutput(database, project)
+          const { task } = yield* taskWithOutput(project)
           yield* end(task)
           yield* TestClock.adjust(90 * day)
           const locked = yield* Deferred.make<void>()
@@ -644,7 +648,7 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, run } = yield* taskWithOutput(database, project)
+          const { task, run } = yield* taskWithOutput(project)
           const second = { actor: engine, run, attempt: 2 } as const
           yield* withTask(task, ({ append }) =>
             append({ type: 'run.started', payload: {}, ...second }),
@@ -662,18 +666,12 @@ describe('retention', () => {
           yield* TestClock.adjust(90 * day)
           assert.strictEqual(yield* applyRetention(), 0)
           assert.lengthOf(yield* streamOf(database.app, task), 3)
-          yield* withTask(task, ({ append }) =>
-            append({
-              type: 'run.ended',
-              payload: { state: 'failed', active_ms: 0 },
-              ...second,
-            }),
-          )
+          yield* endAttempt(task, run, 2, 'failed')
           assert.strictEqual(yield* applyRetention(), 1)
           assert.lengthOf(yield* streamOf(database.app, task), 0)
           assert.deepStrictEqual(yield* verifyThread(database.app, task), {
             fits: true,
-            events: 7,
+            events: created + 6,
             retention: [
               { run, attempt: 1, stream_events: 2 },
               { run, attempt: 2, stream_events: 1 },
@@ -689,7 +687,7 @@ describe('retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, messages } = yield* taskWithOutput(database, project)
+          const { task, messages } = yield* taskWithOutput(project)
           yield* end(task)
           // A fault by hand: a stream event comes in with retention.applied.
           yield* database.owner.query(`
@@ -742,7 +740,7 @@ describe('the check of a thread after retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, run } = yield* taskWithOutput(database, project, {
+          const { task, run } = yield* taskWithOutput(project, {
             messages: 3,
           })
           yield* end(task)
@@ -750,9 +748,9 @@ describe('the check of a thread after retention', () => {
           yield* applyRetention()
           assert.deepStrictEqual(yield* verifyThread(database.app, task), {
             fits: true,
-            // task.created, run.started, run.ended, task.finished and
-            // retention.applied.
-            events: 5,
+            // The events of the creation, run.started, run.ended,
+            // task.finished and retention.applied.
+            events: created + 4,
             retention: [{ run, attempt: 1, stream_events: 3 }],
           })
         }),
@@ -765,7 +763,7 @@ describe('the check of a thread after retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, ended } = yield* taskWithOutput(database, project)
+          const { task, ended } = yield* taskWithOutput(project)
           yield* end(task)
           yield* database.owner.query(
             `delete from events where task = $1 and class = 'stream'`,
@@ -787,10 +785,7 @@ describe('the check of a thread after retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, messages, ended } = yield* taskWithOutput(
-            database,
-            project,
-          )
+          const { task, messages, ended } = yield* taskWithOutput(project)
           yield* end(task)
           yield* appendApplied(task, 1)
           yield* database.owner.query(
@@ -815,7 +810,7 @@ describe('the check of a thread after retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, run } = yield* taskWithOutput(database, project, {
+          const { task, run } = yield* taskWithOutput(project, {
             messages: 3,
           })
           const second = { actor: engine, run, attempt: 2 } as const
@@ -871,7 +866,7 @@ describe('the check of a thread after retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task } = yield* taskWithOutput(database, project)
+          const { task } = yield* taskWithOutput(project)
           yield* end(task)
           const applied = yield* appendApplied(task, 5)
           yield* deleteStreamEvents(database.app, task)
@@ -893,7 +888,7 @@ describe('the check of a thread after retention', () => {
       withDatabase((database) =>
         Effect.gen(function* () {
           const project = yield* applyProject()
-          const { task, run } = yield* taskWithOutput(database, project)
+          const { task, run } = yield* taskWithOutput(project)
           yield* end(task)
           yield* TestClock.adjust(90 * day)
           assert.strictEqual(yield* applyRetention(), 1)
@@ -903,6 +898,7 @@ describe('the check of a thread after retention', () => {
             `update tasks set state = 'open' where id = $1`,
             [task],
           )
+          yield* byHand(database.owner, task, 'the task is opened by hand')
           const later = { actor: engine, run, attempt: 2 } as const
           yield* withTask(task, ({ append }) =>
             append({ type: 'run.started', payload: {}, ...later }),
@@ -916,16 +912,10 @@ describe('the check of a thread after retention', () => {
               trust: 'agent',
             }),
           )
-          const ended = yield* withTask(task, ({ append }) =>
-            append({
-              type: 'run.ended',
-              payload: { state: 'succeeded', active_ms: 0 },
-              ...later,
-            }),
-          )
+          const ended = yield* endAttempt(task, run, 2, 'succeeded')
           assert.deepStrictEqual(yield* verifyThread(database.app, task), {
             fits: true,
-            events: 8,
+            events: created + 7,
             retention: [{ run, attempt: 1, stream_events: 2 }],
           })
           yield* database.owner.query(

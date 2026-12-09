@@ -1,6 +1,6 @@
 import { Effect } from 'effect'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
-import type { NewTask } from '../../src/engine/create.ts'
+import { createTask, type NewTask } from '../../src/engine/create.ts'
 import { endRun } from '../../src/engine/end-run.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -73,6 +73,17 @@ export const newTask = (project: string, more: Partial<NewTask> = {}) =>
     actor: alice,
     ...more,
   }) satisfies NewTask
+
+/**
+ * Applies `chain` and creates one task in its project. The task has entered
+ * `plan`, and its thread holds `task.created`, `stage.entered` and
+ * `run.queued`.
+ */
+export const createProjectAndTask = Effect.gen(function* () {
+  const { project } = yield* applyProcess(chain)
+  const { id } = yield* createTask(newTask(project))
+  return { project, task: id }
+})
 
 /** The run of the newest `run.queued` event of a thread. */
 export const queuedRun = (task: string) =>
