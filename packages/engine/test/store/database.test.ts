@@ -352,9 +352,8 @@ describe('a transaction', () => {
     }),
   )
 
-  // Live time, as above. The pool of the service holds 10 connections, the
-  // default of pg; the test takes more than that.
-  // Live time, as above.
+  // Live time: the test waits on the network, which the test clock does not
+  // move.
   it.live(
     'that is interrupted when no new connection gets through ends',
     () =>
@@ -392,7 +391,8 @@ describe('a transaction', () => {
     15_000,
   )
 
-  // Live time, as above. The pool holds 10 connections, the default of pg.
+  // Live time: the test waits on the pool, which the test clock does not
+  // move. The pool holds 10 connections, the default of pg.
   it.live('that is interrupted while it waits for a connection ends', () =>
     Effect.gen(function* () {
       const { owner } = yield* testDatabase

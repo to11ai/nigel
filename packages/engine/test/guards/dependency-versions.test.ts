@@ -5,8 +5,7 @@ import { manifests } from './source.ts'
 // version, so that their version changes only by an edit that names it: see
 // "Versions" in docs/design/implementation.md.
 
-// The one list of packages that keep an exact version. Later issues extend
-// it: the protocol libraries.
+// The one list of packages that keep an exact version.
 const exactPackages: ReadonlyArray<string> = [
   'embedded-postgres',
   '@effect/tsgo',

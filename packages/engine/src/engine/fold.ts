@@ -173,7 +173,7 @@ export function foldEvents(
           activeMs: run.activeMs + spent,
           result: hasResult ? payload.result : null,
           // A claimed run that a change cancelled is not yet known to be
-          // over: its runner confirms that, or its lease runs out (#7).
+          // over: its runner confirms that, or its lease runs out.
           over: !(payload.state === 'cancelled' && event.attempt !== undefined),
           hasResult,
         })

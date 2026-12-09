@@ -1,6 +1,6 @@
 // A task enters a stage: the entry gets its number and its key, and a stage
-// that runs gets a run queued (see Where a task stands in the spec of #5 and
-// The process in docs/design/tasks-and-process.md).
+// that runs gets a run queued (see The process in
+// docs/design/tasks-and-process.md).
 
 import { Effect } from 'effect'
 import type { GraphStage } from '../definition/checks/graph.ts'
@@ -92,9 +92,10 @@ export const queueRun = Effect.fnUntraced(function* (
 /**
  * Ends every live run of the task, with the reason of the change: a queued
  * run is cancelled and over, and a claimed run is cancelled and is not yet
- * known to be over (#7 learns that). Its attempt ends with the event, so
- * every later write of that attempt is refused. A move, a cancel and a
- * change to needs decision call it, in their transaction.
+ * known to be over: its runner confirms that, or its lease runs out. Its
+ * attempt ends with the event, so every later write of that attempt is
+ * refused. A move, a cancel and a change to needs decision call it, in their
+ * transaction.
  */
 export const endLiveRuns = Effect.fnUntraced(function* (
   context: TaskContext,

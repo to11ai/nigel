@@ -1,5 +1,4 @@
-// Where a task stands in its process, as the walk reads and changes it (see
-// Where a task stands in the spec of #5).
+// Where a task stands in its process, as the walk reads and changes it.
 
 import { Effect } from 'effect'
 import type { Statements } from '../store/database.ts'

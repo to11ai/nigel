@@ -34,6 +34,9 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 - ESM only (`"type": "module"`). Relative imports carry the `.ts` extension.
 - Only erasable TypeScript syntax: no `enum`, no `namespace`, no parameter properties.
 - No `Bun.*` API in `src/`.
+- A comment says what the code next to it does, or why it is so. A reason starts with `Why` and gives the constraint that holds now, not how the code came to be. A comment does not repeat the name next to it.
+- A comment holds no number of an issue or a pull request and no link to one, no marker such as `TODO` and no plan for later work. These belong to the issue and to the commit message. A guard test enforces the numbers, the links and the markers.
+- A comment names what it means and does not point by position alone ("as above", "see below"). A guard test enforces this. A change that moves or removes code moves or removes its comments with it.
 - The core is `src/definition`, `src/store`, `src/engine` and `src/runs`. It must not mention git, GitHub, repositories or pull requests. A guard test enforces this.
 - The engine never writes a request to a model. The relay forwards requests that a harness wrote. No code in `src/` builds the body of a model request, and no `package.json` of the workspace depends on a model SDK, the provider packages of Effect included. Guard tests enforce both.
 - Every change to a task happens inside `withTask` and appends at least one event. A body that saves the task and appends nothing fails with a defect.

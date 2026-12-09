@@ -1,6 +1,5 @@
 // The conditions of a stage, `when`, `passes` and `stops`, and their record
-// (see Conditions and their record in the spec of #5 and What the record of
-// a condition holds in docs/design/tasks-and-process.md).
+// (see The process in docs/design/tasks-and-process.md).
 
 import { Effect, Result } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'

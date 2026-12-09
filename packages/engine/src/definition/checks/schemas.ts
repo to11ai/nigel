@@ -64,7 +64,7 @@ interface Compiled {
 }
 
 // The declared result of each stage, made once for each read definition.
-// The checks of names and types (#65) read it, and no check calls another.
+// The checks of names and types read it, and no check calls another.
 const analysed = oncePerDefinition(analyse)
 
 export function declaredResults(read: ReadDefinition): DeclaredResults {

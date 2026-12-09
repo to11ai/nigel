@@ -1,5 +1,4 @@
-// The end of a run (see Runs, as far as the engine needs them in the spec of
-// #5). The runner API of #7 calls it, and the tests call it directly.
+// The end of a run. The runner API calls it, and the tests call it directly.
 
 import { Effect } from 'effect'
 import { Database } from '../store/database.ts'

@@ -1,5 +1,5 @@
-// Creating a task (see Creating a task in the spec of #5 and Tasks and the
-// thread in docs/design/tasks-and-process.md).
+// Creating a task (see Tasks and the thread in
+// docs/design/tasks-and-process.md).
 
 import { Effect, Result } from 'effect'
 import { listed, quoted } from '../definition/words.ts'

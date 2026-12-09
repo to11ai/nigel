@@ -1,5 +1,5 @@
-// The one way into "needs decision" (see A task needs a decision in the spec
-// of #5). #125 adds the end of the live runs of the task.
+// The one way into "needs decision" (see Tasks and the thread in
+// docs/design/tasks-and-process.md). It ends the live runs of the task.
 
 import { Effect } from 'effect'
 import type { TaskContext } from '../store/with-task.ts'
