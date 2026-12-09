@@ -141,6 +141,9 @@ const actionResult = (handed: ActionResult) => ({
   exit_code: handed.exit_code,
 })
 
+// What the canonical form of the result as a member adds around the result.
+const wrapper = '{"result":}'
+
 interface ResultError {
   readonly path: string
   readonly message: string
@@ -167,7 +170,8 @@ const actionErrors = Effect.fnUntraced(function* (
     ] satisfies ReadonlyArray<ResultError>
   }
   const limit = defaults.run.resultBytes
-  if (Buffer.byteLength(form.success, 'utf8') > limit) {
+  const size = Buffer.byteLength(form.success, 'utf8') - wrapper.length
+  if (size > limit) {
     return [
       {
         path: '/',

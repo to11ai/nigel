@@ -487,6 +487,37 @@ describe('the end of an attempt', () => {
       ),
   )
 
+  it.effect('takes a result of exactly 256 KB, and refuses one byte more', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(checked)
+        // The canonical form of the result without its log.
+        const frame = '{"coverage":1,"exit_code":0,"log":"","ok":true}'.length
+        const file = (bytes: number) => ({
+          coverage: 1,
+          log: 'x'.repeat(bytes - frame),
+        })
+        const refused = yield* createTask(newTask(project))
+        yield* TestClock.adjust('1 second')
+        const kept = yield* createTask(newTask(project))
+        for (const bytes of [256 * 1024 + 1, 256 * 1024]) {
+          yield* report(yield* claimed, {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0, file: file(bytes) },
+          })
+        }
+        const reasons = []
+        for (const { id } of [refused, kept]) {
+          const end = (yield* eventsOf(id)).find(
+            ({ type }) => type === 'run.ended',
+          )?.payload as { readonly state: string; readonly reason?: string }
+          reasons.push(end.reason ?? end.state)
+        }
+        assert.deepStrictEqual(reasons, ['result_invalid', 'succeeded'])
+      }),
+    ),
+  )
+
   it.effect('does not check the file of a failed command', () =>
     withStore(() =>
       Effect.gen(function* () {
