@@ -32,7 +32,8 @@ export interface RunEnd {
  * the change ended the attempt and counted its active time and its usage:
  * the caller gives 0 ms, and `run.ended` holds no usage. With `held`, the
  * change ended an attempt that its runner still holds: the run keeps its
- * holder and is not yet over, and `run.ended` holds no usage, as for a move.
+ * holder and is not yet over, and `run.ended` holds the usage of the
+ * attempt, as for a move.
  */
 export const recordEnd = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -75,7 +76,6 @@ export const recordEnd = Effect.fnUntraced(function* (
         : { reason: outcome.reason }),
       active_ms: end.activeMs,
       ...(end.afterEnd === true ||
-      held ||
       run?.usage === null ||
       run?.usage === undefined
         ? {}

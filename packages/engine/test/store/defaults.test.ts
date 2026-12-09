@@ -108,9 +108,49 @@ test('a late check and its graces are the ones of the table of default numbers',
   )
 })
 
+test('the give-backs and the tries of a run that could not run are the ones of the table of default numbers', () => {
+  expect(defaultOf('Times a run can be given back')).toBe(
+    `${defaults.lease.giveBacks}`,
+  )
+  const { firstPauseMs, longestPauseMs, giveUpAfterMs } = defaults.couldNotRun
+  expect(defaultOf('A run that could not run is tried again')).toBe(
+    `after ${firstPauseMs / 1000} s, then after twice the pause before, ${longestPauseMs / 60_000} min at most, for ${giveUpAfterMs / 60_000} min`,
+  )
+})
+
 test('the note of a decision is the one of the table of default numbers', () => {
   expect(defaultOf('One note of a decision')).toBe(
     `${defaults.gate.noteBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
+  )
+})
+
+test('the events that a runner appends are limited as the table of default numbers says', () => {
+  const { messages, textBytes, eventBytes } = defaults.runs
+  expect(defaultOf('Agent messages and tool calls of one attempt')).toMatch(
+    new RegExp(`^${messages.toLocaleString('en-US')} events;`),
+  )
+  expect(defaultOf('One tool call event')).toMatch(
+    new RegExp(`^${eventBytes / 1024} KB;`),
+  )
+  expect(defaultOf('One output event')).toBe(`${eventBytes / 1024} KB`)
+  expect(
+    defaultOf(
+      'One update, one question, one agent message or one summary of a compaction',
+    ),
+  ).toBe(`${textBytes / 1024} KB`)
+})
+
+test('one batch of a runner is limited as the table of default numbers says', () => {
+  expect(defaultOf('Events in one batch of a runner')).toBe(
+    `${defaults.runs.batchEvents}`,
+  )
+  expect(defaultOf('The usage of one attempt')).toMatch(
+    new RegExp(
+      `^${defaults.runs.usageBytes / 1024} KB, counted as the bytes of its canonical form;`,
+    ),
+  )
+  expect(defaultOf('The key of one batch of a runner')).toBe(
+    `${defaults.runs.keyBytes} bytes, counted as the bytes of its UTF-8 form`,
   )
 })
 

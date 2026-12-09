@@ -144,6 +144,33 @@
               "entry"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "what": {
+                "type": "string",
+                "enum": [
+                  "message"
+                ]
+              },
+              "run": {
+                "type": "string",
+                "pattern": "^run_[0-9a-hjkmnp-tv-z]{26}$"
+              },
+              "number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "The id of a steering message, its number within its run."
+              }
+            },
+            "required": [
+              "what",
+              "run",
+              "number"
+            ],
+            "additionalProperties": false
           }
         ],
         "description": "A copy that the state of the task kept."

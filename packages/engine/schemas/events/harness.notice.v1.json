@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "description": "What the harness or the runner says about the session."
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "additionalProperties": false
+}

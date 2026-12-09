@@ -5,8 +5,12 @@
 import { Effect, Result } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import {
+  agentGiven,
   type RunSpec,
+  type RunStageKeys,
   recordOf,
+  type Skill,
+  skillNames,
   specOf,
   type Variable,
 } from '../definition/run-spec.ts'
@@ -33,12 +37,15 @@ export interface SpecRun {
  * definition snapshot of the task and the rows of the database alone. It
  * works out the values of `with` of the stage and adds the six variables of
  * nigel to what the definition gives the run. It fails with
- * `SpecRefusedError` when a value of `with` cannot be worked out.
+ * `SpecRefusedError` when a value of `with` cannot be worked out. An agent
+ * run gets the versions that the runner named for the type of its harness in
+ * `harnesses`, and the instructions and the skills whole from the snapshot.
  */
 export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   run: SpecRun,
   attempt: number,
+  harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -57,15 +64,42 @@ export const buildSpec = Effect.fnUntraced(function* (
     )
   }
   const { definition } = snapshot
-  const environmentName =
-    stage.kind === 'agent'
-      ? definition.agents[stage.agent]?.environment
-      : stage.environment
-  const environment =
-    environmentName === undefined
-      ? undefined
-      : definition.environments[environmentName]
-  if (environmentName === undefined || environment === undefined) {
+  let keys: RunStageKeys
+  let environmentName: string
+  if (stage.kind === 'run') {
+    keys = stage
+    environmentName = stage.environment
+  } else {
+    const agent = definition.agents[stage.agent]
+    if (agent === undefined) {
+      return yield* Effect.die(
+        new Error(`the agent of the stage ${run.stage} is not defined`),
+      )
+    }
+    const skills: Array<Skill> = []
+    for (const name of skillNames(agent.skills, stage.skills)) {
+      const files = definition.skills[name]
+      if (files === undefined) {
+        return yield* Effect.die(
+          new Error(
+            `the skill ${name} of the stage ${run.stage} is not defined`,
+          ),
+        )
+      }
+      skills.push({ name, files })
+    }
+    const versions = Object.hasOwn(harnesses, agent.harness.type)
+      ? harnesses[agent.harness.type]
+      : undefined
+    keys = {
+      kind: 'agent',
+      env: stage.env,
+      given: agentGiven(stage.agent, agent, stage, skills, versions),
+    }
+    environmentName = agent.environment
+  }
+  const environment = definition.environments[environmentName]
+  if (environment === undefined) {
     return yield* Effect.die(
       new Error(`the environment of the stage ${run.stage} is not defined`),
     )
@@ -78,7 +112,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   }
   const given = yield* worked(context, graph, at, stage.with)
   return specOf(
-    stage,
+    keys,
     environmentName,
     environment,
     {

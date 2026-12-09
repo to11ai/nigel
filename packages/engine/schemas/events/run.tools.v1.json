@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "runner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id of the runner that holds the attempt."
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The attempt of the run."
+    },
+    "servers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name under which the agent has the tool server."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The tool."
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "The SHA-256 of the name, the description and the input schema of the tool, in the canonical form."
+                }
+              },
+              "required": [
+                "name",
+                "digest"
+              ],
+              "additionalProperties": false
+            },
+            "description": "The tools of the server, in its order."
+          }
+        },
+        "required": [
+          "name",
+          "tools"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Each tool server of the agent."
+    }
+  },
+  "required": [
+    "runner",
+    "attempt",
+    "servers"
+  ],
+  "additionalProperties": false
+}

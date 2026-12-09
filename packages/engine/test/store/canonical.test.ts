@@ -2,6 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import {
   canonical,
+  canonicalExceeds,
   unsafeNumberAt,
   withHalvesReplaced,
 } from '../../src/store/canonical.ts'
@@ -238,4 +239,55 @@ describe('the canonical form', () => {
       assert.strictEqual(yield* canonical(value), '{"a":2,"b":1}')
     }),
   )
+})
+
+describe('whether the canonical form of a value passes a limit, without the form', () => {
+  const bytesOf = (value: unknown) =>
+    Effect.map(canonical(value), (form) => Buffer.byteLength(form, 'utf8'))
+
+  it.effect(
+    'agrees with the form of plain text, on both sides of its size',
+    () =>
+      Effect.gen(function* () {
+        for (const value of [
+          { text: 'x'.repeat(100) },
+          ['a', { b: ['c', 1], d: {} }, 2],
+          'x',
+          {},
+        ]) {
+          const size = yield* bytesOf(value)
+          assert.isFalse(canonicalExceeds(value, size))
+          assert.isTrue(canonicalExceeds(value, size - 1))
+        }
+      }),
+  )
+
+  it.effect('never says that a value passes a limit that its form keeps', () =>
+    Effect.gen(function* () {
+      for (const value of [
+        { text: 'é\u20ac\ud83d\ude00', quote: '"\n\u0001' },
+        [-0.5, 1e21, true, false, null, 123456789],
+        { left: undefined, kept: 'x', 'a name': [] },
+        { '': { '': { '': [] } } },
+      ]) {
+        assert.isFalse(canonicalExceeds(value, yield* bytesOf(value)))
+      }
+    }),
+  )
+
+  it('counts a member that is undefined as nothing, as the form leaves it out', () => {
+    assert.isFalse(canonicalExceeds({ ['n'.repeat(1000)]: undefined, a: 1 }, 7))
+    assert.isTrue(canonicalExceeds({ ['n'.repeat(1000)]: 1, a: 1 }, 7))
+  })
+
+  it('ends for a value that holds itself, and for one that nests too deep', () => {
+    const circle: Array<unknown> = []
+    circle.push(circle, circle)
+    assert.isTrue(canonicalExceeds(circle, 1000))
+    let deep: unknown = 'x'.repeat(5000)
+    for (let level = 0; level < 100; level++) deep = [deep]
+    // The form refuses such a value, and nothing below the limit of the
+    // nesting is read.
+    assert.isFalse(canonicalExceeds(deep, 1000))
+  })
 })

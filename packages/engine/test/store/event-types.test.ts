@@ -103,6 +103,93 @@ describe('the registry of event types', () => {
     expect(fits({ runner: '' })).toBe(false)
   })
 
+  test('holds the events that a runner appends, with the content that each names', () => {
+    const entries = Object.fromEntries(
+      (
+        [
+          'setup.output',
+          'action.output',
+          'agent.message',
+          'tool.call',
+          'usage',
+          'harness.notice',
+          'run.tools',
+          'session.compacted',
+        ] as const
+      ).map((type) => {
+        const { payload: _, ...entry } = eventTypes[type]
+        return [type, entry]
+      }),
+    )
+    const stream = (content: ReadonlyArray<string>) => ({
+      class: 'stream',
+      v: 1,
+      content,
+      endsAttempt: false,
+    })
+    expect(entries).toEqual({
+      'setup.output': stream(['text']),
+      'action.output': stream(['text']),
+      'agent.message': stream(['text']),
+      'tool.call': stream(['title']),
+      usage: stream([]),
+      'harness.notice': stream(['text']),
+      'run.tools': { ...stream([]), class: 'process' },
+      'session.compacted': { ...stream(['summary']), class: 'process' },
+    })
+    const output = Schema.is(eventTypes['setup.output'].payload)
+    const line = {
+      command: 'npm ci',
+      phase: 'setup',
+      stream: 'out',
+      text: 'ok',
+    }
+    expect(output(line)).toBe(true)
+    expect(output({ ...line, phase: 'run' })).toBe(false)
+    expect(output({ ...line, stream: 'stdout' })).toBe(false)
+    // The mark of output that was left out holds the bytes and nothing else.
+    const { phase: _, ...block } = line
+    for (const [type, whole] of [
+      ['setup.output', line],
+      ['action.output', block],
+    ] as const) {
+      const decode = Schema.decodeUnknownExit(eventTypes[type].payload, {
+        onExcessProperty: 'error',
+      })
+      const fits = (payload: unknown) => Exit.isSuccess(decode(payload))
+      expect(fits(whole)).toBe(true)
+      expect(fits({ left_out: 2_097_152 })).toBe(true)
+      expect(fits({ left_out: 0 })).toBe(false)
+      expect(fits({ left_out: 1.5 })).toBe(false)
+      expect(fits({ ...whole, left_out: 1 })).toBe(false)
+    }
+    // The output of an action has no phase.
+    expect(
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(eventTypes['action.output'].payload, {
+          onExcessProperty: 'error',
+        })(line),
+      ),
+    ).toBe(false)
+    const call = Schema.is(eventTypes['tool.call'].payload)
+    const started = {
+      id: 't1',
+      kind: 'execute',
+      title: 'ls',
+      status: 'started',
+    }
+    expect(call(started)).toBe(true)
+    expect(call({ ...started, kind: '*' })).toBe(false)
+    expect(call({ ...started, status: 'cancelled' })).toBe(false)
+    // A harness that reports less leaves the rest out.
+    const usage = Schema.is(eventTypes.usage.payload)
+    expect(usage({})).toBe(true)
+    expect(usage({ cost: { usd: 0.1, source: 'harness' } })).toBe(true)
+    expect(usage({ tokens: [{ model: 'm', kind: 'input', count: -1 }] })).toBe(
+      false,
+    )
+  })
+
   test('holds result.rejected, whose errors are content', () => {
     const { payload, ...entry } = eventTypes['result.rejected']
     expect(entry).toEqual({
@@ -133,6 +220,18 @@ describe('the registry of event types', () => {
     },
     {
       type: 'run.lease_expired',
+      class: 'process',
+      content: [],
+      endsAttempt: true,
+    },
+    {
+      type: 'run.released',
+      class: 'process',
+      content: [],
+      endsAttempt: true,
+    },
+    {
+      type: 'run.retried',
       class: 'process',
       content: [],
       endsAttempt: true,
