@@ -11,7 +11,7 @@ import {
   eventTypeOf,
   noUsage,
   type PayloadOf,
-  type Usage,
+  Usage,
 } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
@@ -65,11 +65,12 @@ const counted: ReadonlySet<string> = new Set<EventType>([
  * attempt of `run.tools` and the attempt of `session.compacted`. An event
  * whose type a runner does not append, whose payload does not fit, or that
  * is above its limit refuses the whole batch with a `RunnerInputError` that
- * names its place, and nothing is written. The agent messages and tool calls
- * above the limit of an attempt are left out. A `usage` event adds to the
- * usage of the run. It answers whether this call stored the batch: a key
- * that was stored before for the run, and a batch that keeps no event,
- * store nothing.
+ * names its place, and nothing is written. So does a batch with more events
+ * than one batch holds, and a key that is empty or too long. The agent
+ * messages and tool calls above the limit of an attempt are left out. A
+ * `usage` event adds to the usage of the run. It answers whether this call
+ * stored the batch: a key that was stored before for the run, and a batch
+ * that keeps no event, store nothing.
  */
 export const appendEvents = (batch: Batch) =>
   Effect.gen(function* () {
@@ -77,6 +78,22 @@ export const appendEvents = (batch: Batch) =>
       return yield* new RunnerInputError({
         input: 'key',
         message: 'a batch has a key, which is not empty',
+      })
+    }
+    const { batchEvents, keyBytes } = defaults.runs
+    if (bytes(batch.key) > keyBytes) {
+      return yield* new RunnerInputError({
+        input: 'key',
+        message: `the key of a batch has at most ${keyBytes} bytes`,
+      })
+    }
+    // Why before the fence: a batch is read, checked and written in one
+    // change under the lock of its task, so its size is bounded before
+    // anything of it is read.
+    if (batch.events.length > batchEvents) {
+      return yield* new RunnerInputError({
+        input: 'events',
+        message: `a batch holds at most ${batchEvents} events, and this one holds ${batch.events.length}`,
       })
     }
     for (const [index, event] of batch.events.entries()) {
@@ -111,14 +128,25 @@ export const appendEvents = (batch: Batch) =>
         // Why nothing when nothing is kept: every change appends an event,
         // and a repeat of the batch would keep nothing as well.
         if (kept.length === 0) return { stored: false }
+        // Why before anything is written: the event that ends the attempt
+        // carries the usage, so a usage that no event can hold would keep
+        // the attempt from ending.
+        for (const event of kept) {
+          if (event.type !== 'usage') continue
+          usage = added(usage, event.payload as PayloadOf<'usage'>)
+          const fault = yield* usageFault(usage)
+          if (fault !== undefined) {
+            return yield* refuse(
+              event.index,
+              `the event ${event.index} (usage) ${fault}`,
+            )
+          }
+        }
         yield* tx.query(
           'insert into batches (run, key, task) values ($1, $2, $3)',
           [run.id, batch.key, context.task.id],
         )
         for (const event of kept) {
-          if (event.type === 'usage') {
-            usage = added(usage, event.payload as PayloadOf<'usage'>)
-          }
           yield* context.append({
             type: event.type as EventType,
             payload: event.payload as PayloadOf<EventType>,
@@ -141,6 +169,8 @@ const refuse = (index: number, message: string) =>
   new RunnerInputError({ input: 'events', event: index, message })
 
 interface CheckedEvent {
+  /** The place of the event in its batch. */
+  readonly index: number
   readonly type: string
   readonly payload: unknown
   readonly actor: Actor
@@ -190,11 +220,14 @@ const checked = Effect.fnUntraced(function* (
     }
     const over = overLimit(event.type, payload, form.success)
     if (over !== undefined) return yield* refuse(index, `${named} ${over}`)
-    events.push(
-      byAgent.has(event.type)
-        ? { type: event.type, payload, actor: agent as Actor, trust: 'agent' }
-        : { type: event.type, payload, actor: runner, trust: 'external' },
-    )
+    events.push({
+      index,
+      type: event.type,
+      payload,
+      ...(byAgent.has(event.type)
+        ? { actor: agent as Actor, trust: 'agent' }
+        : { actor: runner, trust: 'external' }),
+    })
   }
   return events
 })
@@ -258,21 +291,47 @@ const agentOf = Effect.fnUntraced(function* (
   return { kind: 'agent', id: declared.agent } satisfies Actor
 })
 
+// The model and the kind of a count of tokens, as one text.
+const pairOf = (count: { readonly model: string; readonly kind: string }) =>
+  JSON.stringify([count.model, count.kind])
+
 // The usage of the attempt with a usage event added: the newest size of the
 // context, the tokens added for each model and kind, and the newest cost.
+// Why a map: a search of the list for each count would take the square of
+// their number.
 const added = (usage: Usage, report: PayloadOf<'usage'>): Usage => {
-  const tokens = usage.tokens.map((counted) => ({ ...counted }))
+  const counts = new Map(usage.tokens.map((count) => [pairOf(count), count]))
   for (const count of report.tokens ?? []) {
-    const same = tokens.find(
-      ({ model, kind }) => model === count.model && kind === count.kind,
+    const pair = pairOf(count)
+    const before = counts.get(pair)
+    counts.set(
+      pair,
+      before === undefined
+        ? count
+        : { ...before, count: before.count + count.count },
     )
-    if (same === undefined) tokens.push({ ...count })
-    else same.count += count.count
   }
   return {
     ...usage,
     ...(report.context === undefined ? {} : { context: report.context }),
-    tokens,
+    tokens: [...counts.values()],
     ...(report.cost === undefined ? {} : { cost: report.cost }),
   }
 }
+
+// Why the event that ends the attempt could not carry the usage, or nothing:
+// a count that added up to a number which is not safe, or a usage above its
+// limit.
+const usageFault = Effect.fnUntraced(function* (usage: Usage) {
+  const fits = Exit.isSuccess(
+    Schema.decodeUnknownExit(Usage, { onExcessProperty: 'error' })(usage),
+  )
+  if (!fits) {
+    return 'adds up to a count of tokens that is not the same in every language'
+  }
+  const form = yield* Effect.result(canonical(usage))
+  const { usageBytes } = defaults.runs
+  return form._tag === 'Failure' || bytes(form.success) > usageBytes
+    ? `makes the usage of the attempt larger than ${usageBytes / 1024} KB`
+    : undefined
+})

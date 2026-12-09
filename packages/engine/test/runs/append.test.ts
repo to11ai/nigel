@@ -26,9 +26,14 @@ const writtenFrom = (task: string, from: number) =>
       }))
   })
 
+// Why a query: a read of a thread gives one page.
 const countOf = (task: string) =>
   Effect.gen(function* () {
-    return (yield* readThread(yield* Database, task)).length
+    const [row] = yield* (yield* Database).query(
+      'select count(*)::int as events from events where task = $1',
+      [task],
+    )
+    return Number(row?.events)
   })
 
 const usageOf = (run: string) =>
@@ -240,6 +245,67 @@ describe('a batch of a runner', () => {
           // The key was not stored either: a batch that fits is taken under it.
           assert.deepStrictEqual(
             yield* append(plan, 'k1', [message('kept back')]),
+            { stored: true },
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a batch with more events than one batch holds, and takes one that is full',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const before = yield* countOf(plan.task)
+          const full = Array.from(
+            { length: defaults.runs.batchEvents },
+            () => ({
+              type: 'harness.notice',
+              payload: { text: 'a notice' },
+            }),
+          )
+          const error = yield* Effect.flip(
+            append(plan, 'k1', [...full, message('one too many')]),
+          )
+          assert.deepInclude(error, {
+            _tag: 'RunnerInputError',
+            input: 'events',
+          })
+          assert.notProperty(error, 'event')
+          assert.strictEqual(yield* countOf(plan.task), before)
+          assert.deepStrictEqual(yield* append(plan, 'k1', full), {
+            stored: true,
+          })
+          assert.strictEqual(
+            yield* countOf(plan.task),
+            before + defaults.runs.batchEvents,
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a key that is longer than a key may be, counted in bytes, and an empty one',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const before = yield* countOf(plan.task)
+          // Two bytes for each letter in UTF-8.
+          const longest = 'é'.repeat(defaults.runs.keyBytes / 2)
+          for (const key of ['', `${longest}x`]) {
+            const error = yield* Effect.flip(
+              append(plan, key, [message('one')]),
+            )
+            assert.deepInclude(error, {
+              _tag: 'RunnerInputError',
+              input: 'key',
+            })
+          }
+          assert.strictEqual(yield* countOf(plan.task), before)
+          assert.deepStrictEqual(
+            yield* append(plan, longest, [message('one')]),
             { stored: true },
           )
         }),
@@ -476,6 +542,77 @@ describe('a batch of a runner', () => {
           yield* report(plan, { state: 'failed', reason: 'setup_failed' })
           const [ended] = yield* writtenFrom(plan.task, from)
           assert.deepInclude(ended?.payload, { usage: expected })
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a usage event that makes the usage of the attempt too large, and the attempt still ends',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const pairs = (prefix: string) => ({
+            type: 'usage',
+            payload: {
+              tokens: Array.from({ length: 1000 }, (_, index) => ({
+                model: `${prefix}-${index}`,
+                kind: 'input',
+                count: 1,
+              })),
+            },
+          })
+          // The first thousand pairs stay below the limit.
+          yield* append(plan, 'k1', [pairs('model')])
+          const kept = yield* usageOf(plan.run)
+          const before = yield* countOf(plan.task)
+          const error = yield* Effect.flip(
+            append(plan, 'k2', [message('kept back'), pairs('other')]),
+          )
+          assert.deepInclude(error, {
+            _tag: 'RunnerInputError',
+            input: 'events',
+            event: 1,
+          })
+          assert.strictEqual(yield* countOf(plan.task), before)
+          assert.deepStrictEqual(yield* usageOf(plan.run), kept)
+          yield* report(plan, { state: 'failed', reason: 'setup_failed' })
+          const ended = (yield* readThread(yield* Database, plan.task)).find(
+            ({ type }) => type === 'run.ended',
+          )
+          assert.deepInclude(ended?.payload, { usage: kept })
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a usage event whose count adds up to a number that is not safe',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const most = {
+            type: 'usage',
+            payload: {
+              tokens: [
+                {
+                  model: 'opus',
+                  kind: 'input',
+                  count: Number.MAX_SAFE_INTEGER,
+                },
+              ],
+            },
+          }
+          const before = yield* countOf(plan.task)
+          const error = yield* Effect.flip(append(plan, 'k1', [most, most]))
+          assert.deepInclude(error, {
+            _tag: 'RunnerInputError',
+            input: 'events',
+            event: 1,
+          })
+          assert.strictEqual(yield* countOf(plan.task), before)
+          yield* append(plan, 'k1', [most])
+          yield* report(plan, { state: 'failed', reason: 'setup_failed' })
         }),
       ),
   )

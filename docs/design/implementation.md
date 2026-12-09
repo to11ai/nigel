@@ -299,6 +299,9 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One file that an agent attaches | 10 MB |
 | Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
 | One tool call event | 16 KB; longer arguments are cut, and a mark says so |
+| Events in one batch of a runner | 500 |
+| The key of one batch of a runner | 200 bytes, counted as the bytes of its UTF-8 form |
+| The usage of one attempt | 64 KB, counted as the bytes of its canonical form; a usage event that would pass it refuses its batch |
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
 | Rounds of a loop that declares no `max` | 3 |

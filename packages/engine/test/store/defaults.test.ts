@@ -117,3 +117,17 @@ test('the events that a runner appends are limited as the table of default numbe
     ),
   ).toBe(`${textBytes / 1024} KB`)
 })
+
+test('one batch of a runner is limited as the table of default numbers says', () => {
+  expect(defaultOf('Events in one batch of a runner')).toBe(
+    `${defaults.runs.batchEvents}`,
+  )
+  expect(defaultOf('The usage of one attempt')).toMatch(
+    new RegExp(
+      `^${defaults.runs.usageBytes / 1024} KB, counted as the bytes of its canonical form;`,
+    ),
+  )
+  expect(defaultOf('The key of one batch of a runner')).toBe(
+    `${defaults.runs.keyBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
+})
