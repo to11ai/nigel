@@ -46,6 +46,19 @@ export interface NewEvent<T extends EventType = EventType> {
   readonly attempt?: number
 }
 
+/**
+ * A copy that a removal emptied, as the task keeps it. A removed result is
+ * `decided` once a move decided how the task goes on without it. Why with
+ * the task: the entry of `payload.removed` stays as it is, because its
+ * schema refuses another member.
+ */
+export type KeptCopy =
+  | Exclude<Emptied, { readonly what: 'result' }>
+  | (Extract<Emptied, { readonly what: 'result' }> & {
+      readonly decided?: true
+    })
+type Emptied = PayloadOf<'payload.removed'>['emptied'][number]
+
 /** The fields of a task that a change can save. */
 export interface TaskPatch {
   readonly title?: string
@@ -64,6 +77,8 @@ export interface TaskPatch {
   readonly reason?: string | null
   /** The latest result of each stage. */
   readonly results?: Readonly<Record<string, unknown>>
+  /** The copies that removals emptied, in their order. */
+  readonly emptied?: ReadonlyArray<KeptCopy>
   /** The active time of the task in milliseconds. */
   readonly activeMs?: number
   /** The limit of the active time that a raise set, in milliseconds. */
@@ -81,6 +96,7 @@ const patchColumns = {
   timeLimitMs: 'time_limit_ms',
   reason: 'reason',
   results: 'results',
+  emptied: 'emptied',
   activeMs: 'active_ms',
 } as const satisfies Record<keyof TaskPatch, string>
 

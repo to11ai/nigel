@@ -11,6 +11,7 @@ import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
+import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
 import type { Verdict } from './state.ts'
 
@@ -40,6 +41,8 @@ export interface FoldedTask {
   /** The round of each loop that the task entered. */
   readonly rounds: Readonly<Record<string, number>>
   readonly results: Readonly<Record<string, unknown>>
+  /** The copies that removals emptied, in their order. */
+  readonly emptied: ReadonlyArray<KeptCopy>
   readonly activeMs: number
   /** The limit of the active time that a raise set, or null. */
   readonly timeLimitMs: number | null
@@ -81,6 +84,7 @@ export function foldEvents(
     if (at >= 0) loops.splice(at)
   }
   const results: Record<string, unknown> = {}
+  let emptied: Array<KeptCopy> = []
   let activeMs = 0
   let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
@@ -188,6 +192,11 @@ export function foldEvents(
           !Object.hasOwn(verdicts, run.stage)
         ) {
           keepResult(run.stage, run.entry)
+          // A new result of the stage ends what a removal of its last one
+          // stopped.
+          emptied = emptied.filter(
+            (copy) => copy.what !== 'result' || copy.stage !== run.stage,
+          )
         }
         break
       }
@@ -227,7 +236,16 @@ export function foldEvents(
         state = 'cancelled'
         reason = null
         break
+      case 'payload.removed':
+        if (Array.isArray(payload.emptied)) {
+          emptied.push(...(payload.emptied as ReadonlyArray<KeptCopy>))
+        }
+        break
       case 'task.moved': {
+        // The move decided every removed result.
+        emptied = emptied.map((copy) =>
+          copy.what === 'result' ? { ...copy, decided: true } : copy,
+        )
         state = 'open'
         reason = null
         stage = null
@@ -255,6 +273,7 @@ export function foldEvents(
     verdicts,
     rounds,
     results,
+    emptied,
     activeMs,
     timeLimitMs,
     runs: Object.fromEntries(

@@ -12,19 +12,22 @@ import type { Trust } from '../store/event.ts'
 import { linkPattern } from '../store/event-types.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { removedRead } from './conditions.ts'
 import { engine } from './enter.ts'
 
 /**
  * Evaluates the artifacts that a stage declares and appends one
  * `artifact.added` for each, a document stored once. It appends nothing and
- * gives false when one cannot be evaluated or its link is no http or https
- * address: the task then needs a decision.
+ * gives false when one cannot be evaluated, reads a result that `removed`
+ * names, or its link is no http or https address: the task then needs a
+ * decision.
  */
 export const attachArtifacts = Effect.fnUntraced(function* (
   context: TaskContext,
   stage: GraphStage,
   variables: ExpressionVariables,
   trust: Trust,
+  removed: ReadonlyArray<string>,
 ) {
   const declared: Readonly<Record<string, unknown>> = stage.stage
   const artifacts = Array.isArray(declared.artifacts) ? declared.artifacts : []
@@ -36,6 +39,12 @@ export const attachArtifacts = Effect.fnUntraced(function* (
     if (!isObject(artifact)) continue
     const title =
       typeof artifact.title === 'string' ? artifact.title : undefined
+    const written = [artifact.url, artifact.document].filter(
+      (text) => typeof text === 'string',
+    )
+    if (written.some((text) => removedRead(text, removed) !== undefined)) {
+      return false
+    }
     if (typeof artifact.url === 'string') {
       const url = yield* Effect.result(evaluateText(artifact.url, variables))
       if (Result.isFailure(url) || !linkPattern.test(url.success)) {
