@@ -158,9 +158,11 @@ export const armActions = (input: TaskArm) =>
     }),
   )
 
-// The class of a fault: the tag of a typed error, or the name of the class
-// of a defect. Why never the message: it can hold content of the task.
-const faultOf = (cause: Cause.Cause<unknown>): string => {
+/**
+ * The class of a fault: the tag of a typed error, or the name of the class
+ * of a defect. Why never the message: it can hold content of the task.
+ */
+export const faultOf = (cause: Cause.Cause<unknown>): string => {
   const fault = Cause.squash(cause)
   if (
     typeof fault === 'object' &&

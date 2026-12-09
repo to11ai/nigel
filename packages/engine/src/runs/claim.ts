@@ -2,7 +2,8 @@
 // the claim starts an attempt with a lease (see Runs and leases in
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { DateTime, Effect } from 'effect'
+import { Cause, DateTime, Effect, Exit } from 'effect'
+import { faultOf } from '../engine/background.ts'
 import { engine } from '../engine/enter.ts'
 import { buildSpec, type RunSpec, recordOf } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
@@ -45,6 +46,12 @@ export interface Claimed {
  * and writes nothing for the others. It gives nothing when it finds none.
  * The change that takes the run builds its spec and appends `run.spec` after
  * `run.started`.
+ *
+ * A run whose change fails is passed over: the change wrote nothing, so the
+ * run stays queued, the log names the run, its task and the class of the
+ * fault, and the claim goes on with the next run. Why: the oldest task comes
+ * first in every claim, so a run that cannot be claimed would otherwise stop
+ * every run behind it, of every project.
  */
 export const claimRun = (claim: Claim) =>
   Effect.gen(function* () {
@@ -61,7 +68,7 @@ export const claimRun = (claim: Claim) =>
       [claim.providers],
     )
     for (const candidate of candidates) {
-      const claimed = yield* withTask(String(candidate.task), (context) =>
+      const change = withTask(String(candidate.task), (context) =>
         Effect.gen(function* () {
           const { tx, task, at, append } = context
           const run = yield* lockRun(tx, task.id, String(candidate.id))
@@ -109,7 +116,19 @@ export const claimRun = (claim: Claim) =>
           } satisfies Claimed
         }),
       )
-      if (claimed !== undefined) return claimed
+      const exit = yield* Effect.exit(change)
+      if (Exit.isSuccess(exit)) {
+        if (exit.value !== undefined) return exit.value
+        continue
+      }
+      if (Cause.hasInterruptsOnly(exit.cause)) {
+        return yield* Effect.failCause(exit.cause)
+      }
+      yield* Effect.logError('a claim passed over a run whose change failed', {
+        run: String(candidate.id),
+        task: String(candidate.task),
+        fault: faultOf(exit.cause),
+      })
     }
     return undefined
   })
