@@ -1,13 +1,13 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
-import { moveTask } from '../../src/engine/move.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
-import { claimed, passing, report } from '../helpers/runner.ts'
+import { claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // The events of a thread from a position on, with who wrote them.
@@ -688,6 +688,93 @@ describe('a batch of a runner', () => {
           assert.deepInclude(expired?.payload, { usage })
           yield* claimed
           assert.deepStrictEqual(yield* usageOf(plan.run), { tokens: [] })
+        }),
+      ),
+  )
+
+  it.effect.each([
+    [
+      'a move',
+      (task: string) =>
+        moveTask({ task, stage: 'plan', writer: 'person', actor: alice }),
+    ],
+    [
+      'a cancel',
+      (task: string) => cancelTask({ task, writer: 'person', actor: alice }),
+    ],
+  ] as const)(
+    '%s that ends a claimed attempt carries its usage, and the run keeps it',
+    ([, change]) =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const usage = {
+            context: { used: 10, size: 100 },
+            tokens: [{ model: 'opus', kind: 'input', count: 5 }],
+            cost: { usd: 0.25, source: 'harness' },
+          }
+          yield* append(plan, 'k1', [{ type: 'usage', payload: usage }])
+          const from = yield* countOf(plan.task)
+          yield* change(plan.task)
+          const ended = (yield* writtenFrom(plan.task, from)).find(
+            ({ type }) => type === 'run.ended',
+          )
+          assert.strictEqual(ended?.attempt, plan.attempt)
+          assert.deepInclude(ended?.payload, { state: 'cancelled', usage })
+          assert.deepStrictEqual(yield* usageOf(plan.run), usage)
+        }),
+      ),
+  )
+
+  it.effect(
+    'the third refused result ends the attempt with its usage, and the run keeps it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const usage = {
+            tokens: [{ model: 'opus', kind: 'input', count: 5 }],
+          }
+          yield* append(plan, 'k1', [{ type: 'usage', payload: usage }])
+          yield* submit(plan, { plan: 1 })
+          yield* submit(plan, { plan: 2 })
+          const from = yield* countOf(plan.task)
+          yield* submit(plan, { plan: 3 })
+          const ended = (yield* writtenFrom(plan.task, from)).find(
+            ({ type }) => type === 'run.ended',
+          )
+          assert.deepInclude(ended?.payload, {
+            state: 'failed',
+            reason: 'result_invalid',
+            usage,
+          })
+          assert.deepStrictEqual(yield* usageOf(plan.run), usage)
+        }),
+      ),
+  )
+
+  it.effect(
+    'a cancel of a run that was queued again carries no usage: the lost lease counted it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const usage = {
+            tokens: [{ model: 'opus', kind: 'input', count: 5 }],
+          }
+          yield* append(plan, 'k1', [{ type: 'usage', payload: usage }])
+          yield* passing('70 seconds')
+          const from = yield* countOf(plan.task)
+          yield* cancelTask({
+            task: plan.task,
+            writer: 'person',
+            actor: alice,
+          })
+          const ended = (yield* writtenFrom(plan.task, from)).find(
+            ({ type }) => type === 'run.ended',
+          )
+          assert.deepInclude(ended?.payload, { state: 'cancelled' })
+          assert.notProperty(ended?.payload, 'usage')
         }),
       ),
   )
