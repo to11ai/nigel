@@ -228,10 +228,12 @@ const heredoc = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][\w-]*))/y
 // a `#` that begins a line or follows a space, outside a quoted text. A shell
 // begins a quoted text at every quote, also inside a word, and the text can
 // go on over several lines. A `\` takes the next character as it is. The
-// lines of a heredoc, up to the line of its word, are text.
+// lines of a heredoc, up to the line of its word, are text. Between `((` and
+// `))` a `<<` shifts and opens no heredoc.
 function commentsOfScript(lines: string[]): Array<[number, string]> {
   const comments: Array<[number, string]> = []
   let quote: string | undefined
+  let arithmetic = 0
   const heredocs: string[] = []
   for (const [index, line] of lines.entries()) {
     if (heredocs.length > 0) {
@@ -244,6 +246,7 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
       heredoc.lastIndex = at
       const opened =
         quote === undefined &&
+        arithmetic === 0 &&
         char === '<' &&
         before !== '<' &&
         line[at + 2] !== '<'
@@ -254,7 +257,13 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
         else if (char === quote) quote = undefined
       } else if (char === '\\') at += 1
       else if (char === '"' || char === "'") quote = char
-      else if (opened !== null) {
+      else if (line.startsWith('((', at)) {
+        arithmetic += 1
+        at += 1
+      } else if (arithmetic > 0 && line.startsWith('))', at)) {
+        arithmetic -= 1
+        at += 1
+      } else if (opened !== null) {
         heredocs.push(opened[1] ?? opened[2] ?? opened[3] ?? '')
         at += opened[0].length - 1
       } else if (char === '#' && (before === undefined || /\s/.test(before))) {

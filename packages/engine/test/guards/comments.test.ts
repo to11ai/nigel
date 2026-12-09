@@ -369,7 +369,7 @@ describe('the guard reads the comments of YAML', () => {
     ],
     [
       'a script with heredocs',
-      "run: |\n  cat <<'EOF' > a.md # one\n  # no\n  EOF\n  cat <<-END\n  # no\n  END\n  echo $((1<<2)) # two\n  cat <<< b\n  pnpm check # three\n",
+      "run: |\n  cat <<'EOF' > a.md # one\n  # no\n  EOF\n  cat <<-END\n  # no\n  END\n  echo $((1<<2)) $((n<<x)) # two\n  cat <<< b\n  pnpm check # three\n",
       [
         [2, 'one'],
         [8, 'two'],
