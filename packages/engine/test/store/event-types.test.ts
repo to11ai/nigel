@@ -28,12 +28,12 @@ describe('the registry of event types', () => {
     })
   })
 
-  test('holds gate.answered, a process event whose note is content', () => {
+  test('holds gate.answered, a process event whose note and payload are content', () => {
     const { payload, ...entry } = eventTypes['gate.answered']
     expect(entry).toEqual({
       class: 'process',
       v: 1,
-      content: ['note'],
+      content: ['note', 'payload'],
       endsAttempt: false,
     })
     const fits = Schema.is(payload)
@@ -48,6 +48,10 @@ describe('the registry of event types', () => {
     }
     expect(fits(answer)).toBe(true)
     expect(fits({ ...answer, note: 'Too broad.' })).toBe(true)
+    expect(
+      fits({ ...answer, state: 'received', payload: { merged: true } }),
+    ).toBe(true)
+    expect(fits({ ...answer, state: 'received', payload: null })).toBe(true)
     // The board, how the subject was shown and the digest take only the
     // forms of 0.1.
     expect(fits({ ...answer, board: 'slack' })).toBe(false)

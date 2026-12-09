@@ -94,10 +94,14 @@ export function byStage<T>(
 export const gateKey = (gate: string, entry: number) => `${gate}:${entry}`
 
 /**
- * The result of an approval that a person decided, as expressions read it:
- * `approved` and `rejected`, each true or false.
+ * The result of a gate that a person answered, as expressions read it: of
+ * an approval `approved` and `rejected`, each true or false, and of a signal
+ * gate `payload`, the payload that was sent.
  */
-export const decisionResult = (state: 'approved' | 'rejected') => ({
-  approved: state === 'approved',
-  rejected: state === 'rejected',
-})
+export const gateResult = (
+  state: 'approved' | 'rejected' | 'received',
+  payload: unknown,
+) =>
+  state === 'received'
+    ? { payload }
+    : { approved: state === 'approved', rejected: state === 'rejected' }

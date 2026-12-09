@@ -473,12 +473,19 @@ export const eventTypes = {
     payload: Schema.Struct({
       gate: stageName.annotate({ description: 'The name of the gate.' }),
       entry: entryNumber,
-      state: Schema.Literals(['approved', 'rejected']).annotate({
-        description: 'The answer: an approval or a rejection.',
+      state: Schema.Literals(['approved', 'rejected', 'received']).annotate({
+        description:
+          'The answer: an approval or a rejection at an approval, and received for the payload of a signal gate.',
       }),
       note: Schema.optionalKey(
         Schema.String.annotate({
           description: 'The note of the person who decided.',
+        }),
+      ),
+      payload: Schema.optionalKey(
+        Schema.Json.annotate({
+          description:
+            'The payload of a signal gate: the JSON value that the person sent.',
         }),
       ),
       digest: hash.annotate({
@@ -497,7 +504,7 @@ export const eventTypes = {
       }),
       refusals: Schema.optionalKey(gateRefusals),
     }),
-    content: ['note'],
+    content: ['note', 'payload'],
     endsAttempt: false,
   }),
   'gate.opened': eventType({
