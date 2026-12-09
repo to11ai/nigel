@@ -243,9 +243,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 // The mark that opens a heredoc: `-` in group 1 when tabs may stand before
-// the word that ends it, and that word in group 2, 3 or 4. A `<<` before a
-// number shifts it, and `<<<` passes a word.
-const heredoc = /<<(-?)\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][\w-]*))/y
+// the word that ends it, and that word in group 2, 3 or 4. An unquoted word
+// runs up to a space or an operator. A `<<` before a number shifts it, and
+// `<<<` passes a word.
+const heredoc =
+  /<<(-?)\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][^\s;|&()<>'"\\]*))/y
 
 // The comments of a script, by the index of their line. A comment begins at
 // a `#` that begins a word, outside a quoted text: at the start of a line,

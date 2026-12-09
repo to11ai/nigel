@@ -421,6 +421,11 @@ describe('the guard reads the comments of YAML', () => {
       [[9, 'one']],
     ],
     [
+      'a heredoc whose word holds a dot',
+      'run: |\n  cat <<EOF.json\n  # no\n  EOF.json\n  pnpm check # one\n',
+      [[5, 'one']],
+    ],
+    [
       'a word that goes on after a backslash at the end of a line',
       'steps:\n  - run: |\n      echo a\\\n      # no\n      echo b \\\n        # one\n',
       [[6, 'one']],
