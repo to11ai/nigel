@@ -87,13 +87,15 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
   )
   const runs = yield* on.query(
     `select id, stage, entry, kind, state, reason, active_ms, result, over,
-            attempt, holder, usage
+            attempt, holder, usage, lost_attempts
        from runs where task = $1`,
     [task],
   )
   // Why not the subject: the thread holds only its reference and its size.
   const gates = yield* on.query(
-    'select gate, entry, state, digest, role, deadline from gates where task = $1',
+    `select gate, entry, state, digest, role, deadline, answered_by, board,
+            shown, note
+       from gates where task = $1`,
     [task],
   )
   return {
@@ -127,6 +129,7 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
           attempt: run.attempt,
           holder: run.holder,
           usage: run.usage,
+          lostAttempts: run.lost_attempts,
         },
       ]),
     ),
@@ -138,6 +141,10 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
           digest: gate.digest,
           role: gate.role,
           deadline: (gate.deadline as Date).toISOString(),
+          ...(gate.answered_by === null ? {} : { by: gate.answered_by }),
+          ...(gate.board === null ? {} : { board: gate.board }),
+          ...(gate.shown === null ? {} : { shown: gate.shown }),
+          ...(gate.note === null ? {} : { note: gate.note }),
         },
       ]),
     ),

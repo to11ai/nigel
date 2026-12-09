@@ -92,3 +92,12 @@ export function byStage<T>(
  * and of the gate in the fold.
  */
 export const gateKey = (gate: string, entry: number) => `${gate}:${entry}`
+
+/**
+ * The result of an approval that a person decided, as expressions read it:
+ * `approved` and `rejected`, each true or false.
+ */
+export const decisionResult = (state: 'approved' | 'rejected') => ({
+  approved: state === 'approved',
+  rejected: state === 'rejected',
+})

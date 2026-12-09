@@ -25,7 +25,7 @@ import {
   queueRun,
   runKindOf,
 } from './enter.ts'
-import { hasOpened, openGate } from './gates.ts'
+import { gateAnswer, openGate } from './gates.ts'
 import { graphOf } from './graph.ts'
 import { wakeNeeding } from './needs.ts'
 import {
@@ -92,38 +92,46 @@ export const walk = Effect.fnUntraced(function* (
   ) {
     const kind = runKindOf(at)
     const entered = byStage(state.visits, at.name) ?? 0
-    // A gate starts no run. A task that the walk left at a gate before
-    // 0015_gates.sql entered it without opening it: it opens now.
+    // What the entry handed in: the result of its run, or the answer of a
+    // gate, which holds `approved` and `rejected`.
+    let result: unknown
     if (kind === undefined) {
-      if (!(yield* hasOpened(tx, task.id, at.name, entered))) {
+      // A gate starts no run. A task that the walk left at a gate before
+      // 0015_gates.sql entered it without opening it: it opens now.
+      const gate = yield* gateAnswer(tx, task.id, at.name, entered)
+      if (gate === undefined) {
         yield* openGate(context, state, at, entered)
+        return
       }
-      return
+      if (gate.result === undefined) return
+      result = gate.result
+    } else {
+      const run = yield* latestRun(tx, task.id, at.name, entered)
+      // An entry whose run waited for an earlier one is queued now, when
+      // that one is known to be over.
+      if (run === undefined) {
+        yield* queue(context, state, snapshot, at, kind, entered)
+        return
+      }
+      if (live.has(run.state)) return
+      // A run that failed is no verdict on the work, also inside a loop.
+      if (run.state === 'failed') {
+        return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
+      }
+      // A cancelled run ended with a change that set the task to need a
+      // decision; the move after it makes a new entry.
+      if (run.state !== 'succeeded') return
+      result = run.result
     }
-    const run = yield* latestRun(tx, task.id, at.name, entered)
-    // An entry whose run waited for an earlier one is queued now, when
-    // that one is known to be over.
-    if (run === undefined) {
-      yield* queue(context, state, snapshot, at, kind, entered)
-      return
-    }
-    if (live.has(run.state)) return
-    // A run that failed is no verdict on the work, also inside a loop.
-    if (run.state === 'failed') {
-      return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
-    }
-    // A cancelled run ended with a change that set the task to need a
-    // decision; the move after it makes a new entry.
-    if (run.state !== 'succeeded') return
     const entry = byStage(state.visits, at.name) ?? 1
     // The result is kept first, so the conditions read it. A new result of
     // the stage ends what a removal of its last one stopped.
-    state.results = { ...state.results, [at.name]: run.result }
+    state.results = { ...state.results, [at.name]: result }
     state.emptied = state.emptied.filter(
       (copy) => copy.what !== 'result' || copy.stage !== at.name,
     )
     yield* save({ results: state.results, emptied: state.emptied })
-    const variables = variablesOf(graph, task.labels, state, run.result)
+    const variables = variablesOf(graph, task.labels, state, result)
     const removed = undecidedResults(state)
     // The artifacts come from the result before `stops` is read. A model
     // wrote the result of an agent stage.
@@ -141,8 +149,12 @@ export const walk = Effect.fnUntraced(function* (
     if (stops?.value === true) {
       return yield* needDecision(context, 'stopped', at.name)
     }
+    // By its kind an agent stage passes, an action stage when its command
+    // succeeded, and an approval when it was approved.
     let passed =
-      kind === 'agent' || (isObject(run.result) && run.result.ok === true)
+      kind === 'agent' ||
+      (isObject(result) &&
+        result[kind === undefined ? 'approved' : 'ok'] === true)
     // `passes` is read only for a stage that passed by its kind.
     if (passed) {
       const passes = yield* judge(

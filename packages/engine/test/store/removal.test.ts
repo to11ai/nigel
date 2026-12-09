@@ -24,6 +24,7 @@ import {
   createProjectAndTask,
   newTask,
   queuedRun,
+  reject,
   succeed,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
@@ -874,6 +875,38 @@ describe('a removal deletes stored content', () => {
           assert.deepStrictEqual(second.removed && second.same, [
             { cursor: again.cursor, type: 'comment.added' },
           ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'of gate.answered: the note of the gate, and keeps the answer',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const note = 'The plan leaks [REDACTED:sk-secret].'
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* succeed(task, { plan: 'Add GET /health.' })
+          yield* reject(task, 'plan_approval', note)
+          const answered = (yield* thread(task)).find(
+            ({ type }) => type === 'gate.answered',
+          )
+          const reply = yield* remove(task, answered?.cursor ?? '')
+          assert.deepStrictEqual(reply.removed && reply.emptied, [
+            { what: 'gate_answer', gate: 'plan_approval', entry: 1 },
+          ])
+          const [row] = yield* owner.query(
+            `select state, note, answered_by from gates
+              where task = $1 and gate = 'plan_approval' and entry = 1`,
+            [task],
+          )
+          assert.deepStrictEqual(row, {
+            state: 'rejected',
+            note: null,
+            answered_by: alice,
+          })
+          assert.deepStrictEqual(yield* tablesHolding(owner, note), [])
         }),
       ),
   )

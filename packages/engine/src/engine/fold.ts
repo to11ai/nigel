@@ -6,15 +6,15 @@
 import { Effect } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
-import type { Event } from '../store/event.ts'
-import { noUsage } from '../store/event-types.ts'
+import type { Actor, Event } from '../store/event.ts'
+import { noUsage, type PayloadOf } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
-import { gateKey, type Verdict } from './state.ts'
+import { decisionResult, gateKey, type Verdict } from './state.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -33,6 +33,8 @@ export interface FoldedRun {
   readonly holder: string | null
   /** What its newest attempt used, or null before the first one started. */
   readonly usage: unknown
+  /** The attempts whose lease ran out. */
+  readonly lostAttempts: number
 }
 
 /**
@@ -45,6 +47,12 @@ export interface FoldedGate {
   readonly role: string
   /** The deadline, as `gate.opened` writes it. */
   readonly deadline: string
+  /** The person who answered, the board, and how the subject was shown. */
+  readonly by?: Actor
+  readonly board?: PayloadOf<'gate.answered'>['board']
+  readonly shown?: PayloadOf<'gate.answered'>['shown']
+  /** The note of a decision, unless it was removed. */
+  readonly note?: string
 }
 
 /** A task, as the fold gives it. */
@@ -110,8 +118,16 @@ export function foldEvents(
   let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
   const gates: Record<string, FoldedGate> = {}
-  // The result of a stage is the result of its newest run of the entry.
+  // The result of each gate that a person decided, by its key.
+  const answers = new Map<string, unknown>()
+  // The result of a stage is the result of its newest run of the entry, or
+  // the answer of a gate at the entry.
   const keepResult = (name: string, entry: unknown) => {
+    const answer = gateKey(name, Number(entry))
+    if (answers.has(answer)) {
+      results[name] = answers.get(answer)
+      return
+    }
     const run = [...runs.values()].findLast(
       (run) => run.stage === name && run.entry === entry,
     )
@@ -186,6 +202,7 @@ export function foldEvents(
           attempt: null,
           holder: null,
           usage: null,
+          lostAttempts: 0,
           hasResult: false,
         })
         break
@@ -198,6 +215,22 @@ export function foldEvents(
           attempt: event.attempt ?? null,
           holder: typeof payload.runner === 'string' ? payload.runner : null,
           usage: noUsage,
+        })
+        break
+      }
+      case 'run.lease_expired': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        // A run that fails is ended by the run.ended after it.
+        runs.set(event.run, {
+          ...run,
+          state: payload.outcome === 'queued' ? 'queued' : run.state,
+          holder: null,
+          lostAttempts: run.lostAttempts + 1,
+          activeMs: run.activeMs + spent,
+          usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
         })
         break
       }
@@ -262,6 +295,32 @@ export function foldEvents(
           deadline: String(payload.deadline),
         }
         break
+      case 'gate.answered': {
+        const name = String(payload.gate)
+        const key = gateKey(name, Number(payload.entry))
+        const opened = gates[key]
+        if (opened === undefined) break
+        gates[key] = {
+          ...opened,
+          state: String(payload.state),
+          by: event.actor,
+          board: payload.board as NonNullable<FoldedGate['board']>,
+          shown: payload.shown as NonNullable<FoldedGate['shown']>,
+          ...(typeof payload.note === 'string' ? { note: payload.note } : {}),
+        }
+        // The answer is the result of the gate, which the walk keeps before
+        // it reads anything of it, as after a run that succeeded.
+        state = 'open'
+        answers.set(
+          key,
+          decisionResult(payload.state as 'approved' | 'rejected'),
+        )
+        keepResult(name, payload.entry)
+        emptied = emptied.filter(
+          (copy) => copy.what !== 'result' || copy.stage !== name,
+        )
+        break
+      }
       case 'task.needs_decision':
         state = 'needs_decision'
         reason = String(payload.reason)

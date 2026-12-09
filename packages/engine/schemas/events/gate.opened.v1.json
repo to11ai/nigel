@@ -46,7 +46,8 @@
           "description": "The name of a stage of the process."
         },
         "field": {
-          "type": "string"
+          "type": "string",
+          "description": "The field of the result that the subject names."
         }
       },
       "required": [

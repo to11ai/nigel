@@ -75,6 +75,17 @@ export const linkPattern = /^https?:\/\/[^\s"<>\p{Cc}]+$/u
 // A verdict on one entry of a stage.
 const verdict = Schema.Struct({ stage: stageName, entry: entryNumber })
 
+// Where the subject of an approval comes from: a stage, and the field of
+// its result when the subject names one.
+const subjectReference = {
+  stage: stageName,
+  field: Schema.optionalKey(
+    Schema.String.annotate({
+      description: 'The field of the result that the subject names.',
+    }),
+  ),
+}
+
 // The rounds of a loop that used them up.
 const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The rounds of the loop, when a loop used them up.',
@@ -89,6 +100,11 @@ const emptiedCopy = Schema.Union([
   Schema.Struct({ what: Schema.Literal('run_result'), run: runId }),
   Schema.Struct({
     what: Schema.Literal('gate_subject'),
+    gate: stageName,
+    entry: entryNumber,
+  }),
+  Schema.Struct({
+    what: Schema.Literal('gate_answer'),
     gate: stageName,
     entry: entryNumber,
   }),
@@ -186,6 +202,22 @@ const runSpecCommon = {
 
 /** The usage of an attempt that reported none. */
 export const noUsage: Usage = { tokens: [] }
+
+// The members that `append` adds to an event that ends an attempt whose
+// stream chain is open.
+const streamChain = {
+  stream_events: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: 'The number of the stream events of the attempt.',
+    }),
+  ),
+  stream_hash: Schema.optionalKey(
+    hash.annotate({
+      description:
+        'The hash of the last stream event of the attempt, or of its run.started event when it has none.',
+    }),
+  ),
+}
 
 // The title of an artifact. A link can have one, and a document has one.
 const artifactTitle = Schema.String.annotate({
@@ -339,6 +371,38 @@ export const eventTypes = {
     content: ['reads', 'fault'],
     endsAttempt: false,
   }),
+  'gate.answered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      state: Schema.Literals(['approved', 'rejected']).annotate({
+        description: 'The answer: an approval or a rejection.',
+      }),
+      note: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The note of the person who decided.',
+        }),
+      ),
+      digest: hash.annotate({
+        description:
+          'The digest of the open gate, which the answer carried and the engine compared.',
+      }),
+      role: Schema.Literals(['approver', 'owner']).annotate({
+        description: 'The role that the gate asks for.',
+      }),
+      board: Schema.Literals(['cli', 'api']).annotate({
+        description: 'The board that the answer came through.',
+      }),
+      shown: Schema.Literals(['client', 'none']).annotate({
+        description:
+          'How the subject was shown: client when the client declared that it showed the whole subject, none when it declared nothing.',
+      }),
+    }),
+    content: ['note'],
+    endsAttempt: false,
+  }),
   'gate.opened': eventType({
     class: 'process',
     v: 1,
@@ -362,10 +426,7 @@ export const eventTypes = {
           'The digest of the task, the gate, the entry, the subject and the salt of the gate, which an answer carries.',
       }),
       subject: Schema.optionalKey(
-        Schema.Struct({
-          stage: stageName,
-          field: Schema.optionalKey(Schema.String),
-        }).annotate({
+        Schema.Struct(subjectReference).annotate({
           description:
             'Where the subject of an approval comes from: the result of a stage, or one field of it. A signal gate has none.',
         }),
@@ -515,20 +576,35 @@ export const eventTypes = {
             'What the attempt used; nothing for a run that never started.',
         }),
       ),
-      // `append` adds these two when the chain of the attempt is open.
-      stream_events: Schema.optionalKey(
-        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-          description: 'The number of the stream events of the attempt.',
-        }),
-      ),
-      stream_hash: Schema.optionalKey(
-        hash.annotate({
-          description:
-            'The hash of the last stream event of the attempt, or of its run.started event when it has none.',
-        }),
-      ),
+      ...streamChain,
     }),
     content: ['result'],
+    endsAttempt: true,
+  }),
+  'run.lease_expired': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      runner: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The id of the runner that held the attempt.',
+      }),
+      reason: Schema.Literal('deadline').annotate({
+        description:
+          'Why the attempt ended: its deadline passed without a heartbeat.',
+      }),
+      outcome: Schema.Literals(['queued', 'failed']).annotate({
+        description:
+          'What became of the run: queued again for a next attempt, or failed, which the run.ended after it says with its reason.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description:
+          'The active time of the attempt in milliseconds that its last heartbeat reported.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
     endsAttempt: true,
   }),
   'run.queued': eventType({
@@ -724,6 +800,15 @@ export const eventTypes = {
         stageName.annotate({ description: 'The stage that the reason is at.' }),
       ),
       rounds: Schema.optionalKey(rounds),
+      subject: Schema.optionalKey(
+        Schema.Struct({
+          ...subjectReference,
+          absent: Schema.Literals(['missing', 'null', 'removed']),
+        }).annotate({
+          description:
+            'The subject of an approval that is not there when the gate would open, with expression_error: its stage, the field when the subject names one, and whether it is missing, null or a removed result.',
+        }),
+      ),
     }),
     content: [],
     endsAttempt: false,
