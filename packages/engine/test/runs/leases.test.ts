@@ -185,6 +185,29 @@ describe('a heartbeat', () => {
   )
 
   it.effect(
+    'keeps the largest active time of the attempt when an older heartbeat comes late',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id } = yield* createTask(newTask(project))
+          const { run } = yield* claimed
+          yield* heartbeat({
+            attempts: [{ run, attempt: 1, activeMs: 45_000 }],
+          })
+          yield* heartbeat({
+            attempts: [{ run, attempt: 1, activeMs: 30_000 }],
+          })
+          yield* passing('1 minute')
+          const expired = (yield* eventsOf(id)).find(
+            ({ type }) => type === 'run.lease_expired',
+          )
+          assert.deepInclude(expired?.payload, { active_ms: 45_000 })
+        }),
+      ),
+  )
+
+  it.effect(
     'renews a lease after its deadline while the engine has not ended the attempt',
     () =>
       withStore(() =>

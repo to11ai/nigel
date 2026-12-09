@@ -38,10 +38,10 @@ export type Liveness =
 
 /**
  * Renews the lease of each attempt that is alive: its deadline becomes the
- * time of the change plus one lease, and the run keeps the active time that
- * the runner reported. It handles the attempts of one task in one change to
- * that task, one task after another, and it appends no event and saves no
- * task. It answers for each attempt in the order of the heartbeat. An active
+ * time of the change plus one lease, and the run keeps the largest active
+ * time that the runner reported for the attempt. It handles the attempts of
+ * one task in one change to that task, one task after another, and it
+ * appends no event and saves no task. It answers for each attempt in the order of the heartbeat. An active
  * time that does not fit, a run that is not there and an attempt that never
  * started fail the whole heartbeat before it renews anything.
  */
@@ -103,8 +103,12 @@ export const heartbeat = (beat: Heartbeat) =>
               answers.set(one, { run, attempt, alive: false, why: refused.why })
               continue
             }
+            // Why the largest: the active time of an attempt only grows, and
+            // an older heartbeat can arrive after a newer one.
             yield* context.tx.query(
-              'update runs set deadline = $2, reported_ms = $3 where id = $1',
+              `update runs set deadline = $2,
+                      reported_ms = greatest(reported_ms, $3)
+                where id = $1`,
               [run, deadline, one.activeMs],
             )
             answers.set(one, { run, attempt, alive: true })
