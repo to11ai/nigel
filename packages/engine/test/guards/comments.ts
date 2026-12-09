@@ -156,68 +156,115 @@ function commentsOfCode(text: string): Comment[] {
   return comments
 }
 
+// The mark that opens and closes a text in dollar quotes: `$$` or `$name$`.
+// A `$` and a number is a parameter, and a `$` inside a name belongs to it.
+const dollarQuote = /(?<![\w$])\$(?:[A-Za-z_]\w*)?\$/y
+
 function commentsOfSql(text: string): Comment[] {
   const comments: Comment[] = []
-  let at = 0
-  while (at < text.length) {
-    const char = text[at]
-    if (char === "'" || char === '"') {
-      // A doubled quote inside a text stands for one quote. It reads as the
-      // end of one text and the beginning of the next, which changes nothing
-      // here.
-      const end = text.indexOf(char, at + 1)
-      at = end === -1 ? text.length : end + 1
-    } else if (text.startsWith('--', at)) {
-      const end = endOfLine(text, at)
-      comments.push(...linesBetween(text, at + 2, end))
-      at = end
-    } else if (text.startsWith('/*', at)) {
-      // A comment of several lines can hold another one, and ends with the
-      // end of the outer one.
-      const from = at + 2
-      let depth = 0
-      let end = text.length
-      while (at < text.length) {
-        if (text.startsWith('/*', at)) {
-          depth += 1
-          at += 2
-        } else if (text.startsWith('*/', at)) {
-          depth -= 1
-          at += 2
-          if (depth === 0) {
-            end = at - 2
-            break
-          }
-        } else at += 1
-      }
-      comments.push(...linesBetween(text, from, end))
-    } else at += 1
+
+  // Reads the text between two places.
+  const scan = (from: number, to: number): void => {
+    let at = from
+    while (at < to) {
+      const char = text[at]
+      dollarQuote.lastIndex = at
+      const dollar = char === '$' ? dollarQuote.exec(text)?.[0] : undefined
+      if (char === "'" || char === '"') {
+        // A doubled quote inside a text stands for one quote. It reads as the
+        // end of one text and the beginning of the next, which changes
+        // nothing here.
+        const end = text.indexOf(char, at + 1)
+        at = end === -1 || end >= to ? to : end + 1
+      } else if (dollar !== undefined) {
+        // Dollar quotes hold the body of a function, which is SQL with
+        // comments, or a text. Why the body is read on its own: an
+        // apostrophe in a text opens no string, and the read of the body
+        // ends at the mark that closes it.
+        const close = text.indexOf(dollar, at + dollar.length)
+        const end = close === -1 || close >= to ? to : close
+        scan(at + dollar.length, end)
+        at = Math.min(end + dollar.length, to)
+      } else if (text.startsWith('--', at)) {
+        const end = Math.min(endOfLine(text, at), to)
+        comments.push(...linesBetween(text, at + 2, end))
+        at = end
+      } else if (text.startsWith('/*', at)) {
+        // A comment of several lines can hold another one, and ends with the
+        // end of the outer one.
+        const begin = at + 2
+        let depth = 0
+        let end = to
+        while (at < to) {
+          if (text.startsWith('/*', at)) {
+            depth += 1
+            at += 2
+          } else if (text.startsWith('*/', at)) {
+            depth -= 1
+            at += 2
+            if (depth === 0) {
+              end = at - 2
+              break
+            }
+          } else at += 1
+        }
+        comments.push(...linesBetween(text, begin, end))
+      } else at += 1
+    }
   }
+
+  scan(0, text.length)
   return comments
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// The comment of one line of a script: it begins at a `#` that begins the
-// line or follows a space, outside a quoted text. A shell begins a quoted
-// text at every quote, also inside a word, and a `\` takes the next
-// character as it is.
-function commentOfScriptLine(line: string): string | undefined {
+// The mark that opens a heredoc, with the word that ends it in group 1, 2
+// or 3. A `<<` before a number shifts it, and `<<<` passes a word.
+const heredoc = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][\w-]*))/y
+
+// The comments of a script, by the index of their line. A comment begins at
+// a `#` that begins a line or follows a space, outside a quoted text. A shell
+// begins a quoted text at every quote, also inside a word, and the text can
+// go on over several lines. A `\` takes the next character as it is. The
+// lines of a heredoc, up to the line of its word, are text.
+function commentsOfScript(lines: string[]): Array<[number, string]> {
+  const comments: Array<[number, string]> = []
   let quote: string | undefined
-  for (let at = 0; at < line.length; at++) {
-    const char = line[at]
-    const before = line[at - 1]
-    if (quote !== undefined) {
-      if (quote === '"' && char === '\\') at += 1
-      else if (char === quote) quote = undefined
-    } else if (char === '\\') at += 1
-    else if (char === '"' || char === "'") quote = char
-    else if (char === '#' && (before === undefined || /\s/.test(before))) {
-      return line.slice(at + 1).trim()
+  const heredocs: string[] = []
+  for (const [index, line] of lines.entries()) {
+    if (heredocs.length > 0) {
+      if (line.trim() === heredocs[0]) heredocs.shift()
+      continue
+    }
+    for (let at = 0; at < line.length; at++) {
+      const char = line[at]
+      const before = line[at - 1]
+      heredoc.lastIndex = at
+      const opened =
+        quote === undefined &&
+        char === '<' &&
+        before !== '<' &&
+        line[at + 2] !== '<'
+          ? heredoc.exec(line)
+          : null
+      if (quote !== undefined) {
+        if (quote === '"' && char === '\\') at += 1
+        else if (char === quote) quote = undefined
+      } else if (char === '\\') at += 1
+      else if (char === '"' || char === "'") quote = char
+      else if (opened !== null) {
+        heredocs.push(opened[1] ?? opened[2] ?? opened[3] ?? '')
+        at += opened[0].length - 1
+      } else if (char === '#' && (before === undefined || /\s/.test(before))) {
+        const comment = line.slice(at + 1).trim()
+        if (comment !== '') comments.push([index, comment])
+        break
+      }
     }
   }
-  return undefined
+  return comments
 }
 
 // The YAML library reads the file into its tokens, and a comment is a token
@@ -247,11 +294,10 @@ function commentsOfYaml(text: string): Comment[] {
       }
     }
     const first = text.slice(0, start).split('\n').length
-    for (const [index, line] of scalar.source.split('\n').entries()) {
-      const comment = commentOfScriptLine(line)
-      if (comment !== undefined && comment !== '') {
-        comments.push({ line: first + index, text: comment })
-      }
+    for (const [index, comment] of commentsOfScript(
+      scalar.source.split('\n'),
+    )) {
+      comments.push({ line: first + index, text: comment })
     }
   }
 

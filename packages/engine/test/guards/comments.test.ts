@@ -278,6 +278,14 @@ describe('the guard reads the comments of SQL', () => {
         [3, 'two'],
       ],
     ],
+    [
+      'a text in dollar quotes that holds an apostrophe',
+      "comment on table t is $note$it's -- no$note$;\n-- one\nselect $1 -- two\n",
+      [
+        [2, 'one'],
+        [3, 'two'],
+      ],
+    ],
   ])('%s', (_name, text, expected) => {
     expect(read('example.sql', text)).toEqual(expected)
   })
@@ -345,10 +353,27 @@ describe('the guard reads the comments of YAML', () => {
     ],
     [
       'a script with quoted texts side by side',
-      "steps:\n  - run: |\n      echo 'a'' # no' # one\n      echo it's # no\n      echo \\# no # two\n",
+      "steps:\n  - run: |\n      echo 'a'' # no' # one\n      echo it's # no'\n      echo \\# no # two\n",
       [
         [3, 'one'],
         [5, 'two'],
+      ],
+    ],
+    [
+      'a script with a quoted text of several lines',
+      'run: |\n  echo "a\n  # no" # one\n  pnpm check # two\n',
+      [
+        [3, 'one'],
+        [4, 'two'],
+      ],
+    ],
+    [
+      'a script with heredocs',
+      "run: |\n  cat <<'EOF' > a.md # one\n  # no\n  EOF\n  cat <<-END\n  # no\n  END\n  echo $((1<<2)) # two\n  cat <<< b\n  pnpm check # three\n",
+      [
+        [2, 'one'],
+        [8, 'two'],
+        [10, 'three'],
       ],
     ],
     [
