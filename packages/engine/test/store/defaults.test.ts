@@ -75,6 +75,12 @@ test('the refused results of one run are the ones of the table of default number
   )
 })
 
+test('the valid results of one run are the ones of the table of default numbers', () => {
+  expect(defaultOf('Valid results of one run')).toBe(
+    `${defaults.run.validResults}, then a further result is refused`,
+  )
+})
+
 test('the lease and the heartbeat are the ones of the table of default numbers', () => {
   expect(defaultOf('Lease of a run')).toBe(`${defaults.lease.leaseMs / 1000} s`)
   expect(defaultOf('Heartbeat of a runner')).toBe(

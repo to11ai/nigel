@@ -303,6 +303,44 @@ describe('submit_result', () => {
       ),
   )
 
+  it.effect(
+    'refuses a valid result above the limit of a run, appends nothing and keeps the newest one',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedPlan
+          for (let n = 1; n <= 20; n++) {
+            assert.deepInclude(yield* submit(attempt, { plan: `plan ${n}` }), {
+              ok: true,
+            })
+          }
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* submit(attempt, { plan: 'plan 21' }, 'over'),
+            {
+              ok: false,
+              fault: 'limit',
+              message:
+                'A run hands in at most 20 valid results, and the newest one is kept. End your turn.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), before)
+          assert.deepInclude(yield* rowOf(attempt.run), {
+            state: 'running',
+            result: { plan: 'plan 20' },
+          })
+          // Nothing was kept under the id, so a repeat is answered anew.
+          assert.deepInclude(yield* submit(attempt, { plan: 'x' }, 'over'), {
+            fault: 'limit',
+          })
+          yield* report(attempt, { state: 'succeeded' })
+          assert.deepInclude(yield* taskRowOf(task), {
+            results: { plan: { plan: 'plan 20' } },
+          })
+        }),
+      ),
+  )
+
   it.effect('goes through the fence of the attempt', () =>
     withStore(() =>
       Effect.gen(function* () {

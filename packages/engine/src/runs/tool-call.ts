@@ -40,7 +40,7 @@ export type ToolReply =
     }
   | {
       readonly ok: false
-      readonly fault: 'unknown_tool' | 'arguments'
+      readonly fault: 'unknown_tool' | 'arguments' | 'limit'
       readonly message: string
     }
 
@@ -102,7 +102,9 @@ export const callTool = (call: ToolCall) =>
 // Checks the result in the order of the design: its form, then its schema,
 // or an object without fields when the stage declares none. A valid result
 // is kept on the run. A refused one appends `result.rejected`, and the last
-// refused result of the run fails it in the same change.
+// refused result of the run fails it in the same change. A run that handed
+// in the most valid results is refused every further result, and nothing is
+// appended or kept.
 const submitResult = Effect.fnUntraced(function* (
   context: TaskContext,
   run: LockedRun,
@@ -111,6 +113,21 @@ const submitResult = Effect.fnUntraced(function* (
 ) {
   const { tx, task, append } = context
   const attempt = call.attempt
+  // Why a limit: each valid result is a process event that is never
+  // deleted, and an agent in a loop would add one with each call.
+  const [submitted] = yield* tx.query(
+    `select count(*)::int as n from events
+      where task = $1 and run = $2 and type = 'result.submitted'`,
+    [task.id, run.id],
+  )
+  const limit = defaults.run.validResults
+  if (Number(submitted?.n) >= limit) {
+    return {
+      ok: false,
+      fault: 'limit',
+      message: `A run hands in at most ${limit} valid results, and the newest one is kept. End your turn.`,
+    } satisfies ToolReply
+  }
   const declared = yield* declaredStage(context, run.stage)
   const actor: Actor = { kind: 'agent', id: String(declared?.agent) }
   const form = yield* formErrors(result, 'you push')

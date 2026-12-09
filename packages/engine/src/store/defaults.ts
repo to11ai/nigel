@@ -26,10 +26,11 @@ export const defaults = {
   // The attempts of an action in the background, and the pause after a
   // failed one: it starts at the first pause and doubles, up to the longest.
   background: { attempts: 8, firstPauseMs: 5_000, longestPauseMs: 600_000 },
-  // The bytes of one result in UTF-8, and the refused results of one run,
-  // the last of which fails it. The `document` of an artifact can be as
-  // long as a result.
-  run: { resultBytes: 256 * 1024, refusedResults: 3 },
+  // The bytes of one result in UTF-8, the refused results of one run, the
+  // last of which fails it, and the valid results of one run, after which a
+  // further one is refused. The `document` of an artifact can be as long as
+  // a result.
+  run: { resultBytes: 256 * 1024, refusedResults: 3, validResults: 20 },
   // The lease of an attempt, the interval at which a runner renews it, the
   // lost attempts after which a run fails, the interval at which the
   // control loop checks the leases, the intervals after the check before
