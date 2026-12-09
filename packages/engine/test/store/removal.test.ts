@@ -24,8 +24,10 @@ import {
   createProjectAndTask,
   newTask,
   queuedRun,
+  succeed,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, withStore } from '../helpers/store.ts'
 
 const bob: Actor = { kind: 'user', id: 'bob', name: 'bob' }
@@ -381,6 +383,27 @@ const copies = (owner: Statements, id: string) =>
     return { task, runs }
   })
 
+// The rows of the gates of a task, read as the owner, by gate and entry.
+const gateRows = (owner: Statements, id: string) =>
+  owner.query(
+    `select gate, entry, state, subject, subject_stage, subject_field,
+            subject_size, digest
+       from gates where task = $1 order by gate, entry`,
+    [id],
+  )
+
+// The timers of the gates of a task, read as the owner, with their times.
+const timers = (owner: Statements, id: string) =>
+  Effect.map(
+    owner.query(
+      `select key, at from background
+        where task = $1 and kind = 'expire' order by key`,
+      [id],
+    ),
+    (rows) =>
+      rows.map(({ key, at }) => ({ key, at: (at as Date).toISOString() })),
+  )
+
 // Appends an event in a change of its own.
 const appendOne = <T extends EventType>(task: string, event: NewEvent<T>) =>
   withTask(task, ({ append }) => append(event))
@@ -569,6 +592,100 @@ describe('a removal empties the copies of the state', () => {
                 .map(({ cursor }) => ({ cursor, type: 'run.ended' })),
             )
           }
+        }),
+      ),
+  )
+
+  it.effect(
+    'of a result: the subject of each gate that holds it, and the timer of such an open gate is due at once',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = '[REDACTED:sk-secret] is the plan'
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* queuedRun(task)
+          yield* succeed(task, { plan: secret })
+          // A move leaves the first opening of the gate as it is, and the
+          // next plan opens it at the next entry with another subject.
+          yield* moveTask({
+            task,
+            stage: 'plan',
+            comment: 'Write it again.',
+            writer: 'person',
+            actor: alice,
+          })
+          const later = { plan: 'Add GET /health.' }
+          yield* succeed(task, later)
+          const before = yield* gateRows(owner, task)
+          yield* TestClock.adjust('1 hour')
+          const end = (yield* thread(task)).find(
+            ({ type, run }) => type === 'run.ended' && run === first,
+          )
+          const reply = yield* remove(task, end?.cursor ?? '')
+          const emptied = [
+            { what: 'run_result', run: first },
+            { what: 'gate_subject', gate: 'plan_approval', entry: 1 },
+          ] as const
+          assert.deepStrictEqual(reply.removed && reply.emptied, emptied)
+          assert.deepStrictEqual((yield* copies(owner, task)).task?.emptied, [
+            ...emptied,
+          ])
+          // The subject is gone, and the structure of the gate stays.
+          const after = yield* gateRows(owner, task)
+          const structure = (rows: typeof after) =>
+            rows.map(({ subject: _, ...rest }) => rest)
+          assert.deepStrictEqual(structure(after), structure(before))
+          assert.deepStrictEqual(
+            after.map(({ subject }) => subject),
+            [null, later],
+          )
+          assert.deepStrictEqual(yield* timers(owner, task), [
+            { key: 'plan_approval:1', at: '1970-01-01T01:00:00.000Z' },
+            { key: 'plan_approval:2', at: '1970-01-04T00:00:00.000Z' },
+          ])
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        }),
+      ),
+  )
+
+  it.effect(
+    'of a result: the subject of a gate that names one field of it',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+          steps: { type: integer }
+    plan_approval:
+      needs: plan
+      approval: { who: approver, subject: task.results.plan.plan }
+`)
+          const { id: task } = yield* createTask(newTask(project))
+          const run = yield* queuedRun(task)
+          yield* succeed(task, { plan: 'Add GET /health.', steps: 2 })
+          const end = (yield* thread(task)).find(
+            (event) => event.type === 'run.ended' && event.run === run,
+          )
+          const reply = yield* remove(task, end?.cursor ?? '')
+          assert.deepStrictEqual(reply.removed && reply.emptied, [
+            { what: 'result', stage: 'plan' },
+            { what: 'run_result', run },
+            { what: 'gate_subject', gate: 'plan_approval', entry: 1 },
+          ])
+          assert.deepInclude((yield* gateRows(owner, task))[0], {
+            subject: null,
+            subject_field: 'plan',
+          })
         }),
       ),
   )

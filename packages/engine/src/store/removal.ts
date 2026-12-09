@@ -3,7 +3,7 @@
 // the chain stays whole, and every copy that the state of the task keeps is
 // emptied (see What the thread proves in docs/design/tasks-and-process.md).
 
-import { Effect } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
@@ -67,7 +67,7 @@ export function removePayload(
   CursorError | NotFoundError | DatabaseError,
   Database | TransactionClock
 > {
-  return withTask(task, ({ tx, append }) =>
+  return withTask(task, ({ tx, at, append }) =>
     Effect.gen(function* () {
       // 1. The event of the cursor.
       const position = yield* positionOf(task, cursor)
@@ -113,7 +113,7 @@ export function removePayload(
       const digests = only.map((row) => String(row.digest))
 
       // 4. The copies that the state of the task keeps.
-      const emptied = yield* emptyCopies(tx, task, type, run, payload)
+      const emptied = yield* emptyCopies(tx, at, task, type, run, payload)
       if (emptied.length > 0) {
         yield* tx.query(
           'update tasks set emptied = emptied || $2::jsonb where id = $1',
@@ -332,9 +332,10 @@ const streamContent = Object.fromEntries(
 // Empties the copies of the removed payload that the state of the task
 // keeps, in the order of the table in What a removal takes with it, and
 // gives an entry for each. A copy that holds another value by now is left
-// alone.
+// alone. `at` is the time of the change.
 const emptyCopies = Effect.fnUntraced(function* (
   tx: Statements,
+  at: DateTime.Utc,
   task: string,
   type: string,
   run: string | undefined,
@@ -380,6 +381,44 @@ const emptyCopies = Effect.fnUntraced(function* (
   )
   for (const id of ofRuns.map((row) => String(row.id)).sort()) {
     emptied.push({ what: 'run_result', run: id })
+  }
+  // The subject of each gate that holds the result, or the field of it that
+  // the gate names. The digest and the reference stay: they are structure.
+  const ofGates: ReadonlyArray<Row> = yield* tx.query(
+    `update gates set subject = null
+      where task = $1 and subject_stage = $2 and subject is not null
+        and subject = case when subject_field is null then $3::jsonb
+                           else $3::jsonb -> subject_field end
+     returning gate, entry, state`,
+    [task, stage, result],
+  )
+  const gates = ofGates
+    .map((row) => ({
+      gate: String(row.gate),
+      entry: Number(row.entry),
+      open: row.state === 'open',
+    }))
+    .sort((a, b) =>
+      a.gate === b.gate ? a.entry - b.entry : a.gate < b.gate ? -1 : 1,
+    )
+  for (const { gate, entry } of gates) {
+    emptied.push({ what: 'gate_subject', gate, entry })
+  }
+  // An open gate whose subject is gone can no longer be answered: its timer
+  // is due at once. Why a timer row: a worker expires the gate, and the
+  // store calls no code of the engine. The key of a timer is
+  // `<gate>:<entry>`, as `gateKey` of the engine writes it.
+  const open = gates.filter((gate) => gate.open)
+  if (open.length > 0) {
+    yield* tx.query(
+      `update background set at = $2
+        where task = $1 and kind = 'expire' and key = any($3::text[])`,
+      [
+        task,
+        DateTime.toDate(at),
+        open.map(({ gate, entry }) => `${gate}:${entry}`),
+      ],
+    )
   }
   return emptied
 })

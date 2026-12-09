@@ -86,6 +86,11 @@ const emptiedCopy = Schema.Union([
   Schema.Struct({ what: Schema.Literal('body') }),
   Schema.Struct({ what: Schema.Literal('result'), stage: Schema.String }),
   Schema.Struct({ what: Schema.Literal('run_result'), run: runId }),
+  Schema.Struct({
+    what: Schema.Literal('gate_subject'),
+    gate: stageName,
+    entry: entryNumber,
+  }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
 // The title of an artifact. A link can have one, and a document has one.
