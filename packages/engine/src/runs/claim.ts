@@ -2,7 +2,11 @@
 // the claim starts an attempt with a lease (see Runs and leases in
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { DateTime, Effect } from 'effect'
+import { Cause, DateTime, Effect, Exit } from 'effect'
+import { type RunSpec, recordOf } from '../definition/run-spec.ts'
+import { faultOf } from '../engine/background.ts'
+import { engine } from '../engine/enter.ts'
+import { buildSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
@@ -31,6 +35,8 @@ export interface Claimed {
   readonly project: string
   readonly stage: string
   readonly kind: 'agent' | 'action'
+  /** The spec of the run: the runner needs nothing else to start it. */
+  readonly spec: RunSpec
 }
 
 /**
@@ -39,6 +45,14 @@ export interface Claimed {
  * and tries each in a change to its task, which locks the task and then the
  * run. It takes the first run that is still queued and that its task wants,
  * and writes nothing for the others. It gives nothing when it finds none.
+ * The change that takes the run builds its spec and appends `run.spec` after
+ * `run.started`.
+ *
+ * A run whose change fails is passed over: the change wrote nothing, so the
+ * run stays queued, the log names the run, its task and the class of the
+ * fault, and the claim goes on with the next run. Why: the oldest task comes
+ * first in every claim, so a run that cannot be claimed would otherwise stop
+ * every run behind it, of every project.
  */
 export const claimRun = (claim: Claim) =>
   Effect.gen(function* () {
@@ -55,7 +69,7 @@ export const claimRun = (claim: Claim) =>
       [claim.providers],
     )
     for (const candidate of candidates) {
-      const claimed = yield* withTask(String(candidate.task), (context) =>
+      const change = withTask(String(candidate.task), (context) =>
         Effect.gen(function* () {
           const { tx, task, at, append } = context
           const run = yield* lockRun(tx, task.id, String(candidate.id))
@@ -82,6 +96,14 @@ export const claimRun = (claim: Claim) =>
             run: run.id,
             attempt,
           })
+          const spec = yield* buildSpec(context, run, attempt)
+          yield* append({
+            type: 'run.spec',
+            payload: recordOf(spec),
+            actor: engine,
+            run: run.id,
+            attempt,
+          })
           return {
             run: run.id,
             attempt,
@@ -91,10 +113,23 @@ export const claimRun = (claim: Claim) =>
             project: task.project,
             stage: run.stage,
             kind: run.kind,
+            spec,
           } satisfies Claimed
         }),
       )
-      if (claimed !== undefined) return claimed
+      const exit = yield* Effect.exit(change)
+      if (Exit.isSuccess(exit)) {
+        if (exit.value !== undefined) return exit.value
+        continue
+      }
+      if (Cause.hasInterruptsOnly(exit.cause)) {
+        return yield* Effect.failCause(exit.cause)
+      }
+      yield* Effect.logError('a claim passed over a run whose change failed', {
+        run: String(candidate.id),
+        task: String(candidate.task),
+        fault: faultOf(exit.cause),
+      })
     }
     return undefined
   })

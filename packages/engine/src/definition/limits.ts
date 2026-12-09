@@ -64,6 +64,15 @@ export const expressionLimits = {
   deadline: 1_000 as Milliseconds,
 } as const
 
+// The payload of one event, in the bytes of its canonical form. Why it
+// stands with the numbers of a definition: a stage gives its run commands
+// and variables that one event records, and the check of a definition
+// refuses a stage that gives more. The store reads the number from here, so
+// the check and the thread hold the same one.
+export const eventLimits = {
+  payloadBytes: 2 * 1024 * 1024,
+} as const
+
 // Numbers of the code that are no default numbers of the design: nobody
 // who writes a definition meets them, so the table of default numbers does
 // not hold them.
@@ -134,4 +143,5 @@ export const limitMessages = {
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
   foldersAndLinks: `reading a definition passes through at most ${counted(definitionLimits.foldersAndLinks)} folders and links`,
   stages: `a process holds at most ${counted(definitionLimits.stages)} stages, the stages inside its loops included`,
+  runGiven: `the thread records at most ${counted(eventLimits.payloadBytes / 1024)} KB of what a run is given`,
 } as const

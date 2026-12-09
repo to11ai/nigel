@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "agent"
+          ]
+        },
+        "environment": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "The environment."
+            },
+            "provider": {
+              "type": "string",
+              "description": "The sandbox provider of the environment."
+            },
+            "image": {
+              "type": "string",
+              "description": "The image as the environment names it."
+            },
+            "secrets": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The names of the secrets of the setup commands, sorted."
+            },
+            "setup": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The setup commands, in their order."
+            },
+            "start": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The start commands, in their order."
+            },
+            "warm_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "The warm period in milliseconds, when the environment sets one."
+            }
+          },
+          "required": [
+            "name",
+            "provider",
+            "secrets",
+            "setup",
+            "start"
+          ],
+          "additionalProperties": false,
+          "description": "The environment of the run."
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The name of a variable."
+              },
+              "trust": {
+                "type": "string",
+                "enum": [
+                  "person",
+                  "agent",
+                  "external"
+                ],
+                "description": "The trust level of the value of the variable."
+              }
+            },
+            "required": [
+              "name",
+              "trust"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Every variable of the run with the trust level of its value, sorted by name."
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The value of each variable, by its name."
+        }
+      },
+      "required": [
+        "kind",
+        "environment",
+        "variables",
+        "values"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "action"
+          ]
+        },
+        "command": {
+          "type": "string",
+          "description": "The command of the action, as the stage names it."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "How long the command may run, in milliseconds."
+        },
+        "repeatable": {
+          "type": "boolean",
+          "description": "Whether running the command twice does no harm."
+        },
+        "could_not_run": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255,
+          "description": "The exit code that says the command could not run, when the action declares one."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The names of the secrets of the command, sorted."
+        },
+        "environment": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "The environment."
+            },
+            "provider": {
+              "type": "string",
+              "description": "The sandbox provider of the environment."
+            },
+            "image": {
+              "type": "string",
+              "description": "The image as the environment names it."
+            },
+            "secrets": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The names of the secrets of the setup commands, sorted."
+            },
+            "setup": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The setup commands, in their order."
+            },
+            "start": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The start commands, in their order."
+            },
+            "warm_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "The warm period in milliseconds, when the environment sets one."
+            }
+          },
+          "required": [
+            "name",
+            "provider",
+            "secrets",
+            "setup",
+            "start"
+          ],
+          "additionalProperties": false,
+          "description": "The environment of the run."
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The name of a variable."
+              },
+              "trust": {
+                "type": "string",
+                "enum": [
+                  "person",
+                  "agent",
+                  "external"
+                ],
+                "description": "The trust level of the value of the variable."
+              }
+            },
+            "required": [
+              "name",
+              "trust"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Every variable of the run with the trust level of its value, sorted by name."
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The value of each variable, by its name."
+        }
+      },
+      "required": [
+        "kind",
+        "command",
+        "timeout_ms",
+        "repeatable",
+        "secrets",
+        "environment",
+        "variables",
+        "values"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

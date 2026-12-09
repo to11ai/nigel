@@ -19,9 +19,17 @@ const stage = (name: string, more = '') =>
 
 // The example with its project.yaml replaced by a process of these stages,
 // the problems that validating it gives, and the time that it takes.
-async function validated(start: string, stages: string) {
+async function validated(
+  start: string,
+  stages: string,
+  more: Record<string, string> = {},
+) {
   const text = `schema: v1\nname: acme\nprocess:\n  start: ${start}\n  stages:\n${stages}`
-  const files = { ...(await fixture('issue-to-pr')), 'project.yaml': text }
+  const files = {
+    ...(await fixture('issue-to-pr')),
+    'project.yaml': text,
+    ...more,
+  }
   const began = performance.now()
   const { problems } = validateDefinition(files)
   return { problems, took: performance.now() - began, bytes: text.length }
@@ -150,6 +158,30 @@ describe('a process above the limit of its stages', () => {
     ).toEqual(['limit /process/stages', 'file_unchecked /'])
     // The order of 70,000 stages takes more than 1 GB.
     expect(grew).toBeLessThan(16 * 1024 * 1024)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
+describe('what the stages of a process give their runs', () => {
+  test('999 stages share one environment that almost fills one event, and each is refused', async () => {
+    const count = limit - 1
+    const event = 2 * 1024 * 1024
+    // Bell characters, written as escapes: each is 2 bytes in the file and
+    // 6 bytes in an event. The environment alone stays 600 bytes below one
+    // event, and each stage adds more than that.
+    const setup = `"${'\\a'.repeat((event - 600) / 6)}"`
+    const stages = Array.from({ length: count }, (_, index) =>
+      stage(`s${index}`, index > 0 ? `      needs: s${index - 1}\n` : ''),
+    ).join('')
+    const { problems, took } = await validated('s0', stages, {
+      'environments/docker-node.yaml': `sandbox: docker\nsetup:\n  - ${setup}\n`,
+    })
+    const refused = problems.filter(({ code }) => code === 'limit')
+    expect(refused).toHaveLength(count)
+    expect(refused[1]).toMatchObject({
+      file: 'project.yaml',
+      path: '/process/stages/s1',
+    })
     expect(took).toBeLessThan(bound)
   }, 60_000)
 })

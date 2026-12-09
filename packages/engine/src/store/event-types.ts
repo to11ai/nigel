@@ -6,6 +6,7 @@
 
 import { Schema } from 'effect'
 import { ContentReference } from './content.ts'
+import { Trust } from './event.ts'
 
 // A member of any of the shapes that a payload can take.
 type MemberOf<T> = T extends unknown ? keyof T & string : never
@@ -150,6 +151,54 @@ export const Usage = Schema.Struct({
   ),
 }).annotate({ description: 'What the attempt used.' })
 export type Usage = typeof Usage.Type
+
+// Names of secrets, sorted. A secret is named and never given a value.
+const secretNames = Schema.Array(Schema.String)
+
+// What `run.spec` holds for every kind of run. The names and the trust
+// levels of the variables are structure, and their values are content.
+const runSpecCommon = {
+  environment: Schema.Struct({
+    name: Schema.String.annotate({ description: 'The environment.' }),
+    provider: Schema.String.annotate({
+      description: 'The sandbox provider of the environment.',
+    }),
+    image: Schema.optionalKey(
+      Schema.String.annotate({
+        description: 'The image as the environment names it.',
+      }),
+    ),
+    secrets: secretNames.annotate({
+      description: 'The names of the secrets of the setup commands, sorted.',
+    }),
+    setup: Schema.Array(Schema.String).annotate({
+      description: 'The setup commands, in their order.',
+    }),
+    start: Schema.Array(Schema.String).annotate({
+      description: 'The start commands, in their order.',
+    }),
+    warm_ms: Schema.optionalKey(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description:
+          'The warm period in milliseconds, when the environment sets one.',
+      }),
+    ),
+  }).annotate({ description: 'The environment of the run.' }),
+  variables: Schema.Array(
+    Schema.Struct({
+      name: Schema.String.annotate({ description: 'The name of a variable.' }),
+      trust: Trust.annotate({
+        description: 'The trust level of the value of the variable.',
+      }),
+    }),
+  ).annotate({
+    description:
+      'Every variable of the run with the trust level of its value, sorted by name.',
+  }),
+  values: Schema.Record(Schema.String, Schema.String).annotate({
+    description: 'The value of each variable, by its name.',
+  }),
+}
 
 /** The usage of an attempt that reported none. */
 export const noUsage: Usage = { tokens: [] }
@@ -570,6 +619,40 @@ export const eventTypes = {
       }),
     }),
     content: [],
+    endsAttempt: false,
+  }),
+  'run.spec': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal('agent'), ...runSpecCommon }),
+      Schema.Struct({
+        kind: Schema.Literal('action'),
+        command: Schema.String.annotate({
+          description: 'The command of the action, as the stage names it.',
+        }),
+        timeout_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate(
+          { description: 'How long the command may run, in milliseconds.' },
+        ),
+        repeatable: Schema.Boolean.annotate({
+          description: 'Whether running the command twice does no harm.',
+        }),
+        could_not_run: Schema.optionalKey(
+          Schema.Int.check(
+            Schema.isBetween({ minimum: 1, maximum: 255 }),
+          ).annotate({
+            description:
+              'The exit code that says the command could not run, when the action declares one.',
+          }),
+        ),
+        secrets: secretNames.annotate({
+          description: 'The names of the secrets of the command, sorted.',
+        }),
+        ...runSpecCommon,
+      }),
+    ]),
+    content: ['values'],
     endsAttempt: false,
   }),
   'run.started': eventType({

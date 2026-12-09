@@ -1,0 +1,155 @@
+import type { Environment } from '../environment.ts'
+import { definitionLimits, eventLimits, limitMessages } from '../limits.ts'
+import type { Partly } from '../parse.ts'
+import type { Problem } from '../problem.ts'
+import {
+  type EnvironmentKeys,
+  type RunSpec,
+  type RunStageKeys,
+  recordOf,
+  specOf,
+} from '../run-spec.ts'
+import type { AgentStage, RunStage } from '../stage.ts'
+import { counted, quoted } from '../words.ts'
+import type { CrossCheck } from './check.ts'
+import { everyStage } from './stages.ts'
+
+// What a stage and its environment give a run fits in one event: `run.spec`
+// records the commands and the variables of a run, and a claim cannot take a
+// run that the thread cannot record. The part of an environment and the part
+// of a stage are measured apart, each once, in the bytes that the event
+// holds them in, and a stage is refused when the two together pass the
+// payload of one event. Why apart: 1,000 stages can share one environment of
+// 1 MB, and measuring each pair whole would write 2 GB. The cost: a variable
+// that the stage replaces counts twice. An environment whose part alone
+// passes the limit is reported once, at its file, and not at each stage.
+export const runSize: CrossCheck = ({ read }) => {
+  const problems: Array<Problem> = []
+  const limit = eventLimits.payloadBytes
+
+  const ofEnvironment = new Map<string, number>()
+  for (const [name, environment] of Object.entries(read.environments)) {
+    const size = bytesOf(specOf(noStage, name, environmentKeys(environment)))
+    ofEnvironment.set(name, size)
+    if (size <= limit) continue
+    problems.push({
+      level: 'error',
+      code: 'limit',
+      file: `environments/${name}.yaml`,
+      path: '/',
+      message: `the environment gives every run ${kilobytes(size)} of commands and variables; ${limitMessages.runGiven}`,
+    })
+  }
+
+  for (const { name, stage, path } of everyStage(read.project)) {
+    let environment: string | undefined
+    if (stage.kind === 'run') {
+      environment = stage.environment
+    } else if (stage.kind === 'agent') {
+      const { agent } = stage
+      environment =
+        agent !== undefined && Object.hasOwn(read.agents, agent)
+          ? read.agents[agent]?.environment
+          : undefined
+    } else {
+      continue
+    }
+    const given =
+      environment === undefined ? undefined : ofEnvironment.get(environment)
+    // An environment that is not there has a problem of its own, and one
+    // that is too large alone was reported at its file.
+    if (environment === undefined || given === undefined || given > limit) {
+      continue
+    }
+    const size =
+      given +
+      bytesOf(specOf(stageKeys(stage), '', noEnvironment, identityOf(name)))
+    if (size <= limit) continue
+    problems.push({
+      level: 'error',
+      code: 'limit',
+      file: 'project.yaml',
+      path,
+      message: `the stage ${quoted(name)} and its environment ${quoted(environment)} give a run ${kilobytes(size)} of commands and variables, ${kilobytes(given)} of them from the environment; ${limitMessages.runGiven}`,
+    })
+  }
+  return problems
+}
+
+// The bytes of the payload of `run.spec` for a spec. Why `JSON.stringify`:
+// the canonical form writes each string and each number as it does, and the
+// order of the members changes no length.
+const bytesOf = (spec: RunSpec) =>
+  Buffer.byteLength(JSON.stringify(recordOf(spec)), 'utf8')
+
+// Bytes in whole KB, rounded up, so a size above a limit never reads as the
+// limit.
+const kilobytes = (bytes: number) => `${counted(Math.ceil(bytes / 1024))} KB`
+
+// A stage that gives its run nothing, to measure an environment alone.
+const noStage: RunStageKeys = { kind: 'agent', env: {} }
+
+// An environment that gives a run nothing, to measure a stage alone.
+const noEnvironment: EnvironmentKeys = {
+  sandbox: '',
+  secrets: [],
+  setup: [],
+  start: [],
+  env: {},
+}
+
+// What the variables of nigel are made of, with texts as long as the real
+// ones: an id has 30 characters, the number of an attempt at most 10, and a
+// key 64.
+const identityOf = (stage: string) => ({
+  project: 'x'.repeat(30),
+  task: 'x'.repeat(30),
+  stage,
+  run: 'x'.repeat(30),
+  attempt: '0'.repeat(10),
+  key: '0'.repeat(64),
+})
+
+// The items of a list that were read.
+const itemsOf = (list: ReadonlyArray<string | undefined> | undefined) =>
+  (list ?? []).filter((item): item is string => item !== undefined)
+
+// The members of a map that were read.
+const membersOf = (
+  map: Readonly<Record<string, string | undefined>> | undefined,
+) =>
+  Object.fromEntries(
+    Object.entries(map ?? {}).filter(
+      (member): member is [string, string] => member[1] !== undefined,
+    ),
+  )
+
+// What an environment declares for a run, as far as it was read.
+const environmentKeys = (
+  environment: Partly<Environment>,
+): EnvironmentKeys => ({
+  sandbox: environment.sandbox ?? '',
+  ...(environment.image === undefined ? {} : { image: environment.image }),
+  secrets: itemsOf(environment.secrets),
+  setup: itemsOf(environment.setup),
+  start: itemsOf(environment.start),
+  env: membersOf(environment.env),
+  ...(environment.warm === undefined ? {} : { warm: environment.warm }),
+})
+
+// What a stage declares for its run, as far as it was read. The result
+// schema is left out: the runner gets it, and `run.spec` does not hold it.
+const stageKeys = (stage: Partly<AgentStage | RunStage>): RunStageKeys =>
+  stage.kind === 'run'
+    ? {
+        kind: 'run',
+        run: stage.run ?? '',
+        timeout: stage.timeout ?? definitionLimits.actionTimeout,
+        repeatable: stage.repeatable ?? false,
+        ...(stage.could_not_run === undefined
+          ? {}
+          : { could_not_run: stage.could_not_run }),
+        secrets: itemsOf(stage.secrets),
+        env: membersOf(stage.env),
+      }
+    : { kind: 'agent', env: membersOf(stage.env) }

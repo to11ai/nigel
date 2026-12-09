@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Logger } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
@@ -141,7 +141,8 @@ describe('a claim', () => {
           const run = yield* queuedRun(id)
           const from = yield* countOf(id)
           yield* TestClock.adjust('5 seconds')
-          const reply = yield* claimed
+          // The spec has tests of its own.
+          const { spec: _, ...reply } = yield* claimed
           assert.deepStrictEqual(reply, {
             run,
             attempt: 1,
@@ -152,15 +153,21 @@ describe('a claim', () => {
             stage: 'plan',
             kind: 'agent',
           })
-          assert.deepStrictEqual(yield* writtenFrom(id, from), [
-            {
-              type: 'run.started',
-              payload: { runner: 'runner-1' },
-              actor: { kind: 'runner', id: 'runner-1' },
-              trust: 'external',
-              attempt: 1,
-            },
-          ])
+          const [started, spec, ...more] = yield* writtenFrom(id, from)
+          assert.deepStrictEqual(started, {
+            type: 'run.started',
+            payload: { runner: 'runner-1' },
+            actor: { kind: 'runner', id: 'runner-1' },
+            trust: 'external',
+            attempt: 1,
+          })
+          assert.deepInclude(spec, {
+            type: 'run.spec',
+            actor: { kind: 'engine', id: 'engine' },
+            trust: 'external',
+            attempt: 1,
+          })
+          assert.deepStrictEqual(more, [])
           const row = yield* rowOf(run)
           assert.deepInclude(row, {
             state: 'running',
@@ -199,6 +206,62 @@ describe('a claim', () => {
             state: 'queued',
             attempt: null,
           })
+        }),
+      ),
+  )
+
+  it.effect(
+    'passes over a run whose change fails, reports it and takes the next run',
+    () =>
+      withStore((database) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const older = yield* createTask(newTask(project))
+          yield* TestClock.adjust('1 second')
+          const newer = yield* createTask(newTask(project))
+          const run = yield* queuedRun(older.id)
+          // Why by hand: a run without the key of its entry is a fault of
+          // the engine, and no change of the engine makes one.
+          const [kept] = yield* database.owner.query(
+            'select key from runs where id = $1',
+            [run],
+          )
+          yield* database.owner.query(
+            'update runs set key = null where id = $1',
+            [run],
+          )
+          yield* byHand(database.owner, older.id, 'the run loses its key')
+          const before = yield* countOf(older.id)
+          const reported: Array<unknown> = []
+          const listening = Logger.layer([
+            Logger.make(({ logLevel, message }) => {
+              reported.push({ logLevel, message })
+            }),
+          ])
+          const reply = yield* claim().pipe(Effect.provide(listening))
+          assert.strictEqual(reply?.task, newer.id)
+          assert.deepStrictEqual(reported, [
+            {
+              logLevel: 'Error',
+              message: [
+                'a claim passed over a run whose change failed',
+                { run, task: older.id, fault: 'Error' },
+              ],
+            },
+          ])
+          // Nothing was written for the run, and it stays queued.
+          assert.strictEqual(yield* countOf(older.id), before)
+          assert.deepInclude(yield* rowOf(run), {
+            state: 'queued',
+            attempt: null,
+          })
+          assert.isUndefined(yield* claim().pipe(Effect.provide(listening)))
+          // Once the fault is gone, the next claim takes the run.
+          yield* database.owner.query(
+            'update runs set key = $2 where id = $1',
+            [run, kept?.key],
+          )
+          assert.strictEqual((yield* claimed).run, run)
         }),
       ),
   )
