@@ -69,6 +69,28 @@ describe('the registry of event types', () => {
     expect(fits({ document: { ...document, size: -1 } })).toBe(false)
   })
 
+  test('holds run.started, whose one member names the runner', () => {
+    const fits = Schema.is(eventTypes['run.started'].payload)
+    expect(fits({ runner: 'runner-1' })).toBe(true)
+    expect(fits({})).toBe(false)
+    expect(fits({ runner: '' })).toBe(false)
+  })
+
+  test('holds result.rejected, whose errors are content', () => {
+    const { payload, ...entry } = eventTypes['result.rejected']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['errors'],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    expect(
+      fits({ errors: [{ path: '/plan', message: 'must be string' }] }),
+    ).toBe(true)
+    expect(fits({ errors: [] })).toBe(false)
+  })
+
   test.each([
     {
       type: 'run.started',

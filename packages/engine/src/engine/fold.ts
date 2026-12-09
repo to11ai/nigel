@@ -7,6 +7,7 @@ import { Effect } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
 import type { Event } from '../store/event.ts'
+import { noUsage } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
@@ -26,6 +27,12 @@ export interface FoldedRun {
   /** Its result, or null when it has none or the result was removed. */
   readonly result: unknown
   readonly over: boolean
+  /** Its newest attempt, or null before the first one started. */
+  readonly attempt: number | null
+  /** The runner that holds its newest attempt, or null. */
+  readonly holder: string | null
+  /** What its newest attempt used, or null before the first one started. */
+  readonly usage: unknown
 }
 
 /**
@@ -176,24 +183,45 @@ export function foldEvents(
           activeMs: 0,
           result: null,
           over: false,
+          attempt: null,
+          holder: null,
+          usage: null,
           hasResult: false,
         })
         break
+      case 'run.started': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        if (run === undefined || event.run === undefined) break
+        runs.set(event.run, {
+          ...run,
+          state: 'running',
+          attempt: event.attempt ?? null,
+          holder: typeof payload.runner === 'string' ? payload.runner : null,
+          usage: noUsage,
+        })
+        break
+      }
       case 'run.ended': {
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
         if (run === undefined || event.run === undefined) break
         const hasResult = Object.hasOwn(payload, 'result')
+        // A claimed run that a change cancelled is not yet known to be
+        // over: its runner confirms that, or its lease runs out. Until then
+        // the runner holds its attempt.
+        const over = !(
+          payload.state === 'cancelled' && event.attempt !== undefined
+        )
         runs.set(event.run, {
           ...run,
+          holder: over ? null : run.holder,
+          usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
           state: String(payload.state),
           reason: typeof payload.reason === 'string' ? payload.reason : null,
           activeMs: run.activeMs + spent,
           result: hasResult ? payload.result : null,
-          // A claimed run that a change cancelled is not yet known to be
-          // over: its runner confirms that, or its lease runs out.
-          over: !(payload.state === 'cancelled' && event.attempt !== undefined),
+          over,
           hasResult,
         })
         // The walk keeps the result of a run that succeeded before it reads

@@ -4,6 +4,7 @@
 
 import { Effect } from 'effect'
 import type { GraphStage } from '../definition/checks/graph.ts'
+import type { Definition } from '../definition/parse.ts'
 import type { Actor } from '../store/event.ts'
 import { newKey } from '../store/hash.ts'
 import { newId } from '../store/ids.ts'
@@ -17,6 +18,28 @@ export const engine: Actor = { kind: 'engine', id: 'engine' }
 export function runKindOf(stage: GraphStage): 'agent' | 'action' | undefined {
   const kind = stage.stage.kind
   return kind === 'agent' ? 'agent' : kind === 'run' ? 'action' : undefined
+}
+
+/**
+ * The sandbox provider of the environment of a run: an agent stage names it
+ * in its agent file, and an action stage names it itself. Nothing when the
+ * definition does not say.
+ */
+export function providerOf(
+  definition: Definition,
+  stage: GraphStage,
+): string | undefined {
+  const declared: Readonly<Record<string, unknown>> = stage.stage
+  const agent =
+    typeof declared.agent === 'string' &&
+    Object.hasOwn(definition.agents, declared.agent)
+      ? definition.agents[declared.agent]
+      : undefined
+  const environment = agent?.environment ?? declared.environment
+  return typeof environment === 'string' &&
+    Object.hasOwn(definition.environments, environment)
+    ? definition.environments[environment]?.sandbox
+    : undefined
 }
 
 /**
@@ -59,7 +82,7 @@ export const earlierRunOpen = (context: TaskContext) =>
 
 /**
  * Queues the run of an entry of an agent stage or an action stage, with the
- * key of the entry. While an earlier run of the task is not yet known to be
+ * key of the entry and the provider of its environment. While an earlier run of the task is not yet known to be
  * over, it queues nothing and gives false: two runs never work on one task.
  */
 export const queueRun = Effect.fnUntraced(function* (
@@ -67,6 +90,7 @@ export const queueRun = Effect.fnUntraced(function* (
   stage: GraphStage,
   kind: 'agent' | 'action',
   entry: number,
+  provider: string | undefined,
 ) {
   const { tx, task, at, append } = context
   if (yield* earlierRunOpen(context)) return false
@@ -76,9 +100,9 @@ export const queueRun = Effect.fnUntraced(function* (
   )
   const run = yield* newId('run', at)
   yield* tx.query(
-    `insert into runs (id, task, stage, entry, kind, key, state)
-     values ($1, $2, $3, $4, $5, $6, 'queued')`,
-    [run, task.id, stage.name, entry, kind, row?.key],
+    `insert into runs (id, task, stage, entry, kind, key, state, provider)
+     values ($1, $2, $3, $4, $5, $6, 'queued', $7)`,
+    [run, task.id, stage.name, entry, kind, row?.key, provider ?? null],
   )
   yield* append({
     type: 'run.queued',

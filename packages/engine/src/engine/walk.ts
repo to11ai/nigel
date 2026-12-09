@@ -21,6 +21,7 @@ import {
   earlierRunOpen,
   engine,
   enterStage,
+  providerOf,
   queueRun,
   runKindOf,
 } from './enter.ts'
@@ -92,7 +93,7 @@ export const walk = Effect.fnUntraced(function* (
     const kind = runKindOf(at)
     const entered = byStage(state.visits, at.name) ?? 0
     // A gate starts no run. A task that the walk left at a gate before
-    // 0014_gates.sql entered it without opening it: it opens now.
+    // 0015_gates.sql entered it without opening it: it opens now.
     if (kind === undefined) {
       if (!(yield* hasOpened(tx, task.id, at.name, entered))) {
         yield* openGate(context, state, at, entered)
@@ -292,7 +293,13 @@ const queue = Effect.fnUntraced(function* (
   if (limit !== undefined && state.activeMs >= limit) {
     return yield* needDecision(context, 'budget_time', stage.name)
   }
-  yield* queueRun(context, stage, kind, entry)
+  yield* queueRun(
+    context,
+    stage,
+    kind,
+    entry,
+    providerOf(snapshot.definition, stage),
+  )
 })
 
 // Ends the round of a loop. After its last round the loop has not passed,

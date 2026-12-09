@@ -237,9 +237,11 @@ type DecisionReason =
   | 'budget_tokens' | 'budget_money' | 'publish_failed' | 'no_runner'   // from 0.2
   | 'question_expired'       // from 0.3
   | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, interrupt_timeout, harness_version, tool_server,
-                             // quota, owner_limit, login, provider_refused, could_not_run, reported_could_not_run, runner_lost, outcome_unknown, budget_time, timeout,
+                             // quota, owner_limit, login, provider_refused, could_not_run, reported_could_not_run, runner_lost, outcome_unknown, release_limit, budget_time, timeout,
                              // and from 0.2 out_of_memory, out_of_disk, image_not_pulled, sandbox_killed, …
 ```
+
+The reason of a failed run comes from the closed list after `run_failed:`, which the code holds in one place ([`src/runs/reasons.ts`](../../packages/engine/src/runs/reasons.ts)). The runner API refuses another reason, and nothing is written. The payload schema of `run.ended` holds a pattern for a reason and no list, so a later release adds a reason without a new version of the event. **Why.** The reason never comes from text that a model wrote, and a decision of a person reads it.
 
 An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false. An expression that passes one of its limits fails in the same way.
 

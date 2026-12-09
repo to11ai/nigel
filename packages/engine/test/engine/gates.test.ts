@@ -11,15 +11,14 @@ import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
 import { sha256 } from '../../src/store/hash.ts'
 import { readThread } from '../../src/store/thread.ts'
-import { withTask } from '../../src/store/with-task.ts'
 import {
   applyProcess,
   eventsOf,
   newTask,
-  queuedRun,
   readOpenGate,
   succeed,
 } from '../helpers/engine.ts'
+import { claimed } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -292,7 +291,7 @@ describe('a gate', () => {
         Effect.gen(function* () {
           const { project } = yield* applyFiles(yield* fixtureFiles)
           const { id } = yield* createTask(newTask(project))
-          yield* claim(id, yield* queuedRun(id))
+          yield* claimed
           yield* moveTask({
             task: id,
             stage: 'merged',
@@ -423,21 +422,6 @@ describe('reading a gate', () => {
     ),
   )
 })
-
-// A runner claims the run: its first attempt starts.
-const claim = (task: string, run: string) =>
-  withTask(task, ({ tx, append }) =>
-    Effect.gen(function* () {
-      yield* tx.query(`update runs set state = 'running' where id = $1`, [run])
-      yield* append({
-        type: 'run.started',
-        payload: {},
-        actor: { kind: 'runner', id: 'runner-1' },
-        run,
-        attempt: 1,
-      })
-    }),
-  )
 
 // The events of a thread with their trust levels.
 const readEvents = (task: string) =>

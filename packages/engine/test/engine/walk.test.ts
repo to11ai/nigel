@@ -143,13 +143,13 @@ describe('an upgrade to the table of gates', () => {
     'opens the gate at which the walk left a task before the table of gates',
     () =>
       Effect.gen(function* () {
-        const database = yield* testDatabaseUpTo('0013_background_failures.sql')
+        const database = yield* testDatabaseUpTo('0014_runs.sql')
         const test = Effect.gen(function* () {
           const { project } = yield* applyProcess(gated)
           const { id } = yield* createTask(newTask(project))
           const run = yield* queuedRun(id)
           const plan = { plan: 'Add GET /health.' }
-          // What the end of the run wrote before 0014_gates.sql: the walk
+          // What the end of the run wrote before 0015_gates.sql: the walk
           // entered the gate and stopped there, and the task stayed open.
           yield* withTask(id, ({ tx, append, save }) =>
             Effect.gen(function* () {

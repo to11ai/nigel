@@ -28,7 +28,7 @@ import {
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
-import { alice, comment, withStore } from '../helpers/store.ts'
+import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
 
 const bob: Actor = { kind: 'user', id: 'bob', name: 'bob' }
 
@@ -419,13 +419,7 @@ const attempt = (
   ended: PayloadOf<'run.ended'> = { state: 'succeeded', active_ms: 0 },
 ) =>
   Effect.gen(function* () {
-    yield* appendOne(task, {
-      type: 'run.started',
-      payload: {},
-      actor: engine,
-      run,
-      attempt: number,
-    })
+    yield* startAttempt(task, run, number, engine)
     const message = yield* appendOne(task, {
       type: 'agent.message',
       payload: { text: `attempt ${number}` },
@@ -442,7 +436,7 @@ const attempt = (
             ? JSON.stringify(ended.result)
             : null
         const [row] = yield* tx.query(
-          `update runs set state = $2, result = $3, over = true
+          `update runs set state = $2, result = $3, over = true, holder = null
             where id = $1 returning stage`,
           [run, ended.state, result],
         )
@@ -846,13 +840,7 @@ describe('a removal deletes stored content', () => {
           const held = yield* comment(task, secret)
           const run = yield* queuedRun(task)
           const { message } = yield* attempt(task, run, 1)
-          yield* appendOne(task, {
-            type: 'run.started',
-            payload: {},
-            actor: engine,
-            run,
-            attempt: 2,
-          })
+          yield* startAttempt(task, run, 2, engine)
           const repeated = yield* appendOne(task, {
             type: 'agent.message',
             payload: { text: secret },

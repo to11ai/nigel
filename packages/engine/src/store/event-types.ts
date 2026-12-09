@@ -93,6 +93,51 @@ const emptiedCopy = Schema.Union([
   }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
+/**
+ * What an attempt used: how much of the context, the tokens for each model
+ * and kind, and the cost of the session so far with the way that gave it. A
+ * harness that reports less leaves the rest out.
+ */
+export const Usage = Schema.Struct({
+  context: Schema.optionalKey(
+    Schema.Struct({
+      used: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The tokens of the context that were used.',
+      }),
+      size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The tokens that the context holds.',
+      }),
+    }).annotate({ description: 'The newest size of the context.' }),
+  ),
+  tokens: Schema.Array(
+    Schema.Struct({
+      model: Schema.String.annotate({ description: 'The model.' }),
+      kind: Schema.String.annotate({
+        description:
+          'The kind of the tokens as the harness or the provider names it, such as input or cache_read.',
+      }),
+      count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The tokens of this model and kind.',
+      }),
+    }),
+  ).annotate({ description: 'The tokens for each model and kind.' }),
+  cost: Schema.optionalKey(
+    Schema.Struct({
+      usd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The cost of the session so far in US dollars.',
+      }),
+      source: Schema.Literals(['harness', 'price_table']).annotate({
+        description:
+          'Which way gave the amount: the report of the harness, or the price table.',
+      }),
+    }).annotate({ description: 'The newest cost, when one is known.' }),
+  ),
+}).annotate({ description: 'What the attempt used.' })
+export type Usage = typeof Usage.Type
+
+/** The usage of an attempt that reported none. */
+export const noUsage: Usage = { tokens: [] }
+
 // The title of an artifact. A link can have one, and a document has one.
 const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
@@ -336,6 +381,28 @@ export const eventTypes = {
     content: ['reason'],
     endsAttempt: false,
   }),
+  'result.rejected': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      errors: Schema.Array(
+        Schema.Struct({
+          path: Schema.String.annotate({
+            description:
+              'Where the fault lies in the result, as a JSON pointer.',
+          }),
+          message: Schema.String.annotate({
+            description: 'What does not fit, and what to do.',
+          }),
+        }),
+      )
+        .check(Schema.isMinLength(1))
+        .annotate({ description: 'Why the result was refused.' }),
+    }),
+    // Why the errors: a path names keys that the writer of the result chose.
+    content: ['errors'],
+    endsAttempt: false,
+  }),
   'result.submitted': eventType({
     class: 'process',
     v: 1,
@@ -393,6 +460,12 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
+      usage: Schema.optionalKey(
+        Usage.annotate({
+          description:
+            'What the attempt used; nothing for a run that never started.',
+        }),
+      ),
       // `append` adds these two when the chain of the attempt is open.
       stream_events: Schema.optionalKey(
         Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -426,8 +499,12 @@ export const eventTypes = {
   'run.started': eventType({
     class: 'process',
     v: 1,
-    // No member.
-    payload: Schema.Record(Schema.String, Schema.Never),
+    // The event names the attempt.
+    payload: Schema.Struct({
+      runner: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The id of the runner that holds the attempt.',
+      }),
+    }),
     content: [],
     endsAttempt: false,
   }),
