@@ -10,6 +10,7 @@ import {
   parseExpression,
   readsOf,
 } from '../definition/expression.ts'
+import { listed, quoted } from '../definition/words.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
@@ -54,20 +55,56 @@ export const evaluateKey = (
   key: ConditionKey,
   expression: string,
   variables: ExpressionVariables,
-): Effect.Effect<Evaluated> =>
-  Effect.map(
+  removed: ReadonlyArray<string>,
+): Effect.Effect<Evaluated> => {
+  const parsed = parseExpression(expression)
+  const reads = Result.isSuccess(parsed)
+    ? recordedReads(graph, stage, readsOf(parsed.success), variables)
+    : []
+  const base = { stage: stage.name, key, expression, reads }
+  const gone = removedRead(expression, removed)
+  if (gone !== undefined) return Effect.succeed({ ...base, fault: gone })
+  return Effect.map(
     Effect.result(evaluateCondition(expression, variables)),
-    (done) => {
-      const parsed = parseExpression(expression)
-      const reads = Result.isSuccess(parsed)
-        ? recordedReads(graph, stage, readsOf(parsed.success), variables)
-        : []
-      const base = { stage: stage.name, key, expression, reads }
-      return Result.isSuccess(done)
+    (done) =>
+      Result.isSuccess(done)
         ? { ...base, value: done.success }
-        : { ...base, fault: done.failure.message }
-    },
+        : { ...base, fault: done.failure.message },
   )
+}
+
+/**
+ * The fault of an expression that reads a result that a removal emptied and
+ * no move has decided yet, or nothing. `removed` names their stages. A read
+ * whose stage only the evaluation knows, such as `task.results[name]`, reads
+ * every one of them. Why before the evaluation: `has(task.results.plan)`
+ * would give false and send the task another way, and nobody would see why.
+ */
+export function removedRead(
+  expression: string,
+  removed: ReadonlyArray<string>,
+): string | undefined {
+  if (removed.length === 0) return undefined
+  const parsed = parseExpression(expression)
+  if (Result.isFailure(parsed)) return undefined
+  const read = new Set<string>()
+  for (const { variable, steps, scoped } of readsOf(parsed.success)) {
+    if (scoped || variable !== 'task') continue
+    const [first, second] = steps
+    const named =
+      first?.kind === 'field' && first.name !== 'results'
+        ? []
+        : first?.kind === 'field' && second?.kind === 'field'
+          ? removed.filter((stage) => stage === second.name)
+          : removed
+    for (const stage of named) read.add(stage)
+  }
+  const stages = removed.filter((stage) => read.has(stage)).map(quoted)
+  if (stages.length === 0) return undefined
+  return stages.length === 1
+    ? `the result of the stage ${stages[0]} was removed; a move of the task decides how it goes on`
+    : `the results of the stages ${listed(stages, 'and')} were removed; a move of the task decides how it goes on`
+}
 
 /**
  * Evaluates the condition of a key of a stage and appends its
@@ -79,11 +116,19 @@ export const judge = Effect.fnUntraced(function* (
   stage: GraphStage,
   key: ConditionKey,
   variables: ExpressionVariables,
+  removed: ReadonlyArray<string>,
 ) {
   const declared: Readonly<Record<string, unknown>> = stage.stage
   const expression = Object.hasOwn(declared, key) ? declared[key] : undefined
   if (typeof expression !== 'string') return undefined
-  const evaluated = yield* evaluateKey(graph, stage, key, expression, variables)
+  const evaluated = yield* evaluateKey(
+    graph,
+    stage,
+    key,
+    expression,
+    variables,
+    removed,
+  )
   yield* context.append({
     type: 'condition.evaluated',
     payload: evaluated,

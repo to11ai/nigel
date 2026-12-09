@@ -26,7 +26,13 @@ import {
 } from './enter.ts'
 import { graphOf } from './graph.ts'
 import { wakeNeeding } from './needs.ts'
-import { byStage, type ProcessState, readState, type Verdict } from './state.ts'
+import {
+  byStage,
+  type ProcessState,
+  readState,
+  undecidedResults,
+  type Verdict,
+} from './state.ts'
 
 // The states of a run that has not ended.
 const live = new Set(['queued', 'running', 'waiting', 'paused'])
@@ -102,20 +108,25 @@ export const walk = Effect.fnUntraced(function* (
     // decision; the move after it makes a new entry.
     if (run.state !== 'succeeded') return
     const entry = byStage(state.visits, at.name) ?? 1
-    // The result is kept first, so the conditions read it.
+    // The result is kept first, so the conditions read it. A new result of
+    // the stage ends what a removal of its last one stopped.
     state.results = { ...state.results, [at.name]: run.result }
-    yield* save({ results: state.results })
+    state.emptied = state.emptied.filter(
+      (copy) => copy.what !== 'result' || copy.stage !== at.name,
+    )
+    yield* save({ results: state.results, emptied: state.emptied })
     const variables = variablesOf(graph, task.labels, state, run.result)
+    const removed = undecidedResults(state)
     // The artifacts come from the result before `stops` is read. A model
     // wrote the result of an agent stage.
     const trust = kind === 'agent' ? 'agent' : 'external'
-    if (!(yield* attachArtifacts(context, at, variables, trust))) {
+    if (!(yield* attachArtifacts(context, at, variables, trust, removed))) {
       return yield* needDecision(context, 'expression_error', at.name)
     }
     // `stops` is read before the verdict, and a true one needs a decision
     // also where the stage would not pass, and inside a loop uses up no
     // round.
-    const stops = yield* judge(context, graph, at, 'stops', variables)
+    const stops = yield* judge(context, graph, at, 'stops', variables, removed)
     if (stops?.fault !== undefined) {
       return yield* needDecision(context, 'expression_error', at.name)
     }
@@ -126,7 +137,14 @@ export const walk = Effect.fnUntraced(function* (
       kind === 'agent' || (isObject(run.result) && run.result.ok === true)
     // `passes` is read only for a stage that passed by its kind.
     if (passed) {
-      const passes = yield* judge(context, graph, at, 'passes', variables)
+      const passes = yield* judge(
+        context,
+        graph,
+        at,
+        'passes',
+        variables,
+        removed,
+      )
       if (passes?.fault !== undefined) {
         return yield* needDecision(context, 'expression_error', at.name)
       }
@@ -205,6 +223,7 @@ export const walk = Effect.fnUntraced(function* (
           next,
           'when',
           variablesOf(graph, task.labels, state),
+          undecidedResults(state),
         )
     if (when?.fault !== undefined) {
       return yield* needDecision(context, 'expression_error', next.name)

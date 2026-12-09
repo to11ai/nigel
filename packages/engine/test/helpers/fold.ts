@@ -74,7 +74,7 @@ export const driftOf = (on: Statements) =>
 const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
   const [row] = yield* on.query(
     `select state, reason, needs, stage, course, visits, verdicts, rounds,
-            results, active_ms, time_limit_ms
+            results, emptied, active_ms, time_limit_ms
        from tasks where id = $1`,
     [task],
   )
@@ -94,6 +94,7 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
       verdicts: row?.verdicts,
       rounds: row?.rounds,
       results: row?.results,
+      emptied: row?.emptied,
       activeMs: Number(row?.active_ms),
       timeLimitMs:
         row?.time_limit_ms === null ? null : Number(row?.time_limit_ms),

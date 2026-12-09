@@ -3,6 +3,7 @@
 import { Effect } from 'effect'
 import type { Statements } from '../store/database.ts'
 import type { TaskState } from '../store/task.ts'
+import type { KeptCopy } from '../store/with-task.ts'
 
 /** What became of a stage in the current round. */
 export type Verdict = 'passed' | 'skipped' | 'not_passed'
@@ -30,6 +31,8 @@ export interface ProcessState {
   /** The round of each loop that the task entered. */
   rounds: Readonly<Record<string, number>>
   results: Readonly<Record<string, unknown>>
+  /** The copies that removals emptied, in their order. */
+  emptied: ReadonlyArray<KeptCopy>
   activeMs: number
   /** The limit of the active time that a raise set, in milliseconds. */
   timeLimitMs: number | undefined
@@ -41,8 +44,8 @@ export const readState = Effect.fnUntraced(function* (
   task: string,
 ) {
   const [row] = yield* tx.query(
-    `select state, stage, course, visits, verdicts, rounds, results, active_ms,
-            time_limit_ms
+    `select state, stage, course, visits, verdicts, rounds, results, emptied,
+            active_ms, time_limit_ms
        from tasks
       where id = $1`,
     [task],
@@ -55,6 +58,7 @@ export const readState = Effect.fnUntraced(function* (
     verdicts: (row?.verdicts ?? {}) as ProcessState['verdicts'],
     rounds: (row?.rounds ?? {}) as ProcessState['rounds'],
     results: (row?.results ?? {}) as ProcessState['results'],
+    emptied: (row?.emptied ?? []) as ProcessState['emptied'],
     activeMs: Number(row?.active_ms ?? 0),
     timeLimitMs:
       row?.time_limit_ms === null || row?.time_limit_ms === undefined
@@ -62,6 +66,15 @@ export const readState = Effect.fnUntraced(function* (
         : Number(row.time_limit_ms),
   } satisfies ProcessState
 })
+
+/**
+ * The stages whose result a removal emptied and no move has decided yet. An
+ * expression that reads one of them cannot be evaluated.
+ */
+export const undecidedResults = (state: ProcessState): ReadonlyArray<string> =>
+  state.emptied.flatMap((copy) =>
+    copy.what === 'result' && copy.decided !== true ? [copy.stage] : [],
+  )
 
 /**
  * The value of a map of the state by the name of a stage. Why `hasOwn`: a

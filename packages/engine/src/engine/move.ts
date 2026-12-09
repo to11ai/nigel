@@ -100,7 +100,7 @@ export const moveTask = (input: TaskMove) =>
           message: `${quoted(input.stage)} is no stage of the process of the task ${task.id}`,
         })
       }
-      const { stage } = yield* readState(tx, task.id)
+      const { stage, emptied } = yield* readState(tx, task.id)
       // The task goes on without the needs that are not finished.
       const unfinished = (yield* needsOf(tx, task.id))
         .filter(({ state }) => state !== 'finished')
@@ -116,13 +116,18 @@ export const moveTask = (input: TaskMove) =>
         actor: input.actor,
       })
       yield* addComment(context, input)
-      // The task stands at no stage until the walk enters the target.
+      // The task stands at no stage until the walk enters the target. The
+      // move is the decision of the owner about every removed result: an
+      // expression reads it as missing from now on.
       yield* save({
         state: 'open',
         reason: null,
         stage: null,
         course: target.name,
         verdicts: movedVerdicts(graph, target),
+        emptied: emptied.map((copy) =>
+          copy.what === 'result' ? { ...copy, decided: true } : copy,
+        ),
       })
       yield* walk(context, target)
     }),
