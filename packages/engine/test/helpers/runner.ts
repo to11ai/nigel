@@ -3,6 +3,7 @@ import { TestClock } from 'effect/testing'
 import { type Claim, claimRun } from '../../src/runs/claim.ts'
 import { type AttemptEnd, endAttempt } from '../../src/runs/end.ts'
 import { checkLeases } from '../../src/runs/leases.ts'
+import { callTool } from '../../src/runs/tool-call.ts'
 import { defaults } from '../../src/store/defaults.ts'
 
 /** A runner that has every provider of the fixtures. */
@@ -29,6 +30,26 @@ export const report = (
   outcome: AttemptEnd['outcome'],
   activeMs = 1000,
 ) => endAttempt({ run: of.run, attempt: of.attempt, activeMs, outcome })
+
+// The calls of the tests, each with an id of its own.
+let calls = 0
+
+/**
+ * Hands in a result with `submit_result` for the attempt, with the id of
+ * the call, or a new one.
+ */
+export const submit = (
+  of: { readonly run: string; readonly attempt: number },
+  result: unknown,
+  id = `call-${++calls}`,
+) =>
+  callTool({
+    run: of.run,
+    attempt: of.attempt,
+    id,
+    tool: 'submit_result',
+    arguments: { result },
+  })
 
 /**
  * Moves the test clock by `duration` in steps of the interval of the check

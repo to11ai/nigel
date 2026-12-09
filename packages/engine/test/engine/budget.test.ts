@@ -97,21 +97,6 @@ describe('a time budget', () => {
       withStore(() =>
         Effect.gen(function* () {
           const { project } = yield* applyBudget('budget: { duration: 2s }')
-          const open = yield* createTask(newTask(project))
-          yield* succeed(open.id, { plan: 'Add GET /health.' }, 1500)
-          const before = (yield* eventsOf(open.id)).length
-          for (const value of [1500, 1000, 2500.5]) {
-            assert.deepInclude(yield* Effect.flip(raise(open.id, value)), {
-              _tag: 'TaskRefusedError',
-              input: 'duration',
-            })
-          }
-          assert.strictEqual((yield* eventsOf(open.id)).length, before)
-          // An open task keeps its state, and nothing else happens.
-          yield* raise(open.id, 3000)
-          assert.deepStrictEqual((yield* eventsOf(open.id)).slice(before), [
-            { type: 'budget.raised', payload: { old_ms: 2000, new_ms: 3000 } },
-          ])
           // A task that needs a decision for another reason keeps it.
           const failed = yield* createTask(newTask(project))
           yield* moveTask({
@@ -148,6 +133,23 @@ describe('a time budget', () => {
               input: 'state',
             })
           }
+          // Why last: the open task goes on to a next run, which a claim
+          // would take before the run of a newer task.
+          const open = yield* createTask(newTask(project))
+          yield* succeed(open.id, { plan: 'Add GET /health.' }, 1500)
+          const before = (yield* eventsOf(open.id)).length
+          for (const value of [1500, 1000, 2500.5]) {
+            assert.deepInclude(yield* Effect.flip(raise(open.id, value)), {
+              _tag: 'TaskRefusedError',
+              input: 'duration',
+            })
+          }
+          assert.strictEqual((yield* eventsOf(open.id)).length, before)
+          // An open task keeps its state, and nothing else happens.
+          yield* raise(open.id, 3000)
+          assert.deepStrictEqual((yield* eventsOf(open.id)).slice(before), [
+            { type: 'budget.raised', payload: { old_ms: 2000, new_ms: 3000 } },
+          ])
         }),
       ),
   )

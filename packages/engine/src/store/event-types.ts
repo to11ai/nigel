@@ -593,9 +593,9 @@ export const eventTypes = {
         description:
           'Why the attempt ended: its deadline passed without a heartbeat.',
       }),
-      outcome: Schema.Literals(['queued', 'failed']).annotate({
+      outcome: Schema.Literals(['queued', 'failed', 'succeeded']).annotate({
         description:
-          'What became of the run: queued again for a next attempt, or failed, which the run.ended after it says with its reason.',
+          'What became of the run: queued again for a next attempt, failed, or succeeded with the result that the agent kept. The run.ended after a run that failed or succeeded says the reason or holds the result.',
       }),
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description:

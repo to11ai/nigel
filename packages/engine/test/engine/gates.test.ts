@@ -491,7 +491,7 @@ describe('a gate whose subject is not there', () => {
           const ended = thread.find(({ type }) => type === 'run.ended')
           assert.isDefined(ended)
           yield* removePayload(id, ended.cursor, 'A secret.', alice)
-          yield* succeed(id, { done: true })
+          yield* succeed(id, {})
           yield* notOpened(id, { stage: 'plan', absent: 'removed' })
           yield* moveTask({
             task: id,

@@ -20,7 +20,7 @@ export class AttemptRefusedError extends Schema.TaggedError<AttemptRefusedError>
 export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
   'RunnerInputError',
   {
-    input: Schema.Literals(['runner', 'reason', 'active_ms', 'result']),
+    input: Schema.Literals(['runner', 'reason', 'active_ms', 'result', 'id']),
     message: Schema.String,
   },
 ) {}

@@ -77,7 +77,7 @@ describe('a condition', () => {
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
           const events = yield* eventsOf(id)
-          assert.deepStrictEqual(events.slice(5), [
+          assert.deepStrictEqual(events.slice(8), [
             {
               type: 'condition.evaluated',
               payload: {
@@ -114,7 +114,7 @@ describe('a condition', () => {
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, { ...plan, stuck: true })
           const events = yield* eventsOf(id)
-          assert.deepStrictEqual(events.slice(4), [
+          assert.deepStrictEqual(events.slice(7), [
             {
               type: 'condition.evaluated',
               payload: {
@@ -144,7 +144,7 @@ describe('a condition', () => {
           )
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
-          assert.deepStrictEqual((yield* eventsOf(id)).slice(4), [
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(7), [
             {
               type: 'condition.evaluated',
               payload: {
@@ -213,12 +213,23 @@ describe('a condition', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const { project } = yield* applyProcess(
-            process(`      passes: result.kind != "docs"`),
-          )
+          const { project } = yield* applyProcess(`process:
+  start: check
+  stages:
+    check:
+      run: npm test
+      environment: docker-node
+      result:
+        type: object
+        required: [kind]
+        properties:
+          kind: { type: string, enum: [bug, docs] }
+      stops: result.kind == "docs"
+`)
           const { id } = yield* createTask(newTask(project))
-          // A result that no check held to its schema.
-          yield* succeed(id, { ...plan, kind: 'private' })
+          // The file of a failed command, which no check holds to its
+          // schema.
+          yield* succeed(id, { ok: false, exit_code: 1, kind: 'private' })
           const [condition] = yield* conditions(id)
           assert.deepStrictEqual(
             (condition?.payload as { reads: unknown } | undefined)?.reads,

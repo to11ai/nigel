@@ -1,5 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
 import {
   type BackgroundAction,
   runAction,
@@ -77,6 +78,9 @@ describe('a task with needs', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(solo)
           const first = yield* createTask(newTask(project))
+          // Why the clock: a claim takes the run of the oldest task, and an
+          // id holds the time to the millisecond.
+          yield* TestClock.adjust('1 millis')
           const second = yield* createTask(newTask(project))
           yield* succeed(first.id, {})
           const blocked = yield* needing(project, [
@@ -266,6 +270,9 @@ describe('the end of a needed task', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(solo)
           const needed = yield* createTask(newTask(project))
+          // Why the clock: a claim takes the run of the oldest task, and an
+          // id holds the time to the millisecond.
+          yield* TestClock.adjust('1 millis')
           const other = yield* createTask(newTask(project))
           const first = yield* needing(project, [needed.id])
           const second = yield* needing(project, [needed.id, other.id])
@@ -368,6 +375,9 @@ describe('the unblock action', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(solo)
           const done = yield* createTask(newTask(project))
+          // Why the clock: a claim takes the run of the oldest task, and an
+          // id holds the time to the millisecond.
+          yield* TestClock.adjust('1 millis')
           const open = yield* createTask(newTask(project))
           const { id } = yield* needing(project, [done.id, open.id])
           yield* succeed(done.id, {})
@@ -450,8 +460,12 @@ describe('a blocked task', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(solo)
           const done = yield* createTask(newTask(project))
+          // Why the clock: a claim takes the run of the oldest task, and an
+          // id holds the time to the millisecond.
+          yield* TestClock.adjust('1 millis')
           const cancelled = yield* createTask(newTask(project))
           const open = yield* createTask(newTask(project))
+          yield* TestClock.adjust('1 millis')
           const { id } = yield* needing(project, [
             done.id,
             cancelled.id,
