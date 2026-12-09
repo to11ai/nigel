@@ -100,8 +100,8 @@ describe('a heartbeat', () => {
             ],
           })
           assert.deepStrictEqual(reply, [
-            { run: a.run, attempt: 1, alive: true },
-            { run: b.run, attempt: 1, alive: true },
+            { run: a.run, attempt: 1, alive: true, steering: [] },
+            { run: b.run, attempt: 1, alive: true, steering: [] },
           ])
           // The deadline is the time of the change plus one lease.
           assert.strictEqual(yield* deadlineOf(a.run), 110_000)
@@ -184,7 +184,7 @@ describe('a heartbeat', () => {
             { run: ended.run, attempt: 1, alive: false, why: 'ended' },
             { run: old.run, attempt: 1, alive: false, why: 'superseded' },
             { run: unwanted.run, attempt: 1, alive: false, why: 'unwanted' },
-            { run: kept.run, attempt: 1, alive: true },
+            { run: kept.run, attempt: 1, alive: true, steering: [] },
           ])
           assert.deepInclude(yield* rowOf(kept.run), { reported_ms: '2000' })
           assert.deepInclude(yield* rowOf(again.run), {
@@ -231,7 +231,7 @@ describe('a heartbeat', () => {
             yield* heartbeat({
               attempts: [{ run: attempt.run, attempt: 1, activeMs: 1000 }],
             }),
-            [{ run: attempt.run, attempt: 1, alive: true }],
+            [{ run: attempt.run, attempt: 1, alive: true, steering: [] }],
           )
           yield* passing('5 seconds')
           assert.deepInclude(yield* rowOf(attempt.run), { state: 'running' })

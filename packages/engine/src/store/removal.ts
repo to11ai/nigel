@@ -50,10 +50,11 @@ type Members = Readonly<Record<string, unknown>>
 /**
  * Removes the payload of the event at `cursor` of the task, in one change:
  * it deletes the contents that only that event referred to, empties every
- * copy that the state of the task keeps, gives up the raw transcripts of the
- * run that wrote the event, appends `payload.removed` with the actor and the
- * trust level `person`, and lets the database replace the payload by the
- * mark. It replies with what it emptied and deleted, and with every other
+ * copy that the state of the task keeps, a steering message among them,
+ * gives up the raw transcripts of the run that wrote the event and of each
+ * run that was handed a message that held it, appends `payload.removed`
+ * with the actor and the trust level `person`, and lets the database
+ * replace the payload by the mark. It replies with what it emptied and deleted, and with every other
  * event of the task that holds the same content. An unknown cursor
  * and a payload that was removed before change nothing.
  */
@@ -114,6 +115,14 @@ export function removePayload(
 
       // 4. The copies that the state of the task keeps.
       const emptied = yield* emptyCopies(tx, at, task, type, run, payload)
+      const messages = yield* emptyMessages(tx, task, position)
+      emptied.push(
+        ...messages.map(({ run, number }) => ({
+          what: 'message' as const,
+          run,
+          number,
+        })),
+      )
       if (emptied.length > 0) {
         yield* tx.query(
           'update tasks set emptied = emptied || $2::jsonb where id = $1',
@@ -121,21 +130,27 @@ export function removePayload(
         )
       }
 
-      // 5. The raw transcripts of the run that wrote the event.
-      const transcripts =
-        run === undefined
-          ? []
-          : (yield* tx.query(
-              `update transcripts set state = 'unwanted'
-                where run = $1 and state = 'stored'
-               returning run, attempt`,
-              [run],
-            ))
-              .map((given) => ({
-                run: String(given.run),
-                attempt: Number(given.attempt),
-              }))
-              .sort((a, b) => a.attempt - b.attempt)
+      // 5. The raw transcripts of the run that wrote the event, and of each
+      // run that was handed a steering message that held it.
+      const readers = [
+        ...new Set([
+          ...(run === undefined ? [] : [run]),
+          ...messages.filter(({ handed }) => handed).map(({ run }) => run),
+        ]),
+      ]
+      const transcripts = (yield* tx.query(
+        `update transcripts set state = 'unwanted'
+          where run = any($1::text[]) and state = 'stored'
+         returning run, attempt`,
+        [readers],
+      ))
+        .map((given) => ({
+          run: String(given.run),
+          attempt: Number(given.attempt),
+        }))
+        .sort((a, b) =>
+          a.run === b.run ? a.attempt - b.attempt : a.run < b.run ? -1 : 1,
+        )
 
       // 6. The removal event, with the structure of the payload.
       const kept = Object.fromEntries(
@@ -437,6 +452,32 @@ const emptyCopies = Effect.fnUntraced(function* (
     )
   }
   return emptied
+})
+
+// Empties the text of each steering message of the task that holds the
+// text of the event at `position`, and gives each with its run, its number
+// and whether it was handed to its run, in the order of the runs and the
+// numbers. A message that is empty already is left alone.
+const emptyMessages = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  position: number,
+) {
+  const rows = yield* tx.query(
+    `update steering set text = ''
+      where task = $1 and $2 = any(events) and text <> ''
+     returning run, number, handed_at`,
+    [task, position],
+  )
+  return rows
+    .map((row) => ({
+      run: String(row.run),
+      number: Number(row.number),
+      handed: row.handed_at !== null,
+    }))
+    .sort((a, b) =>
+      a.run === b.run ? a.number - b.number : a.run < b.run ? -1 : 1,
+    )
 })
 
 // The stage of a run, or nothing for an event that names no run.

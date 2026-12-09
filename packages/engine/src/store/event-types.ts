@@ -91,6 +91,11 @@ const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The rounds of the loop, when a loop used them up.',
 })
 
+// The id of a steering message: its number within its run.
+const steeringId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+  description: 'The id of a steering message, its number within its run.',
+})
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -107,6 +112,11 @@ const emptiedCopy = Schema.Union([
     what: Schema.Literal('gate_answer'),
     gate: stageName,
     entry: entryNumber,
+  }),
+  Schema.Struct({
+    what: Schema.Literal('message'),
+    run: runId,
+    number: steeringId,
   }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
@@ -875,6 +885,19 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({ stage: stageName }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'steering.delivered': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the run and the attempt.
+    payload: Schema.Struct({
+      ids: Schema.Array(steeringId).annotate({
+        description:
+          'The ids of the steering messages that the runner confirmed, in their order.',
+      }),
+    }),
     content: [],
     endsAttempt: false,
   }),
