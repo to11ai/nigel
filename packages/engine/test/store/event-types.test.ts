@@ -132,6 +132,12 @@ describe('the registry of event types', () => {
       endsAttempt: true,
     },
     {
+      type: 'run.lease_expired',
+      class: 'process',
+      content: [],
+      endsAttempt: true,
+    },
+    {
       type: 'agent.message',
       class: 'stream',
       content: ['text'],

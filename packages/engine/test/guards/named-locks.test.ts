@@ -16,7 +16,7 @@ const named: Readonly<Record<string, ReadonlyArray<string>>> = {
     'each task of the project that a new task needs, after the project, one at a time in the order of their ids: the creation holds the locks of several tasks, and a change to a task waits for no other lock',
   ],
   'src/runs/fence.ts': [
-    'a run of the task of a change, after the task: the fence and the claim lock the task first, and a run belongs to one task',
+    'a run of the task of a change, after the task: the fence, the claim, the heartbeat and the check of the leases lock the task first, and a run belongs to one task',
   ],
   'src/store/migrate.ts': [
     'the one advisory lock of a run of the migrations, which holds nothing else and which no change to a task takes',

@@ -154,6 +154,22 @@ export type Usage = typeof Usage.Type
 /** The usage of an attempt that reported none. */
 export const noUsage: Usage = { tokens: [] }
 
+// The members that `append` adds to an event that ends an attempt whose
+// stream chain is open.
+const streamChain = {
+  stream_events: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: 'The number of the stream events of the attempt.',
+    }),
+  ),
+  stream_hash: Schema.optionalKey(
+    hash.annotate({
+      description:
+        'The hash of the last stream event of the attempt, or of its run.started event when it has none.',
+    }),
+  ),
+}
+
 // The title of an artifact. A link can have one, and a document has one.
 const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
@@ -511,20 +527,35 @@ export const eventTypes = {
             'What the attempt used; nothing for a run that never started.',
         }),
       ),
-      // `append` adds these two when the chain of the attempt is open.
-      stream_events: Schema.optionalKey(
-        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-          description: 'The number of the stream events of the attempt.',
-        }),
-      ),
-      stream_hash: Schema.optionalKey(
-        hash.annotate({
-          description:
-            'The hash of the last stream event of the attempt, or of its run.started event when it has none.',
-        }),
-      ),
+      ...streamChain,
     }),
     content: ['result'],
+    endsAttempt: true,
+  }),
+  'run.lease_expired': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      runner: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The id of the runner that held the attempt.',
+      }),
+      reason: Schema.Literal('deadline').annotate({
+        description:
+          'Why the attempt ended: its deadline passed without a heartbeat.',
+      }),
+      outcome: Schema.Literals(['queued', 'failed']).annotate({
+        description:
+          'What became of the run: queued again for a next attempt, or failed, which the run.ended after it says with its reason.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description:
+          'The active time of the attempt in milliseconds that its last heartbeat reported.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
     endsAttempt: true,
   }),
   'run.queued': eventType({

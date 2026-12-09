@@ -33,6 +33,8 @@ export interface FoldedRun {
   readonly holder: string | null
   /** What its newest attempt used, or null before the first one started. */
   readonly usage: unknown
+  /** The attempts whose lease ran out. */
+  readonly lostAttempts: number
 }
 
 /**
@@ -200,6 +202,7 @@ export function foldEvents(
           attempt: null,
           holder: null,
           usage: null,
+          lostAttempts: 0,
           hasResult: false,
         })
         break
@@ -212,6 +215,22 @@ export function foldEvents(
           attempt: event.attempt ?? null,
           holder: typeof payload.runner === 'string' ? payload.runner : null,
           usage: noUsage,
+        })
+        break
+      }
+      case 'run.lease_expired': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        // A run that fails is ended by the run.ended after it.
+        runs.set(event.run, {
+          ...run,
+          state: payload.outcome === 'queued' ? 'queued' : run.state,
+          holder: null,
+          lostAttempts: run.lostAttempts + 1,
+          activeMs: run.activeMs + spent,
+          usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
         })
         break
       }

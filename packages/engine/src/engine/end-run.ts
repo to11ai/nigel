@@ -34,11 +34,13 @@ const live = new Set(['queued', 'running', 'waiting', 'paused'])
  * over, the task adds the active time, `run.ended` holds the result as it is
  * with the usage of the attempt, and the walk takes the task on. The trust
  * level of `run.ended` follows the writer of the result: `agent` for an agent
- * run, `external` for an action.
+ * run, `external` for an action. With `afterEnd`, an event before it in
+ * the change ended the attempt and counted its active time and its usage:
+ * the caller gives 0 ms, and `run.ended` holds no usage.
  */
 export const recordEnd = Effect.fnUntraced(function* (
   context: TaskContext,
-  end: RunEnd & { readonly actor: Actor },
+  end: RunEnd & { readonly actor: Actor; readonly afterEnd?: boolean },
 ) {
   const { tx, task, save, append } = context
   const [run] = yield* tx.query('select kind, usage from runs where id = $1', [
@@ -69,7 +71,9 @@ export const recordEnd = Effect.fnUntraced(function* (
         ? { result: outcome.result as PayloadOf<'run.ended'>['result'] }
         : { reason: outcome.reason }),
       active_ms: end.activeMs,
-      ...(run?.usage === null || run?.usage === undefined
+      ...(end.afterEnd === true ||
+      run?.usage === null ||
+      run?.usage === undefined
         ? {}
         : { usage: run.usage as Usage }),
     },
