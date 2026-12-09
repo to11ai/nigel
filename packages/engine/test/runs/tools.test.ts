@@ -263,13 +263,13 @@ describe('submit_result', () => {
               },
             ],
           )
-          // The attempt keeps its usage until its runner confirms the end.
+          // The event carries the usage of the attempt, which reported none.
           assert.deepInclude(written[1]?.payload, {
             state: 'failed',
             reason: 'result_invalid',
             active_ms: 0,
+            usage: { tokens: [] },
           })
-          assert.notProperty(written[1]?.payload, 'usage')
           assert.deepInclude(yield* taskRowOf(task), {
             state: 'needs_decision',
             reason: 'run_failed:result_invalid',

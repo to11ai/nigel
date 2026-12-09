@@ -120,6 +120,41 @@ const emptiedCopy = Schema.Union([
   }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
+// The newest size of the context, as a harness reports it.
+const contextUsage = Schema.Struct({
+  used: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: 'The tokens of the context that were used.',
+  }),
+  size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: 'The tokens that the context holds.',
+  }),
+})
+
+// Tokens for each model and kind.
+const tokenCounts = Schema.Array(
+  Schema.Struct({
+    model: Schema.String.annotate({ description: 'The model.' }),
+    kind: Schema.String.annotate({
+      description:
+        'The kind of the tokens as the harness or the provider names it, such as input or cache_read.',
+    }),
+    count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: 'The tokens of this model and kind.',
+    }),
+  }),
+)
+
+// The cost of the session so far, with the way that gave it.
+const sessionCost = Schema.Struct({
+  usd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: 'The cost of the session so far in US dollars.',
+  }),
+  source: Schema.Literals(['harness', 'price_table']).annotate({
+    description:
+      'Which way gave the amount: the report of the harness, or the price table.',
+  }),
+})
+
 /**
  * What an attempt used: how much of the context, the tokens for each model
  * and kind, and the cost of the session so far with the way that gave it. A
@@ -127,37 +162,15 @@ const emptiedCopy = Schema.Union([
  */
 export const Usage = Schema.Struct({
   context: Schema.optionalKey(
-    Schema.Struct({
-      used: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The tokens of the context that were used.',
-      }),
-      size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The tokens that the context holds.',
-      }),
-    }).annotate({ description: 'The newest size of the context.' }),
+    contextUsage.annotate({ description: 'The newest size of the context.' }),
   ),
-  tokens: Schema.Array(
-    Schema.Struct({
-      model: Schema.String.annotate({ description: 'The model.' }),
-      kind: Schema.String.annotate({
-        description:
-          'The kind of the tokens as the harness or the provider names it, such as input or cache_read.',
-      }),
-      count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The tokens of this model and kind.',
-      }),
-    }),
-  ).annotate({ description: 'The tokens for each model and kind.' }),
+  tokens: tokenCounts.annotate({
+    description: 'The tokens for each model and kind.',
+  }),
   cost: Schema.optionalKey(
-    Schema.Struct({
-      usd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The cost of the session so far in US dollars.',
-      }),
-      source: Schema.Literals(['harness', 'price_table']).annotate({
-        description:
-          'Which way gave the amount: the report of the harness, or the price table.',
-      }),
-    }).annotate({ description: 'The newest cost, when one is known.' }),
+    sessionCost.annotate({
+      description: 'The newest cost, when one is known.',
+    }),
   ),
 }).annotate({ description: 'What the attempt used.' })
 export type Usage = typeof Usage.Type
@@ -240,7 +253,47 @@ const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
 })
 
+// The output of a command: the stream that it wrote to and a block of its
+// text.
+const outputMembers = {
+  command: Schema.String.annotate({
+    description: 'The command, as the definition names it.',
+  }),
+  stream: Schema.Literals(['out', 'error']).annotate({
+    description: 'The stream that the command wrote to.',
+  }),
+  text: Schema.String.annotate({ description: 'A block of the output.' }),
+}
+
+// The mark of output that was left out. Why an event of its own form: the
+// runner keeps the beginning and the end of the output of a run, and the
+// mark between them counts what it dropped.
+const leftOut = Schema.Struct({
+  left_out: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+    description:
+      'The bytes of output that the runner left out between the event before this one and the event after it.',
+  }),
+})
+
+// The id of a runner.
+const runnerId = Schema.String.check(Schema.isMinLength(1)).annotate({
+  description: 'The id of the runner that holds the attempt.',
+})
+
+// The number of an attempt of a run, counted from 1.
+const attemptNumber = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+).annotate({ description: 'The attempt of the run.' })
+
 export const eventTypes = {
+  'action.output': eventType({
+    class: 'stream',
+    v: 1,
+    // A block of the output of the command of an action, or the mark.
+    payload: Schema.Union([Schema.Struct(outputMembers), leftOut]),
+    content: ['text'],
+    endsAttempt: false,
+  }),
   'agent.message': eventType({
     class: 'stream',
     v: 1,
@@ -461,6 +514,17 @@ export const eventTypes = {
       ),
     }),
     content: [],
+    endsAttempt: false,
+  }),
+  'harness.notice': eventType({
+    class: 'stream',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'What the harness or the runner says about the session.',
+      }),
+    }),
+    content: ['text'],
     endsAttempt: false,
   }),
   'loop.round_started': eventType({
@@ -736,6 +800,63 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'run.tools': eventType({
+    class: 'process',
+    v: 1,
+    // The control plane fills the runner and the attempt from the attempt
+    // of the call.
+    payload: Schema.Struct({
+      runner: runnerId,
+      attempt: attemptNumber,
+      servers: Schema.Array(
+        Schema.Struct({
+          name: Schema.String.annotate({
+            description: 'The name under which the agent has the tool server.',
+          }),
+          tools: Schema.Array(
+            Schema.Struct({
+              name: Schema.String.annotate({ description: 'The tool.' }),
+              digest: hash.annotate({
+                description:
+                  'The SHA-256 of the name, the description and the input schema of the tool, in the canonical form.',
+              }),
+            }),
+          ).annotate({ description: 'The tools of the server, in its order.' }),
+        }),
+      ).annotate({ description: 'Each tool server of the agent.' }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'session.compacted': eventType({
+    class: 'process',
+    v: 1,
+    // The control plane fills the attempt from the attempt of the call.
+    payload: Schema.Struct({
+      attempt: attemptNumber,
+      summary: Schema.String.annotate({
+        description: 'The summary that the harness kept of the context.',
+      }),
+    }),
+    content: ['summary'],
+    endsAttempt: false,
+  }),
+  'setup.output': eventType({
+    class: 'stream',
+    v: 1,
+    // A block of the output of a setup or a start command, or the mark.
+    payload: Schema.Union([
+      Schema.Struct({
+        ...outputMembers,
+        phase: Schema.Literals(['setup', 'start']).annotate({
+          description: 'Whether a setup or a start command wrote it.',
+        }),
+      }),
+      leftOut,
+    ]),
+    content: ['text'],
+    endsAttempt: false,
+  }),
   'stage.entered': eventType({
     class: 'process',
     v: 1,
@@ -900,6 +1021,59 @@ export const eventTypes = {
     v: 1,
     // No member: every task that it needs is finished.
     payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'tool.call': eventType({
+    class: 'stream',
+    v: 1,
+    // A call is stored at its start and at its end.
+    payload: Schema.Struct({
+      id: Schema.String.annotate({
+        description: 'The id of the call within the session.',
+      }),
+      kind: Schema.Literals([
+        'read',
+        'edit',
+        'delete',
+        'move',
+        'search',
+        'execute',
+        'think',
+        'fetch',
+        'other',
+      ]).annotate({ description: 'The kind of the call.' }),
+      title: Schema.String.annotate({
+        description: 'What the call does, as the harness names it.',
+      }),
+      status: Schema.Literals(['started', 'completed', 'failed']).annotate({
+        description: 'Whether the call started, completed or failed.',
+      }),
+    }),
+    content: ['title'],
+    endsAttempt: false,
+  }),
+  usage: eventType({
+    class: 'stream',
+    v: 1,
+    // What was used since the usage event before it. A harness that
+    // reports less leaves the rest out.
+    payload: Schema.Struct({
+      context: Schema.optionalKey(
+        contextUsage.annotate({ description: 'The size of the context now.' }),
+      ),
+      tokens: Schema.optionalKey(
+        tokenCounts.annotate({
+          description:
+            'The tokens for each model and kind since the usage event before it.',
+        }),
+      ),
+      cost: Schema.optionalKey(
+        sessionCost.annotate({
+          description: 'The cost of the session so far.',
+        }),
+      ),
+    }),
     content: [],
     endsAttempt: false,
   }),

@@ -58,11 +58,20 @@ export const driftOf = (on: Statements) =>
       for (const [field, row] of Object.entries(rows.task)) {
         compare(field, row, folded[field as keyof typeof rows.task])
       }
+
       const ids = [
         ...new Set([...Object.keys(rows.runs), ...Object.keys(folded.runs)]),
       ].sort()
       for (const run of ids) {
-        compare(`the run ${run}`, rows.runs[run], folded.runs[run])
+        const row = rows.runs[run]
+        const fold = folded.runs[run]
+        compare(
+          `the run ${run}`,
+          row,
+          fold !== undefined && row !== undefined && live.has(fold.state)
+            ? { ...fold, usage: row.usage }
+            : fold,
+        )
       }
       const gates = [
         ...new Set([...Object.keys(rows.gates), ...Object.keys(folded.gates)]),
@@ -76,6 +85,10 @@ export const driftOf = (on: Statements) =>
     }
     return drift
   })
+
+// The states of a run whose attempt has not ended. Its usage is what the
+// stream events of the attempt added up so far, which the fold does not read.
+const live = new Set(['running', 'waiting'])
 
 // The rows of a task, in the form that the fold gives.
 const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {

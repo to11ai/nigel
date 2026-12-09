@@ -104,7 +104,8 @@ export const claimRun = (claim: Claim) =>
           const { leaseMs, heartbeatMs } = defaults.lease
           yield* tx.query(
             `update runs set state = 'running', holder = $2, deadline = $3,
-                    usage = $4, reported_ms = 0, graces = 0, next_try = null
+                    usage = $4, reported_ms = 0, graces = 0, next_try = null,
+                    messages = 0
               where id = $1`,
             [
               run.id,

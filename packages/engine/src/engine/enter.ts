@@ -6,6 +6,7 @@ import { Effect } from 'effect'
 import type { GraphStage } from '../definition/checks/graph.ts'
 import type { Definition } from '../definition/parse.ts'
 import type { Actor } from '../store/event.ts'
+import type { Usage } from '../store/event-types.ts'
 import { newKey } from '../store/hash.ts'
 import { newId } from '../store/ids.ts'
 import type { TaskContext } from '../store/with-task.ts'
@@ -117,8 +118,9 @@ export const queueRun = Effect.fnUntraced(function* (
  * Ends every live run of the task, with the reason of the change: a queued
  * run is cancelled and over, and a claimed run is cancelled and is not yet
  * known to be over: its runner confirms that, or its lease runs out. Its
- * attempt ends with the event, so every later write of that attempt is
- * refused. A move, a cancel and a change to needs decision call it, in their
+ * attempt ends with the event, which carries the usage of the attempt, so
+ * every later write of that attempt is refused. A run that was queued again
+ * has no open attempt: the event that ended its last one carried the usage. A move, a cancel and a change to needs decision call it, in their
  * transaction.
  */
 export const endLiveRuns = Effect.fnUntraced(function* (
@@ -127,7 +129,7 @@ export const endLiveRuns = Effect.fnUntraced(function* (
 ) {
   const { tx, task, append } = context
   const runs = yield* tx.query(
-    `select id, state, attempt from runs
+    `select id, state, attempt, usage from runs
       where task = $1 and state in ('queued', 'running', 'waiting', 'paused')
       order by id`,
     [task.id],
@@ -141,7 +143,12 @@ export const endLiveRuns = Effect.fnUntraced(function* (
     )
     yield* append({
       type: 'run.ended',
-      payload: { state: 'cancelled', reason, active_ms: 0 },
+      payload: {
+        state: 'cancelled',
+        reason,
+        active_ms: 0,
+        ...(claimed && run.usage !== null ? { usage: run.usage as Usage } : {}),
+      },
       actor: engine,
       run: String(run.id),
       ...(run.attempt === null ? {} : { attempt: Number(run.attempt) }),
