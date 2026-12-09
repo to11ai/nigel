@@ -1,13 +1,15 @@
 // A runner reports the end of a running attempt (see The end of an attempt
 // in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { Effect } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { checkValue, compileSchema } from '../definition/declared-schema.ts'
 import { type RunOutcome, recordEnd } from '../engine/end-run.ts'
 import { graphOf } from '../engine/graph.ts'
+import { readState } from '../engine/state.ts'
 import { canonical, unsafeNumberAt } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
+import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
@@ -47,8 +49,9 @@ export interface AttemptEnd {
  * run that succeeded ends with the result that it kept, or fails with
  * `no_result`. An action that succeeded is checked, and a result that fails
  * a check appends `result.rejected` and fails the run with `result_invalid`.
- * A reason that is not in the list, and an input that does not fit, are a
- * `RunnerInputError`, and nothing is written.
+ * A run that could not run is queued again for a next try (see
+ * `tryAgain`). A reason that is not in the list, and an input that does not
+ * fit, are a `RunnerInputError`, and nothing is written.
  */
 export const endAttempt = (end: AttemptEnd) =>
   Effect.gen(function* () {
@@ -71,6 +74,12 @@ export const endAttempt = (end: AttemptEnd) =>
     return yield* withAttempt(end.run, end.attempt, (context, run) =>
       Effect.gen(function* () {
         const actor: Actor = { kind: 'runner', id: String(run.holder) }
+        if (
+          reported.state === 'failed' &&
+          (yield* tryAgain(context, run, end, reported.reason, actor))
+        ) {
+          return
+        }
         const outcome = yield* outcomeOf(context, run, reported, actor)
         yield* recordEnd(context, {
           run: run.id,
@@ -82,6 +91,63 @@ export const endAttempt = (end: AttemptEnd) =>
       }),
     )
   })
+
+// The reasons of an attempt that could not run and changed nothing.
+const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])
+
+// Queues a run whose attempt could not run again, with no holder and a time
+// for its next try, and appends `run.retried`; the task adds the active
+// time. The pause doubles with each such end of the run, up to the longest.
+// It gives false, and writes nothing, for another reason and once the time
+// since the first such end, which the thread holds, has reached the limit:
+// the run then ends with its reason.
+const tryAgain = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: LockedRun,
+  end: AttemptEnd,
+  reason: string,
+  actor: Actor,
+) {
+  if (!couldNotRun.has(reason)) return false
+  const { tx, task, at, save, append } = context
+  const [before] = yield* tx.query(
+    `select count(*)::int as tries, min(at) as since from events
+      where task = $1 and run = $2 and type = 'run.retried'`,
+    [task.id, run.id],
+  )
+  const tries = Number(before?.tries ?? 0)
+  const { firstPauseMs, longestPauseMs, giveUpAfterMs } = defaults.couldNotRun
+  const now = DateTime.toEpochMillis(at)
+  // Why a test for a date: `since` is null before the first such end.
+  const since = before?.since
+  if (since instanceof Date && now - since.getTime() >= giveUpAfterMs) {
+    return false
+  }
+  const pauseMs = Math.min(firstPauseMs * 2 ** tries, longestPauseMs)
+  const nextTry = DateTime.add(at, { milliseconds: pauseMs })
+  const [queued] = yield* tx.query(
+    `update runs set state = 'queued', holder = null, deadline = null,
+            next_try = $2, active_ms = active_ms + $3
+      where id = $1
+      returning usage`,
+    [run.id, DateTime.toDate(nextTry), end.activeMs],
+  )
+  const { activeMs } = yield* readState(tx, task.id)
+  yield* save({ activeMs: activeMs + end.activeMs })
+  yield* append({
+    type: 'run.retried',
+    payload: {
+      reason: reason as PayloadOf<'run.retried'>['reason'],
+      next_try: DateTime.formatIso(nextTry),
+      active_ms: end.activeMs,
+      usage: queued?.usage as Usage,
+    },
+    actor,
+    run: run.id,
+    attempt: end.attempt,
+  })
+  return true
+})
 
 // How the run ends, from what the runner reported.
 const outcomeOf = Effect.fnUntraced(function* (
@@ -144,20 +210,23 @@ const actionResult = (handed: ActionResult) => ({
 // What the canonical form of the result as a member adds around the result.
 const wrapper = '{"result":}'
 
-interface ResultError {
+/** A part of a result that does not fit: its JSON pointer and a message. */
+export interface ResultError {
   readonly path: string
   readonly message: string
 }
 
-// What does not fit in the result of an action: its size and its numbers
-// always, and its schema without `ok` and `exit_code` when `ok` is true. The
-// file of a failed command is not checked.
-const actionErrors = Effect.fnUntraced(function* (
-  context: TaskContext,
-  run: LockedRun,
-  handed: ActionResult,
+/**
+ * What does not fit in the form of a result, in the order of the checks:
+ * the canonical form takes it, it is at most the bytes of one result, and
+ * it holds only numbers that every language reads alike. It gives the first
+ * fault alone. `pushes` says who pushes a file that holds a long text, such
+ * as `the command pushes`.
+ */
+export const formErrors = Effect.fnUntraced(function* (
+  result: unknown,
+  pushes: string,
 ) {
-  const result = actionResult(handed)
   // Why the result as a member: `run.ended` holds it one level down, and
   // the canonical form of that payload must take it.
   const form = yield* Effect.result(canonical({ result }))
@@ -175,7 +244,7 @@ const actionErrors = Effect.fnUntraced(function* (
     return [
       {
         path: '/',
-        message: `the result is larger than ${limit / 1024} KB; put a long text into a file that the command pushes`,
+        message: `the result is larger than ${limit / 1024} KB; put a long text into a file that ${pushes}`,
       },
     ]
   }
@@ -189,26 +258,63 @@ const actionErrors = Effect.fnUntraced(function* (
       },
     ]
   }
-  if (!handed.ok) return []
-  if (handed.file !== undefined && !isObject(handed.file)) {
-    return [{ path: '/', message: 'the result file holds no JSON object' }]
-  }
+  return []
+})
+
+/**
+ * The declared stage of the definition of the task, as its snapshot holds
+ * it, or nothing for a stage that the definition does not have.
+ */
+export const declaredStage = Effect.fnUntraced(function* (
+  context: TaskContext,
+  stage: string,
+) {
   const { task } = context
   const snapshot = yield* loadDefinition(
     context.tx,
     task.project,
     task.definitionVersion,
   ).pipe(Effect.orDie)
-  const declared: Readonly<Record<string, unknown>> | undefined = graphOf(
-    snapshot,
-  ).stage(run.stage)?.stage
-  if (declared?.result === undefined) return []
-  const { schema } = compileSchema(declared.result)
+  const declared: Readonly<Record<string, unknown>> | undefined =
+    graphOf(snapshot).stage(stage)?.stage
+  return declared
+})
+
+/**
+ * Checks a value against a result schema of a stage with the one function
+ * that checks a value against a declared schema: nothing when it fits, and
+ * otherwise the first part that does not fit.
+ */
+export const schemaErrors = Effect.fnUntraced(function* (
+  stage: string,
+  declared: unknown,
+  value: unknown,
+) {
+  const { schema } = compileSchema(declared)
   if (schema === undefined) {
     return yield* Effect.die(
-      new Error(`the result schema of the stage ${run.stage} does not compile`),
+      new Error(`the result schema of the stage ${stage} does not compile`),
     )
   }
-  const mismatch = checkValue(schema, handed.file ?? {})
+  const mismatch = checkValue(schema, value)
   return mismatch === undefined ? [] : [mismatch]
+})
+
+// What does not fit in the result of an action: its form always, and its
+// schema without `ok` and `exit_code` when `ok` is true. The file of a
+// failed command is not checked.
+const actionErrors = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: LockedRun,
+  handed: ActionResult,
+) {
+  const form = yield* formErrors(actionResult(handed), 'the command pushes')
+  if (form.length > 0) return form
+  if (!handed.ok) return []
+  if (handed.file !== undefined && !isObject(handed.file)) {
+    return [{ path: '/', message: 'the result file holds no JSON object' }]
+  }
+  const declared = yield* declaredStage(context, run.stage)
+  if (declared?.result === undefined) return []
+  return yield* schemaErrors(run.stage, declared.result, handed.file ?? {})
 })

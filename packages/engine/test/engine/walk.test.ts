@@ -1,7 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
-import { endRun } from '../../src/engine/end-run.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
 import { newId } from '../../src/store/ids.ts'
@@ -13,6 +12,7 @@ import { testDatabaseUpTo } from '../helpers/database.ts'
 import {
   applyProcess,
   chain,
+  claimOf,
   eventsOf,
   newTask,
   queuedRun,
@@ -20,6 +20,7 @@ import {
   succeed,
   typesOf,
 } from '../helpers/engine.ts'
+import { report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // A plan that a person approves before it is built.
@@ -116,12 +117,17 @@ describe('an upgrade', () => {
         yield* migrate(yield* readMigrations).pipe(
           Effect.provideService(Database, database.owner),
         )
-        yield* endRun({
-          run,
-          outcome: { state: 'succeeded', result: { plan: 'Add GET /health.' } },
-          activeMs: 1000,
-        })
-        const events = yield* eventsOf(task)
+        // A run queued before 0014_runs.sql has no provider, and no claim
+        // takes it. It gets the one that a queue writes now.
+        yield* database.owner.query(
+          `update runs set provider = 'docker' where id = $1`,
+          [run],
+        )
+        yield* succeed(task, { plan: 'Add GET /health.' })
+        const events = (yield* eventsOf(task)).filter(
+          ({ type }) =>
+            !['run.started', 'run.spec', 'result.submitted'].includes(type),
+        )
         assert.deepStrictEqual(events.slice(4, 6), [
           { type: 'stage.passed', payload: { stage: 'plan', entry: 1 } },
           {
@@ -234,20 +240,37 @@ describe('the end of a run', () => {
                 kind: stage === 'check' ? 'action' : 'agent',
               },
             },
+            { type: 'run.started', payload: { runner: 'runner-1' } },
           ]
+          // An agent hands in its result before the runner reports the end.
+          const submitted = (stage: string, result: unknown) => ({
+            type: 'result.submitted',
+            payload: { stage, result },
+          })
           const ended = (result: unknown) => ({
             type: 'run.ended',
-            payload: { state: 'succeeded', result, active_ms: 1000 },
+            payload: {
+              state: 'succeeded',
+              result,
+              active_ms: 1000,
+              usage: { tokens: [] },
+            },
           })
           const passed = (stage: string) => ({
             type: 'stage.passed',
             payload: { stage, entry: 1 },
           })
-          assert.deepStrictEqual(events.slice(1), [
+          // The spec of each run is the subject of the tests of the spec.
+          const withoutSpecs = events.filter(({ type }) => type !== 'run.spec')
+          assert.deepStrictEqual(withoutSpecs.slice(1), [
             ...steps('plan'),
+            submitted('plan', { plan: 'Add GET /health.' }),
             ended({ plan: 'Add GET /health.' }),
             passed('plan'),
             ...steps('implement'),
+            submitted('implement', {
+              pr_url: 'https://example.com/acme/api/pull/7',
+            }),
             ended({ pr_url: 'https://example.com/acme/api/pull/7' }),
             passed('implement'),
             ...steps('check'),
@@ -310,6 +333,7 @@ describe('the end of a run', () => {
                 state: 'succeeded',
                 result: { ok: false, exit_code: 1 },
                 active_ms: 1000,
+                usage: { tokens: [] },
               },
             },
             {
@@ -343,17 +367,19 @@ describe('the end of a run', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(chain)
           const { id } = yield* createTask(newTask(project))
-          const run = yield* queuedRun(id)
-          yield* endRun({
-            run,
-            outcome: { state: 'failed', reason: 'no_result' },
-            activeMs: 250,
-          })
+          // The agent kept no result, so the run fails with no_result.
+          const attempt = yield* claimOf(id)
+          yield* report(attempt, { state: 'succeeded' }, 250)
           const events = yield* eventsOf(id)
-          assert.deepStrictEqual(events.slice(3), [
+          assert.deepStrictEqual(events.slice(5), [
             {
               type: 'run.ended',
-              payload: { state: 'failed', reason: 'no_result', active_ms: 250 },
+              payload: {
+                state: 'failed',
+                reason: 'no_result',
+                active_ms: 250,
+                usage: { tokens: [] },
+              },
             },
             {
               type: 'task.needs_decision',
@@ -366,12 +392,11 @@ describe('the end of a run', () => {
             results: {},
             active_ms: '250',
           })
-          // The end of a run that has ended changes nothing.
-          yield* endRun({
-            run,
-            outcome: { state: 'failed', reason: 'no_result' },
-            activeMs: 250,
-          })
+          // A second end of the attempt is refused and changes nothing.
+          assert.deepInclude(
+            yield* Effect.flip(report(attempt, { state: 'succeeded' }, 250)),
+            { _tag: 'AttemptRefusedError', why: 'ended' },
+          )
           assert.strictEqual((yield* eventsOf(id)).length, events.length)
         }),
       ),

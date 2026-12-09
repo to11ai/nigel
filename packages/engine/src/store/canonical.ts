@@ -139,6 +139,89 @@ function unsafeAt(
   return undefined
 }
 
+/**
+ * Whether the canonical form of the value is surely longer than `limit`
+ * bytes in UTF-8, worked out without the form. It counts what the form holds
+ * at least and stops once the count passes the limit, so it copies nothing
+ * of the value. The count is the size of the form where no string and no
+ * name needs an escape, and it is smaller where one does: a form can be up
+ * to six times as long as its count. It counts nothing below the level at
+ * which the canonical form refuses the value.
+ *
+ * Why: the form of a value of any size is a second copy of it. Code that
+ * takes a value from outside asks this first and builds the form only of a
+ * value that is not too large.
+ */
+export function canonicalExceeds(value: unknown, limit: number): boolean {
+  return countedTo(value, limit, 0, 1) > limit
+}
+
+// The bytes of a string in UTF-8, or its length when that alone passes
+// `room`. Why the length: every UTF-16 code unit is at least one byte, so a
+// string of any size is judged without a read of it.
+function atLeastBytes(text: string, room: number): number {
+  return text.length > room ? text.length : Buffer.byteLength(text, 'utf8')
+}
+
+// The count with at least the bytes of the form of the value added. It goes
+// no further once the count has passed the limit.
+function countedTo(
+  value: unknown,
+  limit: number,
+  count: number,
+  level: number,
+): number {
+  switch (typeof value) {
+    case 'boolean':
+      return count + (value ? 4 : 5)
+    case 'number':
+      return Number.isFinite(value)
+        ? count + JSON.stringify(value).length
+        : count
+    case 'string':
+      return count + 2 + atLeastBytes(value, limit - count)
+    case 'object': {
+      if (value === null) return count + 4
+      if (level > canonicalLimits.nesting) return count
+      // The two brackets or braces.
+      let total = count + 2
+      if (Array.isArray(value)) {
+        // Why by index: an array with holes has a length and no items, and
+        // each place still counts its comma, so the walk ends at the limit.
+        for (let index = 0; index < value.length; index++) {
+          if (total > limit) return total
+          total = countedTo(
+            value[index],
+            limit,
+            total + (index > 0 ? 1 : 0),
+            level + 1,
+          )
+        }
+        return total
+      }
+      if (!isPlainObject(value)) return count
+      let members = 0
+      for (const name of Object.keys(value)) {
+        const member = (value as Record<string, unknown>)[name]
+        if (member === undefined) continue
+        if (total > limit) return total
+        // The comma before the member, the quotes of its name and the colon.
+        const before = (members > 0 ? 1 : 0) + 3
+        members += 1
+        total = countedTo(
+          member,
+          limit,
+          total + before + atLeastBytes(name, limit - total),
+          level + 1,
+        )
+      }
+      return total
+    }
+    default:
+      return count
+  }
+}
+
 // Why the plain comparison: it compares strings by UTF-16 code unit.
 function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0

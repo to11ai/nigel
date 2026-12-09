@@ -10,17 +10,19 @@
     "reason": {
       "type": "string",
       "enum": [
-        "deadline"
+        "deadline",
+        "runner_gone"
       ],
-      "description": "Why the attempt ended: its deadline passed without a heartbeat."
+      "description": "Why the attempt ended: its deadline passed without a heartbeat, or its runner is known to be gone."
     },
     "outcome": {
       "type": "string",
       "enum": [
         "queued",
-        "failed"
+        "failed",
+        "succeeded"
       ],
-      "description": "What became of the run: queued again for a next attempt, or failed, which the run.ended after it says with its reason."
+      "description": "What became of the run: queued again for a next attempt, failed, or succeeded with the result that the agent kept. The run.ended after a run that failed or succeeded says the reason or holds the result."
     },
     "active_ms": {
       "type": "integer",

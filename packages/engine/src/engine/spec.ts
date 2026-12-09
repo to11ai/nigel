@@ -2,12 +2,28 @@
 // the run is claimed (see What a run was given in
 // docs/design/tasks-and-process.md#the-event-contract).
 
-import { Effect } from 'effect'
-import { specOf } from '../definition/run-spec.ts'
+import { Effect, Result } from 'effect'
+import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import {
+  agentGiven,
+  type RunSpec,
+  type RunStageKeys,
+  recordOf,
+  type Skill,
+  skillNames,
+  specOf,
+  type Variable,
+} from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
+import type { ContentReference } from '../store/content.ts'
+import { defaults } from '../store/defaults.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { evaluateVariable, variablesOf } from './conditions.ts'
+import { SpecRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
+import { readState, undecidedResults } from './state.ts'
+import { textTrust } from './trust.ts'
 
 /** The run whose spec is built, as the claim locked it. */
 export interface SpecRun {
@@ -19,12 +35,17 @@ export interface SpecRun {
 /**
  * Builds the spec of an attempt of a run under the lock of its task, from the
  * definition snapshot of the task and the rows of the database alone. It
- * adds the six variables of nigel to what the definition gives the run.
+ * works out the values of `with` of the stage and adds the six variables of
+ * nigel to what the definition gives the run. It fails with
+ * `SpecRefusedError` when a value of `with` cannot be worked out. An agent
+ * run gets the versions that the runner named for the type of its harness in
+ * `harnesses`, and the instructions and the skills whole from the snapshot.
  */
 export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   run: SpecRun,
   attempt: number,
+  harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -32,27 +53,53 @@ export const buildSpec = Effect.fnUntraced(function* (
     task.project,
     task.definitionVersion,
   ).pipe(Effect.orDie)
+  const graph = graphOf(snapshot)
+  const at = graph.stage(run.stage)
   // Why the cast: a snapshot was parsed without an error, so each stage was
   // read whole, and a run is queued only for an agent stage or an action.
-  const stage = graphOf(snapshot).stage(run.stage)?.stage as
-    | AgentStage
-    | RunStage
-    | undefined
-  if (stage === undefined) {
+  const stage = at?.stage as AgentStage | RunStage | undefined
+  if (at === undefined || stage === undefined) {
     return yield* Effect.die(
       new Error(`the stage ${run.stage} of the run ${run.id} is not defined`),
     )
   }
   const { definition } = snapshot
-  const environmentName =
-    stage.kind === 'agent'
-      ? definition.agents[stage.agent]?.environment
-      : stage.environment
-  const environment =
-    environmentName === undefined
-      ? undefined
-      : definition.environments[environmentName]
-  if (environmentName === undefined || environment === undefined) {
+  let keys: RunStageKeys
+  let environmentName: string
+  if (stage.kind === 'run') {
+    keys = stage
+    environmentName = stage.environment
+  } else {
+    const agent = definition.agents[stage.agent]
+    if (agent === undefined) {
+      return yield* Effect.die(
+        new Error(`the agent of the stage ${run.stage} is not defined`),
+      )
+    }
+    const skills: Array<Skill> = []
+    for (const name of skillNames(agent.skills, stage.skills)) {
+      const files = definition.skills[name]
+      if (files === undefined) {
+        return yield* Effect.die(
+          new Error(
+            `the skill ${name} of the stage ${run.stage} is not defined`,
+          ),
+        )
+      }
+      skills.push({ name, files })
+    }
+    const versions = Object.hasOwn(harnesses, agent.harness.type)
+      ? harnesses[agent.harness.type]
+      : undefined
+    keys = {
+      kind: 'agent',
+      env: stage.env,
+      given: agentGiven(stage.agent, agent, stage, skills, versions),
+    }
+    environmentName = agent.environment
+  }
+  const environment = definition.environments[environmentName]
+  if (environment === undefined) {
     return yield* Effect.die(
       new Error(`the environment of the stage ${run.stage} is not defined`),
     )
@@ -63,12 +110,88 @@ export const buildSpec = Effect.fnUntraced(function* (
       new Error(`the run ${run.id} has no idempotency key`),
     )
   }
-  return specOf(stage, environmentName, environment, {
-    project: task.project,
-    task: task.id,
-    stage: run.stage,
-    run: run.id,
-    attempt: String(attempt),
-    key: row.key,
-  })
+  const given = yield* worked(context, graph, at, stage.with)
+  return specOf(
+    keys,
+    environmentName,
+    environment,
+    {
+      project: task.project,
+      task: task.id,
+      stage: run.stage,
+      run: run.id,
+      attempt: String(attempt),
+      key: row.key,
+    },
+    given,
+  )
+})
+
+/**
+ * The payload of `run.spec` for a spec. A value of a variable that takes more
+ * than `defaults.spec.valueBytes` in the event, without its quotes, is stored
+ * as salted content, and the payload holds its reference in the place of the
+ * value. Why salted: the value can be a text that a removal deletes, and the
+ * digest stays. Why the bytes in the event: the check of a definition counts
+ * a value of `with` at that size, so the event stays within its limit.
+ */
+export const recordSpec = Effect.fnUntraced(function* (
+  context: TaskContext,
+  spec: RunSpec,
+) {
+  const record = recordOf(spec)
+  const held: Array<[string, string | ContentReference]> = []
+  for (const [name, value] of Object.entries(record.values)) {
+    held.push([
+      name,
+      Buffer.byteLength(JSON.stringify(value), 'utf8') - 2 >
+      defaults.spec.valueBytes
+        ? yield* context.store(value, { salted: true })
+        : value,
+    ])
+  }
+  // Why `fromEntries`: a variable can be named `__proto__`, which an
+  // assignment would not make a member.
+  return { ...record, values: Object.fromEntries(held) }
+})
+
+// The values of `with` of a stage, worked out as texts with `task` in the
+// order of their names, each with the trust level of what it read. The first
+// that cannot be worked out refuses the spec.
+const worked = Effect.fnUntraced(function* (
+  context: TaskContext,
+  graph: ProcessGraph,
+  stage: GraphStage,
+  declared: Readonly<Record<string, string>>,
+) {
+  const names = Object.keys(declared).sort()
+  if (names.length === 0) return []
+  const { tx, task } = context
+  const state = yield* readState(tx, task.id)
+  const variables = variablesOf(graph, task.labels, state)
+  const removed = undecidedResults(state)
+  const texts = yield* textTrust(tx, task.id)
+  const given: Array<Variable> = []
+  for (const name of names) {
+    const expression = declared[name] ?? ''
+    const done = yield* evaluateVariable(
+      graph,
+      stage,
+      name,
+      expression,
+      variables,
+      removed,
+      texts,
+    )
+    if (Result.isFailure(done)) {
+      return yield* new SpecRefusedError({
+        reason: 'expression_error',
+        stage: stage.name,
+        variable: name,
+        evaluated: done.failure,
+      })
+    }
+    given.push(done.success)
+  }
+  return given
 })

@@ -71,6 +71,11 @@ export const expressionLimits = {
 // the check and the thread hold the same one.
 export const eventLimits = {
   payloadBytes: 2 * 1024 * 1024,
+  // The bytes that a value of a variable takes in `run.spec`, without its
+  // quotes, up to which the event holds it in place; a longer one it holds
+  // by a reference to stored content. Why here: the check of a definition
+  // counts each value of `with` at this size, because the claim works it out.
+  valueBytes: 16 * 1024,
 } as const
 
 // Numbers of the code that are no default numbers of the design: nobody

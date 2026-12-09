@@ -6,9 +6,9 @@ import { DateTime, Effect } from 'effect'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { NotFoundError } from '../store/not-found.ts'
-import { withTask } from '../store/with-task.ts'
-import { type AttemptRefusedError, RunnerInputError } from './errors.ts'
-import { checkAttempt } from './fence.ts'
+import { type TaskContext, withTask } from '../store/with-task.ts'
+import { AttemptRefusedError, RunnerInputError } from './errors.ts'
+import { checkAttempt, type LockedRun } from './fence.ts'
 
 /** An attempt that a heartbeat names. */
 export interface AttemptBeat {
@@ -16,6 +16,16 @@ export interface AttemptBeat {
   readonly attempt: number
   /** The active time of the attempt so far, in milliseconds. */
   readonly activeMs: number
+  /** The ids of the steering messages that the runner carried out. */
+  readonly confirmed?: ReadonlyArray<number>
+}
+
+/** A steering message that a heartbeat answers for a live attempt. */
+export interface SteeringMessage {
+  /** Its number within its run, the same each time that it comes. */
+  readonly id: number
+  readonly kind: 'answers' | 'comment' | 'redirect'
+  readonly text: string
 }
 
 export interface Heartbeat {
@@ -28,7 +38,13 @@ export interface Heartbeat {
  * reason that the fence gives.
  */
 export type Liveness =
-  | { readonly run: string; readonly attempt: number; readonly alive: true }
+  | {
+      readonly run: string
+      readonly attempt: number
+      readonly alive: true
+      /** The messages of the run that are not delivered, in their order. */
+      readonly steering: ReadonlyArray<SteeringMessage>
+    }
   | {
       readonly run: string
       readonly attempt: number
@@ -38,21 +54,31 @@ export type Liveness =
 
 /**
  * Renews the lease of each attempt that is alive: its deadline becomes the
- * time of the change plus one lease, and the run keeps the largest active
- * time that the runner reported for the attempt. It handles the attempts of
- * one task in one change to that task, one task after another, and it
- * appends no event and saves no task. It answers for each attempt in the order of the heartbeat. An active
- * time that does not fit, a run that is not there and an attempt that never
- * started fail the whole heartbeat before it renews anything.
+ * time of the change plus one lease, its graces are 0, and the run keeps
+ * the largest active time that the runner reported for the attempt. It
+ * marks the steering messages that the runner confirmed as delivered, and
+ * answers the ones that are not, marking each as handed the first time. It
+ * handles the attempts of one task in one change to that task, one task
+ * after another. It saves no task, and appends no event unless the runner
+ * confirmed a message. It answers for each attempt in the order of the
+ * heartbeat. An active time or an id that does not fit, a run that is not
+ * there and an attempt that never started fail the whole heartbeat before it
+ * renews anything.
  */
 export const heartbeat = (beat: Heartbeat) =>
   Effect.gen(function* () {
-    for (const { activeMs } of beat.attempts) {
+    for (const { activeMs, confirmed = [] } of beat.attempts) {
       if (!Number.isSafeInteger(activeMs) || activeMs < 0) {
         return yield* new RunnerInputError({
           input: 'active_ms',
           message:
             'the active time is a whole number of milliseconds, 0 or more',
+        })
+      }
+      if (confirmed.some((id) => !Number.isSafeInteger(id) || id < 1)) {
+        return yield* new RunnerInputError({
+          input: 'confirmed',
+          message: 'the id of a steering message is a whole number above 0',
         })
       }
     }
@@ -93,28 +119,79 @@ export const heartbeat = (beat: Heartbeat) =>
           )
           for (const one of named) {
             const { run, attempt } = one
-            const refused = yield* checkAttempt(context, run, attempt).pipe(
-              Effect.as(undefined),
+            const locked = yield* checkAttempt(context, run, attempt).pipe(
               Effect.catchTag('AttemptRefusedError', (error) =>
                 Effect.succeed(error),
               ),
             )
-            if (refused !== undefined) {
-              answers.set(one, { run, attempt, alive: false, why: refused.why })
+            if (locked instanceof AttemptRefusedError) {
+              answers.set(one, { run, attempt, alive: false, why: locked.why })
               continue
             }
             // Why the largest: the active time of an attempt only grows, and
             // an older heartbeat can arrive after a newer one.
             yield* context.tx.query(
-              `update runs set deadline = $2,
+              `update runs set deadline = $2, graces = 0,
                       reported_ms = greatest(reported_ms, $3)
                 where id = $1`,
               [run, deadline, one.activeMs],
             )
-            answers.set(one, { run, attempt, alive: true })
+            const steering = yield* deliver(context, locked, one)
+            answers.set(one, { run, attempt, alive: true, steering })
           }
         }),
       )
     }
     return beat.attempts.map((one) => answers.get(one) as Liveness)
   })
+
+// Marks the messages of the run that the runner confirmed, that were handed
+// and that are not delivered yet, and appends `steering.delivered` with their
+// ids when there are any. Then it gives the messages that are still not
+// delivered and whose text no removal emptied, in the order of their ids, and
+// marks each as handed when it was not before. Why a message comes again: an
+// answer that was lost must lose nothing, and the runner acts on no id twice.
+// Why only a handed message counts: the runner has seen no other.
+const deliver = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: LockedRun,
+  beat: AttemptBeat,
+) {
+  const { tx, at, append } = context
+  const time = DateTime.toDate(at)
+  const { confirmed = [] } = beat
+  if (confirmed.length > 0) {
+    const marked = yield* tx.query(
+      `update steering set delivered_at = $3
+        where run = $1 and number = any($2::bigint[]) and delivered_at is null
+          and handed_at is not null
+       returning number`,
+      [run.id, [...confirmed], time],
+    )
+    const ids = marked.map((row) => Number(row.number)).sort((a, b) => a - b)
+    if (ids.length > 0) {
+      yield* append({
+        type: 'steering.delivered',
+        payload: { ids },
+        actor: { kind: 'runner', id: String(run.holder) },
+        run: run.id,
+        attempt: beat.attempt,
+      }).pipe(Effect.catchTag('CanonicalError', (error) => Effect.die(error)))
+    }
+  }
+  const rows = yield* tx.query(
+    `update steering set handed_at = coalesce(handed_at, $2)
+      where run = $1 and delivered_at is null and text <> ''
+     returning number, kind, text`,
+    [run.id, time],
+  )
+  return rows
+    .map(
+      (row): SteeringMessage => ({
+        id: Number(row.number),
+        kind: row.kind as SteeringMessage['kind'],
+        text: String(row.text),
+      }),
+    )
+    .sort((a, b) => a.id - b.id)
+})

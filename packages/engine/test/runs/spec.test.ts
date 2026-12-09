@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
@@ -5,10 +6,11 @@ import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
+import { isObject } from '../../src/store/structure.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
-import { claimed, passing, report } from '../helpers/runner.ts'
-import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { claim, claimed, passing, report } from '../helpers/runner.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // An action with every key that its spec carries, in an environment with
@@ -38,7 +40,47 @@ const process = `process:
       needs: check
       agent: planner
       prompt: Write a short plan.
+      skills: [tdd, review]
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
 `
+
+// The agent of the stage `plan`: it names one skill that the stage names
+// too, and a secret besides its credential.
+const planner = `---
+harness: { type: claude-code, model: claude-sonnet-5-5, auth: ANTHROPIC_API_KEY }
+environment: docker-node
+budget: { duration: 45m, tokens: 2000000 }
+permissions:
+  - { kind: execute, match: "git push --force*", decision: deny }
+  - { kind: "*", match: "*", decision: ask }
+skills: [conventions, tdd]
+secrets: [SENTRY_TOKEN, LINEAR_TOKEN]
+---
+You plan changes for the acme/api repository.
+`
+
+// The skills by their files, as the definition holds them.
+const skills = {
+  conventions: { 'SKILL.md': '# Conventions\n\nUse tabs.\n' },
+  tdd: {
+    'SKILL.md': '# TDD\n\nWrite the failing test first.\n',
+    'scripts/red.sh': '#!/bin/sh\nnpm test\n',
+  },
+  review: { 'SKILL.md': '# Review\n\nRead the diff.\n' },
+}
+
+const skillFiles = Object.fromEntries(
+  Object.entries(skills).flatMap(([name, files]) =>
+    Object.entries(files).map(([path, text]) => [
+      `skills/${name}/${path}`,
+      text,
+    ]),
+  ),
+)
 
 const environment = `sandbox: docker
 image: node:24
@@ -61,10 +103,26 @@ const created = Effect.gen(function* () {
   const { project } = yield* applyFiles({
     ...files,
     'environments/node-env.yaml': environment,
+    'agents/planner.md': planner,
+    ...skillFiles,
   })
   const { id } = yield* createTask(newTask(project))
   return { project, task: id }
 })
+
+// Ends the action of `created` with a result, which queues the agent run.
+const checked = Effect.gen(function* () {
+  const check = yield* claimed
+  yield* report(check, {
+    state: 'succeeded',
+    result: { ok: true, exit_code: 0, file: { coverage: 90 } },
+  })
+})
+
+// The SHA-256 of the text of a file, as 64 hex characters, worked out
+// apart from the engine.
+const digestOf = (text: string) =>
+  createHash('sha256').update(text, 'utf8').digest('hex')
 
 // The key of an entry of a stage, as the engine made it.
 const keyOf = (task: string, stage: string, entry: number) =>
@@ -144,22 +202,43 @@ describe('the spec of a run', () => {
   )
 
   it.effect(
-    'gives an agent run its environment and the six variables of nigel',
+    'gives an agent run its agent, its harness, its instructions, its skills, its environment and its variables',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const { project, task } = yield* created
-          const check = yield* claimed
-          yield* report(check, {
-            state: 'succeeded',
-            result: { ok: true, exit_code: 0, file: { coverage: 90 } },
-          })
+          yield* checked
           const run = yield* queuedRun(task)
           const key = yield* keyOf(task, 'plan', 1)
           const reply = yield* claimed
           assert.strictEqual(reply.run, run)
           assert.deepStrictEqual(reply.spec, {
             kind: 'agent',
+            agent: 'planner',
+            prompt: 'Write a short plan.',
+            instructions: 'You plan changes for the acme/api repository.\n',
+            harness: {
+              type: 'claude-code',
+              model: 'claude-sonnet-5-5',
+              auth: 'ANTHROPIC_API_KEY',
+              versions: ['1.0.0'],
+            },
+            result: {
+              type: 'object',
+              required: ['plan'],
+              properties: { plan: { type: 'string' } },
+            },
+            permissions: [
+              { kind: 'execute', match: 'git push --force*', decision: 'deny' },
+              { kind: '*', match: '*', decision: 'ask' },
+            ],
+            // The skills of the agent, then those of the stage, each once.
+            skills: [
+              { name: 'conventions', files: skills.conventions },
+              { name: 'tdd', files: skills.tdd },
+              { name: 'review', files: skills.review },
+            ],
+            secrets: ['LINEAR_TOKEN', 'SENTRY_TOKEN'],
             environment: {
               name: 'docker-node',
               provider: 'docker',
@@ -189,8 +268,74 @@ describe('the spec of a run', () => {
 })
 
 describe('a definition that passes its check', () => {
+  it.effect.each(['action', 'agent'] as const)(
+    'of an %s stage gets its run claimed when its run.spec is 16 bytes below one event',
+    (kind) =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const fixture = yield* fixtureFiles
+          const limit = defaults.thread.payload
+          // Each double quote in a single-quoted YAML scalar is 2 bytes in
+          // an event, and each x is 1 byte.
+          const filled = (bytes: number) =>
+            `'${'"'.repeat(Math.floor(bytes / 2))}${'x'.repeat(bytes % 2)}'`
+          // Values of 16,000 bytes, which run.spec holds in place, under names
+          // of one length.
+          const chunks = (prefix: string, count: number, indent: string) =>
+            Array.from(
+              { length: count },
+              (_, index) =>
+                `${indent}${prefix}${String(index).padStart(3, '0')}: ${filled(16_000)}\n`,
+            ).join('')
+          const stage =
+            kind === 'action'
+              ? 'run: npm test\n      environment: big-env'
+              : 'agent: planner\n      prompt: Write a short plan.'
+          const filesWith = (name: string, count: number, bytes: number) => ({
+            ...named(
+              withProcess(
+                fixture,
+                `process:\n  start: check\n  stages:\n    check:\n      ${stage}\n      env:\n        B: ${filled(bytes)}\n${chunks('S', count, '        ')}`,
+              ),
+              name,
+            ),
+            'agents/planner.md': (fixture['agents/planner.md'] ?? '').replace(
+              'environment: docker-node',
+              'environment: big-env',
+            ),
+            'environments/big-env.yaml': `sandbox: docker\nenv:\n${chunks('E', 64, '  ')}`,
+          })
+          // The bytes of the run.spec of the next claim of a task of the
+          // files.
+          const recorded = (name: string, count: number, bytes: number) =>
+            Effect.gen(function* () {
+              const { project } = yield* applyFiles(
+                filesWith(name, count, bytes),
+              )
+              const { id } = yield* createTask(newTask(project))
+              const reply = yield* claimed
+              assert.strictEqual(reply.task, id)
+              const [spec] = yield* eventsOfType(id, 'run.spec')
+              return Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
+            })
+          // Fills the event up to 16 bytes below its limit with as many
+          // values of the stage as fit, and the rest in B. Why 16: the check
+          // counts the number of an attempt with 10 digits, 9 more than the
+          // first attempt has.
+          const none = yield* recorded('none', 0, 2)
+          const each = (yield* recorded('one', 1, 2)) - none
+          const gap = limit - 16 - none
+          const count = Math.floor(gap / each)
+          assert.strictEqual(
+            yield* recorded('full', count, 2 + gap - count * each),
+            limit - 16,
+          )
+        }),
+      ),
+  )
+
   it.effect(
-    'gets its run claimed when its stage gives almost as much as one event holds',
+    'gets its run claimed when its stage gives almost as much as one event holds, its long values by reference',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -217,11 +362,22 @@ describe('a definition that passes its check', () => {
           const { id } = yield* createTask(newTask(project))
           const reply = yield* claimed
           assert.strictEqual(reply.task, id)
+          // Each value is longer than 16 KB, so run.spec holds it by a
+          // reference to its stored content.
           const [spec] = yield* eventsOfType(id, 'run.spec')
-          const bytes = Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
-          const limit = defaults.thread.payload
-          assert.isAtMost(bytes, limit)
-          assert.isAbove(bytes, limit - 4 * 1024)
+          const values = (spec?.payload ?? {}) as {
+            readonly values?: Readonly<Record<string, unknown>>
+          }
+          assert.deepStrictEqual(
+            [values.values?.A, values.values?.B].map((held) =>
+              isObject(held) ? held.size : held,
+            ),
+            [1000 * 512, 1046 * 512],
+          )
+          assert.isAtMost(
+            Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8'),
+            defaults.thread.payload,
+          )
         }),
       ),
   )
@@ -287,6 +443,106 @@ describe('run.spec', () => {
           })
         }),
       ),
+  )
+
+  it.effect(
+    'holds the agent, its harness, and its instructions and skills by digests that fit the snapshot',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task } = yield* created
+          yield* checked
+          const run = yield* queuedRun(task)
+          yield* claimed
+          const [spec] = (yield* eventsOfType(task, 'run.spec')).filter(
+            (event) => event.run === run,
+          )
+          const db = yield* Database
+          const [row] = yield* db.query(
+            `select d.files from definitions d join tasks t
+                on t.project = d.project and t.definition_version = d.version
+              where t.id = $1`,
+            [task],
+          )
+          const files = row?.files as Readonly<Record<string, string>>
+          const fileDigest = (path: string) => digestOf(files[path] ?? '')
+          const {
+            environment: _,
+            variables,
+            values,
+            ...given
+          } = (spec?.payload ?? {}) as Record<string, unknown>
+          assert.deepStrictEqual(given, {
+            kind: 'agent',
+            agent: 'planner',
+            harness: {
+              type: 'claude-code',
+              model: 'claude-sonnet-5-5',
+              auth: 'ANTHROPIC_API_KEY',
+              versions: ['1.0.0'],
+            },
+            instructions: digestOf(
+              'You plan changes for the acme/api repository.\n',
+            ),
+            skills: [
+              {
+                name: 'conventions',
+                files: {
+                  'SKILL.md': fileDigest('skills/conventions/SKILL.md'),
+                },
+              },
+              {
+                name: 'tdd',
+                files: {
+                  'SKILL.md': fileDigest('skills/tdd/SKILL.md'),
+                  'scripts/red.sh': fileDigest('skills/tdd/scripts/red.sh'),
+                },
+              },
+              {
+                name: 'review',
+                files: { 'SKILL.md': fileDigest('skills/review/SKILL.md') },
+              },
+            ],
+            secrets: ['LINEAR_TOKEN', 'SENTRY_TOKEN'],
+          })
+          // The digests are those of the texts that were applied.
+          assert.strictEqual(
+            fileDigest('skills/tdd/scripts/red.sh'),
+            digestOf(skills.tdd['scripts/red.sh']),
+          )
+          assert.isArray(variables)
+          assert.isObject(values)
+          // No copy of the instructions or of a skill is stored for the task.
+          const texts = [
+            'You plan changes for the acme/api repository.\n',
+            ...Object.values(skills).flatMap((files) => Object.values(files)),
+          ]
+          const stored = yield* db.query(
+            'select digest from contents where task = $1 and text = any($2)',
+            [task, texts],
+          )
+          assert.deepStrictEqual(stored, [])
+        }),
+      ),
+  )
+
+  it.effect('holds no versions of a harness when the runner names none', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* created
+        yield* checked
+        const reply = yield* claim({ harnesses: {} })
+        assert.strictEqual(reply?.kind, 'agent')
+        const harness = {
+          type: 'claude-code',
+          model: 'claude-sonnet-5-5',
+          auth: 'ANTHROPIC_API_KEY',
+        }
+        assert.deepInclude(reply?.spec, { harness })
+        const specs = yield* eventsOfType(task, 'run.spec')
+        assert.deepInclude(specs.at(-1)?.payload, { harness })
+      }),
+    ),
   )
 
   it.effect(
