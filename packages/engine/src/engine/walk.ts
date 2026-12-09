@@ -179,16 +179,25 @@ export const walk = Effect.fnUntraced(function* (
       level = loop.level
       continue
     }
+    // An entry that a person decided with a move: the target of the move
+    // and each loop around it. Neither its `when` nor the limit of entries
+    // refuses it. By the place in the file: the graph of the walk can be
+    // another object than the one that the move read.
+    const decided =
+      moved !== undefined &&
+      [moved, ...moved.loops].some(({ path }) => path === next.path)
     // A stage whose `when` is false is skipped: it is not entered and has
     // no run, and it counts as passed for the stages that need it. It is
     // read again in every round.
-    const when = yield* judge(
-      context,
-      graph,
-      next,
-      'when',
-      variablesOf(graph, task.labels, state),
-    )
+    const when = decided
+      ? undefined
+      : yield* judge(
+          context,
+          graph,
+          next,
+          'when',
+          variablesOf(graph, task.labels, state),
+        )
     if (when?.fault !== undefined) {
       return yield* needDecision(context, 'expression_error', next.name)
     }
@@ -202,13 +211,7 @@ export const walk = Effect.fnUntraced(function* (
       })
       continue
     }
-    // The limit of the entries of a stage holds across rounds and loops,
-    // and not for an entry that a person decided with a move.
-    // By the place in the file: the graph of the walk can be another
-    // object than the one that the move read.
-    const decided =
-      moved !== undefined &&
-      [moved, ...moved.loops].some(({ path }) => path === next.path)
+    // The limit of the entries of a stage holds across rounds and loops.
     if (
       !decided &&
       (byStage(state.visits, next.name) ?? 0) >= defaults.engine.stageEntries

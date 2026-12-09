@@ -329,6 +329,50 @@ describe('a move', () => {
   )
 
   it.effect(
+    'enters its target and each loop around it whatever their when says',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+    build:
+      needs: plan
+      when: "'build' in task.labels"
+      loop:
+        stages:
+          check:
+            when: int(task.labels[0]) > 0
+            run: npm test
+            environment: docker-node
+`)
+          const { id } = yield* createTask(newTask(project))
+          const from = (yield* eventsOf(id)).length
+          yield* move(id, 'check')
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(from + 2), [
+            { type: 'stage.entered', payload: { stage: 'build', entry: 1 } },
+            {
+              type: 'loop.round_started',
+              payload: { loop: 'build', entry: 1, round: 1 },
+            },
+            { type: 'stage.entered', payload: { stage: 'check', entry: 1 } },
+            {
+              type: 'run.queued',
+              payload: { stage: 'check', entry: 1, kind: 'action' },
+            },
+          ])
+          assert.deepInclude((yield* rowsOf(id)).task, {
+            state: 'open',
+            stage: 'check',
+          })
+        }),
+      ),
+  )
+
+  it.effect(
     'takes on a task that needs a decision, and makes an entry beyond the limit',
     () =>
       withStore(() =>

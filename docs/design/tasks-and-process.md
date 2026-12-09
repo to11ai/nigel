@@ -210,6 +210,7 @@ build:
 
 - Every stage that the target follows from counts as passed, and every other stage is open again. Results and the counts of entries stay, so a condition still reads the latest result of a stage that ran before the move.
 - A target inside a loop: the task enters every loop around it anew, at round 1. The stages of the loop that the target follows from count as passed for this round only. In each level around the target, the loop that holds it takes its place: the stages that this loop follows from count as passed, and the stages that follow from it belong to the course. In the example of [Definition files](definitions.md#definition-files), a move to `check` enters `build` at round 1, `implement` counts as passed for that round, `planning` counts as passed, and `merged` follows when `build` has passed.
+- The move enters its target and each loop around it without reading their `when`: a false one does not skip them, and one that cannot be evaluated needs no decision. **Why.** The owner chose the stage, and a `when` that skips it would leave the task somewhere the owner did not put it. In a later round `when` is read again.
 - The entry of a move counts, and the limit of entries does not refuse it. The next entry beyond the limit that the engine would make needs a decision again. **Why.** Each entry beyond the limit is then the decision of a person.
 - A finished, a cancelled and a blocked task cannot be moved. Work that a finished task still needs is a new task.
 
