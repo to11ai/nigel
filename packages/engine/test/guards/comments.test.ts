@@ -53,7 +53,7 @@ const rules: ReadonlyArray<{
     rule: positionRule,
     fix: 'name what the comment means: the function, the statement or the section',
     patterns: [
-      /\b(?:as|see|described|mentioned|noted|explained|listed|shown|stated|defined|discussed)\s+(?:above|below)\b(?!\s+(?:the|an?|its?|this|that|these|those|every|each|any|all|\d))/gi,
+      /\b(?:as|see|described|mentioned|noted|explained|listed|shown|stated|defined|discussed)\s+(?:above|below)\b(?!\s+(?:(?:the|an?|its?|this|that|these|those|every|each|any|all)\b|\d))/gi,
     ],
   },
 ]
@@ -429,6 +429,14 @@ describe('the guard reads the comments of YAML', () => {
       ],
     ],
     [
+      'a heredoc whose command goes on in a quote',
+      'run: |\n  cat <<EOF "a\n  b # no" # one\n  # no\n  EOF\n  pnpm check # two\n',
+      [
+        [3, 'one'],
+        [6, 'two'],
+      ],
+    ],
+    [
       'a heredoc whose word holds a dot',
       'run: |\n  cat <<EOF.json\n  # no\n  EOF.json\n  pnpm check # one\n',
       [[5, 'one']],
@@ -536,6 +544,8 @@ test('the guard refuses each pointer that names nothing', () => {
     'As described above, the pool is small.',
     'as mentioned below:',
     'Live time, as\nabove.',
+    'It works as shown above then.',
+    'as noted below anyway',
   ]
   const missed = texts.filter((text) => !broken(text).includes(positionRule))
   expect(missed).toEqual([])
