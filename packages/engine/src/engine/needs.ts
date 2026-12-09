@@ -39,11 +39,12 @@ export const lockNeeds = Effect.fnUntraced(function* (
   const waiting: string[] = []
   const cancelled: string[] = []
   for (const id of ids) {
+    // A task of another project is no need, and its lock is not taken.
     const [row] = yield* tx.query(
-      'select project, state from tasks where id = $1 for update',
-      [id],
+      'select state from tasks where id = $1 and project = $2 for update',
+      [id, project],
     )
-    if (row?.project !== project) {
+    if (row === undefined) {
       return yield* refuse(`${named.get(id)} names no task of the project`)
     }
     if (row.state === 'cancelled') cancelled.push(id)

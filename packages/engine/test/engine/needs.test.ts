@@ -147,6 +147,51 @@ describe('a task with needs', () => {
       ),
   )
 
+  // Why: a change takes no lock that a change to another task can want, and
+  // a task of another project is no need of this one.
+  it.effect(
+    'is refused for a task of another project without waiting for its lock',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const api = yield* applyFiles(
+            named(withProcess(yield* fixtureFiles, solo), 'api'),
+          )
+          const elsewhere = yield* createTask(newTask(api.project))
+          const { project } = yield* applyProcess(solo)
+          const held = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const holder = yield* Effect.forkChild(
+            withTask(elsewhere.id, () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(held, undefined)
+                yield* Deferred.await(release)
+              }),
+            ),
+          )
+          yield* Deferred.await(held)
+          const creation = yield* Effect.forkChild(
+            refusalOf(needing(project, [elsewhere.id])),
+          )
+          // The creation ends while the lock is held, or waits for it.
+          let waited = false
+          while (creation.pollUnsafe() === undefined) {
+            if ((yield* waitingForLock(owner)) > 0) {
+              waited = true
+              break
+            }
+            yield* Effect.yieldNow
+          }
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(holder)
+          const refusal = yield* Fiber.join(creation)
+          assert.isFalse(waited)
+          assert.strictEqual(refusal.input, 'needs')
+          assert.include(refusal.message, elsewhere.id)
+        }),
+      ),
+  )
+
   it.effect('is refused when a need was cancelled, with its id', () =>
     withStore(() =>
       Effect.gen(function* () {
