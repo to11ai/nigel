@@ -29,15 +29,21 @@ import { everyStage } from './stages.ts'
 // that the stage replaces counts twice. An environment whose part alone
 // passes the limit is reported once, at its file, and not at each stage. An
 // agent stage also counts the part of its agent and of each of its skills,
-// each measured once.
+// each measured once. The part of an environment and of an agent leaves out
+// what every `run.spec` holds, such as its keys, which the part of the stage
+// counts once.
 export const runSize: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
   const limit = eventLimits.payloadBytes
+  // The payload of an agent run that is given nothing.
+  const empty = bytesOf(specOf(noStage, '', noEnvironment))
 
   const ofEnvironment = new Map<string, number>()
   for (const [name, environment] of Object.entries(read.environments)) {
     const size = bytesOf(specOf(noStage, name, environmentKeys(environment)))
-    ofEnvironment.set(name, size)
+    // Why two more: the commas that part the variables of the environment
+    // from those of the stage in `variables` and in `values`.
+    ofEnvironment.set(name, size - empty + 2)
     if (size <= limit) continue
     problems.push({
       level: 'error',
@@ -52,7 +58,7 @@ export const runSize: CrossCheck = ({ read }) => {
   const agentSize = (name: string, agent: Partly<Agent>) => {
     let size = ofAgent.get(name)
     if (size === undefined) {
-      size = bytesOf(specOf(agentKeys(name, agent), '', noEnvironment))
+      size = bytesOf(specOf(agentKeys(name, agent), '', noEnvironment)) - empty
       ofAgent.set(name, size)
     }
     return size
@@ -100,7 +106,7 @@ export const runSize: CrossCheck = ({ read }) => {
     if (
       environment === undefined ||
       fromEnvironment === undefined ||
-      fromEnvironment > limit
+      fromEnvironment + empty > limit
     ) {
       continue
     }

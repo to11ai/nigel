@@ -9,7 +9,7 @@ import { eventTypes } from '../../src/store/event-types.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { claim, claimed, passing, report } from '../helpers/runner.ts'
-import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // An action with every key that its spec carries, in an environment with
@@ -267,39 +267,52 @@ describe('the spec of a run', () => {
 })
 
 describe('a definition that passes its check', () => {
-  it.effect(
-    'gets its run claimed when its stage gives almost as much as one event holds',
-    () =>
+  it.effect.each(['action', 'agent'] as const)(
+    'of an %s stage gets its run claimed when its run.spec is 16 bytes below one event',
+    (kind) =>
       withStore(() =>
         Effect.gen(function* () {
-          // Double quotes in a single-quoted YAML scalar: each is 1 byte in
-          // the file and 2 bytes in an event.
-          const quotes = (kilobytes: number) =>
-            `'${'"'.repeat(kilobytes * 512)}'`
-          const files = withProcess(
-            yield* fixtureFiles,
-            `process:
-  start: check
-  stages:
-    check:
-      run: npm test
-      environment: big-env
-      env:
-        B: ${quotes(1046)}
-`,
-          )
-          const { project } = yield* applyFiles({
-            ...files,
-            'environments/big-env.yaml': `sandbox: docker\nenv:\n  A: ${quotes(1000)}\n`,
-          })
-          const { id } = yield* createTask(newTask(project))
-          const reply = yield* claimed
-          assert.strictEqual(reply.task, id)
-          const [spec] = yield* eventsOfType(id, 'run.spec')
-          const bytes = Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
+          const fixture = yield* fixtureFiles
           const limit = defaults.thread.payload
-          assert.isAtMost(bytes, limit)
-          assert.isAbove(bytes, limit - 4 * 1024)
+          // Each double quote in a single-quoted YAML scalar is 2 bytes in
+          // an event, and each x is 1 byte.
+          const filled = (bytes: number) =>
+            `'${'"'.repeat(Math.floor(bytes / 2))}${'x'.repeat(bytes % 2)}'`
+          const stage =
+            kind === 'action'
+              ? 'run: npm test\n      environment: big-env'
+              : 'agent: planner\n      prompt: Write a short plan.'
+          const filesWith = (name: string, bytes: number) => ({
+            ...named(
+              withProcess(
+                fixture,
+                `process:\n  start: check\n  stages:\n    check:\n      ${stage}\n      env:\n        B: ${filled(bytes)}\n`,
+              ),
+              name,
+            ),
+            'agents/planner.md': (fixture['agents/planner.md'] ?? '').replace(
+              'environment: docker-node',
+              'environment: big-env',
+            ),
+            'environments/big-env.yaml': `sandbox: docker\nenv:\n  A: ${filled(1_000_000)}\n`,
+          })
+          // The bytes of the run.spec of the next claim of a task of the
+          // files.
+          const recorded = (name: string, bytes: number) =>
+            Effect.gen(function* () {
+              const { project } = yield* applyFiles(filesWith(name, bytes))
+              const { id } = yield* createTask(newTask(project))
+              const reply = yield* claimed
+              assert.strictEqual(reply.task, id)
+              const [spec] = yield* eventsOfType(id, 'run.spec')
+              return Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
+            })
+          // A value of B of 2 bytes, then one that fills the event up to 16
+          // bytes below its limit. Why 16: the check counts the number of an
+          // attempt with 10 digits, 9 more than the first attempt has.
+          const small = yield* recorded('small', 2)
+          const fill = limit - 16 - small + 2
+          assert.strictEqual(yield* recorded('full', fill), limit - 16)
         }),
       ),
   )
