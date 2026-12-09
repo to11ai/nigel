@@ -30,3 +30,23 @@ export function startNamed(
     ? Result.fail(starts.map((start) => start.name))
     : Result.succeed(stage)
 }
+
+/**
+ * What a move to a stage gives the stages before it: every stage that it
+ * follows from counts as passed. In each level around it, the loop that
+ * holds it takes its place, so the stages that this loop follows from count
+ * as passed too. Every other stage is open.
+ */
+export function movedVerdicts(
+  graph: ProcessGraph,
+  target: GraphStage,
+): Record<string, 'passed'> {
+  const verdicts: Record<string, 'passed'> = {}
+  for (const from of [target, ...target.loops]) {
+    for (const stage of from.level.stages) {
+      if (graph.followsFrom(from, stage) === true)
+        verdicts[stage.name] = 'passed'
+    }
+  }
+  return verdicts
+}

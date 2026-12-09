@@ -1,0 +1,125 @@
+// An owner moves or cancels a task (see Move, cancel and raise in the spec
+// of #5). Both end the live runs of the task in the same change.
+
+import { Effect } from 'effect'
+import { quoted } from '../definition/words.ts'
+import type { Actor } from '../store/event.ts'
+import { loadDefinition } from '../store/snapshots.ts'
+import { type TaskContext, withTask } from '../store/with-task.ts'
+import { trustOf, type Writer } from './create.ts'
+import { endLiveRuns } from './enter.ts'
+import { TaskRefusedError } from './errors.ts'
+import { graphOf, movedVerdicts } from './graph.ts'
+import { readState } from './state.ts'
+import { walk } from './walk.ts'
+
+/** A move of a task to a stage of its process, by the name of the stage. */
+export interface TaskMove {
+  readonly task: string
+  readonly stage: string
+  /** Masked by the layer that calls, before it calls. */
+  readonly comment?: string | undefined
+  readonly writer: Writer
+  readonly actor: Actor
+}
+
+/** A cancel of a task. */
+export interface TaskCancel {
+  readonly task: string
+  /** Masked by the layer that calls, before it calls. */
+  readonly comment?: string | undefined
+  readonly writer: Writer
+  readonly actor: Actor
+}
+
+// A finished or cancelled task takes no move and no cancel.
+const refuseEnded = (context: TaskContext, what: string) =>
+  context.task.state === 'finished' || context.task.state === 'cancelled'
+    ? Effect.fail(
+        new TaskRefusedError({
+          input: 'state',
+          message: `the task ${context.task.id} is ${context.task.state}, and only a task that is not can be ${what}`,
+        }),
+      )
+    : Effect.void
+
+// Appends the comment of a move or a cancel, when there is one.
+const addComment = (
+  context: TaskContext,
+  input: Pick<TaskMove, 'comment' | 'writer' | 'actor'>,
+) =>
+  input.comment === undefined
+    ? Effect.void
+    : context.append({
+        type: 'comment.added',
+        payload: { text: input.comment },
+        actor: input.actor,
+        trust: trustOf[input.writer],
+      })
+
+/**
+ * Puts a task at a stage of its process, also one of another start, in one
+ * change: it ends the live runs, appends `task.moved` and the comment, and
+ * sets the task open. The course of the task now begins at the stage: every
+ * stage that it follows from counts as passed without an event, and every
+ * other stage is open again. The walk then enters the stage, and each loop
+ * around it at round 1. A stage that the process does not have and a task
+ * that is finished or cancelled are refused, and nothing is written.
+ */
+export const moveTask = (input: TaskMove) =>
+  withTask(input.task, (context) =>
+    Effect.gen(function* () {
+      const { tx, task, append, save } = context
+      yield* refuseEnded(context, 'moved')
+      const graph = graphOf(
+        yield* loadDefinition(tx, task.project, task.definitionVersion),
+      )
+      const target = graph.stage(input.stage)
+      if (target === undefined) {
+        return yield* new TaskRefusedError({
+          input: 'stage',
+          message: `${quoted(input.stage)} is no stage of the process of the task ${task.id}`,
+        })
+      }
+      const { stage } = yield* readState(tx, task.id)
+      yield* endLiveRuns(context, 'moved')
+      yield* append({
+        type: 'task.moved',
+        payload: {
+          ...(stage === undefined ? {} : { from: stage }),
+          to: target.name,
+        },
+        actor: input.actor,
+      })
+      yield* addComment(context, input)
+      // The task stands at no stage until the walk enters the target.
+      yield* save({
+        state: 'open',
+        reason: null,
+        stage: null,
+        course: target.name,
+        verdicts: movedVerdicts(graph, target),
+      })
+      yield* walk(context, target)
+    }),
+  )
+
+/**
+ * Cancels a task in one change: it ends the live runs, appends the comment,
+ * sets the task cancelled and appends `task.cancelled` as the last event. A
+ * finished or cancelled task is refused, and nothing is written.
+ */
+export const cancelTask = (input: TaskCancel) =>
+  withTask(input.task, (context) =>
+    Effect.gen(function* () {
+      yield* refuseEnded(context, 'cancelled')
+      yield* endLiveRuns(context, 'cancelled')
+      yield* addComment(context, input)
+      yield* context.save({ state: 'cancelled', reason: null })
+      yield* context.append({
+        type: 'task.cancelled',
+        payload: {},
+        actor: input.actor,
+      })
+    }),
+  )

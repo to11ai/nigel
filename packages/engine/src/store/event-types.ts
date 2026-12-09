@@ -415,6 +415,23 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'task.moved': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      from: Schema.optionalKey(
+        stageName.annotate({
+          description:
+            'The stage that the task stood at; nothing when it stood at none, as a task whose start was never entered.',
+        }),
+      ),
+      to: stageName.annotate({
+        description: 'The stage where the course of the task now begins.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'task.needs_decision': eventType({
     class: 'process',
     v: 1,

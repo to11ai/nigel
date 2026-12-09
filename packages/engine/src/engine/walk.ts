@@ -17,7 +17,7 @@ import { type TaskContext, withTask } from '../store/with-task.ts'
 import { attachArtifacts } from './artifacts.ts'
 import { judge, variablesOf } from './conditions.ts'
 import { needDecision } from './decision.ts'
-import { engine, enterStage, runKindOf } from './enter.ts'
+import { engine, enterStage, queueRun, runKindOf } from './enter.ts'
 import { graphOf } from './graph.ts'
 import { byStage, type ProcessState, readState, type Verdict } from './state.ts'
 
@@ -27,20 +27,29 @@ const live = new Set(['queued', 'running', 'waiting', 'paused'])
 /** Takes a task on, in a change of its own. */
 export const walkTask = (task: string) => withTask(task, walk)
 
-/** Takes the task of the change on, as far as it can go by itself. */
-export const walk = Effect.fnUntraced(function* (context: TaskContext) {
+/**
+ * Takes the task of the change on, as far as it can go by itself. After a
+ * move, `moved` is the stage that the move put the task at: its entry and
+ * the entries of the loops around it are the decision of a person, and the
+ * limit of entries does not refuse them.
+ */
+export const walk = Effect.fnUntraced(function* (
+  context: TaskContext,
+  moved?: GraphStage,
+) {
   const { tx, task, append, save } = context
   // A task that is finished, cancelled or needs a decision is left alone,
-  // and so is one that is blocked (#127) or waits at a gate (#6).
-  if (task.state !== 'open') return
+  // and so is one that is blocked (#127) or waits at a gate (#6). Why the
+  // state of the row: a move in the same change sets the task open.
+  const state: ProcessState = yield* readState(tx, task.id)
+  if (state.state !== 'open') return
   const snapshot = yield* loadDefinition(
     tx,
     task.project,
     task.definitionVersion,
   )
   const graph = graphOf(snapshot)
-  const state: ProcessState = yield* readState(tx, task.id)
-  const course =
+  let course =
     state.course === undefined ? undefined : graph.stage(state.course)
   if (course === undefined) {
     return yield* Effect.die(
@@ -59,7 +68,8 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
     yield* startRound(context, state, at, 1)
   }
   // The level in which the walk takes the next stage.
-  let level = at === undefined ? course.level : levelAt(graph, at, state)
+  let level =
+    at === undefined ? (graph.top ?? course.level) : levelAt(graph, at, state)
   if (
     at !== undefined &&
     byStage(state.verdicts, at.name) === undefined &&
@@ -68,18 +78,21 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
     // A gate waits until #6 opens it.
     const kind = runKindOf(at)
     if (kind === undefined) return
-    const run = yield* latestRun(
-      tx,
-      task.id,
-      at.name,
-      byStage(state.visits, at.name) ?? 0,
-    )
-    if (run === undefined || live.has(run.state)) return
+    const entered = byStage(state.visits, at.name) ?? 0
+    const run = yield* latestRun(tx, task.id, at.name, entered)
+    // An entry whose run waited for an earlier one is queued now, when
+    // that one is known to be over.
+    if (run === undefined) {
+      yield* queueRun(context, at, kind, entered)
+      return
+    }
+    if (live.has(run.state)) return
     // A run that failed is no verdict on the work, also inside a loop.
     if (run.state === 'failed') {
       return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
     }
-    // #125 queues the next run of a cancelled one.
+    // A cancelled run ended with a change that set the task to need a
+    // decision; the move after it makes a new entry.
     if (run.state !== 'succeeded') return
     const entry = byStage(state.visits, at.name) ?? 1
     // The result is kept first, so the conditions read it.
@@ -128,6 +141,7 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
         return yield* needDecision(context, 'not_passed', at.name)
       }
       if (!(yield* endRound(context, graph, state, loop))) return
+      course = graph.stage(state.course ?? course.name) ?? course
       level = innerLevel(graph, loop)
     }
   }
@@ -165,16 +179,25 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
       level = loop.level
       continue
     }
+    // An entry that a person decided with a move: the target of the move
+    // and each loop around it. Neither its `when` nor the limit of entries
+    // refuses it. By the place in the file: the graph of the walk can be
+    // another object than the one that the move read.
+    const decided =
+      moved !== undefined &&
+      [moved, ...moved.loops].some(({ path }) => path === next.path)
     // A stage whose `when` is false is skipped: it is not entered and has
     // no run, and it counts as passed for the stages that need it. It is
     // read again in every round.
-    const when = yield* judge(
-      context,
-      graph,
-      next,
-      'when',
-      variablesOf(graph, task.labels, state),
-    )
+    const when = decided
+      ? undefined
+      : yield* judge(
+          context,
+          graph,
+          next,
+          'when',
+          variablesOf(graph, task.labels, state),
+        )
     if (when?.fault !== undefined) {
       return yield* needDecision(context, 'expression_error', next.name)
     }
@@ -190,13 +213,20 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
     }
     // The limit of the entries of a stage holds across rounds and loops.
     if (
+      !decided &&
       (byStage(state.visits, next.name) ?? 0) >= defaults.engine.stageEntries
     ) {
       return yield* needDecision(context, 'max_visits', next.name)
     }
     state.visits = yield* enterStage(context, state.visits, next)
     state.stage = next.name
-    if (!isLoop(next)) return
+    if (!isLoop(next)) {
+      const kind = runKindOf(next)
+      const entry = byStage(state.visits, next.name) ?? 1
+      // A gate waits until #6 opens it.
+      if (kind !== undefined) yield* queueRun(context, next, kind, entry)
+      return
+    }
     // A loop starts its first round, and the task stands at the stage
     // inside it that it enters next.
     yield* startRound(context, state, next, 1)
@@ -239,7 +269,15 @@ const endRound = Effect.fnUntraced(function* (
   state.verdicts = Object.fromEntries(
     Object.entries(state.verdicts).filter(([name]) => !inside.has(name)),
   )
-  yield* context.save({ verdicts: state.verdicts })
+  // A move into the loop passed the stages before its target for one
+  // round only: from the next round on, the whole loop is on the course.
+  const course =
+    state.course === undefined ? undefined : graph.stage(state.course)
+  if (course?.loops.includes(loop) === true) state.course = loop.name
+  yield* context.save({
+    verdicts: state.verdicts,
+    ...(state.course === undefined ? {} : { course: state.course }),
+  })
   yield* startRound(context, state, loop, round + 1)
   return true
 })
