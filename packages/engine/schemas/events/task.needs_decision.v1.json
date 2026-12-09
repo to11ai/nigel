@@ -16,6 +16,33 @@
       "minimum": 1,
       "maximum": 9007199254740991,
       "description": "The rounds of the loop, when a loop used them up."
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "description": "The name of a stage of the process."
+        },
+        "field": {
+          "type": "string",
+          "description": "The field of the result that the subject names."
+        },
+        "absent": {
+          "type": "string",
+          "enum": [
+            "missing",
+            "null",
+            "removed"
+          ]
+        }
+      },
+      "required": [
+        "stage",
+        "absent"
+      ],
+      "additionalProperties": false,
+      "description": "The subject of an approval that is not there when the gate would open, with expression_error: its stage, the field when the subject names one, and whether it is missing, null or a removed result."
     }
   },
   "required": [

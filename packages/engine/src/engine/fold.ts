@@ -36,8 +36,8 @@ export interface FoldedRun {
 }
 
 /**
- * A gate of a task, as the fold gives it. The subject is not in the thread,
- * so the fold does not give the stored copy.
+ * A gate of a task, as the fold gives it. Neither the subject nor the salt
+ * of the digest is in the thread, so the fold gives neither stored copy.
  */
 export interface FoldedGate {
   readonly state: string

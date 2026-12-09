@@ -84,10 +84,11 @@
         "subject": {
           "summary": "Add a health check",
           "steps": ["route", "test"]
-        }
+        },
+        "salt": "000102030405060708090a0b0c0d0e0f"
       },
-      "canonical": "{\"entry\":1,\"gate\":\"plan_approval\",\"subject\":{\"steps\":[\"route\",\"test\"],\"summary\":\"Add a health check\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
-      "digest": "74d983e7e6f90120cde28b6f6d5046258b7da1b4a49dc46387b95eeeede4f082"
+      "canonical": "{\"entry\":1,\"gate\":\"plan_approval\",\"salt\":\"000102030405060708090a0b0c0d0e0f\",\"subject\":{\"steps\":[\"route\",\"test\"],\"summary\":\"Add a health check\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
+      "digest": "6d054791d3ddcc47b04a61152a5af875d07adafb154f0751a7a9646055a88454"
     },
     {
       "input": {
@@ -97,10 +98,11 @@
         "subject": {
           "summary": "Add a health check",
           "steps": ["route", "test"]
-        }
+        },
+        "salt": "000102030405060708090a0b0c0d0e0f"
       },
-      "canonical": "{\"entry\":2,\"gate\":\"plan_approval\",\"subject\":{\"steps\":[\"route\",\"test\"],\"summary\":\"Add a health check\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
-      "digest": "7a13ffa6da4900dffe2d64abc5ccb078c58550d199979030b9a0818587623759"
+      "canonical": "{\"entry\":2,\"gate\":\"plan_approval\",\"salt\":\"000102030405060708090a0b0c0d0e0f\",\"subject\":{\"steps\":[\"route\",\"test\"],\"summary\":\"Add a health check\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
+      "digest": "ec9c04241d02e3197d3470c2aa6ab130814738fc0c1f4b0badfbbd919432f43a"
     },
     {
       "input": {
@@ -109,12 +111,13 @@
           "ä": "Grüße aus 東京 ✓",
           "a": { "y": true, "x": -0.25 }
         },
+        "salt": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
         "entry": 3,
         "gate": "review",
         "task": "tsk_01m904g9m0fparxt416r4hcvvb"
       },
-      "canonical": "{\"entry\":3,\"gate\":\"review\",\"subject\":{\"a\":{\"x\":-0.25,\"y\":true},\"z\":[{\"a\":null,\"b\":2.5}],\"ä\":\"Grüße aus 東京 ✓\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
-      "digest": "0426dc9622612d1ed73f3f0d8b1911f60ebd54884d1a7f987846adad6fe4dbd4"
+      "canonical": "{\"entry\":3,\"gate\":\"review\",\"salt\":\"f0e1d2c3b4a5968778695a4b3c2d1e0f\",\"subject\":{\"a\":{\"x\":-0.25,\"y\":true},\"z\":[{\"a\":null,\"b\":2.5}],\"ä\":\"Grüße aus 東京 ✓\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
+      "digest": "f8fe14648322242e29b31774d3b6be2ccfc49c86cf821ced56dc32cb8bba3afb"
     }
   ]
 }

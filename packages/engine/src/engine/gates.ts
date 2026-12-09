@@ -9,10 +9,12 @@ import { canonical } from '../store/canonical.ts'
 import { Database, type Row, type Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
+import { newSalt } from '../store/hash.ts'
 import { NotFoundError } from '../store/not-found.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { needDecision } from './decision.ts'
 import { gateDigest } from './digest.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
@@ -93,16 +95,20 @@ function subjectOf(
 
 /**
  * Opens the gate that the task has just entered, in the change of the walk:
- * it stores the subject of an approval whole with its digest, inserts the
- * row of the gate in the state `open` with its role and its deadline, writes
- * the timer of the gate, due at the deadline, sets the task to `waiting` and
- * appends `gate.opened`. The deadline is the time of the change plus the
- * timeout of the gate. A gate opens also while an earlier run of the task is
- * not yet known to be over, because it starts no run.
+ * it stores the subject of an approval whole with its digest and the salt
+ * that the digest covers, inserts the row of the gate in the state `open`
+ * with its role and its deadline, writes the timer of the gate, due at the
+ * deadline, sets the task to `waiting` and appends `gate.opened`. The salt is
+ * new for each opening, and no event holds it. The deadline is the time of
+ * the change plus the timeout of the gate. A gate opens also while an earlier
+ * run of the task is not yet known to be over, because it starts no run.
  *
- * It opens nothing when the stage is no gate, or when the subject of an
+ * It opens nothing when the stage is no gate. When the subject of an
  * approval is missing, `null` or a result that a removal emptied and no
- * move has decided. The task then stands at the gate.
+ * move has decided, the gate does not open either, and the task needs a
+ * decision (`expression_error`) whose `subject` names the subject and which
+ * of the three it is. Why no `condition.evaluated`: a subject is no
+ * condition, and a message would be content in an event of structure.
  */
 export const openGate = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -117,27 +123,34 @@ export const openGate = Effect.fnUntraced(function* (
   // What `gate.opened` holds of the subject: its reference and its size.
   let reference: { subject: SubjectReference; size: number } | undefined
   if (gate.subject !== undefined) {
-    if (undecidedResults(state).includes(gate.subject.stage)) return
     const value = subjectOf(state.results, gate.subject)
-    if (value === undefined || value === null) return
+    const removed = undecidedResults(state).includes(gate.subject.stage)
+    if (removed || value === undefined || value === null) {
+      const absent = removed ? 'removed' : value === null ? 'null' : 'missing'
+      return yield* needDecision(context, 'expression_error', stage.name, {
+        subject: { ...gate.subject, absent },
+      })
+    }
     subject = value
     reference = {
       subject: gate.subject,
       size: Buffer.byteLength(yield* canonical(value), 'utf8'),
     }
   }
+  const salt = yield* newSalt
   const digest = yield* gateDigest({
     task: task.id,
     gate: stage.name,
     entry,
     subject,
+    salt,
   })
   const deadline = DateTime.add(at, { milliseconds: gate.timeoutMs })
   yield* tx.query(
     `insert into gates
        (task, gate, entry, kind, state, role, subject, subject_stage,
-        subject_field, subject_size, digest, opened_at, deadline)
-     values ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $10, $11, $12)`,
+        subject_field, subject_size, salt, digest, opened_at, deadline)
+     values ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
     [
       task.id,
       stage.name,
@@ -148,6 +161,7 @@ export const openGate = Effect.fnUntraced(function* (
       reference?.subject.stage ?? null,
       reference?.subject.field ?? null,
       reference?.size ?? null,
+      salt,
       digest,
       DateTime.toDate(at),
       DateTime.toDate(deadline),
@@ -255,7 +269,7 @@ export const openRow = Effect.fnUntraced(function* (
     return undefined
   }
   const [row] = yield* tx.query(
-    `select role, subject, subject_stage, subject_size, digest, deadline
+    `select role, subject, subject_stage, subject_size, salt, digest, deadline
        from gates
       where task = $1 and gate = $2 and entry = $3 and state = 'open'`,
     [task, gate, entry],
@@ -275,6 +289,13 @@ export interface OpenGate {
   readonly subject: unknown
   /** The bytes of the canonical form of the subject; none at a signal gate. */
   readonly size?: number
+  /**
+   * The salt that the digest covers. With the task, the gate, the entry and
+   * the subject it gives the digest again. A gate that opened before gates
+   * had a salt has none, and neither has a gate whose subject a removal
+   * emptied.
+   */
+  readonly salt?: string
   readonly digest: string
 }
 
@@ -366,6 +387,7 @@ export const readGate = (input: GateRead) =>
           ...(row.subject_size === null
             ? {}
             : { size: Number(row.subject_size) }),
+          ...(row.salt === null ? {} : { salt: String(row.salt) }),
           digest: String(row.digest),
         } satisfies OpenGate
       }),
