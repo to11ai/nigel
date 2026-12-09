@@ -47,6 +47,16 @@ export const enterStage = Effect.fnUntraced(function* (
   return counted
 })
 
+/** Whether a run of the task is not yet known to be over. */
+export const earlierRunOpen = (context: TaskContext) =>
+  Effect.map(
+    context.tx.query(
+      'select 1 from runs where task = $1 and not over limit 1',
+      [context.task.id],
+    ),
+    (rows) => rows.length > 0,
+  )
+
 /**
  * Queues the run of an entry of an agent stage or an action stage, with the
  * key of the entry. While an earlier run of the task is not yet known to be
@@ -59,11 +69,7 @@ export const queueRun = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const { tx, task, at, append } = context
-  const earlier = yield* tx.query(
-    'select 1 from runs where task = $1 and not over limit 1',
-    [task.id],
-  )
-  if (earlier.length > 0) return false
+  if (yield* earlierRunOpen(context)) return false
   const [row] = yield* tx.query(
     'select key from entries where task = $1 and stage = $2 and number = $3',
     [task.id, stage.name, entry],

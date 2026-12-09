@@ -66,6 +66,8 @@ export interface TaskPatch {
   readonly results?: Readonly<Record<string, unknown>>
   /** The active time of the task in milliseconds. */
   readonly activeMs?: number
+  /** The limit of the active time that a raise set, in milliseconds. */
+  readonly timeLimitMs?: number
 }
 
 const patchColumns = {
@@ -76,6 +78,7 @@ const patchColumns = {
   course: 'course',
   verdicts: 'verdicts',
   rounds: 'rounds',
+  timeLimitMs: 'time_limit_ms',
   reason: 'reason',
   results: 'results',
   activeMs: 'active_ms',

@@ -11,13 +11,19 @@ import type {
 } from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
-import { loadDefinition } from '../store/snapshots.ts'
+import { loadDefinition, type Snapshot } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { attachArtifacts } from './artifacts.ts'
 import { judge, variablesOf } from './conditions.ts'
 import { needDecision } from './decision.ts'
-import { engine, enterStage, queueRun, runKindOf } from './enter.ts'
+import {
+  earlierRunOpen,
+  engine,
+  enterStage,
+  queueRun,
+  runKindOf,
+} from './enter.ts'
 import { graphOf } from './graph.ts'
 import { byStage, type ProcessState, readState, type Verdict } from './state.ts'
 
@@ -83,7 +89,7 @@ export const walk = Effect.fnUntraced(function* (
     // An entry whose run waited for an earlier one is queued now, when
     // that one is known to be over.
     if (run === undefined) {
-      yield* queueRun(context, at, kind, entered)
+      yield* queue(context, state, snapshot, at, kind, entered)
       return
     }
     if (live.has(run.state)) return
@@ -224,7 +230,9 @@ export const walk = Effect.fnUntraced(function* (
       const kind = runKindOf(next)
       const entry = byStage(state.visits, next.name) ?? 1
       // A gate waits until #6 opens it.
-      if (kind !== undefined) yield* queueRun(context, next, kind, entry)
+      if (kind !== undefined) {
+        yield* queue(context, state, snapshot, next, kind, entry)
+      }
       return
     }
     // A loop starts its first round, and the task stands at the stage
@@ -232,6 +240,28 @@ export const walk = Effect.fnUntraced(function* (
     yield* startRound(context, state, next, 1)
     level = innerLevel(graph, next)
   }
+})
+
+// Queues the run of an entry, after the checks that come before a run (see
+// The walk in the spec of #5): while an earlier run of the task is not yet
+// known to be over, nothing happens, and a later walk queues it. A task
+// whose active time has reached its limit needs a decision instead. The
+// limit is what a raise set, or else the budget of the project in the
+// snapshot of the task; a project without `budget.duration` sets none.
+const queue = Effect.fnUntraced(function* (
+  context: TaskContext,
+  state: ProcessState,
+  snapshot: Snapshot,
+  stage: GraphStage,
+  kind: 'agent' | 'action',
+  entry: number,
+) {
+  if (yield* earlierRunOpen(context)) return
+  const limit = state.timeLimitMs ?? snapshot.definition.project.budget.duration
+  if (limit !== undefined && state.activeMs >= limit) {
+    return yield* needDecision(context, 'budget_time', stage.name)
+  }
+  yield* queueRun(context, stage, kind, entry)
 })
 
 // Ends the round of a loop. After its last round the loop has not passed,

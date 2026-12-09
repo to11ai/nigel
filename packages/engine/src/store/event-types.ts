@@ -123,6 +123,23 @@ export const eventTypes = {
     references: ['document'],
     endsAttempt: false,
   }),
+  'budget.raised': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      old_ms: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+          description:
+            'The limit of the active time before the raise, in milliseconds; nothing when the task had none.',
+        }),
+      ),
+      new_ms: Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+        description: 'The new limit of the active time, in milliseconds.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'comment.added': eventType({
     class: 'process',
     v: 1,
