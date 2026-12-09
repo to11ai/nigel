@@ -8,7 +8,7 @@ import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
-import { claimed, passing, report, submit } from '../helpers/runner.ts'
+import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // An agent stage that declares no result, and an action after it.
@@ -547,5 +547,472 @@ describe('the fold of a run with results', () => {
           })
         }),
       ),
+  )
+})
+
+const builder = { kind: 'agent', id: 'builder' } as const
+
+// A task of the chain whose plan succeeded and whose run of `implement` the
+// runner has claimed.
+const claimedImplement = Effect.gen(function* () {
+  const { task, attempt: plan } = yield* claimedPlan
+  yield* submit(plan, { plan: 'Add GET /health.' })
+  yield* report(plan, { state: 'succeeded' })
+  return { task, attempt: yield* claimed }
+})
+
+describe('get_task', () => {
+  it.effect(
+    'answers the texts of the task, each with its trust level, the stage and the latest result of each stage, and appends nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          const reply = yield* call(attempt, 'get_task', {}, 'read-1')
+          assert.deepStrictEqual(reply, {
+            ok: true,
+            task: {
+              title: { text: 'Add a health check', trust: 'person' },
+              body: { text: 'GET /health answers 200.', trust: 'person' },
+              labels: { values: ['agent'], trust: 'person' },
+              stage: 'implement',
+              results: {
+                plan: { value: { plan: 'Add GET /health.' }, trust: 'agent' },
+              },
+              removed: { title: false, body: false, results: [] },
+            },
+          })
+          assert.strictEqual(yield* countOf(task), before)
+          // Nothing was kept under the id, so a repeat is answered anew.
+          assert.deepStrictEqual(
+            yield* call(attempt, 'get_task', {}, 'read-1'),
+            reply,
+          )
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect(
+    'answers the title and the body with the level of the writer of the task',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          yield* createTask(newTask(project, { writer: 'unknown' }))
+          const attempt = yield* claimed
+          const reply = yield* call(attempt, 'get_task', {})
+          assert.deepInclude((reply as { task: object }).task, {
+            title: { text: 'Add a health check', trust: 'external' },
+            body: { text: 'GET /health answers 200.', trust: 'external' },
+            labels: { values: ['agent'], trust: 'external' },
+            stage: 'plan',
+            results: {},
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'tells a result, a title and a body that a removal emptied from ones that were never made',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const thread = yield* readThread(yield* Database, task)
+          for (const type of ['run.ended', 'task.created']) {
+            const event = thread.find((one) => one.type === type)
+            yield* removePayload(task, event?.cursor ?? '', 'A secret.', alice)
+          }
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(yield* call(attempt, 'get_task', {}), {
+            ok: true,
+            task: {
+              title: { text: '', trust: 'person' },
+              body: { text: '', trust: 'person' },
+              labels: { values: ['agent'], trust: 'person' },
+              stage: 'implement',
+              results: {},
+              removed: { title: true, body: true, results: ['plan'] },
+            },
+          })
+          // A call records no read for a removal.
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+})
+
+describe('post_update', () => {
+  it.effect(
+    'appends update.posted with its text as the agent of the attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const from = yield* countOf(task)
+          // 64 KB exactly, in characters of two bytes each.
+          const longest = 'é'.repeat(32 * 1024)
+          for (const text of ['Tests pass now.', longest]) {
+            assert.deepStrictEqual(
+              yield* call(attempt, 'post_update', { text }),
+              { ok: true, message: 'The update is posted.' },
+            )
+          }
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            {
+              type: 'update.posted',
+              payload: { text: 'Tests pass now.' },
+              actor: builder,
+              trust: 'agent',
+              run: attempt.run,
+              attempt: 1,
+            },
+            {
+              type: 'update.posted',
+              payload: { text: longest },
+              actor: builder,
+              trust: 'agent',
+              run: attempt.run,
+              attempt: 1,
+            },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a text above 64 KB and the 201st update of a run, and appends nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          // Fewer than 64 K characters, and more than 64 KB.
+          const tooLong = `${'é'.repeat(32 * 1024)}a`
+          assert.deepStrictEqual(
+            yield* call(attempt, 'post_update', { text: tooLong }),
+            {
+              ok: false,
+              fault: 'limit',
+              message:
+                'An update holds at most 64 KB of text. Shorten it, or put a long text into a file that you push.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), before)
+          for (let n = 1; n <= 200; n++) {
+            yield* call(attempt, 'post_update', { text: `update ${n}` })
+          }
+          const full = yield* countOf(task)
+          assert.strictEqual(full, before + 200)
+          assert.deepStrictEqual(
+            yield* call(attempt, 'post_update', { text: 'one more' }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'A run posts at most 200 updates.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), full)
+        }),
+      ),
+  )
+})
+
+describe('add_artifact', () => {
+  it.effect('appends artifact.added with a link and an optional title', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* claimedImplement
+        const from = yield* countOf(task)
+        const url = 'https://github.com/acme/api/pull/7'
+        for (const args of [{ url, title: 'The pull request' }, { url }]) {
+          assert.deepStrictEqual(yield* call(attempt, 'add_artifact', args), {
+            ok: true,
+            message: 'The artifact is attached.',
+          })
+        }
+        assert.deepStrictEqual(yield* writtenFrom(task, from), [
+          {
+            type: 'artifact.added',
+            payload: { title: 'The pull request', url },
+            actor: builder,
+            trust: 'agent',
+            run: attempt.run,
+            attempt: 1,
+          },
+          {
+            type: 'artifact.added',
+            payload: { url },
+            actor: builder,
+            trust: 'agent',
+            run: attempt.run,
+            attempt: 1,
+          },
+        ])
+      }),
+    ),
+  )
+
+  it.effect(
+    'refuses a link that is no http or https address and the 21st artifact of a run, and appends nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          for (const url of [
+            'javascript:alert(1)',
+            'ftp://acme.example/a',
+            'https://acme.example/a b',
+            'https://acme.example/"onclick',
+          ]) {
+            assert.deepStrictEqual(
+              yield* call(attempt, 'add_artifact', { url }),
+              {
+                ok: false,
+                fault: 'arguments',
+                message:
+                  'The link is no http or https address without white space, quotes, angle brackets or control characters.',
+              },
+            )
+          }
+          assert.strictEqual(yield* countOf(task), before)
+          for (let n = 1; n <= 20; n++) {
+            yield* call(attempt, 'add_artifact', {
+              url: `https://acme.example/${n}`,
+            })
+          }
+          const full = yield* countOf(task)
+          assert.strictEqual(full, before + 20)
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_artifact', {
+              url: 'https://acme.example/21',
+            }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'A run attaches at most 20 artifacts.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), full)
+        }),
+      ),
+  )
+})
+
+describe('add_follow_up', () => {
+  const followUp = {
+    key: 'flaky-login-test',
+    title: 'The login test is flaky',
+    reason: 'It fails one run in ten, and this task does not touch it.',
+  }
+
+  it.effect(
+    'appends follow_up.added with the stage, and changes nothing else of the task',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const row = yield* taskRowOf(task)
+          const from = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', followUp),
+            { ok: true, message: 'The follow-up is recorded.' },
+          )
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            {
+              type: 'follow_up.added',
+              payload: { ...followUp, stage: 'implement' },
+              actor: builder,
+              trust: 'agent',
+              run: attempt.run,
+              attempt: 1,
+            },
+          ])
+          assert.deepStrictEqual(yield* taskRowOf(task), row)
+          assert.deepInclude(yield* rowOf(attempt.run), { state: 'running' })
+        }),
+      ),
+  )
+
+  it.effect(
+    'gives a repeat of the key the first reply and appends nothing, also in a later attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt: first } = yield* claimedImplement
+          const reply = yield* call(first, 'add_follow_up', followUp)
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* call(first, 'add_follow_up', {
+              ...followUp,
+              title: 'Worded anew',
+            }),
+            reply,
+          )
+          assert.strictEqual(yield* countOf(task), before)
+          // The lease runs out, and a second attempt finds the same work.
+          yield* passing('1 minute')
+          const second = yield* claimed
+          assert.strictEqual(second.attempt, 2)
+          const claimedAt = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* call(second, 'add_follow_up', followUp),
+            reply,
+          )
+          assert.strictEqual(yield* countOf(task), claimedAt)
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses the 51st follow-up of a task, a key above 200 bytes and a payload above 2 MB, and appends nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          // Fewer than 200 characters, and more than 200 bytes.
+          const key = `${'é'.repeat(100)}a`
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', { ...followUp, key }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'The key of a follow-up holds at most 200 bytes.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), before)
+          // A text of any size reaches the tool, and one event holds 2 MB.
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', {
+              ...followUp,
+              key: 'large',
+              reason: 'a'.repeat(2 * 1024 * 1024),
+            }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'One event holds at most 2 MB. Shorten the texts.',
+            },
+          )
+          for (let n = 1; n <= 50; n++) {
+            yield* call(attempt, 'add_follow_up', { ...followUp, key: `k${n}` })
+          }
+          const full = yield* countOf(task)
+          assert.strictEqual(full, before + 50)
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', { ...followUp, key: 'k51' }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'A task holds at most 50 follow-ups.',
+            },
+          )
+          // A repeat of a key that was recorded still gets its reply.
+          assert.deepInclude(
+            yield* call(attempt, 'add_follow_up', { ...followUp, key: 'k1' }),
+            { ok: true },
+          )
+          assert.strictEqual(yield* countOf(task), full)
+        }),
+      ),
+  )
+})
+
+describe('the engine tools', () => {
+  it.effect(
+    'refuse arguments that do not fit, append nothing and keep nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          const cases = [
+            {
+              tool: 'get_task',
+              wrong: [undefined, [], { stage: 'plan' }],
+              message: 'get_task takes no argument',
+            },
+            {
+              tool: 'post_update',
+              wrong: [{}, { text: 7 }, { text: 'x', more: 1 }],
+              message:
+                'post_update takes one argument, text, which holds the update',
+            },
+            {
+              tool: 'add_artifact',
+              wrong: [
+                {},
+                { url: 7 },
+                { url: 'https://a.example', title: 1 },
+                { url: 'https://a.example', file: 'x' },
+              ],
+              message:
+                'add_artifact takes url, which holds the link, and an optional title',
+            },
+            {
+              tool: 'add_follow_up',
+              wrong: [
+                {},
+                { key: 'k', title: 't' },
+                { key: '', title: 't', reason: 'r' },
+                { key: 'k', title: 't', reason: 'r', stage: 'plan' },
+              ],
+              message:
+                'add_follow_up takes key, title and reason, each a text, and the key is not empty',
+            },
+          ]
+          for (const { tool, wrong, message } of cases) {
+            for (const args of wrong) {
+              assert.deepStrictEqual(
+                yield* call(attempt, tool, args, `wrong-${tool}`),
+                { ok: false, fault: 'arguments', message },
+              )
+            }
+          }
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect('keep the reply of a call that appended under its id', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* claimedImplement
+        const reply = yield* call(
+          attempt,
+          'post_update',
+          { text: 'first' },
+          'update-1',
+        )
+        const before = yield* countOf(task)
+        assert.deepStrictEqual(
+          yield* call(attempt, 'post_update', { text: 'other' }, 'update-1'),
+          reply,
+        )
+        assert.strictEqual(yield* countOf(task), before)
+      }),
+    ),
+  )
+
+  it.effect('refuse every call of an action run', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        yield* createTask(newTask(project, { start: 'triage' }))
+        const attempt = yield* claimed
+        assert.deepStrictEqual(
+          yield* call(attempt, 'post_update', { text: 'x' }),
+          {
+            ok: false,
+            fault: 'unknown_tool',
+            message: 'an action run calls no engine tool',
+          },
+        )
+      }),
+    ),
   )
 })

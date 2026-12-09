@@ -226,6 +226,44 @@ describe('the registry of event types', () => {
     )
   })
 
+  test('holds update.posted, a process event whose text is content', () => {
+    const { payload, ...entry } = eventTypes['update.posted']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    expect(Exit.isSuccess(decode({ text: 'Tests pass now.' }))).toBe(true)
+    expect(Exit.isSuccess(decode({ text: 'x', run: 'y' }))).toBe(false)
+  })
+
+  test('holds follow_up.added, a process event whose key, title and reason are content', () => {
+    const { payload, ...entry } = eventTypes['follow_up.added']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['key', 'title', 'reason'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    const added = {
+      key: 'flaky-login-test',
+      title: 'The login test is flaky',
+      reason: 'It fails one run in ten.',
+      stage: 'implement',
+    }
+    expect(Exit.isSuccess(decode(added))).toBe(true)
+    expect(Exit.isSuccess(decode({ ...added, key: '' }))).toBe(false)
+    const { stage: _, ...withoutStage } = added
+    expect(Exit.isSuccess(decode(withoutStage))).toBe(false)
+  })
+
   test('holds result.rejected, whose errors are content', () => {
     const { payload, ...entry } = eventTypes['result.rejected']
     expect(entry).toEqual({
