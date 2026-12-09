@@ -57,6 +57,15 @@ const entryNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate(
 // Why a run ended without a result, as a word such as `no_result`.
 const runReason = Schema.String.check(Schema.isPattern(/^[a-z][a-z_]*$/u))
 
+/**
+ * The form of a link that a board shows: an http or https address without
+ * white space, quotes, angle brackets or control characters. Why: a person
+ * follows the link, so a `javascript:` or `data:` link would run there, and
+ * a quote or an angle bracket would leave an attribute that holds it. No
+ * valid address holds them unencoded.
+ */
+export const linkPattern = /^https?:\/\/[^\s"<>\p{Cc}]+$/u
+
 // A verdict on one entry of a stage.
 const verdict = Schema.Struct({ stage: stageName, entry: entryNumber })
 
@@ -98,13 +107,9 @@ export const eventTypes = {
     payload: Schema.Union([
       Schema.Struct({
         title: Schema.optionalKey(artifactTitle),
-        // Why the pattern: a board shows a link so that a person can
-        // follow it, and a `javascript:` or `data:` link would run there.
-        url: Schema.String.check(
-          Schema.isPattern(/^https?:\/\/\S+$/u),
-        ).annotate({
+        url: Schema.String.check(Schema.isPattern(linkPattern)).annotate({
           description:
-            'The link: an http or https address without white space.',
+            'The link: an http or https address without white space, quotes, angle brackets or control characters.',
         }),
       }),
       Schema.Struct({

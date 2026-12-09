@@ -14,6 +14,7 @@ import { defaults } from '../store/defaults.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
+import { attachArtifacts } from './artifacts.ts'
 import { judge, variablesOf } from './conditions.ts'
 import { needDecision } from './decision.ts'
 import { engine, enterStage, runKindOf } from './enter.ts'
@@ -85,6 +86,12 @@ export const walk = Effect.fnUntraced(function* (context: TaskContext) {
     state.results = { ...state.results, [at.name]: run.result }
     yield* save({ results: state.results })
     const variables = variablesOf(graph, task.labels, state, run.result)
+    // The artifacts come from the result before `stops` is read. A model
+    // wrote the result of an agent stage.
+    const trust = kind === 'agent' ? 'agent' : 'external'
+    if (!(yield* attachArtifacts(context, at, variables, trust))) {
+      return yield* needDecision(context, 'expression_error', at.name)
+    }
     // `stops` is read before the verdict, and a true one needs a decision
     // also where the stage would not pass, and inside a loop uses up no
     // round.

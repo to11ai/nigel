@@ -134,14 +134,18 @@ export function foldEvents(events: ReadonlyArray<Event>): FoldedTask {
           over: true,
           hasResult,
         })
-        break
-      }
-      case 'condition.evaluated': {
-        // The walk keeps the result of a run before `stops` and `passes`
-        // read it. The key stays when the payload is removed.
-        if (payload.key !== 'stops' && payload.key !== 'passes') break
-        const name = String(payload.stage)
-        keepResult(name, Object.hasOwn(visits, name) ? visits[name] : undefined)
+        // The walk keeps the result of a run that succeeded before it reads
+        // anything of it: while the task is open and stands at the entry of
+        // the run, and the stage has no verdict yet.
+        if (
+          state === 'open' &&
+          payload.state === 'succeeded' &&
+          stage === run.stage &&
+          visits[run.stage] === run.entry &&
+          !Object.hasOwn(verdicts, run.stage)
+        ) {
+          keepResult(run.stage, run.entry)
+        }
         break
       }
       case 'stage.skipped':
