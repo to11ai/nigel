@@ -232,7 +232,7 @@ interface Event {
 type DecisionReason =
   | 'not_passed'             // a stage outside a loop did not pass, or a loop used up its rounds
   | 'stopped'                // `stops` was true
-  | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'
+  | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'   // expression_error: also a value of `with` that a claim cannot work out
   | 'engine_fault'           // a background action failed every time
   | 'budget_tokens' | 'budget_money' | 'publish_failed' | 'no_runner'   // from 0.2
   | 'question_expired'       // from 0.3
@@ -240,6 +240,8 @@ type DecisionReason =
                              // quota, owner_limit, login, provider_refused, could_not_run, reported_could_not_run, runner_lost, outcome_unknown, release_limit, budget_time, timeout,
                              // and from 0.2 out_of_memory, out_of_disk, image_not_pulled, sandbox_killed, …
 ```
+
+`condition.evaluated` names the key of the stage that holds its expression: `when`, `passes` or `stops`, or `with` together with the variable, for a value of `with` that a claim cannot work out. An event with `with` holds the fault and no value, because it is written for a fault only (see [The event contract](tasks-and-process.md#the-event-contract)).
 
 The reason of a failed run comes from the closed list after `run_failed:`, which the code holds in one place ([`src/runs/reasons.ts`](../../packages/engine/src/runs/reasons.ts)). The runner API refuses another reason, and nothing is written. The payload schema of `run.ended` holds a pattern for a reason and no list, so a later release adds a reason without a new version of the event. **Why.** The reason never comes from text that a model wrote, and a decision of a person reads it.
 

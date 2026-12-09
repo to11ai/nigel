@@ -184,6 +184,24 @@ describe('what a stage gives its run', () => {
     ])
   })
 
+  test('counts each value of with at the most that the event holds in place', async () => {
+    // The values of with are worked out at the claim, so each counts as
+    // 16 KB: four of them pass the limit next to this environment, and none
+    // does not.
+    const stage = (variables: string) =>
+      `process:\n  start: check\n  stages:\n    check:\n      run: npm test\n      environment: big-env\n${variables}`
+    const more = { 'environments/big-env.yaml': environment(quotes(2000 * KB)) }
+    expect(
+      await limits(
+        stage(
+          '      with:\n        A1: task.labels[0]\n        A2: task.labels[0]\n        A3: task.labels[0]\n        A4: task.labels[0]\n',
+        ),
+        more,
+      ),
+    ).toEqual([expect.objectContaining({ path: '/process/stages/check' })])
+    expect(await limits(stage(''), more)).toEqual([])
+  })
+
   test('says nothing about the example', async () => {
     expect(
       validateDefinition(await fixture('issue-to-pr')).problems.filter(

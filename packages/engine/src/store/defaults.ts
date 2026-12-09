@@ -42,6 +42,9 @@ export const defaults = {
     lateAfterChecks: 2,
     graces: 3,
   },
+  // The bytes that a value of a variable takes in `run.spec` up to which the
+  // event holds it in place.
+  spec: { valueBytes: eventLimits.valueBytes },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },
 } as const

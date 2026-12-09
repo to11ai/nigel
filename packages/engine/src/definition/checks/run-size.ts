@@ -24,14 +24,15 @@ import { everyStage } from './stages.ts'
 // run that the thread cannot record. The part of an environment and the part
 // of a stage are measured apart, each once, in the bytes that the event
 // holds them in, and a stage is refused when the two together pass the
-// payload of one event. Why apart: 1,000 stages can share one environment of
-// 1 MB, and measuring each pair whole would write 2 GB. The cost: a variable
-// that the stage replaces counts twice. An environment whose part alone
-// passes the limit is reported once, at its file, and not at each stage. An
-// agent stage also counts the part of its agent and of each of its skills,
-// each measured once. The part of an environment and of an agent leaves out
-// what every `run.spec` holds, such as its keys, which the part of the stage
-// counts once.
+// payload of one event. A value of `with` is worked out at the claim, so it
+// counts as the most that the event holds in place. Why apart: 1,000 stages
+// can share one environment of 1 MB, and measuring each pair whole would
+// write 2 GB. The cost: a variable that the stage replaces counts twice. An
+// environment whose part alone passes the limit is reported once, at its
+// file, and not at each stage. An agent stage also counts the part of its
+// agent and of each of its skills, each measured once. The part of an
+// environment and of an agent leaves out what every `run.spec` holds, such
+// as its keys, which the part of the stage counts once.
 export const runSize: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
   const limit = eventLimits.payloadBytes
@@ -112,10 +113,20 @@ export const runSize: CrossCheck = ({ read }) => {
     ) {
       continue
     }
+    // Each value of `with` counts as the most that the event holds in place:
+    // an empty value, and as many bytes more.
+    const worked = Object.keys(stage.with ?? {}).map((variable) => ({
+      name: variable,
+      value: '',
+      trust: 'external' as const,
+    }))
     const size =
       fromEnvironment +
       given +
-      bytesOf(specOf(stageKeys(stage), '', noEnvironment, identityOf(name)))
+      bytesOf(
+        specOf(stageKeys(stage), '', noEnvironment, identityOf(name), worked),
+      ) +
+      worked.length * eventLimits.valueBytes
     if (size <= limit) continue
     problems.push({
       level: 'error',

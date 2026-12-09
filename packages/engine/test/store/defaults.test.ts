@@ -101,3 +101,9 @@ test('the note of a decision is the one of the table of default numbers', () => 
     `${defaults.gate.noteBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
   )
 })
+
+test('a value of a variable held by its digest is the one of the table of default numbers', () => {
+  expect(
+    defaultOf('A value of a variable that `run.spec` holds by its digest'),
+  ).toBe(`longer than ${defaults.spec.valueBytes / 1024} KB`)
+})

@@ -6,6 +6,7 @@ import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
+import { isObject } from '../../src/store/structure.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { claim, claimed, passing, report } from '../helpers/runner.ts'
@@ -278,15 +279,23 @@ describe('a definition that passes its check', () => {
           // an event, and each x is 1 byte.
           const filled = (bytes: number) =>
             `'${'"'.repeat(Math.floor(bytes / 2))}${'x'.repeat(bytes % 2)}'`
+          // Values of 16,000 bytes, which run.spec holds in place, under names
+          // of one length.
+          const chunks = (prefix: string, count: number, indent: string) =>
+            Array.from(
+              { length: count },
+              (_, index) =>
+                `${indent}${prefix}${String(index).padStart(3, '0')}: ${filled(16_000)}\n`,
+            ).join('')
           const stage =
             kind === 'action'
               ? 'run: npm test\n      environment: big-env'
               : 'agent: planner\n      prompt: Write a short plan.'
-          const filesWith = (name: string, bytes: number) => ({
+          const filesWith = (name: string, count: number, bytes: number) => ({
             ...named(
               withProcess(
                 fixture,
-                `process:\n  start: check\n  stages:\n    check:\n      ${stage}\n      env:\n        B: ${filled(bytes)}\n`,
+                `process:\n  start: check\n  stages:\n    check:\n      ${stage}\n      env:\n        B: ${filled(bytes)}\n${chunks('S', count, '        ')}`,
               ),
               name,
             ),
@@ -294,25 +303,81 @@ describe('a definition that passes its check', () => {
               'environment: docker-node',
               'environment: big-env',
             ),
-            'environments/big-env.yaml': `sandbox: docker\nenv:\n  A: ${filled(1_000_000)}\n`,
+            'environments/big-env.yaml': `sandbox: docker\nenv:\n${chunks('E', 64, '  ')}`,
           })
           // The bytes of the run.spec of the next claim of a task of the
           // files.
-          const recorded = (name: string, bytes: number) =>
+          const recorded = (name: string, count: number, bytes: number) =>
             Effect.gen(function* () {
-              const { project } = yield* applyFiles(filesWith(name, bytes))
+              const { project } = yield* applyFiles(
+                filesWith(name, count, bytes),
+              )
               const { id } = yield* createTask(newTask(project))
               const reply = yield* claimed
               assert.strictEqual(reply.task, id)
               const [spec] = yield* eventsOfType(id, 'run.spec')
               return Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
             })
-          // A value of B of 2 bytes, then one that fills the event up to 16
-          // bytes below its limit. Why 16: the check counts the number of an
-          // attempt with 10 digits, 9 more than the first attempt has.
-          const small = yield* recorded('small', 2)
-          const fill = limit - 16 - small + 2
-          assert.strictEqual(yield* recorded('full', fill), limit - 16)
+          // Fills the event up to 16 bytes below its limit with as many
+          // values of the stage as fit, and the rest in B. Why 16: the check
+          // counts the number of an attempt with 10 digits, 9 more than the
+          // first attempt has.
+          const none = yield* recorded('none', 0, 2)
+          const each = (yield* recorded('one', 1, 2)) - none
+          const gap = limit - 16 - none
+          const count = Math.floor(gap / each)
+          assert.strictEqual(
+            yield* recorded('full', count, 2 + gap - count * each),
+            limit - 16,
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'gets its run claimed when its stage gives almost as much as one event holds, its long values by reference',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          // Double quotes in a single-quoted YAML scalar: each is 1 byte in
+          // the file and 2 bytes in an event.
+          const quotes = (kilobytes: number) =>
+            `'${'"'.repeat(kilobytes * 512)}'`
+          const files = withProcess(
+            yield* fixtureFiles,
+            `process:
+  start: check
+  stages:
+    check:
+      run: npm test
+      environment: big-env
+      env:
+        B: ${quotes(1046)}
+`,
+          )
+          const { project } = yield* applyFiles({
+            ...files,
+            'environments/big-env.yaml': `sandbox: docker\nenv:\n  A: ${quotes(1000)}\n`,
+          })
+          const { id } = yield* createTask(newTask(project))
+          const reply = yield* claimed
+          assert.strictEqual(reply.task, id)
+          // Each value is longer than 16 KB, so run.spec holds it by a
+          // reference to its stored content.
+          const [spec] = yield* eventsOfType(id, 'run.spec')
+          const values = (spec?.payload ?? {}) as {
+            readonly values?: Readonly<Record<string, unknown>>
+          }
+          assert.deepStrictEqual(
+            [values.values?.A, values.values?.B].map((held) =>
+              isObject(held) ? held.size : held,
+            ),
+            [1000 * 512, 1046 * 512],
+          )
+          assert.isAtMost(
+            Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8'),
+            defaults.thread.payload,
+          )
         }),
       ),
   )

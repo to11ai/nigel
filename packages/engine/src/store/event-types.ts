@@ -195,8 +195,14 @@ const runSpecCommon = {
     description:
       'Every variable of the run with the trust level of its value, sorted by name.',
   }),
-  values: Schema.Record(Schema.String, Schema.String).annotate({
-    description: 'The value of each variable, by its name.',
+  // Why no member of `references`: the references stand inside the map. The
+  // engine stores each value that it holds by reference in the same change.
+  values: Schema.Record(
+    Schema.String,
+    Schema.Union([Schema.String, ContentReference]),
+  ).annotate({
+    description:
+      'The value of each variable, by its name; a value longer than 16 KB as a reference to stored content.',
   }),
 }
 
@@ -322,9 +328,15 @@ export const eventTypes = {
     v: 1,
     payload: Schema.Struct({
       stage: stageName,
-      key: Schema.Literals(['when', 'passes', 'stops']).annotate({
-        description: 'The key of the stage that holds the condition.',
+      key: Schema.Literals(['when', 'passes', 'stops', 'with']).annotate({
+        description:
+          'The key of the stage that holds the condition, or with for a value of a variable of its run that could not be worked out.',
       }),
+      variable: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The variable of with whose value is the expression.',
+        }),
+      ),
       expression: Schema.String.annotate({
         description: 'The text of the expression, as the definition holds it.',
       }),
