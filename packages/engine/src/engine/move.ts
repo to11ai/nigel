@@ -45,8 +45,8 @@ export interface TaskCancel {
   readonly actor: Actor
 }
 
-// A finished or cancelled task takes no move and no cancel.
-const refuseEnded = (context: TaskContext, what: string) =>
+/** A finished or cancelled task takes no change of an owner. */
+export const refuseEnded = (context: TaskContext, what: string) =>
   context.task.state === 'finished' || context.task.state === 'cancelled'
     ? Effect.fail(
         new TaskRefusedError({
@@ -56,8 +56,8 @@ const refuseEnded = (context: TaskContext, what: string) =>
       )
     : Effect.void
 
-// Appends the comment of a move or a cancel, when there is one.
-const addComment = (
+/** Appends the comment of a change by an owner, when there is one. */
+export const addComment = (
   context: TaskContext,
   input: Pick<TaskMove, 'comment' | 'writer' | 'actor'>,
 ) =>
