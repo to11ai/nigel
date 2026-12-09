@@ -10,6 +10,77 @@
             "agent"
           ]
         },
+        "agent": {
+          "type": "string",
+          "description": "The agent of the stage."
+        },
+        "harness": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "description": "The type of the harness."
+            },
+            "model": {
+              "type": "string",
+              "description": "The model, when the agent names one."
+            },
+            "auth": {
+              "type": "string",
+              "description": "The name of the secret that holds the credential of the model, when the agent names one."
+            },
+            "versions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The versions that the runner named for the type at the claim, when it named any."
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "description": "The harness of the agent."
+        },
+        "instructions": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The SHA-256 of the instructions, the body of the agent file."
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill."
+              },
+              "files": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "description": "The SHA-256 of the text of each file of the skill, by its path in the skill."
+              }
+            },
+            "required": [
+              "name",
+              "files"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The skills of the agent, then those of the stage, each once."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The names of the secrets of the agent file besides the one of auth, sorted."
+        },
         "environment": {
           "type": "object",
           "properties": {
@@ -125,6 +196,11 @@
       },
       "required": [
         "kind",
+        "agent",
+        "harness",
+        "instructions",
+        "skills",
+        "secrets",
         "environment",
         "variables",
         "values"

@@ -87,7 +87,12 @@ export const claimRun = (claim: Claim) =>
             return undefined
           }
           const attempt = (run.attempt ?? 0) + 1
-          const spec = yield* buildSpec(context, run, attempt).pipe(
+          const spec = yield* buildSpec(
+            context,
+            run,
+            attempt,
+            claim.harnesses,
+          ).pipe(
             Effect.catchTag('SpecRefusedError', (refused) =>
               Effect.gen(function* () {
                 yield* append({

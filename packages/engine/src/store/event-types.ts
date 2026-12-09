@@ -759,7 +759,57 @@ export const eventTypes = {
     v: 1,
     // The event names the attempt.
     payload: Schema.Union([
-      Schema.Struct({ kind: Schema.Literal('agent'), ...runSpecCommon }),
+      Schema.Struct({
+        kind: Schema.Literal('agent'),
+        agent: Schema.String.annotate({
+          description: 'The agent of the stage.',
+        }),
+        harness: Schema.Struct({
+          type: Schema.String.annotate({
+            description: 'The type of the harness.',
+          }),
+          model: Schema.optionalKey(
+            Schema.String.annotate({
+              description: 'The model, when the agent names one.',
+            }),
+          ),
+          auth: Schema.optionalKey(
+            Schema.String.annotate({
+              description:
+                'The name of the secret that holds the credential of the model, when the agent names one.',
+            }),
+          ),
+          versions: Schema.optionalKey(
+            Schema.Array(Schema.String).annotate({
+              description:
+                'The versions that the runner named for the type at the claim, when it named any.',
+            }),
+          ),
+        }).annotate({ description: 'The harness of the agent.' }),
+        // The text of the instructions and of the skills stays in the
+        // definition snapshot of the task, so the digests are structure.
+        instructions: hash.annotate({
+          description:
+            'The SHA-256 of the instructions, the body of the agent file.',
+        }),
+        skills: Schema.Array(
+          Schema.Struct({
+            name: Schema.String.annotate({ description: 'The skill.' }),
+            files: Schema.Record(Schema.String, hash).annotate({
+              description:
+                'The SHA-256 of the text of each file of the skill, by its path in the skill.',
+            }),
+          }),
+        ).annotate({
+          description:
+            'The skills of the agent, then those of the stage, each once.',
+        }),
+        secrets: secretNames.annotate({
+          description:
+            'The names of the secrets of the agent file besides the one of auth, sorted.',
+        }),
+        ...runSpecCommon,
+      }),
       Schema.Struct({
         kind: Schema.Literal('action'),
         command: Schema.String.annotate({
