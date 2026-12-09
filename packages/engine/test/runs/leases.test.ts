@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { DateTime, Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
@@ -8,6 +8,7 @@ import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { checkLeases, runnerGone } from '../../src/runs/leases.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
 import { claim, claimed, passing, report } from '../helpers/runner.ts'
@@ -57,6 +58,15 @@ const writtenFrom = (task: string, from: number) =>
       attempt,
     }))
   })
+
+// A clock that moves one second after each time it is read, so that each
+// change of a check reads a later time than the one before.
+const steppingClock = Layer.succeed(
+  TransactionClock,
+  TransactionClock.of({
+    time: () => Effect.tap(DateTime.now, () => TestClock.adjust('1 second')),
+  }),
+)
 
 const countOf = (task: string) =>
   Effect.map(eventsOf(task), (events) => events.length)
@@ -532,18 +542,25 @@ describe('a late check of the leases', () => {
   it.effect(
     'keeps the time that it read at its start as the time of the last check',
     () =>
-      withStore(() =>
-        Effect.gen(function* () {
-          const database = yield* Database
-          const lastCheck = Effect.map(
-            database.query('select checked_at from lease_check'),
-            ([row]) => row?.checked_at as Date | null,
-          )
-          assert.strictEqual(yield* lastCheck, null)
-          yield* TestClock.adjust('7 seconds')
-          yield* checkLeases()
-          assert.strictEqual((yield* lastCheck)?.getTime(), 7_000)
-        }),
+      withStore(
+        () =>
+          Effect.gen(function* () {
+            const database = yield* Database
+            const lastCheck = Effect.map(
+              database.query('select checked_at from lease_check'),
+              ([row]) => row?.checked_at as Date | null,
+            )
+            assert.strictEqual(yield* lastCheck, null)
+            const { project } = yield* applyProcess(chain)
+            yield* createTask(newTask(project))
+            yield* claimed
+            const start = DateTime.toEpochMillis(yield* DateTime.now)
+            // The change of the held run reads a later time.
+            yield* checkLeases()
+            assert.strictEqual((yield* lastCheck)?.getTime(), start)
+            assert.isAbove(DateTime.toEpochMillis(yield* DateTime.now), start)
+          }),
+        steppingClock,
       ),
   )
 
