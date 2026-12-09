@@ -653,9 +653,9 @@ export const eventTypes = {
       runner: Schema.String.check(Schema.isMinLength(1)).annotate({
         description: 'The id of the runner that held the attempt.',
       }),
-      reason: Schema.Literal('deadline').annotate({
+      reason: Schema.Literals(['deadline', 'runner_gone']).annotate({
         description:
-          'Why the attempt ended: its deadline passed without a heartbeat.',
+          'Why the attempt ended: its deadline passed without a heartbeat, or its runner is known to be gone.',
       }),
       outcome: Schema.Literals(['queued', 'failed']).annotate({
         description:

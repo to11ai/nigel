@@ -1,6 +1,7 @@
 // Only the engine ends an attempt for time: the check of the leases ends
-// each attempt whose deadline has passed (see Leases in
-// docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
+// each attempt whose deadline has passed, after a late check has given it a
+// grace, and the attempts of a runner that is gone end at once (see Leases
+// in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { DateTime, Effect } from 'effect'
 import { recordEnd } from '../engine/end-run.ts'
@@ -15,51 +16,139 @@ import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { lockRun } from './fence.ts'
 
+// How a lease ends: at its deadline, which a late check can move first, or
+// at once, because its runner is gone.
+type Ending =
+  | { readonly reason: 'deadline'; readonly late: boolean }
+  | { readonly reason: 'runner_gone'; readonly runner: string }
+
+export interface LeaseCheck {
+  /** Whether the control plane has just started. */
+  readonly started?: boolean
+}
+
 /**
- * Checks the leases once. It reads, without a lock, the held running runs
- * whose deadline has passed, and handles each in a change of its own to its
- * task. Why only running: an attempt that a change ended keeps its holder
- * until it is known to be over, and this check does not end it.
+ * Checks the leases once. It reads the time now and the time of the last
+ * check. The check is late when the control plane has just started, when no
+ * check was made before, or when more than `lease.lateAfterChecks`
+ * intervals have passed since the last one. It reads, without a lock, the
+ * held running runs whose deadline has passed, and on a late check every
+ * held running run, and handles each in a change of its own to its task.
+ * Why only running: an attempt that a change ended keeps its holder until it
+ * is known to be over, and this check does not end it. At its end it keeps
+ * the time that it read as the time of the last check.
  * It calls nothing by itself: the control loop calls it.
  */
-export const checkLeases = Effect.gen(function* () {
-  const database = yield* Database
-  const clock = yield* TransactionClock
-  const passed = yield* database.transaction((tx) =>
-    Effect.gen(function* () {
-      const at = yield* clock.time(tx)
-      return yield* tx.query(
-        `select id, task, attempt from runs
-          where holder is not null and state = 'running' and deadline <= $1
-          order by task, id`,
-        [DateTime.toDate(at)],
-      )
-    }),
-  )
-  for (const row of passed) {
-    yield* withTask(String(row.task), (context) =>
-      expireLease(context, String(row.id), Number(row.attempt)),
+export const checkLeases = (check: LeaseCheck = {}) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    const clock = yield* TransactionClock
+    const { at, late, held } = yield* database.transaction((tx) =>
+      Effect.gen(function* () {
+        const at = yield* clock.time(tx)
+        const [row] = yield* tx.query('select checked_at from lease_check')
+        const last = row?.checked_at as Date | null | undefined
+        const { checkMs, lateAfterChecks } = defaults.lease
+        const late =
+          check.started === true ||
+          last === null ||
+          last === undefined ||
+          DateTime.toEpochMillis(at) - last.getTime() >
+            lateAfterChecks * checkMs
+        const held = yield* tx.query(
+          `select id, task, attempt from runs
+            where holder is not null and state = 'running'
+              and ($2::boolean or deadline <= $1)
+            order by task, id`,
+          [DateTime.toDate(at), late],
+        )
+        return { at, late, held }
+      }),
     )
-  }
-})
+    yield* endEach(held, { reason: 'deadline', late })
+    // Why in a transaction of its own after the changes: no change to a
+    // task reads or locks the row, and a crash before it leaves the next
+    // check late.
+    yield* database.transaction((tx) =>
+      tx.query('update lease_check set checked_at = $1', [DateTime.toDate(at)]),
+    )
+  })
 
-// Ends the live attempt of the run when its deadline has still passed. An
-// agent run and a repeatable action count a lost attempt and are queued
-// again, up to the last lost attempt, after which they fail with
-// `runner_lost`. Any other action fails with `outcome_unknown`. A run that
-// fails ends in the same change, and the walk takes the task on.
-const expireLease = Effect.fnUntraced(function* (
+/**
+ * Ends at once every live attempt that the runner holds, without its
+ * deadline and without a grace, with the outcomes of a lost attempt. It
+ * calls nothing by itself: each start of the control plane calls it for the
+ * runner of the process before.
+ */
+export const runnerGone = (runner: string) =>
+  Effect.gen(function* () {
+    const held = yield* (yield* Database).query(
+      `select id, task, attempt from runs
+        where holder = $1 and state = 'running'
+        order by task, id`,
+      [runner],
+    )
+    yield* endEach(held, { reason: 'runner_gone', runner })
+  })
+
+// Handles each run that the check or the end of a runner that is gone read,
+// in a change of its own to its task.
+const endEach = (
+  runs: ReadonlyArray<Record<string, unknown>>,
+  ending: Ending,
+) =>
+  Effect.forEach(
+    runs,
+    (row) =>
+      withTask(String(row.task), (context) =>
+        endLease(context, String(row.id), Number(row.attempt), ending),
+      ),
+    { discard: true },
+  )
+
+// On a late check, a live attempt with fewer graces than the default gets
+// one: its deadline moves to one lease from now, whether it has passed or
+// not, and the run is left alone. Otherwise the live attempt ends when its
+// deadline has still passed, or when its runner is gone. An agent run and a
+// repeatable action count a lost attempt and are queued again, up to the
+// last lost attempt, after which they fail with `runner_lost`. Any other
+// action fails with `outcome_unknown`. A run that fails ends in the same
+// change, and the walk takes the task on.
+const endLease = Effect.fnUntraced(function* (
   context: TaskContext,
   id: string,
   attempt: number,
+  ending: Ending,
 ) {
   const { tx, task, at, save, append } = context
   const run = yield* lockRun(tx, task.id, id)
   if (run === undefined) return
+  if (ending.reason === 'deadline' && ending.late) {
+    const [graced] = yield* tx.query(
+      `update runs set deadline = $3, graces = graces + 1
+        where id = $1 and attempt = $2 and state = 'running'
+          and graces < $4
+        returning id`,
+      [
+        id,
+        attempt,
+        DateTime.toDate(
+          DateTime.add(at, { milliseconds: defaults.lease.leaseMs }),
+        ),
+        defaults.lease.graces,
+      ],
+    )
+    if (graced !== undefined) return
+  }
   const repeatable =
     run.kind === 'agent' || (yield* declaresRepeatable(context, run.stage))
   // Why one statement that checks again: a heartbeat that came first moved
-  // the deadline, and the run is then left alone.
+  // the deadline, and a claim that came first changed the holder. The run
+  // is then left alone.
+  const [condition, bound] =
+    ending.reason === 'deadline'
+      ? ['deadline <= $3', DateTime.toDate(at)]
+      : ['holder = $3', ending.runner]
   const [ended] = yield* tx.query(
     `update runs set holder = null, deadline = null,
             lost_attempts = lost_attempts + 1,
@@ -67,9 +156,9 @@ const expireLease = Effect.fnUntraced(function* (
             state = case when $4 and lost_attempts + 1 < $5
                          then 'queued' else 'failed' end
       where id = $1 and attempt = $2 and state = 'running'
-        and deadline <= $3
+        and ${condition}
       returning state, reported_ms, usage`,
-    [id, attempt, DateTime.toDate(at), repeatable, defaults.lease.lostAttempts],
+    [id, attempt, bound, repeatable, defaults.lease.lostAttempts],
   )
   if (ended === undefined) return
   const activeMs = Number(ended.reported_ms)
@@ -79,7 +168,7 @@ const expireLease = Effect.fnUntraced(function* (
     type: 'run.lease_expired',
     payload: {
       runner: String(run.holder),
-      reason: 'deadline',
+      reason: ending.reason,
       outcome,
       active_ms: activeMs,
       usage: ended.usage as Usage,
