@@ -9,7 +9,9 @@ import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
+import type { PayloadOf } from '../../src/store/event-types.ts'
 import { sha256 } from '../../src/store/hash.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
@@ -306,6 +308,152 @@ describe('a gate', () => {
             state: 'waiting',
             stage: 'merged',
           })
+        }),
+      ),
+  )
+})
+
+// Asserts that the gate of the task did not open: it has no row, no
+// `gate.opened` and no timer, and the task needs a decision at the gate with
+// the member that names the subject that is not there. No condition is
+// recorded for the subject.
+const notOpened = (
+  task: string,
+  subject: PayloadOf<'task.needs_decision'>['subject'],
+  entry = 1,
+) =>
+  Effect.gen(function* () {
+    assert.isUndefined(yield* gateRow(task, 'gate', entry))
+    const events = yield* eventsOf(task)
+    assert.notInclude(
+      events.map(({ type }) => type),
+      'gate.opened',
+    )
+    assert.deepStrictEqual(
+      (yield* backgroundOf(task)).filter(({ kind }) => kind === 'expire'),
+      [],
+    )
+    assert.deepStrictEqual(yield* stateOf(task), {
+      state: 'needs_decision',
+      stage: 'gate',
+    })
+    assert.deepStrictEqual(events.slice(-2), [
+      { type: 'stage.entered', payload: { stage: 'gate', entry } },
+      {
+        type: 'task.needs_decision',
+        payload: { reason: 'expression_error', stage: 'gate', subject },
+      },
+    ])
+    // The fold gives the task that needs a decision, without a gate.
+    const folded = yield* foldTask(yield* Database, task)
+    assert.strictEqual(folded.state, 'needs_decision')
+    assert.strictEqual(folded.reason, 'expression_error')
+    assert.deepStrictEqual(folded.gates, {})
+  })
+
+describe('a gate whose subject is not there', () => {
+  it.effect(
+    'does not open on a missing result, which a move reaches without a run of the stages before it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            gated('      approval: { who: approver }'),
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* moveTask({
+            task: id,
+            stage: 'gate',
+            comment: 'The plan is in the issue.',
+            writer: 'person',
+            actor: alice,
+          })
+          yield* notOpened(id, { stage: 'plan', absent: 'missing' })
+        }),
+      ),
+  )
+
+  it.effect('does not open on a field that is null, and names the field', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan, risk]
+        properties:
+          plan: { type: string }
+          risk: { type: [string, "null"] }
+    gate:
+      needs: plan
+      when: task.results.plan.risk != null
+      approval: { who: approver, subject: task.results.plan.risk }
+    implement:
+      needs: gate
+      agent: builder
+      prompt: Implement the plan.
+`)
+        const { id } = yield* createTask(newTask(project))
+        yield* succeed(id, { ...plan, risk: null })
+        // Without a risk the gate is skipped. A move enters it without
+        // reading its `when`.
+        assert.deepInclude(yield* stateOf(id), { stage: 'implement' })
+        yield* moveTask({
+          task: id,
+          stage: 'gate',
+          comment: 'Approve the plan anyway.',
+          writer: 'person',
+          actor: alice,
+        })
+        yield* notOpened(id, { stage: 'plan', field: 'risk', absent: 'null' })
+      }),
+    ),
+  )
+
+  it.effect(
+    'does not open on a removed result, and reads it as missing after the move that decides it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    implement:
+      needs: plan
+      agent: builder
+      prompt: Implement the plan.
+    gate:
+      needs: implement
+      approval: { who: approver, subject: task.results.plan }
+`)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          const thread = yield* readEvents(id)
+          const ended = thread.find(({ type }) => type === 'run.ended')
+          assert.isDefined(ended)
+          yield* removePayload(id, ended.cursor, 'A secret.', alice)
+          yield* succeed(id, { done: true })
+          yield* notOpened(id, { stage: 'plan', absent: 'removed' })
+          yield* moveTask({
+            task: id,
+            stage: 'gate',
+            comment: 'Ask again without the plan.',
+            writer: 'person',
+            actor: alice,
+          })
+          yield* notOpened(id, { stage: 'plan', absent: 'missing' }, 2)
         }),
       ),
   )
