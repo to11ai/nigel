@@ -189,7 +189,7 @@ type Trust = 'person' | 'agent' | 'external'
 type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
-  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended'
+  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended' | 'run.over'
   | 'permission.decided'
   | 'skill.skipped' | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'

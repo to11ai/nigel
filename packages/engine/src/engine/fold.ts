@@ -284,11 +284,10 @@ export function foldEvents(
         const hasResult = Object.hasOwn(payload, 'result')
         // A claimed run that a change cancelled, and an agent run that the
         // last refused result failed, are not yet known to be over: the
-        // runner confirms that, or its lease runs out. Until then the runner
-        // holds its attempt. A run that was queued again after an attempt
-        // has no runner, and a cancel makes it over at once. Why the engine
-        // as the actor: a runner can also report `result_invalid`, and its
-        // own report ends the attempt.
+        // runner still holds its attempt until run.over. A run that was
+        // queued again after an attempt has no runner, and a cancel makes it
+        // over at once. Why the engine as the actor: a runner can also
+        // report `result_invalid`, and its own report ends the attempt.
         const over = !(
           (payload.state === 'cancelled' && run.state !== 'queued') ||
           (run.kind === 'agent' &&
@@ -323,6 +322,21 @@ export function foldEvents(
             (copy) => copy.what !== 'result' || copy.stage !== run.stage,
           )
         }
+        break
+      }
+      case 'run.over': {
+        // An attempt that a change ended is over, and the time above what
+        // run.ended counted counts for the task.
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        runs.set(event.run, {
+          ...run,
+          holder: null,
+          over: true,
+          activeMs: run.activeMs + spent,
+        })
         break
       }
       case 'stage.skipped':

@@ -188,7 +188,6 @@ const submitResult = Effect.fnUntraced(function* (
       run: run.id,
       attempt,
       outcome: { state: 'failed', reason: 'result_invalid' },
-      activeMs: 0,
       actor: engine,
       held: true,
     })

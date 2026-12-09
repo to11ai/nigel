@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { walkTask } from '../../src/engine/walk.ts'
+import { confirmOver } from '../../src/runs/confirm.ts'
 import { Database } from '../../src/store/database.ts'
 import {
   applyProcess,
@@ -12,7 +13,6 @@ import {
   succeed,
   typesOf,
 } from '../helpers/engine.ts'
-import { byHand } from '../helpers/fold.ts'
 import { claimed, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -122,7 +122,7 @@ describe('a move', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(chain)
           const { id } = yield* createTask(newTask(project))
-          yield* claimed
+          const attempt = yield* claimed
           yield* move(id, 'plan')
           const { task, runs } = yield* rowsOf(id)
           assert.deepInclude(task, { stage: 'plan', visits: { plan: 2 } })
@@ -139,13 +139,13 @@ describe('a move', () => {
           // The walk waits while the run is not known to be over.
           yield* walkTask(id)
           assert.strictEqual((yield* rowsOf(id)).runs.length, 1)
-          // Its runner confirms that it is gone.
-          const database = yield* Database
-          yield* database.query(`update runs set over = true where task = $1`, [
-            id,
-          ])
-          yield* byHand(database, id, 'the run is set over by hand until #7')
-          yield* walkTask(id)
+          // Its runner confirms that it is gone, and the change queues the
+          // next run.
+          yield* confirmOver({
+            run: attempt.run,
+            attempt: attempt.attempt,
+            activeMs: 1000,
+          })
           assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
             type: 'run.queued',
             payload: { stage: 'plan', entry: 2, kind: 'agent' },
