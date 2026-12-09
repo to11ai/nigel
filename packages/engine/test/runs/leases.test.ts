@@ -1,15 +1,17 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { DateTime, Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
+import { checkLeases, runnerGone } from '../../src/runs/leases.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { claimed, passing, report, submit } from '../helpers/runner.ts'
+import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // Two actions that start a task each: `lint` may run twice, `deploy` not.
@@ -29,7 +31,7 @@ const rowOf = (run: string) =>
   Effect.gen(function* () {
     const [row] = yield* (yield* Database).query(
       `select state, attempt, holder, deadline, usage, over, active_ms,
-              reported_ms, lost_attempts, reason
+              reported_ms, lost_attempts, graces, reason
          from runs where id = $1`,
       [run],
     )
@@ -56,6 +58,15 @@ const writtenFrom = (task: string, from: number) =>
       attempt,
     }))
   })
+
+// A clock that moves one second after each time it is read, so that each
+// change of a check reads a later time than the one before.
+const steppingClock = Layer.succeed(
+  TransactionClock,
+  TransactionClock.of({
+    time: () => Effect.tap(DateTime.now, () => TestClock.adjust('1 second')),
+  }),
+)
 
 const countOf = (task: string) =>
   Effect.map(eventsOf(task), (events) => events.length)
@@ -472,6 +483,276 @@ describe('the check of the leases', () => {
           })
         }),
       ),
+  )
+})
+
+describe('a late check of the leases', () => {
+  it.effect(
+    'gives every live lease a grace, also before its deadline, at most three times in a row',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id } = yield* createTask(newTask(project))
+          const { run } = yield* claimed
+          // The checks run on time, the last one at 5 s.
+          yield* passing('5 seconds')
+          const from = yield* countOf(id)
+          // The control plane sleeps for 50 s. The deadline at 60 s lies
+          // just after the late check.
+          yield* TestClock.adjust('50 seconds')
+          yield* checkLeases()
+          assert.deepInclude(yield* rowOf(run), {
+            state: 'running',
+            holder: 'runner-1',
+            graces: 1,
+          })
+          assert.strictEqual(yield* deadlineOf(run), 115_000)
+          // It sleeps again past the deadline.
+          yield* TestClock.adjust('2 minutes')
+          yield* checkLeases()
+          assert.deepInclude(yield* rowOf(run), { state: 'running', graces: 2 })
+          assert.strictEqual(yield* deadlineOf(run), 235_000)
+          // It restarts, and the first check after a start is late.
+          yield* TestClock.adjust('1 second')
+          yield* checkLeases({ started: true })
+          assert.deepInclude(yield* rowOf(run), { state: 'running', graces: 3 })
+          assert.strictEqual(yield* deadlineOf(run), 236_000)
+          // A fourth late check gives no grace and leaves the deadline.
+          yield* TestClock.adjust('1 second')
+          yield* checkLeases({ started: true })
+          assert.deepInclude(yield* rowOf(run), { state: 'running', graces: 3 })
+          assert.strictEqual(yield* deadlineOf(run), 236_000)
+          assert.strictEqual(yield* countOf(id), from)
+          // At the deadline the attempt is lost.
+          yield* passing('1 minute')
+          const [expired] = yield* writtenFrom(id, from)
+          assert.deepInclude(expired, { type: 'run.lease_expired', attempt: 1 })
+          assert.deepInclude(expired?.payload, {
+            reason: 'deadline',
+            outcome: 'queued',
+          })
+          assert.deepInclude(yield* rowOf(run), {
+            state: 'queued',
+            lost_attempts: 1,
+          })
+          // A claim sets the graces back.
+          yield* claimed
+          assert.deepInclude(yield* rowOf(run), { attempt: 2, graces: 0 })
+        }),
+      ),
+  )
+
+  it.effect('counts as late when no check was made before', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        yield* createTask(newTask(project))
+        const { run } = yield* claimed
+        yield* TestClock.adjust('2 minutes')
+        yield* checkLeases()
+        assert.deepInclude(yield* rowOf(run), { state: 'running', graces: 1 })
+        assert.strictEqual(yield* deadlineOf(run), 180_000)
+      }),
+    ),
+  )
+
+  it.effect(
+    'counts as late only after more than two intervals since the check before',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          yield* createTask(newTask(project))
+          const early = yield* claimed
+          yield* passing('55 seconds')
+          // Two intervals after the check at 55 s: on time, and the
+          // deadline at 60 s has passed.
+          yield* TestClock.adjust('10 seconds')
+          yield* checkLeases()
+          assert.deepInclude(yield* rowOf(early.run), {
+            state: 'queued',
+            graces: 0,
+          })
+          const late = yield* claimed
+          assert.strictEqual(late.run, early.run)
+          yield* passing('50 seconds')
+          // A little more than two intervals after the check before, and
+          // the deadline at 125 s has passed.
+          yield* TestClock.adjust('10001 millis')
+          yield* checkLeases()
+          assert.deepInclude(yield* rowOf(late.run), {
+            state: 'running',
+            graces: 1,
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps the time that it read at its start as the time of the last check',
+    () =>
+      withStore(
+        () =>
+          Effect.gen(function* () {
+            const database = yield* Database
+            const lastCheck = Effect.map(
+              database.query('select checked_at from lease_check'),
+              ([row]) => row?.checked_at as Date | null,
+            )
+            assert.strictEqual(yield* lastCheck, null)
+            const { project } = yield* applyProcess(chain)
+            yield* createTask(newTask(project))
+            yield* claimed
+            const start = DateTime.toEpochMillis(yield* DateTime.now)
+            // The change of the held run reads a later time.
+            yield* checkLeases()
+            assert.strictEqual((yield* lastCheck)?.getTime(), start)
+            assert.isAbove(DateTime.toEpochMillis(yield* DateTime.now), start)
+          }),
+        steppingClock,
+      ),
+  )
+
+  it.effect('is set back by a heartbeat', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        yield* createTask(newTask(project))
+        const { run } = yield* claimed
+        for (let check = 0; check < 3; check += 1) {
+          yield* checkLeases({ started: true })
+        }
+        assert.deepInclude(yield* rowOf(run), { graces: 3 })
+        yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 1000 }] })
+        assert.deepInclude(yield* rowOf(run), { graces: 0 })
+        yield* TestClock.adjust('5 minutes')
+        yield* checkLeases({ started: true })
+        assert.deepInclude(yield* rowOf(run), { state: 'running', graces: 1 })
+        assert.strictEqual(yield* deadlineOf(run), 360_000)
+      }),
+    ),
+  )
+})
+
+describe('a runner that is gone', () => {
+  it.effect(
+    'ends each attempt that it holds at once, with the outcomes of a lost attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(actions)
+          const repeatable = yield* createTask(newTask(project))
+          const once = yield* createTask(newTask(project, { start: 'deploy' }))
+          const claims = [yield* claimed, yield* claimed]
+          const lint = claims.find(({ task }) => task === repeatable.id)
+          const deploy = claims.find(({ task }) => task === once.id)
+          if (lint === undefined || deploy === undefined) {
+            return assert.fail('runner-1 holds both runs')
+          }
+          const other = yield* createTask(newTask(project))
+          const kept = yield* claim({ runner: 'runner-2' })
+          yield* heartbeat({
+            attempts: [{ run: lint.run, attempt: 1, activeMs: 4000 }],
+          })
+          // The leases run for another minute, and a late check gave a grace.
+          yield* checkLeases({ started: true })
+          yield* runnerGone('runner-1')
+          const ends = []
+          for (const { id } of [repeatable, once]) {
+            ends.push(
+              (yield* writtenFrom(id, 0))
+                .filter(({ type }) =>
+                  ['run.lease_expired', 'run.ended'].includes(type),
+                )
+                .map(({ type, payload, attempt }) => ({
+                  type,
+                  attempt,
+                  ...(type === 'run.lease_expired'
+                    ? {
+                        runner: (payload as { runner: string }).runner,
+                        reason: (payload as { reason: string }).reason,
+                        outcome: (payload as { outcome: string }).outcome,
+                        active_ms: (payload as { active_ms: number }).active_ms,
+                      }
+                    : { reason: (payload as { reason: string }).reason }),
+                })),
+            )
+          }
+          assert.deepStrictEqual(ends, [
+            [
+              {
+                type: 'run.lease_expired',
+                attempt: 1,
+                runner: 'runner-1',
+                reason: 'runner_gone',
+                outcome: 'queued',
+                active_ms: 4000,
+              },
+            ],
+            [
+              {
+                type: 'run.lease_expired',
+                attempt: 1,
+                runner: 'runner-1',
+                reason: 'runner_gone',
+                outcome: 'failed',
+                active_ms: 0,
+              },
+              { type: 'run.ended', attempt: 1, reason: 'outcome_unknown' },
+            ],
+          ])
+          assert.deepInclude(yield* rowOf(lint.run), {
+            state: 'queued',
+            holder: null,
+            lost_attempts: 1,
+            active_ms: '4000',
+          })
+          assert.deepInclude(yield* taskRowOf(once.id), {
+            state: 'needs_decision',
+            reason: 'run_failed:outcome_unknown',
+          })
+          assert.deepInclude(yield* rowOf(deploy.run), { over: true })
+          // The attempt of another runner is left alone.
+          assert.deepInclude(yield* rowOf(String(kept?.run)), {
+            state: 'running',
+            holder: 'runner-2',
+          })
+          assert.strictEqual(
+            (yield* eventsOf(other.id)).filter(
+              ({ type }) => type === 'run.lease_expired',
+            ).length,
+            0,
+          )
+          // A second call finds nothing to end.
+          const count = yield* countOf(repeatable.id)
+          yield* runnerGone('runner-1')
+          assert.strictEqual(yield* countOf(repeatable.id), count)
+        }),
+      ),
+  )
+
+  it.effect('fails a run after its last lost attempt with runner_lost', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const { id } = yield* createTask(newTask(project))
+        yield* claimed
+        yield* runnerGone('runner-1')
+        const { run } = yield* claimed
+        yield* runnerGone('runner-1')
+        assert.deepInclude(yield* rowOf(run), {
+          state: 'failed',
+          reason: 'runner_lost',
+          lost_attempts: 2,
+          holder: null,
+        })
+        assert.deepInclude(yield* taskRowOf(id), {
+          state: 'needs_decision',
+          reason: 'run_failed:runner_lost',
+        })
+      }),
+    ),
   )
 })
 
