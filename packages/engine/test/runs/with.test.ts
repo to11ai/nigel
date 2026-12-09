@@ -3,7 +3,6 @@ import { assert, describe, it } from '@effect/vitest'
 import { Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask, type Writer } from '../../src/engine/create.ts'
-import { endRun } from '../../src/engine/end-run.ts'
 import type { Claimed } from '../../src/runs/claim.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
@@ -11,7 +10,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, withProcess } from '../helpers/engine.ts'
-import { claim, claimed, report } from '../helpers/runner.ts'
+import { claim, claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -68,17 +67,15 @@ const created = (variables: string, writer: Writer = 'person') =>
     return { project, task: id }
   })
 
-// Claims the plan and ends its run with the plan. Why not through the
-// runner: an agent hands in its result with a tool of the engine.
+// Claims the plan, hands it in with submit_result and reports the end.
 const planned = (plan: string) =>
   Effect.gen(function* () {
-    const { run, attempt } = yield* claimed
-    yield* endRun({
-      run,
-      attempt,
-      outcome: { state: 'succeeded', result: { plan } },
-      activeMs: 1000,
-    })
+    const attempt = yield* claimed
+    const reply = yield* submit(attempt, { plan })
+    if (!reply.ok) {
+      return yield* Effect.die(new Error('submit_result refused the plan'))
+    }
+    yield* report(attempt, { state: 'succeeded' })
   })
 
 // Hands in the plan and the summary of the lint, so the check is queued.
