@@ -260,18 +260,31 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
   const comments: Array<[number, string]> = []
   let quote: string | undefined
   let arithmetic = 0
-  // The heredocs that are open, each with its word and whether tabs may
-  // stand before the word (`<<-`).
-  const heredocs: Array<{ readonly word: string; readonly tabs: boolean }> = []
+  // The command substitutions, `$(`, that are open.
+  let substitutions = 0
+  // The heredocs that are open, each with its word, whether tabs may stand
+  // before the word (`<<-`), and how deep in `$(` and `((` its `<<` stood.
+  const heredocs: Array<{
+    readonly word: string
+    readonly tabs: boolean
+    readonly depth: number
+  }> = []
   // Whether a word began before a `\` that ended the line before. The shell
   // joins the two lines there.
   let carried: boolean | undefined
   for (const [index, line] of lines.entries()) {
     // The body of a heredoc begins after the command that opens it, which a
-    // `\` at the end of a line or a quote that is still open carries on to
-    // the next.
+    // `\` at the end of a line, a quote that is still open, or a `$(` or
+    // `((` opened after its `<<` carries on to the next. A heredoc inside a
+    // `$(` begins on the next line, as the shell reads it.
+    const first = heredocs[0]
     const open =
-      carried === undefined && quote === undefined ? heredocs[0] : undefined
+      carried === undefined &&
+      quote === undefined &&
+      first !== undefined &&
+      substitutions + arithmetic <= first.depth
+        ? first
+        : undefined
     if (open !== undefined) {
       if ((open.tabs ? line.replace(/^\t+/, '') : line) === open.word) {
         heredocs.shift()
@@ -311,10 +324,18 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
         arithmetic -= 1
         at += 1
         boundary = true
+      } else if (char === '$' && line[at + 1] === '(' && line[at + 2] !== '(') {
+        substitutions += 1
+        at += 1
+        boundary = true
+      } else if (char === ')' && substitutions > 0) {
+        substitutions -= 1
+        boundary = true
       } else if (opened !== null) {
         heredocs.push({
           word: opened[2] ?? opened[3] ?? opened[4] ?? '',
           tabs: opened[1] === '-',
+          depth: substitutions + arithmetic,
         })
         at += opened[0].length - 1
       } else if (char === '#' && wasBoundary) {
