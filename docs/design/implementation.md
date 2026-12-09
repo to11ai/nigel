@@ -194,7 +194,7 @@ type ProcessEventType =
   | 'skill.skipped' | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
   | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
-  | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired' | 'gate.closed'
+  | 'gate.opened' | 'gate.answered' | 'gate.refused' | 'gate.expired' | 'gate.closed'
   | 'payload.removed' | 'retention.applied' | 'background.failed' | 'background.armed' | 'budget.raised'
   | 'run.late_report' | 'permission.requested' | 'budget.part_booked' | 'usage.late' | 'outbox.failed' | 'thread.checkpoint' | 'task.read'   // these seven from 0.2
 
@@ -313,6 +313,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
 | One update, one question or one agent message | 64 KB |
+| One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
 | One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
 | Requests that one attempt has open at the same time (from 0.2) | 64 |
 | The relay writes what an attempt used of its part of a budget (from 0.2) | every 30 s |

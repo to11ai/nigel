@@ -354,6 +354,20 @@ const emptyCopies = Effect.fnUntraced(function* (
     if (body.length > 0) emptied.push({ what: 'body' })
     return emptied
   }
+  // The note of a decision. The state, the person, the role and the digest
+  // of the answer stay: they are structure.
+  if (type === 'gate.answered') {
+    const gate = String(payload.gate)
+    const entry = Number(payload.entry)
+    const ofGate = yield* tx.query(
+      `update gates set note = null
+        where task = $1 and gate = $2 and entry = $3 and note is not null
+       returning gate`,
+      [task, gate, entry],
+    )
+    if (ofGate.length > 0) emptied.push({ what: 'gate_answer', gate, entry })
+    return emptied
+  }
   if (
     (type !== 'result.submitted' && type !== 'run.ended') ||
     !Object.hasOwn(payload, 'result')

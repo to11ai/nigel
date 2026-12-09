@@ -1,5 +1,6 @@
 import { Effect } from 'effect'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
+import { decideGate, type GateDecision } from '../../src/engine/answer.ts'
 import { createTask, type NewTask } from '../../src/engine/create.ts'
 import { endRun } from '../../src/engine/end-run.ts'
 import { readGate } from '../../src/engine/gates.ts'
@@ -117,6 +118,32 @@ export const readOpenGate = (task: string, gate: string) =>
     }
     return read
   })
+
+// Decides the open gate of that name as `alice` with its digest, through
+// the API, with the whole subject shown by the client.
+const decide =
+  (decision: GateDecision['decision']) =>
+  (task: string, gate: string, note?: string) =>
+    Effect.gen(function* () {
+      const { digest } = yield* readOpenGate(task, gate)
+      return yield* decideGate({
+        task,
+        gate,
+        decision,
+        digest,
+        note,
+        writer: 'person',
+        actor: alice,
+        board: 'api',
+        shown: 'client',
+      })
+    })
+
+/** Approves the open gate of that name as `alice`, with its digest. */
+export const approve = decide('approved')
+
+/** Rejects the open gate of that name as `alice`, with its digest. */
+export const reject = decide('rejected')
 
 /** The type and the payload of each event of a thread, oldest first. */
 export const eventsOf = (task: string) =>

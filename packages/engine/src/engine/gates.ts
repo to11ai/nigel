@@ -3,7 +3,7 @@
 // and the task waits on a person.
 
 import { DateTime, Effect } from 'effect'
-import type { GraphStage } from '../definition/checks/graph.ts'
+import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { quoted } from '../definition/words.ts'
 import { canonical } from '../store/canonical.ts'
 import { Database, type Statements } from '../store/database.ts'
@@ -19,6 +19,7 @@ import { TaskRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
 import {
   byStage,
+  decisionResult,
   gateKey,
   type ProcessState,
   undecidedResults,
@@ -173,20 +174,94 @@ export const openGate = Effect.fnUntraced(function* (
   })
 })
 
-/** Whether a gate has a row for this entry, in any state. */
-export const hasOpened = (
+/**
+ * The row of a gate at an entry, as the walk reads it: nothing when the gate
+ * has no row yet, and the result of the gate once a person decided it, which
+ * holds `approved` and `rejected`. An open gate has no result.
+ */
+export const gateAnswer = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
   gate: string,
   entry: number,
-) =>
-  Effect.map(
-    tx.query(
-      'select 1 from gates where task = $1 and gate = $2 and entry = $3',
-      [task, gate, entry],
-    ),
-    (rows) => rows.length > 0,
+) {
+  const [row] = yield* tx.query(
+    'select state from gates where task = $1 and gate = $2 and entry = $3',
+    [task, gate, entry],
   )
+  if (row === undefined) return undefined
+  const state = String(row.state)
+  return state === 'approved' || state === 'rejected'
+    ? { state, result: decisionResult(state) }
+    : { state, result: undefined }
+})
+
+/**
+ * The stage of a gate of the process by its name, and what it declares. A
+ * name that is no gate, and with `kind` a gate of the other kind, are
+ * refused as an input.
+ */
+export const gateStage = (
+  graph: ProcessGraph,
+  task: string,
+  name: string,
+  kind?: GateKind,
+) => {
+  const stage = graph.stage(name)
+  const gate = stage === undefined ? undefined : declaredGate(stage)
+  if (stage === undefined || gate === undefined) {
+    return Effect.fail(
+      new TaskRefusedError({
+        input: 'gate',
+        message: `${quoted(name)} is no gate of the process of the task ${task}`,
+      }),
+    )
+  }
+  if (kind !== undefined && gate.kind !== kind) {
+    return Effect.fail(
+      new TaskRefusedError({
+        input: 'gate',
+        message: `${quoted(name)} is a ${gate.kind} gate of the process of the task ${task}, and only an ${kind} takes this answer`,
+      }),
+    )
+  }
+  return Effect.succeed({ stage, gate })
+}
+
+/** Where a task stands, as the read of its open gate needs it. */
+interface Standing {
+  readonly state: string
+  readonly stage: string | undefined
+  readonly visits: Readonly<Record<string, number>>
+}
+
+/**
+ * The open row of a gate at the entry at which the task stands, with that
+ * entry. Nothing when the task does not wait at the gate, or when the row of
+ * that entry is not open.
+ */
+export const openRow = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  standing: Standing,
+  gate: string,
+) {
+  const entry = byStage(standing.visits, gate)
+  if (
+    standing.state !== 'waiting' ||
+    standing.stage !== gate ||
+    entry === undefined
+  ) {
+    return undefined
+  }
+  const [row] = yield* tx.query(
+    `select role, subject, subject_size, digest, deadline
+       from gates
+      where task = $1 and gate = $2 and entry = $3 and state = 'open'`,
+    [task, gate, entry],
+  )
+  return row === undefined ? undefined : { entry, row }
+})
 
 /** The open gate of a name at the entry at which the task stands. */
 export interface OpenGate {
@@ -203,9 +278,12 @@ export interface OpenGate {
   readonly digest: string
 }
 
-/** An answer that the engine did not take, with its reason. */
+/**
+ * An answer that the engine did not take, with its reason. A read of a
+ * gate answers only `not_open`.
+ */
 export interface GateRefusal {
-  readonly refused: 'not_open'
+  readonly refused: 'not_open' | 'digest_missing' | 'digest_mismatch'
 }
 
 /** A read of the gate of a task, by the name of the gate. */
@@ -244,31 +322,21 @@ export const readGate = (input: GateRead) =>
             Number(task.definition_version),
           ),
         )
-        const stage = graph.stage(input.gate)
-        const gate = stage === undefined ? undefined : declaredGate(stage)
-        if (stage === undefined || gate === undefined) {
-          return yield* new TaskRefusedError({
-            input: 'gate',
-            message: `${quoted(input.gate)} is no gate of the process of the task ${input.task}`,
-          })
-        }
-        const visits = task.visits as Readonly<Record<string, number>>
-        const notOpen: GateRefusal = { refused: 'not_open' }
-        const entry = byStage(visits, stage.name)
-        if (
-          task.state !== 'waiting' ||
-          task.stage !== stage.name ||
-          entry === undefined
-        ) {
-          return notOpen
-        }
-        const [row] = yield* tx.query(
-          `select role, subject, subject_size, digest, deadline
-             from gates
-            where task = $1 and gate = $2 and entry = $3 and state = 'open'`,
-          [input.task, stage.name, entry],
+        const { stage, gate } = yield* gateStage(graph, input.task, input.gate)
+        const open = yield* openRow(
+          tx,
+          input.task,
+          {
+            state: String(task.state),
+            stage: task.stage === null ? undefined : String(task.stage),
+            visits: task.visits as Readonly<Record<string, number>>,
+          },
+          stage.name,
         )
-        if (row === undefined) return notOpen
+        if (open === undefined) {
+          return { refused: 'not_open' } satisfies GateRefusal
+        }
+        const { entry, row } = open
         const description = stage.stage.description
         return {
           kind: gate.kind,

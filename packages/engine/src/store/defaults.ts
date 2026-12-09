@@ -27,4 +27,6 @@ export const defaults = {
   run: { resultBytes: 256 * 1024 },
   // The lease of an attempt, and the interval at which a runner renews it.
   lease: { leaseMs: 60_000, heartbeatMs: 15_000 },
+  // The bytes of the note of a decision at a gate in UTF-8.
+  gate: { noteBytes: 64 * 1024 },
 } as const
