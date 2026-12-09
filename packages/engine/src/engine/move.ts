@@ -56,8 +56,8 @@ const refuseEnded = (context: TaskContext, what: string) =>
       )
     : Effect.void
 
-// Appends the comment of a move or a cancel, when there is one.
-const addComment = (
+/** Appends the comment of a change by an owner, when there is one. */
+export const addComment = (
   context: TaskContext,
   input: Pick<TaskMove, 'comment' | 'writer' | 'actor'>,
 ) =>

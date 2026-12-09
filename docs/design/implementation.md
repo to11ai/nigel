@@ -195,7 +195,7 @@ type ProcessEventType =
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
   | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
   | 'gate.opened' | 'gate.decided' | 'gate.refused' | 'gate.expired' | 'gate.closed'
-  | 'payload.removed' | 'retention.applied' | 'background.failed' | 'budget.raised'
+  | 'payload.removed' | 'retention.applied' | 'background.failed' | 'background.armed' | 'budget.raised'
   | 'run.late_report' | 'permission.requested' | 'budget.part_booked' | 'usage.late' | 'outbox.failed' | 'thread.checkpoint' | 'task.read'   // these seven from 0.2
 
 // a stream event is what a run puts out

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "actions": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The actions in the background that failed for good and that an owner armed again."
+    }
+  },
+  "required": [
+    "actions"
+  ],
+  "additionalProperties": false
+}

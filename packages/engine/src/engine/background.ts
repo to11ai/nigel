@@ -2,14 +2,23 @@
 // docs/design/tasks-and-process.md). An action is a row that names its task,
 // its kind and a key. A worker claims a row by deleting it under the lock of
 // its task, so the lock of the task comes first, and a second run of the
-// same row finds it gone and does nothing.
+// same row finds it gone and does nothing. A failed attempt is counted, and
+// the row waits for a pause that grows; after the last attempt the row has
+// failed for good, and the task needs a decision.
 
-import { Effect } from 'effect'
+import { Cause, DateTime, Effect, Exit } from 'effect'
 import { Database } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
+import type { Actor } from '../store/event.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
+import type { Writer } from './create.ts'
 import { needDecision } from './decision.ts'
 import { engine } from './enter.ts'
+import { TaskRefusedError } from './errors.ts'
+import { addComment } from './move.ts'
 import { needsOf } from './needs.ts'
+import { readState } from './state.ts'
 import { walk } from './walk.ts'
 
 /** An action in the background, as its row names it. */
@@ -19,6 +28,26 @@ export interface BackgroundAction {
   /** For `unblock`, the id of the needed task that ended. */
   readonly key: string
 }
+
+/** An owner arms the actions of a task that failed for good again. */
+export interface TaskArm {
+  readonly task: string
+  /** Masked by the layer that calls, before it calls. */
+  readonly comment?: string | undefined
+  readonly writer: Writer
+  readonly actor: Actor
+}
+
+/**
+ * The pause after the failed attempt of that number, counted from 1, in
+ * milliseconds: the first pause, doubled with each attempt, and the longest
+ * pause at most.
+ */
+export const pauseAfter = (attempt: number): number =>
+  Math.min(
+    defaults.background.firstPauseMs * 2 ** (attempt - 1),
+    defaults.background.longestPauseMs,
+  )
 
 /**
  * Runs one action in one change to its task, under the lock of that task
@@ -41,23 +70,142 @@ export const runAction = (action: BackgroundAction) =>
   )
 
 /**
- * One step of a worker: it runs the oldest row. It gives false when no row
- * is left.
+ * One step of a worker: it runs the oldest row whose time has come and that
+ * has not failed for good. When the run fails, it counts the attempt in a
+ * change of its own. It gives false when no row is due.
  */
 export const workStep = Effect.gen(function* () {
   const database = yield* Database
-  const [row] = yield* database.query(
-    `select task, kind, key from background
-      order by at, task collate "C", kind, key collate "C" limit 1`,
+  const clock = yield* TransactionClock
+  const row = yield* database.transaction((tx) =>
+    Effect.gen(function* () {
+      const at = yield* clock.time(tx)
+      const [row] = yield* tx.query(
+        `select task, kind, key from background
+          where not failed and at <= $1
+          order by at, task collate "C", kind, key collate "C" limit 1`,
+        [DateTime.toDate(at)],
+      )
+      return row
+    }),
   )
   if (row === undefined) return false
-  yield* runAction({
+  const action: BackgroundAction = {
     task: String(row.task),
     kind: row.kind as BackgroundAction['kind'],
     key: String(row.key),
-  })
+  }
+  const exit = yield* Effect.exit(runAction(action))
+  if (Exit.isFailure(exit)) {
+    if (Cause.hasInterruptsOnly(exit.cause)) {
+      return yield* Effect.failCause(exit.cause)
+    }
+    yield* countFailure(action, faultOf(exit.cause))
+  }
   return true
 })
+
+/**
+ * Arms every action of the task that failed for good again, in one change:
+ * the rows have no attempts and are due at once, and the change appends
+ * `background.armed` and the comment. A task that needed a decision for
+ * `engine_fault` goes back to where it stood: blocked when it stands at no
+ * stage, since only a blocked task stands at none, and open otherwise. The
+ * next step of a worker runs the rows. A task without such a row is
+ * refused, and nothing is written.
+ */
+export const armActions = (input: TaskArm) =>
+  withTask(input.task, (context) =>
+    Effect.gen(function* () {
+      const { tx, task, append, save } = context
+      const armed = yield* tx.query(
+        `update background set attempts = 0, failed = false, at = $2
+          where task = $1 and failed
+          returning kind`,
+        [task.id, DateTime.toDate(context.at)],
+      )
+      if (armed.length === 0) {
+        return yield* new TaskRefusedError({
+          input: 'state',
+          message: `the task ${task.id} has no action in the background that failed`,
+        })
+      }
+      yield* append({
+        type: 'background.armed',
+        payload: { actions: armed.length },
+        actor: input.actor,
+      })
+      yield* addComment(context, input)
+      const [row] = yield* tx.query('select reason from tasks where id = $1', [
+        task.id,
+      ])
+      if (task.state !== 'needs_decision' || row?.reason !== 'engine_fault') {
+        return
+      }
+      const { stage } = yield* readState(tx, task.id)
+      yield* save({
+        state: stage === undefined ? 'blocked' : 'open',
+        reason: null,
+      })
+      yield* walk(context)
+    }),
+  )
+
+// The class of a fault: the tag of a typed error, or the name of the class
+// of a defect. Why never the message: it can hold content of the task.
+const faultOf = (cause: Cause.Cause<unknown>): string => {
+  const fault = Cause.squash(cause)
+  if (
+    typeof fault === 'object' &&
+    fault !== null &&
+    '_tag' in fault &&
+    typeof fault._tag === 'string'
+  ) {
+    return fault._tag
+  }
+  return fault instanceof Error ? fault.constructor.name : 'Defect'
+}
+
+// Counts a failed attempt of the row under the lock of its task. Before the
+// last attempt the row waits for its pause. After it, the row has failed for
+// good: the change appends `background.failed`, and a task that is open or
+// blocked needs a decision.
+const countFailure = (action: BackgroundAction, fault: string) =>
+  withTask(action.task, (context) =>
+    Effect.gen(function* () {
+      const { tx, task } = context
+      const [row] = yield* tx.query(
+        `select attempts from background
+          where task = $1 and kind = $2 and key = $3 and not failed`,
+        [action.task, action.kind, action.key],
+      )
+      if (row === undefined) return
+      const attempts = Number(row.attempts) + 1
+      const last = attempts >= defaults.background.attempts
+      yield* tx.query(
+        `update background set attempts = $4, failed = $5, at = $6
+          where task = $1 and kind = $2 and key = $3`,
+        [
+          action.task,
+          action.kind,
+          action.key,
+          attempts,
+          last,
+          new Date(DateTime.toEpochMillis(context.at) + pauseAfter(attempts)),
+        ],
+      )
+      if (!last) return
+      yield* context.append({
+        type: 'background.failed',
+        payload: { kind: action.kind, attempts, fault },
+        actor: engine,
+      })
+      if (task.state === 'open' || task.state === 'blocked') {
+        const { stage } = yield* readState(tx, task.id)
+        yield* needDecision(context, 'engine_fault', stage)
+      }
+    }),
+  )
 
 // A task that is still blocked goes on once every task that it needs is
 // finished: it appends `task.unblocked`, becomes open, and the walk enters

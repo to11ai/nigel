@@ -1,0 +1,181 @@
+import { assert, describe, it } from '@effect/vitest'
+import { Clock, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
+import {
+  armActions,
+  pauseAfter,
+  workStep,
+} from '../../src/engine/background.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { TaskRefusedError } from '../../src/engine/errors.ts'
+import { Database } from '../../src/store/database.ts'
+import { applyProcess, eventsOf, newTask, succeed } from '../helpers/engine.ts'
+import { driftOf } from '../helpers/fold.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+// One stage: a task finishes when its one run succeeds.
+const solo = `process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+`
+
+const arm = (task: string, comment?: string) =>
+  armActions({
+    task,
+    ...(comment === undefined ? {} : { comment }),
+    writer: 'person',
+    actor: alice,
+  })
+
+const rowsOf = Effect.gen(function* () {
+  const database = yield* Database
+  return yield* database.query(
+    `select kind, attempts, failed, extract(epoch from at)::int as at
+       from background order by task, kind, key`,
+  )
+})
+
+const stateOf = (task: string) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    const [row] = yield* database.query(
+      'select state, reason, stage from tasks where id = $1',
+      [task],
+    )
+    return row
+  })
+
+// A blocked task whose one need has finished, and an unblock row that fails:
+// the walk after the unblock cannot read the definition of the project.
+const failingUnblock = (owner: Database['Service']) =>
+  Effect.gen(function* () {
+    const { project } = yield* applyProcess(solo)
+    const needed = yield* createTask(newTask(project))
+    const blocked = yield* createTask(newTask(project, { needs: [needed.id] }))
+    yield* succeed(needed.id, {})
+    yield* owner.query('revoke select on definitions from nigel_app')
+    return blocked.id
+  })
+
+describe('a background action that fails', () => {
+  it('pauses 5 s, doubling with each attempt, 10 min at most', () => {
+    assert.deepStrictEqual(
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(pauseAfter),
+      [
+        5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 600_000,
+        600_000, 600_000,
+      ],
+    )
+  })
+
+  it.effect(
+    'is tried again after each pause, and after the eighth attempt the task needs a decision',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const id = yield* failingUnblock(owner)
+          const pauses: number[] = []
+          for (let attempt = 1; attempt <= 8; attempt++) {
+            assert.isTrue(yield* workStep)
+            const [row] = yield* rowsOf
+            if (attempt === 8) break
+            assert.deepInclude(row, { attempts: attempt, failed: false })
+            // Not yet: the row waits for its pause.
+            const pause =
+              Number(row?.at) * 1000 - (yield* Clock.currentTimeMillis)
+            pauses.push(pause)
+            yield* TestClock.adjust(pause - 1)
+            assert.isFalse(yield* workStep)
+            yield* TestClock.adjust(1)
+          }
+          assert.deepStrictEqual(
+            pauses,
+            [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000],
+          )
+          assert.deepInclude((yield* rowsOf)[0], { attempts: 8, failed: true })
+          const events = yield* eventsOf(id)
+          assert.deepStrictEqual(events.slice(-2), [
+            {
+              type: 'background.failed',
+              payload: { kind: 'unblock', attempts: 8, fault: 'DatabaseError' },
+            },
+            {
+              type: 'task.needs_decision',
+              payload: { reason: 'engine_fault' },
+            },
+          ])
+          assert.deepInclude(yield* stateOf(id), {
+            state: 'needs_decision',
+            reason: 'engine_fault',
+          })
+          // A failed row is not tried again.
+          yield* TestClock.adjust('1 day')
+          assert.isFalse(yield* workStep)
+        }),
+      ),
+  )
+
+  it.effect(
+    'is armed again by an owner, and the next step runs it and the task goes on',
+    () =>
+      withStore((database) =>
+        Effect.gen(function* () {
+          const { owner } = database
+          const id = yield* failingUnblock(owner)
+          for (let attempt = 1; attempt <= 8; attempt++) {
+            yield* workStep
+            yield* TestClock.adjust('10 minutes')
+          }
+          yield* owner.query('grant select on definitions to nigel_app')
+          yield* arm(id, 'The grant is back.')
+          const armed = (yield* eventsOf(id)).slice(-2)
+          assert.deepStrictEqual(armed, [
+            { type: 'background.armed', payload: { actions: 1 } },
+            { type: 'comment.added', payload: { text: 'The grant is back.' } },
+          ])
+          assert.deepInclude(yield* stateOf(id), {
+            state: 'blocked',
+            reason: null,
+          })
+          assert.deepInclude((yield* rowsOf)[0], { attempts: 0, failed: false })
+          assert.isTrue(yield* workStep)
+          const types = (yield* eventsOf(id)).map(({ type }) => type)
+          assert.deepStrictEqual(types.slice(-3), [
+            'task.unblocked',
+            'stage.entered',
+            'run.queued',
+          ])
+          // No stage ran a second time.
+          assert.strictEqual(
+            types.filter((type) => type === 'run.queued').length,
+            1,
+          )
+          assert.deepInclude(yield* stateOf(id), {
+            state: 'open',
+            stage: 'plan',
+          })
+          assert.deepStrictEqual(yield* rowsOf, [])
+          assert.deepStrictEqual(yield* driftOf(owner), [])
+        }),
+      ),
+  )
+
+  it.effect('cannot be armed when the task has no failed action', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(solo)
+        const { id } = yield* createTask(newTask(project))
+        const refusal = yield* Effect.flip(arm(id))
+        assert.instanceOf(refusal, TaskRefusedError)
+        assert.strictEqual((refusal as TaskRefusedError).input, 'state')
+        assert.deepStrictEqual(
+          (yield* eventsOf(id)).map(({ type }) => type),
+          ['task.created', 'stage.entered', 'run.queued'],
+        )
+      }),
+    ),
+  )
+})

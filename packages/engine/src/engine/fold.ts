@@ -208,6 +208,14 @@ export function foldEvents(
       case 'task.finished':
         state = 'finished'
         break
+      case 'background.armed':
+        // The task goes back to where it stood: only a blocked task stands
+        // at no stage.
+        if (state === 'needs_decision' && reason === 'engine_fault') {
+          state = stage === null ? 'blocked' : 'open'
+          reason = null
+        }
+        break
       case 'budget.raised':
         timeLimitMs = Number(payload.new_ms)
         // A task that needed a decision for its time budget goes on.
