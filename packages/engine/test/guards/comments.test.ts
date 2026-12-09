@@ -279,6 +279,14 @@ describe('the guard reads the comments of SQL', () => {
       ],
     ],
     [
+      'a text in dollar quotes, and the body of a block',
+      'select $$-- no$$, $t$/* no */$t$; -- one\ndo $$ begin -- two\nend $$;\n',
+      [
+        [1, 'one'],
+        [2, 'two'],
+      ],
+    ],
+    [
       'a text in dollar quotes that holds an apostrophe',
       "comment on table t is $note$it's -- no$note$;\n-- one\nselect $1 -- two\n",
       [
@@ -357,6 +365,14 @@ describe('the guard reads the comments of YAML', () => {
       [
         [3, 'one'],
         [5, 'two'],
+      ],
+    ],
+    [
+      'the script of a quoted key',
+      '- \'run\': |\n    # one\n- "run": |\n    # two\n',
+      [
+        [2, 'one'],
+        [4, 'two'],
       ],
     ],
     [

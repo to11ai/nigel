@@ -177,13 +177,15 @@ function commentsOfSql(text: string): Comment[] {
         const end = text.indexOf(char, at + 1)
         at = end === -1 || end >= to ? to : end + 1
       } else if (dollar !== undefined) {
-        // Dollar quotes hold the body of a function, which is SQL with
-        // comments, or a text. Why the body is read on its own: an
-        // apostrophe in a text opens no string, and the read of the body
-        // ends at the mark that closes it.
+        // Dollar quotes hold a text, or after `as` or `do` the body of a
+        // function or a block, which is SQL with comments. Why the body is
+        // read on its own: the read of the body ends at the mark that
+        // closes it, whatever the body holds.
         const close = text.indexOf(dollar, at + dollar.length)
         const end = close === -1 || close >= to ? to : close
-        scan(at + dollar.length, end)
+        if (/\b(?:as|do)\s*$/i.test(text.slice(from, at))) {
+          scan(at + dollar.length, end)
+        }
         at = Math.min(end + dollar.length, to)
       } else if (text.startsWith('--', at)) {
         const end = Math.min(endOfLine(text, at), to)
@@ -327,7 +329,9 @@ function commentsOfYaml(text: string): Comment[] {
     }
     if (
       isRecord(key) &&
-      key.source === 'run' &&
+      typeof key.source === 'string' &&
+      // The key as written, also in quotes.
+      key.source.replace(/^(['"])(.*)\1$/su, '$2') === 'run' &&
       isRecord(value) &&
       value.type === 'block-scalar'
     ) {
