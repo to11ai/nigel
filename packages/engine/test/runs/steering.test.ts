@@ -9,6 +9,7 @@ import { Database, type Statements } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
+import { byHand } from '../helpers/fold.ts'
 import { claimed, steer } from '../helpers/runner.ts'
 import { alice, comment, withStore } from '../helpers/store.ts'
 
@@ -111,10 +112,10 @@ describe('a steering message', () => {
             },
           ])
           assert.deepStrictEqual(yield* foldTask(yield* Database, task), fold)
-          // A second confirmation of 2, and an id that the run never had,
-          // change nothing.
+          // A second confirmation of 2, and ids that the run never had, also
+          // one above the largest integer of the database, change nothing.
           yield* TestClock.adjust('10 seconds')
-          yield* beat([2, 7])
+          yield* beat([2, 7, 2 ** 31])
           assert.deepStrictEqual(yield* delivered(task), [
             {
               payload: { ids: [2] },
@@ -244,6 +245,28 @@ describe('a steering message', () => {
           assert.deepStrictEqual(yield* delivered(second.id), [])
         }),
       ),
+  )
+
+  it.effect('belongs to the task of its run', () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        yield* createTask(newTask(project))
+        yield* createTask(newTask(project))
+        const a = yield* claimed
+        const b = yield* claimed
+        const insert = (task: string) =>
+          app.query(
+            `insert into steering (task, run, number, kind, text)
+             values ($1, $2, 1, 'comment', 'hi')`,
+            [task, b.run],
+          )
+        const refused = yield* Effect.flip(insert(a.task))
+        assert.strictEqual(refused._tag, 'DatabaseError')
+        yield* insert(b.task)
+        yield* byHand(app, b.task, 'a steering message is written by hand')
+      }),
+    ),
   )
 
   it.effect('refuses an id that is no whole number above 0', () =>

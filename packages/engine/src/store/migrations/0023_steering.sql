@@ -2,12 +2,15 @@
 -- a heartbeat until the runner confirms them (see Runs, runners and
 -- workspaces in docs/design/runs-and-sandboxes.md).
 
+-- A run and its task, which a row of another table can name together.
+alter table runs add constraint runs_task_id unique (task, id);
+
 -- One message: its number within the run, which is the id that the runner
 -- sees, its kind and its text. Every row belongs to its task, so a change
 -- takes no lock that a change to another task can want.
 create table steering (
   task text not null references tasks (id),
-  run text not null references runs (id),
+  run text not null,
   number integer not null check (number >= 1),
   kind text not null check (kind in ('answers', 'comment', 'redirect')),
   text text not null,
@@ -20,7 +23,9 @@ create table steering (
   -- service of the time.
   handed_at timestamptz,
   delivered_at timestamptz,
-  primary key (run, number)
+  primary key (run, number),
+  -- Why the pair: a message of one task never reaches the run of another.
+  foreign key (task, run) references runs (task, id)
 );
 
 grant select, insert on steering to nigel_app;

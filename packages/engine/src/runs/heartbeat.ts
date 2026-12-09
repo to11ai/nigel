@@ -162,7 +162,7 @@ const deliver = Effect.fnUntraced(function* (
   if (confirmed.length > 0) {
     const marked = yield* tx.query(
       `update steering set delivered_at = $3
-        where run = $1 and number = any($2::int[]) and delivered_at is null
+        where run = $1 and number = any($2::bigint[]) and delivered_at is null
           and handed_at is not null
        returning number`,
       [run.id, [...confirmed], time],
