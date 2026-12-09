@@ -1,0 +1,131 @@
+// The fence of an attempt: every call that names an attempt goes through it,
+// in one change to the task of the run (see Every write names its attempt in
+// docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
+
+import { Effect } from 'effect'
+import { byStage, readState } from '../engine/state.ts'
+import { Database, type Statements } from '../store/database.ts'
+import { NotFoundError } from '../store/not-found.ts'
+import { type TaskContext, withTask } from '../store/with-task.ts'
+import { AttemptRefusedError } from './errors.ts'
+
+/** A run as the fence and the claim read it under the lock of its task. */
+export interface LockedRun {
+  readonly id: string
+  readonly state: string
+  readonly stage: string
+  readonly entry: number
+  readonly kind: 'agent' | 'action'
+  /** The newest attempt, or nothing before the first one started. */
+  readonly attempt: number | undefined
+  /** The runner that holds the newest attempt, or nothing. */
+  readonly holder: string | undefined
+  readonly result: unknown
+}
+
+/**
+ * Locks the row of a run of the task, after the task. A run that is not
+ * there, or of another task, gives nothing.
+ */
+export const lockRun = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  run: string,
+) {
+  const [row] = yield* tx.query(
+    `select state, stage, entry, kind, attempt, holder, result from runs
+      where id = $1 and task = $2 for update`,
+    [run, task],
+  )
+  if (row === undefined) return undefined
+  return {
+    id: run,
+    state: String(row.state),
+    stage: String(row.stage),
+    entry: Number(row.entry),
+    kind: row.kind as LockedRun['kind'],
+    attempt: row.attempt === null ? undefined : Number(row.attempt),
+    holder: row.holder === null ? undefined : String(row.holder),
+    result: row.result as unknown,
+  } satisfies LockedRun
+})
+
+/**
+ * Whether the task wants the run: the task is open and stands at the stage
+ * and the entry of the run.
+ */
+export const wantsRun = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: LockedRun,
+) {
+  const state = yield* readState(context.tx, context.task.id)
+  return (
+    state.state === 'open' &&
+    state.stage === run.stage &&
+    byStage(state.visits, run.stage) === run.entry
+  )
+})
+
+// The states of a run whose attempt has not ended.
+const held = new Set(['running', 'waiting'])
+
+/**
+ * Runs `body` in one change to the task of the run, when the attempt is the
+ * current one of the run, has not ended, and the task still wants the run.
+ * Otherwise it writes nothing and fails with `AttemptRefusedError`, which
+ * says why. No check reads the deadline. A run that is not there, and an
+ * attempt that never started, are a `NotFoundError`.
+ */
+export const withAttempt = <A, E>(
+  run: string,
+  attempt: number,
+  body: (context: TaskContext, run: LockedRun) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const [found] = yield* (yield* Database).query(
+      'select task from runs where id = $1',
+      [run],
+    )
+    if (found === undefined) {
+      return yield* new NotFoundError({
+        what: 'run',
+        id: run,
+        message: `no run has the id ${run}`,
+      })
+    }
+    return yield* withTask(String(found.task), (context) =>
+      Effect.gen(function* () {
+        const locked = yield* lockRun(context.tx, context.task.id, run)
+        if (
+          locked === undefined ||
+          locked.attempt === undefined ||
+          attempt > locked.attempt
+        ) {
+          return yield* new NotFoundError({
+            what: 'attempt',
+            id: `${run}/${attempt}`,
+            message: `the run ${run} has no attempt ${attempt}`,
+          })
+        }
+        if (attempt < locked.attempt) {
+          return yield* new AttemptRefusedError({
+            why: 'superseded',
+            message: `the attempt ${locked.attempt} holds the run ${run}`,
+          })
+        }
+        if (!held.has(locked.state)) {
+          return yield* new AttemptRefusedError({
+            why: 'ended',
+            message: `the attempt ${attempt} of the run ${run} has ended`,
+          })
+        }
+        if (!(yield* wantsRun(context, locked))) {
+          return yield* new AttemptRefusedError({
+            why: 'unwanted',
+            message: `the task ${context.task.id} no longer wants the run ${run}`,
+          })
+        }
+        return yield* body(context, locked)
+      }),
+    )
+  })

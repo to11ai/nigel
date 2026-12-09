@@ -1,5 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
+  "properties": {
+    "runner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id of the runner that holds the attempt."
+    }
+  },
+  "required": [
+    "runner"
+  ],
   "additionalProperties": false
 }

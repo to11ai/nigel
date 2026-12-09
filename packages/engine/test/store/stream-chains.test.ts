@@ -7,7 +7,7 @@ import { newId } from '../../src/store/ids.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { createProjectAndTask, queuedRun } from '../helpers/engine.ts'
-import { comment, withStore } from '../helpers/store.ts'
+import { comment, startAttempt, withStore } from '../helpers/store.ts'
 
 const engine: Actor = { kind: 'engine', id: 'engine' }
 const planner: Actor = { kind: 'agent', id: 'planner' }
@@ -25,9 +25,7 @@ const taskAndRun = Effect.gen(function* () {
 
 // The events of a run, each in a change of its own.
 const started = (of: Of, attempt: number, run: string = of.run) =>
-  withTask(of.task, ({ append }) =>
-    append({ type: 'run.started', payload: {}, actor: engine, run, attempt }),
-  )
+  startAttempt(of.task, run, attempt, engine)
 
 const message = (of: Of, text: string, attempt = 1, run: string = of.run) =>
   withTask(of.task, ({ append }) =>
@@ -47,7 +45,8 @@ const ended = (of: Of, attempt: number, run: string = of.run) =>
   withTask(of.task, ({ tx, append }) =>
     Effect.andThen(
       tx.query(
-        `update runs set state = 'succeeded', over = true where id = $1`,
+        `update runs set state = 'succeeded', over = true, holder = null
+          where id = $1`,
         [run],
       ),
       append({

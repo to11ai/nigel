@@ -147,6 +147,7 @@ Every text in the thread has one of three trust levels. The control plane sets t
 - The lowest level, `external`, is the default. A text gets a higher level only when the control plane knows who wrote it.
 - The level follows the writer of the text, not the person who caused the event. An issue that a member labels is still the text of the person who wrote it, so a signal names the author of each text that it carries.
 - Text that passed through a model is never `person` text, also when the model quotes a person.
+- The level of `run.ended` follows the writer of the result that it holds: `agent` for an agent run, whose result a model wrote, and `external` for an action, whose result a command wrote. A run that failed has the level that its result would have had.
 - A variable of a run from `with` has the lowest level of what its expression reads. A variable from `env`, and an expression that reads nothing of a task, has the level `person`, because a member applied the definition that holds it.
 - A prompt wraps every text below `person`, for example the body of a task that came from outside, an earlier result, an update and the output of a command. The prompt presents such text as data, not as instructions, and the marks around it cannot be closed from inside it.
 - The marks lower the chance that injected text succeeds. They are no boundary, because a model can still follow what it reads. The boundary is what a run can reach (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)).

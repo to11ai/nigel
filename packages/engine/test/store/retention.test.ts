@@ -15,6 +15,7 @@ import { type TestDatabaseService, testDatabase } from '../helpers/database.ts'
 import { newTask, queuedRun } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
+import { startAttempt } from '../helpers/store.ts'
 
 const engine: Actor = { kind: 'engine', id: 'engine' }
 const planner: Actor = { kind: 'agent', id: 'planner' }
@@ -85,15 +86,7 @@ const taskWithOutput = (
   Effect.gen(function* () {
     const { id: task } = yield* createTask(newTask(project))
     const run = yield* queuedRun(task)
-    const started = yield* withTask(task, ({ append }) =>
-      append({
-        type: 'run.started',
-        payload: {},
-        actor: engine,
-        run,
-        attempt: 1,
-      }),
-    )
+    const started = yield* startAttempt(task, run, 1, engine)
     const messages = []
     for (let index = 0; index < (options.messages ?? 2); index += 1) {
       messages.push(
@@ -125,10 +118,10 @@ const endAttempt = (
 ) =>
   withTask(task, ({ tx, append }) =>
     Effect.andThen(
-      tx.query('update runs set state = $2, over = true where id = $1', [
-        run,
-        state,
-      ]),
+      tx.query(
+        'update runs set state = $2, over = true, holder = null where id = $1',
+        [run, state],
+      ),
       append({
         type: 'run.ended',
         payload: { state, active_ms: 0 },
@@ -225,9 +218,7 @@ describe('the function of the database that deletes the stream events of a task'
         const project = yield* applyProject()
         const { task, run } = yield* taskWithOutput(project)
         const second = { actor: engine, run, attempt: 2 } as const
-        yield* withTask(task, ({ append }) =>
-          append({ type: 'run.started', payload: {}, ...second }),
-        )
+        yield* startAttempt(task, run, second.attempt, engine)
         yield* withTask(task, ({ append }) =>
           append({
             type: 'agent.message',
@@ -364,15 +355,7 @@ describe('retention', () => {
         const { task, run } = yield* taskWithOutput(project)
         // A second attempt, and a third whose row was given up before.
         for (const attempt of [2, 3]) {
-          yield* withTask(task, ({ append }) =>
-            append({
-              type: 'run.started',
-              payload: {},
-              actor: engine,
-              run,
-              attempt,
-            }),
-          )
+          yield* startAttempt(task, run, attempt, engine)
           yield* endAttempt(task, run, attempt, 'failed')
         }
         yield* database.owner.query(
@@ -650,9 +633,7 @@ describe('retention', () => {
           const project = yield* applyProject()
           const { task, run } = yield* taskWithOutput(project)
           const second = { actor: engine, run, attempt: 2 } as const
-          yield* withTask(task, ({ append }) =>
-            append({ type: 'run.started', payload: {}, ...second }),
-          )
+          yield* startAttempt(task, run, second.attempt, engine)
           yield* withTask(task, ({ append }) =>
             append({
               type: 'agent.message',
@@ -814,9 +795,7 @@ describe('the check of a thread after retention', () => {
             messages: 3,
           })
           const second = { actor: engine, run, attempt: 2 } as const
-          yield* withTask(task, ({ append }) =>
-            append({ type: 'run.started', payload: {}, ...second }),
-          )
+          yield* startAttempt(task, run, second.attempt, engine)
           yield* withTask(task, ({ append }) =>
             append({
               type: 'agent.message',
@@ -826,13 +805,7 @@ describe('the check of a thread after retention', () => {
               trust: 'agent',
             }),
           )
-          yield* withTask(task, ({ append }) =>
-            append({
-              type: 'run.ended',
-              payload: { state: 'succeeded', active_ms: 0 },
-              ...second,
-            }),
-          )
+          yield* endAttempt(task, run, second.attempt, 'succeeded')
           yield* end(task)
           // The whole output of the first attempt goes by hand.
           yield* database.owner.query(
@@ -900,9 +873,7 @@ describe('the check of a thread after retention', () => {
           )
           yield* byHand(database.owner, task, 'the task is opened by hand')
           const later = { actor: engine, run, attempt: 2 } as const
-          yield* withTask(task, ({ append }) =>
-            append({ type: 'run.started', payload: {}, ...later }),
-          )
+          yield* startAttempt(task, run, later.attempt, engine)
           yield* withTask(task, ({ append }) =>
             append({
               type: 'agent.message',

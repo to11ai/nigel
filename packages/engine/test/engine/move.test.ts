@@ -1,38 +1,21 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
-import { endRun } from '../../src/engine/end-run.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
-import { withTask } from '../../src/store/with-task.ts'
 import {
   applyProcess,
   chain,
   eventsOf,
   newTask,
-  queuedRun,
   succeed,
   typesOf,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
+import { claimed, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
-
-// A runner claims the run: its first attempt starts.
-const claim = (task: string, run: string) =>
-  withTask(task, ({ tx, append }) =>
-    Effect.gen(function* () {
-      yield* tx.query(`update runs set state = 'running' where id = $1`, [run])
-      yield* append({
-        type: 'run.started',
-        payload: {},
-        actor: { kind: 'runner', id: 'runner-1' },
-        run,
-        attempt: 1,
-      })
-    }),
-  )
 
 // The row of a task and of each of its runs, by entry and stage. Why not
 // by id: the test clock stands still, so ids of one moment sort at random.
@@ -139,7 +122,7 @@ describe('a move', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(chain)
           const { id } = yield* createTask(newTask(project))
-          yield* claim(id, yield* queuedRun(id))
+          yield* claimed
           yield* move(id, 'plan')
           const { task, runs } = yield* rowsOf(id)
           assert.deepInclude(task, { stage: 'plan', visits: { plan: 2 } })
@@ -454,11 +437,10 @@ describe('a cancel', () => {
             },
             { type: 'task.cancelled', payload: {} },
           ])
-          const claimed = yield* createTask(newTask(project))
-          const run = yield* queuedRun(claimed.id)
-          yield* claim(claimed.id, run)
-          yield* cancel(claimed.id)
-          const { task, runs } = yield* rowsOf(claimed.id)
+          const held = yield* createTask(newTask(project))
+          const attempt = yield* claimed
+          yield* cancel(held.id)
+          const { task, runs } = yield* rowsOf(held.id)
           assert.deepInclude(task, { state: 'cancelled' })
           assert.deepInclude(runs[0], {
             state: 'cancelled',
@@ -466,16 +448,13 @@ describe('a cancel', () => {
             over: false,
           })
           // The runner reports the end of the attempt too late.
-          yield* endRun({
-            run,
-            attempt: 1,
-            outcome: { state: 'succeeded', result: { plan: 'Too late.' } },
-            activeMs: 10,
-          })
-          assert.strictEqual(
-            (yield* typesOf(claimed.id)).at(-1),
-            'task.cancelled',
+          assert.deepInclude(
+            yield* Effect.flip(
+              report(attempt, { state: 'failed', reason: 'setup_failed' }),
+            ),
+            { _tag: 'AttemptRefusedError', why: 'ended' },
           )
+          assert.strictEqual((yield* typesOf(held.id)).at(-1), 'task.cancelled')
         }),
       ),
   )
