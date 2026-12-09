@@ -13,6 +13,7 @@ import { type Project, ProjectFile } from './project.ts'
 import { ResultSchema, type ResultSchemas } from './result.ts'
 import { type Signal, SignalFile } from './signal.ts'
 import type { JsonSchemaObject } from './values.ts'
+import { unstorable } from './words.ts'
 import { type ParsedYaml, readYaml } from './yaml.ts'
 
 // The files of a definition: the path of each file in the folder, and its text.
@@ -115,6 +116,19 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
 
   const problems: Array<Problem> = []
 
+  // A file whose text holds a zero character or half of a character pair is
+  // reported once, where the first one stands, and is not read. Why every
+  // file, also one that nothing reads: the snapshot of a definition stores
+  // each file. A file that is read from a disk holds no half of a character
+  // pair, and a caller that hands the files in can give one.
+  const unstorableFiles = new Set<string>()
+  for (const [file, text] of Object.entries(files)) {
+    const held = unstorable(text)
+    if (held === undefined) continue
+    unstorableFiles.add(file)
+    problems.push(unstorableFile(file, text, held))
+  }
+
   // The places that were not read, by file, as JSON pointers.
   const unread = new Map<string, Set<string>>()
   const notReadAt = (file: string, path: ReadonlyArray<string>) => {
@@ -145,6 +159,10 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     // A limit that the value passes as a whole. The file is then not read.
     limit?: (file: string, value: unknown) => Problem | undefined,
   ): Partly<T> | undefined => {
+    if (unstorableFiles.has(file)) {
+      fileNotRead(file, 'unrecordable_text')
+      return undefined
+    }
     const yaml = readYaml(file, text)
     parsed.set(file, yaml.parsed)
     values.set(file, yaml.value)
@@ -224,6 +242,11 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   const agents = new Map<string, Partly<Agent>>()
   for (const [file, name, text] of filesIn(files, 'agents/', '.md')) {
     problems.push(...fileNameForm(file, name))
+    if (unstorableFiles.has(file)) {
+      fileNotRead(file, 'unrecordable_text')
+      agents.set(name, {})
+      continue
+    }
     const parts = splitFrontMatter(text)
     if (parts === undefined) {
       problems.push(noFrontMatter(file))
@@ -430,6 +453,32 @@ function fileUnchecked(file: string, error: string): Problem {
     line: 1,
     column: 1,
     message: `${what}, because of the error ${error}; run again when it is gone`,
+  }
+}
+
+// The problem of a file whose text holds what nigel cannot store, at the
+// first zero character, or at the first half of a character pair in a text
+// without one.
+function unstorableFile(
+  file: string,
+  text: string,
+  held: NonNullable<ReturnType<typeof unstorable>>,
+): Problem {
+  // Why `Cs`: with the flag `u` it matches half of a character pair and no
+  // whole pair.
+  const at =
+    held === 'a zero character'
+      ? text.indexOf('\u0000')
+      : text.search(/\p{Cs}/u)
+  const before = text.slice(0, at)
+  return {
+    level: 'error',
+    code: 'unrecordable_text',
+    file,
+    path: '/',
+    line: before.split('\n').length,
+    column: at - before.lastIndexOf('\n'),
+    message: `the file holds ${held}, which nigel cannot store`,
   }
 }
 

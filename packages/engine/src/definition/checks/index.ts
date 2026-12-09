@@ -8,7 +8,6 @@ import { reads } from './reads.ts'
 import { references } from './references.ts'
 import { required } from './required.ts'
 import { runSize } from './run-size.ts'
-import { runText } from './run-text.ts'
 import { schemas } from './schemas.ts'
 import { shape } from './shape.ts'
 import { types } from './types.ts'
@@ -31,5 +30,4 @@ export const crossChecks: ReadonlyArray<CrossCheck> = [
   canBeNull,
   decides,
   runSize,
-  runText,
 ]

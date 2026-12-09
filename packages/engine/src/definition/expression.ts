@@ -10,7 +10,7 @@ import { Effect, Result, Schema } from 'effect'
 import type { ValueShape } from './declared-schema.ts'
 import { expressionLimits } from './limits.ts'
 import { compilePattern } from './pattern.ts'
-import { counted, kilobytes, quoted, seconds } from './words.ts'
+import { counted, kilobytes, quoted, seconds, unstorable } from './words.ts'
 
 // Expressions: parsing one with its limits, and evaluating one. This is the
 // one module that names the CEL library, so the rest of nigel sees only the
@@ -1136,7 +1136,7 @@ const evaluate = (
             context.result = toLibrary(variables.result)
           }
           const value = run(context)
-          limitTexts(value, textBytes)
+          checkTexts(value, textBytes)
           return value
         }),
       catch: asError,
@@ -1255,11 +1255,21 @@ function limitLists(name: string, value: unknown): void {
 
 // A text that an evaluation gives over the limit fails the evaluation, and
 // is never cut: the value itself, and each text inside a list or a map that
-// it gives, a key included.
-function limitTexts(value: unknown, textBytes: number): void {
+// it gives, a key included. So does a text that nigel cannot store. Why
+// here: an expression can write a zero character as an escape, which the
+// file of the definition holds as plain text, and what an evaluation gives
+// goes into an event or a stored content.
+function checkTexts(value: unknown, textBytes: number): void {
   const pending: Array<unknown> = [value]
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (typeof next === 'string') {
+      const held = unstorable(next)
+      if (held !== undefined) {
+        throw new EvaluationFault(
+          'evaluation',
+          `a text that an expression gives holds ${held}, which nigel cannot store`,
+        )
+      }
       const bytes = Buffer.byteLength(next, 'utf8')
       if (bytes > textBytes) {
         throw new EvaluationFault(
