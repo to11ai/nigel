@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import { recordOf, specOf } from '../../src/definition/run-spec.ts'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { withProcess } from '../helpers/engine.ts'
 import { fixture } from '../helpers/fixtures.ts'
@@ -9,6 +10,9 @@ import { fixture } from '../helpers/fixtures.ts'
 // never be claimed.
 
 const KB = 1024
+
+// The payload of one event, in bytes.
+const eventLimit = 2 * KB * KB
 
 // A text of double quotes in a single-quoted YAML scalar: each is 1 byte in
 // the file and 2 bytes in an event.
@@ -84,6 +88,55 @@ describe('what a stage gives its run', () => {
       },
     ])
   })
+
+  test.each([0, 1, 2])(
+    'is refused for an environment whose part alone is %i bytes below one event',
+    async (below) => {
+      // The part of an environment whose variable A holds `bytes` bytes in
+      // an event: a run.spec of an agent that is given nothing else.
+      const partOf = (bytes: number) =>
+        Buffer.byteLength(
+          JSON.stringify(
+            recordOf(
+              specOf(
+                {
+                  kind: 'agent',
+                  env: {},
+                  given: {
+                    agent: '',
+                    prompt: '',
+                    instructions: '',
+                    harness: { type: '' },
+                    result: {},
+                    permissions: [],
+                    skills: [],
+                    secrets: [],
+                  },
+                },
+                'big-env',
+                {
+                  sandbox: 'docker',
+                  secrets: [],
+                  setup: [],
+                  start: [],
+                  env: { A: 'x'.repeat(bytes) },
+                },
+              ),
+            ),
+          ),
+          'utf8',
+        )
+      const bytes = eventLimit - below - partOf(0)
+      const filled = `'${'"'.repeat(Math.floor(bytes / 2))}${'x'.repeat(bytes % 2)}'`
+      const found = await limits(
+        `process:\n  start: check\n  stages:\n${action('check', "'x'")}`,
+        { 'environments/big-env.yaml': environment(filled) },
+      )
+      expect(found.map(({ file, path }) => `${file} ${path}`)).toEqual([
+        'project.yaml /process/stages/check',
+      ])
+    },
+  )
 
   test('counts the environment of the agent of an agent stage', async () => {
     const files = await fixture('issue-to-pr')

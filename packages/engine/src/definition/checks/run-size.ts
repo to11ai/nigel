@@ -39,12 +39,14 @@ export const runSize: CrossCheck = ({ read }) => {
   const empty = bytesOf(specOf(noStage, '', noEnvironment))
 
   const ofEnvironment = new Map<string, number>()
+  const reported = new Set<string>()
   for (const [name, environment] of Object.entries(read.environments)) {
     const size = bytesOf(specOf(noStage, name, environmentKeys(environment)))
     // Why two more: the commas that part the variables of the environment
     // from those of the stage in `variables` and in `values`.
     ofEnvironment.set(name, size - empty + 2)
     if (size <= limit) continue
+    reported.add(name)
     problems.push({
       level: 'error',
       code: 'limit',
@@ -106,7 +108,7 @@ export const runSize: CrossCheck = ({ read }) => {
     if (
       environment === undefined ||
       fromEnvironment === undefined ||
-      fromEnvironment + empty > limit
+      reported.has(environment)
     ) {
       continue
     }
