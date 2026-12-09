@@ -25,6 +25,7 @@ import {
   runKindOf,
 } from './enter.ts'
 import { graphOf } from './graph.ts'
+import { wakeNeeding } from './needs.ts'
 import { byStage, type ProcessState, readState, type Verdict } from './state.ts'
 
 // The states of a run that has not ended.
@@ -168,6 +169,7 @@ export const walk = Effect.fnUntraced(function* (
       if (loop === undefined) {
         yield* save({ state: 'finished' })
         yield* append({ type: 'task.finished', payload: {}, actor: engine })
+        yield* wakeNeeding(context)
         return
       }
       // A round in which every stage passed or was skipped: the loop has

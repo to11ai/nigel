@@ -31,6 +31,8 @@ export interface FoldedRun {
 export interface FoldedTask {
   readonly state: TaskState
   readonly reason: string | null
+  /** The ids of the tasks that it needs. */
+  readonly needs: ReadonlyArray<string>
   readonly stage: string | null
   readonly course: string | null
   readonly visits: Readonly<Record<string, number>>
@@ -60,6 +62,7 @@ export function foldEvents(
 ): FoldedTask {
   let state: TaskState = 'open'
   let reason: string | null = null
+  let needs: ReadonlyArray<string> = []
   let stage: string | null = null
   let course: string | null = null
   const visits: Record<string, number> = {}
@@ -102,6 +105,13 @@ export function foldEvents(
     switch (event.type) {
       case 'task.created':
         course = typeof payload.start === 'string' ? payload.start : null
+        needs = Array.isArray(payload.needs) ? payload.needs.map(String) : []
+        break
+      case 'task.blocked':
+        state = 'blocked'
+        break
+      case 'task.unblocked':
+        state = 'open'
         break
       case 'stage.entered':
         stage = String(payload.stage)
@@ -231,6 +241,7 @@ export function foldEvents(
   return {
     state,
     reason,
+    needs,
     stage,
     course,
     visits,
