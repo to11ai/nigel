@@ -3,12 +3,13 @@ import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
+import { cancelTask } from '../../src/engine/move.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { claim, claimed, report } from '../helpers/runner.ts'
-import { withStore } from '../helpers/store.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 const rowOf = (run: string) =>
   Effect.gen(function* () {
@@ -367,3 +368,40 @@ const nextTryOf = (run: string) =>
   Effect.map(rowOf(run), (row) =>
     (row as { next_try: Date }).next_try.getTime(),
   )
+
+describe('the fold after a run that was queued again', () => {
+  it.effect(
+    'gives a run that a give-back or a retry queued again as over when its task is cancelled',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          // The retried run waits for its next try, so the second claim
+          // takes the run of the second task.
+          const retried = yield* createTask(newTask(project))
+          const tried = yield* claimed
+          yield* report(tried, { state: 'failed', reason: 'could_not_run' })
+          const given = yield* createTask(newTask(project))
+          const held = yield* claimed
+          yield* giveBack({ run: held.run, attempt: 1, activeMs: 0 })
+          const database = yield* Database
+          for (const [task, run] of [
+            [given.id, held.run],
+            [retried.id, tried.run],
+          ] as const) {
+            yield* cancelTask({ task, writer: 'person', actor: alice })
+            assert.deepInclude(yield* rowOf(run), {
+              state: 'cancelled',
+              over: true,
+            })
+            assert.deepInclude((yield* foldTask(database, task)).runs[run], {
+              state: 'cancelled',
+              attempt: 1,
+              holder: null,
+              over: true,
+            })
+          }
+        }),
+      ),
+  )
+})

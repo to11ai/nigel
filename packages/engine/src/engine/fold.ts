@@ -272,10 +272,9 @@ export function foldEvents(
         const hasResult = Object.hasOwn(payload, 'result')
         // A claimed run that a change cancelled is not yet known to be
         // over: its runner confirms that, or its lease runs out. Until then
-        // the runner holds its attempt.
-        const over = !(
-          payload.state === 'cancelled' && event.attempt !== undefined
-        )
+        // the runner holds its attempt. A run that was queued again after
+        // an attempt has no runner, and is over at once.
+        const over = !(payload.state === 'cancelled' && run.state !== 'queued')
         runs.set(event.run, {
           ...run,
           holder: over ? null : run.holder,
