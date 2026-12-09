@@ -239,7 +239,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const heredoc = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][\w-]*))/y
 
 // The comments of a script, by the index of their line. A comment begins at
-// a `#` that begins a line or follows a space, outside a quoted text. A shell
+// a `#` that begins a word, outside a quoted text: at the start of a line,
+// after a space, or after an operator such as `;`, `|` or `)`. A shell
 // begins a quoted text at every quote, also inside a word, and the text can
 // go on over several lines. A `\` takes the next character as it is. The
 // lines of a heredoc, up to the line of its word, are text. Between `((` and
@@ -280,7 +281,10 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
       } else if (opened !== null) {
         heredocs.push(opened[1] ?? opened[2] ?? opened[3] ?? '')
         at += opened[0].length - 1
-      } else if (char === '#' && (before === undefined || /\s/.test(before))) {
+      } else if (
+        char === '#' &&
+        (before === undefined || /[\s;|&()<>]/.test(before))
+      ) {
         const comment = line.slice(at + 1).trim()
         if (comment !== '') comments.push([index, comment])
         break
