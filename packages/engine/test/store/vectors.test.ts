@@ -91,6 +91,13 @@ describe('the test vectors', () => {
     assert.notStrictEqual(second.input.entry, first.input.entry)
   })
 
+  it('each gate digest covers a salt of 16 bytes', () => {
+    for (const { input, canonical } of vectors.gate_digest) {
+      assert.match(input.salt, /^[0-9a-f]{32}$/u)
+      assert.include(canonical, `"salt":"${input.salt}"`)
+    }
+  })
+
   it('each event vector names the hash of the one before it', () => {
     const [first, second, third] = vectors.hash
     assert.strictEqual(first.event.prev_hash, '0'.repeat(64))

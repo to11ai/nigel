@@ -359,7 +359,7 @@ export const eventTypes = {
       }),
       digest: hash.annotate({
         description:
-          'The digest of the task, the gate, the entry and the subject, which an answer carries.',
+          'The digest of the task, the gate, the entry, the subject and the salt of the gate, which an answer carries.',
       }),
       subject: Schema.optionalKey(
         Schema.Struct({

@@ -383,9 +383,11 @@ const emptyCopies = Effect.fnUntraced(function* (
     emptied.push({ what: 'run_result', run: id })
   }
   // The subject of each gate that holds the result, or the field of it that
-  // the gate names. The digest and the reference stay: they are structure.
+  // the gate names, and the salt of that gate. The digest and the reference
+  // stay: they are structure. Why the salt goes: the thread keeps the digest,
+  // and with the salt a reader could hash guesses of the subject against it.
   const ofGates: ReadonlyArray<Row> = yield* tx.query(
-    `update gates set subject = null
+    `update gates set subject = null, salt = null
       where task = $1 and subject_stage = $2 and subject is not null
         and subject = case when subject_field is null then $3::jsonb
                            else $3::jsonb -> subject_field end
