@@ -143,7 +143,7 @@ The time for which an attempt holds its run. The runner renews it with a heartbe
 What a run is given when it is claimed: its prompt or its command, its environment, its variables and the names of its secrets.
 
 **Ended**:
-Said of an attempt: none of its writes is taken any more.
+Said of an attempt: it no longer holds its run, and the engine refuses what it writes for the run. Its runner can still confirm that it is over, and from 0.2 a late report of its end or of its usage is kept and changes no state (see [Runs, runners and workspaces](docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces)).
 _Avoid_: closed, stopped
 
 **Over**:
