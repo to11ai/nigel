@@ -356,11 +356,15 @@ export const refuseAnswer = Effect.fnUntraced(function* (
         gate,
         reason,
         // Why by characters: a cut between the two halves of a character
-        // pair would leave a text that the canonical form refuses.
+        // pair would leave a text that the canonical form refuses. Why the
+        // first slice: a character takes at most two code units, so the
+        // work stays bounded however long the sent digest is.
         ...(digest === undefined || digest === ''
           ? {}
           : {
-              digest: [...digest].slice(0, refusedDigestCharacters).join(''),
+              digest: [...digest.slice(0, 2 * refusedDigestCharacters)]
+                .slice(0, refusedDigestCharacters)
+                .join(''),
             }),
       },
       actor,
