@@ -219,8 +219,8 @@ describe('an artifact', () => {
             },
           ])
           const stored = yield* (yield* Database).query(
-            'select 1 from contents where task = $1',
-            [id],
+            'select 1 from contents where task = $1 and text = $2',
+            [id, plan.plan],
           )
           assert.strictEqual(stored.length, 0)
         }),

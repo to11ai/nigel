@@ -1,3 +1,4 @@
+import { defaults } from '../../store/defaults.ts'
 import type { Agent } from '../agent.ts'
 import type { Environment } from '../environment.ts'
 import { definitionLimits, eventLimits, limitMessages } from '../limits.ts'
@@ -7,6 +8,7 @@ import {
   type AgentGiven,
   agentGiven,
   type EnvironmentKeys,
+  type PromptRecord,
   type RunSpec,
   type RunStageKeys,
   recordOf,
@@ -143,7 +145,16 @@ export const runSize: CrossCheck = ({ read }) => {
 // the canonical form writes each string and each number as it does, and the
 // order of the members changes no length.
 const bytesOf = (spec: RunSpec) =>
-  Buffer.byteLength(JSON.stringify(recordOf(spec)), 'utf8')
+  Buffer.byteLength(JSON.stringify(recordOf(spec, measuredPrompt)), 'utf8')
+
+// The prompt of an agent run as the check counts it: its size with as many
+// digits as one stored content of 16 MB has, and `task.created`, whose
+// cursor every task has at the first position. The events of the earlier
+// results are not counted.
+const measuredPrompt: PromptRecord = {
+  reference: { digest: '0'.repeat(64), size: defaults.content.bytes },
+  events: ['e1.00000000'],
+}
 
 // Bytes in whole KB, rounded up, so a size above a limit never reads as the
 // limit.

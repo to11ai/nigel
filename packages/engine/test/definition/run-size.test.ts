@@ -122,6 +122,12 @@ describe('what a stage gives its run', () => {
                   env: { A: 'x'.repeat(bytes) },
                 },
               ),
+              // A prompt of the size of one stored content of 16 MB, which
+              // holds the text of task.created.
+              {
+                reference: { digest: '0'.repeat(64), size: 16 * KB * KB },
+                events: ['e1.00000000'],
+              },
             ),
           ),
           'utf8',

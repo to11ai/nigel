@@ -212,10 +212,13 @@ describe('the spec of a run', () => {
           const key = yield* keyOf(task, 'plan', 1)
           const reply = yield* claimed
           assert.strictEqual(reply.run, run)
+          // The tests of the prompt read what it holds.
+          const prompt = reply.spec.kind === 'agent' ? reply.spec.prompt : ''
+          assert.include(prompt, '\n# Stage: plan\n\nWrite a short plan.\n')
           assert.deepStrictEqual(reply.spec, {
             kind: 'agent',
             agent: 'planner',
-            prompt: 'Write a short plan.',
+            prompt,
             instructions: 'You plan changes for the acme/api repository.\n',
             harness: {
               type: 'claude-code',
@@ -470,6 +473,8 @@ describe('run.spec', () => {
             environment: _,
             variables,
             values,
+            prompt: __,
+            events: ___,
             ...given
           } = (spec?.payload ?? {}) as Record<string, unknown>
           assert.deepStrictEqual(given, {
