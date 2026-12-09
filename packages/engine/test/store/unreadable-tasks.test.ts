@@ -57,17 +57,18 @@ describe('the tasks that the engine cannot read', () => {
     () =>
       withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          const { project, task: readable } = yield* createProjectAndTask
           const web = yield* applyFiles(
             named(withProcess(yield* fixtureFiles, solo), 'web'),
           )
           const old = web.project
           const created = (into: string) =>
             Effect.map(createTask(newTask(into)), ({ id }) => id)
-          const oldSchema = yield* created(old)
-          const both = yield* created(old)
+          // Why first: a claim takes the run of the oldest task.
           const finished = yield* created(old)
           yield* succeed(finished, {})
+          const oldSchema = yield* created(old)
+          const both = yield* created(old)
+          const { project, task: readable } = yield* createProjectAndTask
           // No apply writes a schema version that this engine does not read.
           yield* owner.query(
             `update definitions set schema_version = 'v0' where project = $1`,

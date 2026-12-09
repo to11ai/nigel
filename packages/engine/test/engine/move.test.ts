@@ -202,8 +202,10 @@ describe('a move', () => {
           const { id } = yield* createTask(newTask(project))
           yield* move(id, 'triage')
           yield* succeed(id, { ok: true, exit_code: 0 })
-          assert.deepStrictEqual((yield* typesOf(id)).slice(-4), [
+          assert.deepStrictEqual((yield* typesOf(id)).slice(-6), [
             'run.queued',
+            'run.started',
+            'run.spec',
             'run.ended',
             'stage.passed',
             'task.finished',
@@ -388,8 +390,9 @@ describe('a move', () => {
             environment: docker-node
 `)
           const { id } = yield* createTask(newTask(project))
-          for (const n of [1, 2, 3, 4, 5]) {
-            yield* succeed(id, { note: `round ${n}` })
+          // The stage declares no result: an object without fields.
+          for (let round = 1; round <= 5; round++) {
+            yield* succeed(id, {})
             yield* succeed(id, { ok: false, exit_code: 1 })
           }
           assert.deepInclude((yield* rowsOf(id)).task, {
@@ -404,7 +407,7 @@ describe('a move', () => {
             visits: { build: 2, implement: 6, check: 5 },
           })
           // The next entry beyond the limit needs a decision again.
-          yield* succeed(id, { note: 'round 6' })
+          yield* succeed(id, {})
           assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
             type: 'task.needs_decision',
             payload: { reason: 'max_visits', stage: 'check' },

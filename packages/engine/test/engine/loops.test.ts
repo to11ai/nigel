@@ -1,7 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
-import { endRun } from '../../src/engine/end-run.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
 import { newId } from '../../src/store/ids.ts'
@@ -12,12 +11,13 @@ import { testTransactionClock } from '../helpers/clock.ts'
 import { testDatabaseUpTo } from '../helpers/database.ts'
 import {
   applyProcess,
+  claimOf,
   eventsOf,
   newTask,
-  queuedRun,
   succeed,
 } from '../helpers/engine.ts'
 import { driftOf } from '../helpers/fold.ts'
+import { report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -92,7 +92,9 @@ describe('a loop', () => {
           })
           yield* succeed(id, { plan: 'Add GET /health.' })
           const events = yield* eventsOf(id)
-          assert.deepStrictEqual(events.slice(6, 8), [
+          // The claim and the result add run.started, run.spec and
+          // result.submitted before run.ended.
+          assert.deepStrictEqual(events.slice(9, 11), [
             { type: 'stage.passed', payload: { stage: 'plan', entry: 1 } },
             {
               type: 'stage.entered',
@@ -100,7 +102,7 @@ describe('a loop', () => {
             },
           ])
           assert.deepStrictEqual(
-            events.slice(8).map(({ type }) => type),
+            events.slice(11).map(({ type }) => type),
             ['gate.opened'],
           )
           assert.deepInclude(yield* rowOf(id), { stage: 'plan_approval' })
@@ -126,8 +128,16 @@ describe('a loop', () => {
           yield* succeed(id, { pr_url: 'https://example.com/acme/api/2' })
           const types = (yield* eventsFrom(id, 0)).map(({ type }) => type)
           assert.deepStrictEqual(
+            // Left out: the conditions, and what the attempt wrote before
+            // its end.
             (yield* eventsFrom(id, round - 4)).filter(
-              ({ type }) => type !== 'condition.evaluated',
+              ({ type }) =>
+                ![
+                  'condition.evaluated',
+                  'run.started',
+                  'run.spec',
+                  'result.submitted',
+                ].includes(type),
             ),
             [
               {
@@ -152,6 +162,7 @@ describe('a loop', () => {
                   state: 'succeeded',
                   result: { pr_url: 'https://example.com/acme/api/2' },
                   active_ms: 1000,
+                  usage: { tokens: [] },
                 },
               },
               {
@@ -289,10 +300,16 @@ describe('a loop', () => {
           yield* succeed(id, passed)
           const from = (yield* eventsOf(id)).length
           yield* succeed(id, failed)
-          assert.deepStrictEqual(yield* eventsFrom(id, from), [
+          // After run.started and run.spec of the claim.
+          assert.deepStrictEqual(yield* eventsFrom(id, from + 2), [
             {
               type: 'run.ended',
-              payload: { state: 'succeeded', result: failed, active_ms: 1000 },
+              payload: {
+                state: 'succeeded',
+                result: failed,
+                active_ms: 1000,
+                usage: { tokens: [] },
+              },
             },
             {
               type: 'stage.not_passed',
@@ -336,11 +353,8 @@ describe('a loop', () => {
           })
           yield* succeed(stopped.id, failed)
           const lost = yield* createTask(newTask(project))
-          yield* endRun({
-            run: yield* queuedRun(lost.id),
-            outcome: { state: 'failed', reason: 'no_result' },
-            activeMs: 10,
-          })
+          // Its agent kept no result.
+          yield* report(yield* claimOf(lost.id), { state: 'succeeded' }, 10)
           for (const [task, reason] of [
             [stopped.id, 'stopped'],
             [lost.id, 'run_failed:no_result'],
