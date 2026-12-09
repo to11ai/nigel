@@ -12,6 +12,9 @@ const folders = ['src/store', 'src/engine', 'src/runs']
 
 // For each file, one line for each statement in it that names a lock.
 const named: Readonly<Record<string, ReadonlyArray<string>>> = {
+  'src/engine/gates.ts': [
+    'the row of the refusals of a person that a refused answer counts, after the task: a row of the refusals belongs to one task',
+  ],
   'src/engine/needs.ts': [
     'each task of the project that a new task needs, after the project, one at a time in the order of their ids: the creation holds the locks of several tasks, and a change to a task waits for no other lock',
   ],

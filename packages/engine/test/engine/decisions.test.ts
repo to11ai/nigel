@@ -6,6 +6,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { Database } from '../../src/store/database.ts'
+import type { Actor } from '../../src/store/event.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
 import {
@@ -77,8 +78,8 @@ const decision = (
   ...more,
 })
 
-// What a refusal or a fault of an input must leave as it was: the thread,
-// the task, its gates and its timers.
+// What a fault of an input must leave as it was: the thread, the task, its
+// gates, its timers and its refusals.
 const snapshotOf = (task: string) =>
   Effect.gen(function* () {
     const database = yield* Database
@@ -98,7 +99,31 @@ const snapshotOf = (task: string) =>
         'select kind, key from background where task = $1 order by key',
         [task],
       ),
+      refusals: yield* refusalsOf(task),
     }
+  })
+
+// What a refusal must leave as it was: the task, its gates and its timers.
+const unchangedOf = (task: string) =>
+  Effect.map(snapshotOf(task), ({ events: _, refusals: __, ...rest }) => rest)
+
+// The rows of the refusals of a task, by gate, entry and person.
+const refusalsOf = (task: string) =>
+  Effect.flatMap(Database, (database) =>
+    database.query(
+      `select gate, entry, actor, count from refusals
+        where task = $1 order by gate, entry, person`,
+      [task],
+    ),
+  )
+
+// The gate.refused events of a task, with who wrote them.
+const refusedOf = (task: string) =>
+  Effect.gen(function* () {
+    const events = yield* readThread(yield* Database, task)
+    return events
+      .filter(({ type }) => type === 'gate.refused')
+      .map(({ payload, actor, trust }) => ({ payload, actor, trust }))
   })
 
 const stateOf = (task: string) =>
@@ -408,14 +433,29 @@ describe('a decision that the engine refuses', () => {
         Effect.gen(function* () {
           const { project } = yield* applyFiles(yield* fixtureFiles)
           const { id } = yield* createTask(newTask(project))
-          const before = yield* snapshotOf(id)
+          const before = yield* unchangedOf(id)
           assert.deepStrictEqual(
             yield* decideGate(
               decision(id, 'plan_approval', { digest: 'a'.repeat(64) }),
             ),
             { refused: 'not_open' },
           )
-          assert.deepStrictEqual(yield* snapshotOf(id), before)
+          assert.deepStrictEqual(yield* unchangedOf(id), before)
+          assert.deepStrictEqual(yield* refusedOf(id), [
+            {
+              payload: {
+                gate: 'plan_approval',
+                reason: 'not_open',
+                digest: 'a'.repeat(64),
+              },
+              actor: alice,
+              trust: 'person',
+            },
+          ])
+          // The task has not entered the gate yet: the entry is 0.
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 0, actor: alice, count: 1 },
+          ])
         }),
       ),
   )
@@ -426,14 +466,22 @@ describe('a decision that the engine refuses', () => {
       withStore(() =>
         Effect.gen(function* () {
           const id = yield* waitingTask
-          const before = yield* snapshotOf(id)
-          for (const digest of [undefined, '']) {
+          const before = yield* unchangedOf(id)
+          // The first one, which the event records, carries an empty one.
+          for (const digest of ['', undefined]) {
             assert.deepStrictEqual(
               yield* decideGate(decision(id, 'plan_approval', { digest })),
               { refused: 'digest_missing' },
             )
           }
-          assert.deepStrictEqual(yield* snapshotOf(id), before)
+          assert.deepStrictEqual(yield* unchangedOf(id), before)
+          assert.deepStrictEqual(
+            (yield* refusedOf(id)).map(({ payload }) => payload),
+            [{ gate: 'plan_approval', reason: 'digest_missing' }],
+          )
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 1, actor: alice, count: 2 },
+          ])
         }),
       ),
   )
@@ -445,7 +493,7 @@ describe('a decision that the engine refuses', () => {
         Effect.gen(function* () {
           const id = yield* waitingTask
           const { digest } = yield* readOpenGate(id, 'plan_approval')
-          const before = yield* snapshotOf(id)
+          const before = yield* unchangedOf(id)
           for (const other of [
             digest.slice(0, 63),
             digest.slice(0, 8),
@@ -459,7 +507,21 @@ describe('a decision that the engine refuses', () => {
               { refused: 'digest_mismatch' },
             )
           }
-          assert.deepStrictEqual(yield* snapshotOf(id), before)
+          assert.deepStrictEqual(yield* unchangedOf(id), before)
+          // One event, with the first digest; the further ones are counted.
+          assert.deepStrictEqual(
+            (yield* refusedOf(id)).map(({ payload }) => payload),
+            [
+              {
+                gate: 'plan_approval',
+                reason: 'digest_mismatch',
+                digest: digest.slice(0, 63),
+              },
+            ],
+          )
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 1, actor: alice, count: 4 },
+          ])
         }),
       ),
   )
@@ -492,12 +554,15 @@ describe('a decision that the engine refuses', () => {
           const fresh = yield* readOpenGate(id, 'plan_approval')
           assert.strictEqual(fresh.entry, 2)
           assert.notStrictEqual(fresh.digest, stale)
-          const before = yield* snapshotOf(id)
+          const before = yield* unchangedOf(id)
           assert.deepStrictEqual(
             yield* decideGate(decision(id, 'plan_approval', { digest: stale })),
             { refused: 'digest_mismatch' },
           )
-          assert.deepStrictEqual(yield* snapshotOf(id), before)
+          assert.deepStrictEqual(yield* unchangedOf(id), before)
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 2, actor: alice, count: 1 },
+          ])
         }),
       ),
   )
@@ -516,7 +581,7 @@ describe('a decision that the engine refuses', () => {
             kind: 'user',
             id: 'bob',
           })
-          const before = yield* snapshotOf(id)
+          const before = yield* unchangedOf(id)
           for (const sent of [digest, undefined, 'a'.repeat(64)]) {
             assert.deepStrictEqual(
               yield* decideGate(
@@ -529,7 +594,15 @@ describe('a decision that the engine refuses', () => {
             yield* readGate({ task: id, gate: 'plan_approval' }),
             { refused: 'subject_removed' },
           )
-          assert.deepStrictEqual(yield* snapshotOf(id), before)
+          assert.deepStrictEqual(yield* unchangedOf(id), before)
+          // A read counts no refusal.
+          assert.deepStrictEqual(
+            (yield* refusedOf(id)).map(({ payload }) => payload),
+            [{ gate: 'plan_approval', reason: 'subject_removed', digest }],
+          )
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 1, actor: alice, count: 3 },
+          ])
         }),
       ),
   )
@@ -541,11 +614,19 @@ describe('a decision that the engine refuses', () => {
         const { digest } = yield* readOpenGate(id, 'plan_approval')
         const sent = decision(id, 'plan_approval', { digest })
         assert.isTrue('head' in (yield* decideGate(sent)))
-        const before = yield* snapshotOf(id)
+        const before = yield* unchangedOf(id)
         assert.deepStrictEqual(yield* decideGate(sent), {
           refused: 'not_open',
         })
-        assert.deepStrictEqual(yield* snapshotOf(id), before)
+        assert.deepStrictEqual(yield* unchangedOf(id), before)
+        // The gate is closed: the repeat starts a new row and one event.
+        assert.deepStrictEqual(
+          (yield* refusedOf(id)).map(({ payload }) => payload),
+          [{ gate: 'plan_approval', reason: 'not_open', digest }],
+        )
+        assert.deepStrictEqual(yield* refusalsOf(id), [
+          { gate: 'plan_approval', entry: 1, actor: alice, count: 1 },
+        ])
       }),
     ),
   )
@@ -673,11 +754,132 @@ describe('a decision that the engine refuses', () => {
   )
 })
 
+describe('refusals', () => {
+  const bob: Actor = { kind: 'user', id: 'bob', name: 'bob' }
+  const carol: Actor = { kind: 'user', id: 'carol', name: 'carol' }
+
+  it.effect(
+    'append one gate.refused for each person, with the trust of the writer, and count the further ones whatever their reason',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const id = yield* waitingTask
+          const mismatch = { digest: 'b'.repeat(64) }
+          for (const more of [
+            { actor: bob, writer: 'unknown', ...mismatch },
+            { ...mismatch },
+            { digest: undefined },
+            { ...mismatch },
+          ] as const) {
+            assert.deepStrictEqual(
+              yield* decideGate(decision(id, 'plan_approval', more)),
+              {
+                refused:
+                  'digest' in more && more.digest !== undefined
+                    ? 'digest_mismatch'
+                    : 'digest_missing',
+              },
+            )
+          }
+          assert.deepStrictEqual(yield* refusedOf(id), [
+            {
+              payload: {
+                gate: 'plan_approval',
+                reason: 'digest_mismatch',
+                digest: 'b'.repeat(64),
+              },
+              actor: bob,
+              trust: 'external',
+            },
+            {
+              payload: {
+                gate: 'plan_approval',
+                reason: 'digest_mismatch',
+                digest: 'b'.repeat(64),
+              },
+              actor: alice,
+              trust: 'person',
+            },
+          ])
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 1, actor: alice, count: 3 },
+            { gate: 'plan_approval', entry: 1, actor: bob, count: 1 },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'are carried by gate.answered for its gate and entry, in the order of the ids of the actors, and their rows end with it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          // Before the gate opens: the entry 0, which the answer of the
+          // entry 1 leaves alone.
+          yield* decideGate(decision(id, 'plan_approval', { actor: carol }))
+          yield* succeed(id, plan)
+          for (const actor of [bob, alice, bob, alice, alice]) {
+            yield* decideGate(decision(id, 'plan_approval', { actor }))
+          }
+          yield* approve(id, 'plan_approval')
+          const [answered] = (yield* eventsOf(id)).filter(
+            ({ type }) => type === 'gate.answered',
+          )
+          assert.deepInclude(answered?.payload as object, {
+            refusals: [
+              { actor: alice, count: 3 },
+              { actor: bob, count: 2 },
+            ],
+          })
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 0, actor: carol, count: 1 },
+          ])
+          // A refusal at the closed gate starts a new row and one event.
+          const events = (yield* refusedOf(id)).length
+          yield* decideGate(decision(id, 'plan_approval', { actor: bob }))
+          yield* decideGate(decision(id, 'plan_approval', { actor: bob }))
+          assert.strictEqual((yield* refusedOf(id)).length, events + 1)
+          assert.deepStrictEqual(yield* refusalsOf(id), [
+            { gate: 'plan_approval', entry: 0, actor: carol, count: 1 },
+            { gate: 'plan_approval', entry: 1, actor: bob, count: 2 },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'record the digest that the caller sent cut at 64 characters, never inside one',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const id = yield* waitingTask
+          // 63 characters, then one that takes two code units of UTF-16.
+          const sent = `${'a'.repeat(63)}😀${'b'.repeat(10)}`
+          yield* decideGate(decision(id, 'plan_approval', { digest: sent }))
+          assert.deepStrictEqual(
+            (yield* refusedOf(id)).map(({ payload }) => payload),
+            [
+              {
+                gate: 'plan_approval',
+                reason: 'digest_mismatch',
+                digest: `${'a'.repeat(63)}😀`,
+              },
+            ],
+          )
+        }),
+      ),
+  )
+})
+
 describe('the fold', () => {
   it.effect('gives the gate after an approval and after a rejection', () =>
     withStore(() =>
       Effect.gen(function* () {
         const id = yield* waitingTask
+        // A refusal adds nothing to the gate that the fold gives.
+        yield* decideGate(decision(id, 'plan_approval'))
         const first = yield* readOpenGate(id, 'plan_approval')
         yield* reject(id, 'plan_approval', 'Too broad.')
         yield* succeed(id, plan)

@@ -8,7 +8,11 @@ import { quoted } from '../definition/words.ts'
 import { canonical } from '../store/canonical.ts'
 import { Database, type Row, type Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
-import type { PayloadOf } from '../store/event-types.ts'
+import type { Actor, Trust } from '../store/event.ts'
+import {
+  type PayloadOf,
+  refusedDigestCharacters,
+} from '../store/event-types.ts'
 import { newSalt } from '../store/hash.ts'
 import { NotFoundError } from '../store/not-found.ts'
 import { loadDefinition } from '../store/snapshots.ts'
@@ -304,12 +308,100 @@ export interface OpenGate {
  * gate answers only `not_open` and `subject_removed`.
  */
 export interface GateRefusal {
-  readonly refused:
-    | 'not_open'
-    | 'subject_removed'
-    | 'digest_missing'
-    | 'digest_mismatch'
+  readonly refused: PayloadOf<'gate.refused'>['reason']
 }
+
+/** An answer that the engine refuses, as the change that refuses it records it. */
+interface RefusedAnswer {
+  readonly gate: string
+  /**
+   * The count of the entries of the gate in the task: 0 for a gate that the
+   * task has not entered yet.
+   */
+  readonly entry: number
+  readonly reason: GateRefusal['refused']
+  /** The digest that the answer carried. */
+  readonly digest: string | undefined
+  /** The person who answered. */
+  readonly actor: Actor
+  readonly trust: Trust
+}
+
+/**
+ * Records a refused answer in the change that refuses it, and gives the
+ * refusal. The first refusal of a person at a gate and an entry inserts the
+ * row of the refusals with the count 1 and appends `gate.refused` with the
+ * gate, the reason and the digest that the answer carried, when it was not
+ * empty, cut at 64 characters. A further one adds 1 to the row and appends nothing, whatever
+ * its reason is. Why: process events are kept for ever, and the event that
+ * closes the gate carries the counts (`endRefusals`).
+ */
+export const refuseAnswer = Effect.fnUntraced(function* (
+  context: TaskContext,
+  refused: RefusedAnswer,
+) {
+  const { gate, entry, reason, digest, actor } = refused
+  const [row] = yield* context.tx.query(
+    `insert into refusals (task, gate, entry, person, actor, count)
+     values ($1, $2, $3, $4, $5, 1)
+     on conflict (task, gate, entry, person)
+     do update set count = refusals.count + 1
+     returning count`,
+    [context.task.id, gate, entry, actor.id, JSON.stringify(actor)],
+  )
+  if (Number(row?.count) === 1) {
+    yield* context.append({
+      type: 'gate.refused',
+      payload: {
+        gate,
+        reason,
+        // Why by characters: a cut between the two halves of a character
+        // pair would leave a text that the canonical form refuses. Why the
+        // first slice: a character takes at most two code units, so the
+        // work stays bounded however long the sent digest is.
+        ...(digest === undefined || digest === ''
+          ? {}
+          : {
+              digest: [...digest.slice(0, 2 * refusedDigestCharacters)]
+                .slice(0, refusedDigestCharacters)
+                .join(''),
+            }),
+      },
+      actor,
+      trust: refused.trust,
+    })
+  }
+  return { refused: reason } satisfies GateRefusal
+})
+
+/**
+ * Ends the refusals of a gate and its entry in the change that closes the
+ * gate: it deletes their rows and gives the member of the closing event that
+ * carries them, one item for each person with the actor and the count, in
+ * the order of the ids of the actors. The member is left out when nobody was
+ * refused.
+ */
+export const endRefusals = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  gate: string,
+  entry: number,
+) {
+  const rows = yield* tx.query(
+    `delete from refusals where task = $1 and gate = $2 and entry = $3
+     returning person, actor, count`,
+    [task, gate, entry],
+  )
+  const refusals = rows
+    .map((row) => ({
+      person: String(row.person),
+      actor: row.actor as Actor,
+      count: Number(row.count),
+    }))
+    .sort((a, b) => (a.person < b.person ? -1 : a.person > b.person ? 1 : 0))
+    .map(({ actor, count }) => ({ actor, count }))
+  return refusals.length === 0 ? {} : { refusals }
+})
 
 /**
  * Whether a removal emptied the subject of an open gate: the row keeps the

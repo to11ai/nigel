@@ -12,13 +12,15 @@ import { withTask } from '../store/with-task.ts'
 import { trustOf, type Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
 import {
+  endRefusals,
   type GateRefusal,
   gateStage,
   openRow,
+  refuseAnswer,
   subjectRemoved,
 } from './gates.ts'
 import { graphOf } from './graph.ts'
-import { gateKey, readState } from './state.ts'
+import { byStage, gateKey, readState } from './state.ts'
 import { walk } from './walk.ts'
 
 /** A decision of a person at an approval. */
@@ -51,11 +53,12 @@ export interface GateAnswered {
  * answers `not_open`, a gate whose subject a removal emptied
  * `subject_removed`, a missing or empty digest `digest_missing`, and any
  * other digest than the stored one `digest_mismatch`: such a refusal is a
- * reply, and the gate and the task stay as they were. The deadline refuses
- * nothing. Otherwise the row of the gate keeps the answer, the change
- * appends `gate.answered`, deletes the timer of the gate, sets the task open
- * and takes it on with the walk, and the reply holds the head of the thread
- * after the events of the walk.
+ * reply, the gate and the task stay as they were, and the change records it
+ * (`refuseAnswer`). The deadline refuses nothing. Otherwise the row of the
+ * gate keeps the answer, the change appends `gate.answered` with the
+ * refusals of the gate and its entry and ends their rows, deletes the timer
+ * of the gate, sets the task open and takes it on with the walk, and the
+ * reply holds the head of the thread after the events of the walk.
  */
 export const decideGate = (input: GateDecision) =>
   withTask(input.task, (context) =>
@@ -87,25 +90,29 @@ export const decideGate = (input: GateDecision) =>
           message: `the note of a decision has at most ${defaults.gate.noteBytes} bytes in UTF-8`,
         })
       }
+      const state = yield* readState(tx, task.id)
+      const refuse = (reason: GateRefusal['refused']) =>
+        refuseAnswer(context, {
+          gate: stage.name,
+          entry: byStage(state.visits, stage.name) ?? 0,
+          reason,
+          digest: input.digest,
+          actor: input.actor,
+          trust: trustOf[input.writer],
+        })
       const open = yield* openRow(
         tx,
         task.id,
-        { ...(yield* readState(tx, task.id)), state: task.state },
+        { ...state, state: task.state },
         stage.name,
       )
-      if (open === undefined) {
-        return { refused: 'not_open' } satisfies GateRefusal
-      }
-      if (subjectRemoved(open.row)) {
-        return { refused: 'subject_removed' } satisfies GateRefusal
-      }
+      if (open === undefined) return yield* refuse('not_open')
+      if (subjectRemoved(open.row)) return yield* refuse('subject_removed')
       if (input.digest === undefined || input.digest === '') {
-        return { refused: 'digest_missing' } satisfies GateRefusal
+        return yield* refuse('digest_missing')
       }
       const digest = String(open.row.digest)
-      if (input.digest !== digest) {
-        return { refused: 'digest_mismatch' } satisfies GateRefusal
-      }
+      if (input.digest !== digest) return yield* refuse('digest_mismatch')
       yield* tx.query(
         `update gates
             set state = $4, note = $5, answered_by = $6, answered_at = $7,
@@ -139,6 +146,7 @@ export const decideGate = (input: GateDecision) =>
           role: gate.role,
           board: input.board,
           shown: input.shown,
+          ...(yield* endRefusals(tx, task.id, stage.name, open.entry)),
         },
         actor: input.actor,
         trust: trustOf[input.writer],

@@ -53,6 +53,42 @@ describe('the registry of event types', () => {
     expect(fits({ ...answer, board: 'slack' })).toBe(false)
     expect(fits({ ...answer, shown: 'board' })).toBe(false)
     expect(fits({ ...answer, digest: 'a'.repeat(63) })).toBe(false)
+    // The refusals of the gate: one item for each person, and the member is
+    // left out when nobody was refused.
+    const refusals = [
+      { actor: { kind: 'user', id: 'alice' }, count: 2 },
+      { actor: { kind: 'user', id: 'bob' }, count: 1 },
+    ]
+    expect(fits({ ...answer, refusals })).toBe(true)
+    expect(fits({ ...answer, refusals: [] })).toBe(false)
+    expect(fits({ ...answer, refusals: [{ ...refusals[0], count: 0 }] })).toBe(
+      false,
+    )
+  })
+
+  test('holds gate.refused, a process event whose digest is content', () => {
+    const { payload, ...entry } = eventTypes['gate.refused']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['digest'],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    for (const reason of [
+      'not_open',
+      'subject_removed',
+      'digest_missing',
+      'digest_mismatch',
+    ]) {
+      expect(fits({ gate: 'plan_approval', reason })).toBe(true)
+    }
+    expect(fits({ gate: 'plan_approval', reason: 'unknown_gate' })).toBe(false)
+    // The digest that the caller sent, cut at 64 characters.
+    const refused = { gate: 'plan_approval', reason: 'digest_mismatch' }
+    expect(fits({ ...refused, digest: 'not a digest' })).toBe(true)
+    expect(fits({ ...refused, digest: '😀'.repeat(64) })).toBe(true)
+    expect(fits({ ...refused, digest: 'a'.repeat(65) })).toBe(false)
   })
 
   test('holds artifact.added: a link that can have a title, or a document that has one', () => {
