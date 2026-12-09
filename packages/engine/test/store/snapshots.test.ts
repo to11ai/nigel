@@ -1,6 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Deferred, Effect, Fiber } from 'effect'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
+import { createTask } from '../../src/engine/create.ts'
 import { canonical } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -13,18 +14,19 @@ import {
   loadDefinition,
 } from '../../src/store/snapshots.ts'
 import { findTask } from '../../src/store/task.ts'
-import { verifyThread } from '../../src/store/thread.ts'
+import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
 import { testDatabase } from '../helpers/database.ts'
+import { chain, newTask, withProcess } from '../helpers/engine.ts'
+import { byHand } from '../helpers/fold.ts'
 import {
   applyFiles,
   applyFixture,
   fixtureFiles,
-  insertStartedTask,
   named,
 } from '../helpers/snapshots.ts'
-import { alice, comment, ids, insertTask, withStore } from '../helpers/store.ts'
+import { alice, comment, insertProject, withStore } from '../helpers/store.ts'
 
 // Returns once a session of this database waits for a lock.
 const untilWaitingForLock = (owner: Database['Service']) =>
@@ -230,12 +232,11 @@ describe('loading a definition', () => {
   it.effect(
     'gives a task the snapshot that it started with, also after a newer apply',
     () =>
-      withStore(({ app, owner }) =>
+      withStore(({ app }) =>
         Effect.gen(function* () {
           const files = yield* fixtureFiles
           const { project } = yield* applyFiles(files)
-          const task = yield* newId('tsk', DateTime.makeUnsafe(0))
-          yield* insertTask(owner, { id: task, project })
+          const { id: task } = yield* createTask(newTask(project))
           const planner = `${files['agents/planner.md']}Be brief.\n`
           yield* applyFiles({ ...files, 'agents/planner.md': planner })
 
@@ -327,11 +328,14 @@ describe('the check of a thread', () => {
       withStore((database) =>
         Effect.gen(function* () {
           const { project } = yield* applyFixture()
-          const { task, created } = yield* insertStartedTask(database, project)
-          yield* comment('first', task)
+          const { id: task } = yield* createTask(newTask(project))
+          const [created] = yield* readThread(database.app, task)
+          yield* comment(task, 'first')
           assert.deepStrictEqual(yield* verifyThread(database.app, task), {
             fits: true,
-            events: 2,
+            // The five events of the creation in the loop of the fixture,
+            // and the comment.
+            events: 6,
           })
 
           yield* database.owner.query(
@@ -342,7 +346,7 @@ describe('the check of a thread', () => {
           )
           assert.deepStrictEqual(yield* verifyThread(database.app, task), {
             fits: false,
-            cursor: created.cursor,
+            cursor: created?.cursor ?? '',
             type: 'task.created',
             field: 'definition',
           })
@@ -353,12 +357,29 @@ describe('the check of a thread', () => {
   it.effect(
     'does not check the snapshot of a thread without task.created',
     () =>
-      withStore(({ app }) =>
+      withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          // The snapshot of the store's project holds no files, and its digest
-          // is not that of its fields.
-          yield* comment('first')
-          assert.deepStrictEqual(yield* verifyThread(app, ids.task), {
+          // The snapshot of this project holds no files, and its digest is
+          // not that of its fields.
+          const project = yield* insertProject(owner)
+          const task = yield* newId('tsk', DateTime.makeUnsafe(0))
+          // The engine writes task.created when it creates a task, so a task
+          // without it is made by hand.
+          yield* owner.query(
+            `insert into tasks
+               (id, project, number, definition_version, title, inputs,
+                state, created_at, updated_at)
+             values ($1, $2, 1, 1, 'Add a health check', $3, 'open', $4, $4)`,
+            [
+              task,
+              project,
+              JSON.stringify({ body: '', trust: 'person' }),
+              new Date(0),
+            ],
+          )
+          yield* byHand(owner, task, 'the task has no task.created')
+          yield* comment(task, 'first')
+          assert.deepStrictEqual(yield* verifyThread(app, task), {
             fits: true,
             events: 1,
           })
@@ -389,25 +410,29 @@ describe('an apply with a target', () => {
     () =>
       withStore(({ app }) =>
         Effect.gen(function* () {
-          // The project `api` of the store holds version 1 and task 1.
+          // The project `api` holds version 1 and task 1.
+          const api = yield* applyFiles(
+            named(withProcess(yield* fixtureFiles, chain), 'api'),
+          )
+          const { id: task } = yield* createTask(newTask(api.project))
           const reply = yield* applyFixture({ project: 'api' })
-          assert.strictEqual(reply.project, ids.project)
+          assert.strictEqual(reply.project, api.project)
           assert.strictEqual(reply.name, 'issue-to-pr')
           assert.strictEqual(reply.renamedFrom, 'api')
           assert.strictEqual(reply.version, 2)
           assert.strictEqual(reply.created, false)
           assert.strictEqual(
             (yield* activeDefinition(app, 'issue-to-pr'))?.project,
-            ids.project,
+            api.project,
           )
           assert.strictEqual(yield* activeDefinition(app, 'api'), undefined)
 
-          assert.strictEqual(yield* findTask(app, 'issue-to-pr#1'), ids.task)
+          assert.strictEqual(yield* findTask(app, 'issue-to-pr#1'), task)
           const old = yield* Effect.flip(findTask(app, 'api#1'))
           assert.instanceOf(old, NotFoundError)
 
           assert.strictEqual(
-            (yield* applyFixture({ project: ids.project })).version,
+            (yield* applyFixture({ project: api.project })).version,
             3,
           )
         }),
@@ -417,9 +442,10 @@ describe('an apply with a target', () => {
   it.effect('and the old name creates a new project without a target', () =>
     withStore(() =>
       Effect.gen(function* () {
+        const api = yield* applyFiles(named(yield* fixtureFiles, 'api'))
         yield* applyFixture({ project: 'api' })
         const reply = yield* applyFiles(named(yield* fixtureFiles, 'api'))
-        assert.notStrictEqual(reply.project, ids.project)
+        assert.notStrictEqual(reply.project, api.project)
         assert.strictEqual(reply.created, true)
         assert.strictEqual(reply.version, 1)
       }),

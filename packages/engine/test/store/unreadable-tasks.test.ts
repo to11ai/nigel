@@ -1,42 +1,29 @@
 import { assert, describe, it } from '@effect/vitest'
-import { DateTime, Effect } from 'effect'
+import { Effect } from 'effect'
+import { createTask } from '../../src/engine/create.ts'
+import { cancelTask } from '../../src/engine/move.ts'
 import type { Statements } from '../../src/store/database.ts'
-import { newId } from '../../src/store/ids.ts'
 import {
   type UnreadableTask,
   unreadableTasks,
 } from '../../src/store/unreadable-tasks.ts'
 import {
-  comment,
-  ids,
-  insertProject,
-  insertTask,
-  withStore,
-} from '../helpers/store.ts'
+  createProjectAndTask,
+  newTask,
+  succeed,
+  withProcess,
+} from '../helpers/engine.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
+import { alice, comment, withStore } from '../helpers/store.ts'
 
-// A task in a project, both made by hand, in a state of its own.
-const taskIn = (
-  owner: Statements,
-  project: string,
-  state: 'open' | 'finished' | 'cancelled' = 'open',
-) =>
-  Effect.gen(function* () {
-    const task = yield* newId('tsk', DateTime.makeUnsafe(0))
-    const [last] = yield* owner.query(
-      'select coalesce(max(number), 0) + 1 as number from tasks where project = $1',
-      [project],
-    )
-    yield* insertTask(owner, {
-      id: task,
-      project,
-      number: Number(last?.number),
-    })
-    yield* owner.query('update tasks set state = $2 where id = $1', [
-      task,
-      state,
-    ])
-    return task
-  })
+// One stage: a task finishes when its one run succeeds.
+const solo = `process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+`
 
 // A comment of the task whose version or type was changed by hand to one that
 // the registry lacks.
@@ -46,7 +33,7 @@ const unknownEvent = (
   change: { readonly type?: string; readonly v?: number },
 ) =>
   Effect.gen(function* () {
-    const event = yield* comment('first', task)
+    const event = yield* comment(task, 'first')
     yield* owner.query(
       `update events set type = coalesce($3, type), v = coalesce($4, v)
         where task = $1 and cursor = $2`,
@@ -58,7 +45,8 @@ describe('the tasks that the engine cannot read', () => {
   it.effect('are none when every task that has not ended can be read', () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* comment('first')
+        const { task } = yield* createProjectAndTask
+        yield* comment(task, 'first')
         assert.deepStrictEqual(yield* unreadableTasks(app), [])
       }),
     ),
@@ -69,25 +57,33 @@ describe('the tasks that the engine cannot read', () => {
     () =>
       withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          const old = yield* newId('prj', DateTime.makeUnsafe(0))
-          yield* insertProject(owner, { id: old, name: 'web' })
+          const { project, task: readable } = yield* createProjectAndTask
+          const web = yield* applyFiles(
+            named(withProcess(yield* fixtureFiles, solo), 'web'),
+          )
+          const old = web.project
+          const created = (into: string) =>
+            Effect.map(createTask(newTask(into)), ({ id }) => id)
+          const oldSchema = yield* created(old)
+          const both = yield* created(old)
+          const finished = yield* created(old)
+          yield* succeed(finished, {})
+          // No apply writes a schema version that this engine does not read.
           yield* owner.query(
             `update definitions set schema_version = 'v0' where project = $1`,
             [old],
           )
-          const oldSchema = yield* taskIn(owner, old)
-          const newerEvent = yield* taskIn(owner, ids.project)
+          const newerEvent = yield* created(project)
           yield* unknownEvent(owner, newerEvent, { v: 2 })
-          const unknownType = yield* taskIn(owner, ids.project, 'open')
+          const unknownType = yield* created(project)
           yield* unknownEvent(owner, unknownType, { type: 'gate.opened' })
-          const both = yield* taskIn(owner, old)
           yield* unknownEvent(owner, both, { v: 2 })
 
           // Neither a task that has ended nor a task that can be read.
-          yield* taskIn(owner, old, 'finished')
-          const cancelled = yield* taskIn(owner, ids.project, 'cancelled')
+          const cancelled = yield* created(project)
+          yield* cancelTask({ task: cancelled, writer: 'person', actor: alice })
           yield* unknownEvent(owner, cancelled, { v: 2 })
-          yield* comment('first')
+          yield* comment(readable, 'first')
 
           const expected: Array<UnreadableTask> = [
             { task: oldSchema, reason: 'schema_version', version: 'v0' },

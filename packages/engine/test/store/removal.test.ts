@@ -1,6 +1,8 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
+import { createTask } from '../../src/engine/create.ts'
+import { moveTask } from '../../src/engine/move.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import {
   Database,
@@ -11,20 +13,27 @@ import type { Actor } from '../../src/store/event.ts'
 import type { EventType, PayloadOf } from '../../src/store/event-types.ts'
 import { payloadHash, sha256 } from '../../src/store/hash.ts'
 import { removePayload } from '../../src/store/removal.ts'
+import { loadDefinition } from '../../src/store/snapshots.ts'
 import { withStructure } from '../../src/store/structure.ts'
 import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { type NewEvent, withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
-import { testDatabase } from '../helpers/database.ts'
-import { applyFixture, insertStartedTask } from '../helpers/snapshots.ts'
-import { alice, comment, ids, insertRun, withStore } from '../helpers/store.ts'
+import {
+  applyProcess,
+  chain,
+  createProjectAndTask,
+  newTask,
+  queuedRun,
+} from '../helpers/engine.ts'
+import { byHand } from '../helpers/fold.ts'
+import { alice, comment, withStore } from '../helpers/store.ts'
 
 const bob: Actor = { kind: 'user', id: 'bob', name: 'bob' }
 
 // Appends a payload.removed event of bob that names a cursor, as removal
 // does before it calls the function of the database.
-const allowRemoval = (cursor: string, type = 'comment.added') =>
-  withTask(ids.task, ({ append }) =>
+const allowRemoval = (task: string, cursor: string, type = 'comment.added') =>
+  withTask(task, ({ append }) =>
     append({
       type: 'payload.removed',
       payload: {
@@ -42,20 +51,20 @@ const allowRemoval = (cursor: string, type = 'comment.added') =>
 
 // Calls the function of the database on the event of a cursor. Why the
 // subquery: no test reads a position.
-const removePayloadOf = (on: Statements, cursor: string) =>
+const removePayloadOf = (on: Statements, task: string, cursor: string) =>
   on.query(
     `select remove_payload($1,
        (select position from events where task = $1 and cursor = $2))`,
-    [ids.task, cursor],
+    [task, cursor],
   )
 
 // The stored row of the event of a cursor, read as the owner.
-const stored = (owner: Statements, cursor: string) =>
+const stored = (owner: Statements, task: string, cursor: string) =>
   Effect.map(
     owner.query(
       `select payload, salt, payload_hash, prev_hash, hash, removed
          from events where task = $1 and cursor = $2`,
-      [ids.task, cursor],
+      [task, cursor],
     ),
     ([row]) => row,
   )
@@ -66,14 +75,15 @@ describe('the function remove_payload', () => {
     () =>
       withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          const target = yield* comment('the token is 1234')
+          const { task } = yield* createProjectAndTask
+          const target = yield* comment(task, 'the token is 1234')
           yield* TestClock.adjust('1 minute')
-          const allowing = yield* allowRemoval(target.cursor)
-          const before = yield* stored(owner, target.cursor)
-          yield* removePayloadOf(app, target.cursor)
+          const allowing = yield* allowRemoval(task, target.cursor)
+          const before = yield* stored(owner, task, target.cursor)
+          yield* removePayloadOf(app, task, target.cursor)
           // Why no reason: the reason is content of the removal event, and
           // the mark would keep a copy that a removal of that event misses.
-          assert.deepStrictEqual(yield* stored(owner, target.cursor), {
+          assert.deepStrictEqual(yield* stored(owner, task, target.cursor), {
             ...before,
             payload: {
               removed: {
@@ -94,10 +104,11 @@ describe('the function remove_payload', () => {
     () =>
       withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          const target = yield* documentOf('a plan that two events hold')
-          const other = yield* documentOf('a plan that two events hold')
-          yield* allowRemoval(target.cursor, 'artifact.added')
-          yield* removePayloadOf(app, target.cursor)
+          const { task } = yield* createProjectAndTask
+          const target = yield* documentOf(task, 'a plan that two events hold')
+          const other = yield* documentOf(task, 'a plan that two events hold')
+          yield* allowRemoval(task, target.cursor, 'artifact.added')
+          yield* removePayloadOf(app, task, target.cursor)
           assert.deepStrictEqual(
             yield* owner.query(
               `select e.cursor from event_contents r
@@ -112,38 +123,49 @@ describe('the function remove_payload', () => {
   it.effect('refuses a second call, and the role still cannot update', () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
-        const target = yield* comment('the token is 1234')
-        yield* allowRemoval(target.cursor)
-        yield* removePayloadOf(app, target.cursor)
-        const after = yield* stored(owner, target.cursor)
-        const second = yield* Effect.flip(removePayloadOf(app, target.cursor))
+        const { task } = yield* createProjectAndTask
+        const target = yield* comment(task, 'the token is 1234')
+        yield* allowRemoval(task, target.cursor)
+        yield* removePayloadOf(app, task, target.cursor)
+        const after = yield* stored(owner, task, target.cursor)
+        const second = yield* Effect.flip(
+          removePayloadOf(app, task, target.cursor),
+        )
         assert.instanceOf(second, DatabaseError)
         const update = yield* Effect.flip(
           app.query(`update events set payload = '{}'`),
         )
         // 42501 is insufficient_privilege.
         assert.strictEqual(update.code, '42501')
-        assert.deepStrictEqual(yield* stored(owner, target.cursor), after)
+        assert.deepStrictEqual(yield* stored(owner, task, target.cursor), after)
       }),
     ),
   )
 
   it.effect.each([
-    ['without a removal event', () => Effect.void],
+    ['without a removal event', (_: string) => Effect.void],
     [
       'with a removal event of another cursor',
-      () =>
-        Effect.flatMap(comment('other'), (other) => allowRemoval(other.cursor)),
+      (task: string) =>
+        Effect.flatMap(comment(task, 'other'), (other) =>
+          allowRemoval(task, other.cursor),
+        ),
     ],
   ] as const)('refuses %s', ([, allow]) =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
-        const target = yield* comment('the token is 1234')
-        yield* allow()
-        const before = yield* stored(owner, target.cursor)
-        const error = yield* Effect.flip(removePayloadOf(app, target.cursor))
+        const { task } = yield* createProjectAndTask
+        const target = yield* comment(task, 'the token is 1234')
+        yield* allow(task)
+        const before = yield* stored(owner, task, target.cursor)
+        const error = yield* Effect.flip(
+          removePayloadOf(app, task, target.cursor),
+        )
         assert.instanceOf(error, DatabaseError)
-        assert.deepStrictEqual(yield* stored(owner, target.cursor), before)
+        assert.deepStrictEqual(
+          yield* stored(owner, task, target.cursor),
+          before,
+        )
       }),
     ),
   )
@@ -151,14 +173,20 @@ describe('the function remove_payload', () => {
   it.effect('refuses a removal event that was removed itself', () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
-        const target = yield* comment('the token is 1234')
-        const allowing = yield* allowRemoval(target.cursor)
-        yield* allowRemoval(allowing.cursor, 'payload.removed')
-        yield* removePayloadOf(app, allowing.cursor)
-        const before = yield* stored(owner, target.cursor)
-        const error = yield* Effect.flip(removePayloadOf(app, target.cursor))
+        const { task } = yield* createProjectAndTask
+        const target = yield* comment(task, 'the token is 1234')
+        const allowing = yield* allowRemoval(task, target.cursor)
+        yield* allowRemoval(task, allowing.cursor, 'payload.removed')
+        yield* removePayloadOf(app, task, allowing.cursor)
+        const before = yield* stored(owner, task, target.cursor)
+        const error = yield* Effect.flip(
+          removePayloadOf(app, task, target.cursor),
+        )
         assert.instanceOf(error, DatabaseError)
-        assert.deepStrictEqual(yield* stored(owner, target.cursor), before)
+        assert.deepStrictEqual(
+          yield* stored(owner, task, target.cursor),
+          before,
+        )
       }),
     ),
   )
@@ -176,29 +204,32 @@ describe('the function remove_payload', () => {
   )
 })
 
-// The thread of the task of the helpers, as a client reads it.
-const thread = Effect.flatMap(Database, (database) =>
-  readThread(database, ids.task),
-)
+// The number of events that the engine writes when it creates a task:
+// `task.created`, `stage.entered` and `run.queued`.
+const created = 3
+
+// The thread of the task, as a client reads it.
+const thread = (task: string) =>
+  Effect.flatMap(Database, (database) => readThread(database, task))
 
 // The payload of the newest event of the thread.
-const newestPayload = Effect.map(
-  thread,
-  (events) =>
-    (events.at(-1)?.payload ?? {}) as Readonly<Record<string, unknown>>,
-)
+const newestPayload = (task: string) =>
+  Effect.map(
+    thread(task),
+    (events) =>
+      (events.at(-1)?.payload ?? {}) as Readonly<Record<string, unknown>>,
+  )
 
 // The event of a cursor, as a client reads it.
-const eventAt = (cursor: string) =>
-  Effect.map(thread, (events) => events.find((e) => e.cursor === cursor))
+const eventAt = (task: string, cursor: string) =>
+  Effect.map(thread(task), (events) => events.find((e) => e.cursor === cursor))
 
 // Removes the payload of the event of a cursor as bob.
-const remove = (cursor: string, reason = 'A secret leaked.') =>
-  removePayload(ids.task, cursor, reason, bob)
+const remove = (task: string, cursor: string, reason = 'A secret leaked.') =>
+  removePayload(task, cursor, reason, bob)
 
-const verify = Effect.flatMap(Database, (database) =>
-  verifyThread(database, ids.task),
-)
+const verify = (task: string) =>
+  Effect.flatMap(Database, (database) => verifyThread(database, task))
 
 describe('removePayload', () => {
   it.effect(
@@ -206,10 +237,11 @@ describe('removePayload', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const target = yield* comment('the token is 1234')
-          yield* comment('after')
+          const { task } = yield* createProjectAndTask
+          const target = yield* comment(task, 'the token is 1234')
+          yield* comment(task, 'after')
           yield* TestClock.adjust('1 minute')
-          const reply = yield* remove(target.cursor)
+          const reply = yield* remove(task, target.cursor)
           assert.deepStrictEqual(reply, {
             removed: true,
             emptied: [],
@@ -217,17 +249,20 @@ describe('removePayload', () => {
             same: [],
           })
           const { salt: _, ...rest } = target
-          assert.deepStrictEqual(yield* eventAt(target.cursor), {
+          assert.deepStrictEqual(yield* eventAt(task, target.cursor), {
             ...rest,
             payload: {
               removed: {
                 at: '1970-01-01T00:01:00.000Z',
                 by: bob,
-                cursor: (yield* thread).at(-1)?.cursor,
+                cursor: (yield* thread(task)).at(-1)?.cursor,
               },
             },
           })
-          assert.deepStrictEqual(yield* verify, { fits: true, events: 3 })
+          assert.deepStrictEqual(yield* verify(task), {
+            fits: true,
+            events: created + 3,
+          })
         }),
       ),
   )
@@ -237,9 +272,10 @@ describe('removePayload', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const target = yield* comment('the token is 1234')
-          yield* remove(target.cursor)
-          const events = yield* thread
+          const { task } = yield* createProjectAndTask
+          const target = yield* comment(task, 'the token is 1234')
+          yield* remove(task, target.cursor)
+          const events = yield* thread(task)
           const removal = events.at(-1)
           assert.deepStrictEqual(
             {
@@ -271,16 +307,17 @@ describe('removePayload', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          const target = yield* comment('the token is 1234')
-          yield* remove(target.cursor)
+          const { task } = yield* createProjectAndTask
+          const target = yield* comment(task, 'the token is 1234')
+          yield* remove(task, target.cursor)
           const before = yield* owner.query(
             'select * from events order by position',
           )
-          assert.deepStrictEqual(yield* remove(target.cursor), {
+          assert.deepStrictEqual(yield* remove(task, target.cursor), {
             removed: false,
             code: 'already_removed',
           })
-          assert.deepStrictEqual(yield* remove(cursorOf(ids.task, 99)), {
+          assert.deepStrictEqual(yield* remove(task, cursorOf(task, 99)), {
             removed: false,
             code: 'unknown_event',
           })
@@ -295,7 +332,8 @@ describe('removePayload', () => {
   it.effect('refuses a cursor that this task did not give', () =>
     withStore(() =>
       Effect.gen(function* () {
-        const error = yield* Effect.flip(remove('e1.00000000'))
+        const { task } = yield* createProjectAndTask
+        const error = yield* Effect.flip(remove(task, 'e1.00000000'))
         assert.instanceOf(error, CursorError)
       }),
     ),
@@ -306,9 +344,10 @@ describe('removePayload', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const target = yield* comment('yes')
-          yield* remove(target.cursor)
-          const event = yield* eventAt(target.cursor)
+          const { task } = yield* createProjectAndTask
+          const target = yield* comment(task, 'yes')
+          yield* remove(task, target.cursor)
+          const event = yield* eventAt(task, target.cursor)
           const guess = { text: 'yes' }
           assert.notStrictEqual(
             event?.payload_hash,
@@ -329,38 +368,42 @@ const planner: Actor = { kind: 'agent', id: 'planner' }
 
 // The results of a task and of its runs, and the list of emptied copies,
 // read as the owner. Why the tables: the copies are what was promised.
-const copies = (owner: Statements) =>
+const copies = (owner: Statements, id: string) =>
   Effect.gen(function* () {
     const [task] = yield* owner.query(
       'select title, inputs, results, emptied from tasks where id = $1',
-      [ids.task],
+      [id],
     )
     const runs = yield* owner.query(
       'select id, result from runs where task = $1 order by id',
-      [ids.task],
+      [id],
     )
     return { task, runs }
   })
 
 // Appends an event in a change of its own.
-const appendOne = <T extends EventType>(event: NewEvent<T>) =>
-  withTask(ids.task, ({ append }) => append(event))
+const appendOne = <T extends EventType>(task: string, event: NewEvent<T>) =>
+  withTask(task, ({ append }) => append(event))
 
-// The events of an attempt of a run: started, one message and ended.
+// The events of an attempt of a run of the stage that the task is at:
+// started, one message and ended. The end writes the rows of the run and the
+// result of the stage as the end of a run does, so that they agree with the
+// fold of the thread.
 const attempt = (
+  task: string,
   run: string,
   number: number,
   ended: PayloadOf<'run.ended'> = { state: 'succeeded', active_ms: 0 },
 ) =>
   Effect.gen(function* () {
-    yield* appendOne({
+    yield* appendOne(task, {
       type: 'run.started',
       payload: {},
       actor: engine,
       run,
       attempt: number,
     })
-    const message = yield* appendOne({
+    const message = yield* appendOne(task, {
       type: 'agent.message',
       payload: { text: `attempt ${number}` },
       actor: planner,
@@ -368,21 +411,50 @@ const attempt = (
       run,
       attempt: number,
     })
-    const end = yield* appendOne({
-      type: 'run.ended',
-      payload: ended,
-      actor: engine,
-      run,
-      attempt: number,
-    })
+    const end = yield* withTask(task, ({ tx, append }) =>
+      Effect.gen(function* () {
+        // A run that failed keeps no result.
+        const result =
+          ended.state === 'succeeded' && Object.hasOwn(ended, 'result')
+            ? JSON.stringify(ended.result)
+            : null
+        const [row] = yield* tx.query(
+          `update runs set state = $2, result = $3, over = true
+            where id = $1 returning stage`,
+          [run, ended.state, result],
+        )
+        if (ended.state === 'succeeded') {
+          yield* tx.query(
+            `update tasks set results = case when $3::jsonb is null
+                then results - $2 else results || jsonb_build_object($2, $3::jsonb) end
+              where id = $1`,
+            [task, row?.stage, result],
+          )
+        }
+        return yield* append({
+          type: 'run.ended',
+          payload: ended,
+          actor: engine,
+          run,
+          attempt: number,
+        })
+      }),
+    )
     return { message, end }
   })
+
+// Moves the task to a stage as alice, and gives the run that it queued.
+const moveTo = (task: string, stage: string) =>
+  Effect.andThen(
+    moveTask({ task, stage, writer: 'person', actor: alice }),
+    queuedRun(task),
+  )
 
 // Stores a text and appends an artifact whose document it is. The title
 // differs with the text, so two artifacts hold the same content only when
 // they hold the same text.
-const documentOf = (text: string) =>
-  withTask(ids.task, ({ store, append }) =>
+const documentOf = (task: string, text: string) =>
+  withTask(task, ({ store, append }) =>
     Effect.flatMap(store(text), (document) =>
       append({
         type: 'artifact.added',
@@ -392,48 +464,32 @@ const documentOf = (text: string) =>
     ),
   )
 
-const secondRun = 'run_01m904j938e4ysf3bc1z9s07zk'
-
 describe('a removal empties the copies of the state', () => {
   it.effect(
     'of task.created: the title, the body that is not empty, and keeps the rest',
     () =>
-      withStore(({ owner }) =>
+      withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          yield* owner.query(
-            `update tasks set inputs = '{"body":"GET /health answers 200.","trust":"person"}'`,
-          )
-          const created = yield* appendOne({
-            type: 'task.created',
-            payload: {
-              title: 'Add a health check',
-              body: 'GET /health answers 200.',
-              labels: ['agent'],
-              needs: [],
-              number: 1,
-              definition: { version: 1, digest: 'a'.repeat(64) },
-              start: 'planning',
-            },
-            actor: alice,
-          })
-          const reply = yield* remove(created.cursor)
+          const { project, task } = yield* createProjectAndTask
+          const { digest } = yield* loadDefinition(app, project, 1)
+          const [created] = yield* thread(task)
+          const reply = yield* remove(task, created?.cursor ?? '')
           assert.deepStrictEqual(reply.removed && reply.emptied, [
             { what: 'title' },
             { what: 'body' },
           ])
-          const { task } = yield* copies(owner)
-          assert.deepStrictEqual(task, {
+          assert.deepStrictEqual((yield* copies(owner, task)).task, {
             title: '',
             inputs: { body: '', trust: 'person' },
             results: {},
             emptied: [{ what: 'title' }, { what: 'body' }],
           })
-          assert.deepStrictEqual((yield* newestPayload).kept, {
+          assert.deepStrictEqual((yield* newestPayload(task)).kept, {
             labels: ['agent'],
             needs: [],
             number: 1,
-            definition: { version: 1, digest: 'a'.repeat(64) },
-            start: 'planning',
+            definition: { version: 1, digest },
+            start: 'plan',
           })
         }),
       ),
@@ -442,24 +498,14 @@ describe('a removal empties the copies of the state', () => {
   it.effect('of task.created leaves an empty body alone', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
-        const created = yield* appendOne({
-          type: 'task.created',
-          payload: {
-            title: 'Add a health check',
-            body: '',
-            labels: [],
-            needs: [],
-            number: 1,
-            definition: { version: 1, digest: 'a'.repeat(64) },
-            start: 'planning',
-          },
-          actor: alice,
-        })
-        const reply = yield* remove(created.cursor)
+        const { project } = yield* applyProcess(chain)
+        const { id: task } = yield* createTask(newTask(project, { body: '' }))
+        const [created] = yield* thread(task)
+        const reply = yield* remove(task, created?.cursor ?? '')
         assert.deepStrictEqual(reply.removed && reply.emptied, [
           { what: 'title' },
         ])
-        assert.deepStrictEqual((yield* copies(owner)).task?.emptied, [
+        assert.deepStrictEqual((yield* copies(owner, task)).task?.emptied, [
           { what: 'title' },
         ])
       }),
@@ -471,59 +517,58 @@ describe('a removal empties the copies of the state', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
+          const { task } = yield* createProjectAndTask
           const result = { plan: 'Add GET /health.' }
-          yield* insertRun(owner)
-          yield* insertRun(owner, { id: secondRun })
-          yield* insertRun(owner, {
-            id: 'run_01m904j938e4ysf3bc1z9s07zm',
-            stage: 'review',
-          })
-          yield* owner.query(`update runs set result = $1 where task = $2`, [
-            JSON.stringify(result),
-            ids.task,
-          ])
-          yield* owner.query(
-            `update tasks set results = jsonb_build_object('planning', $1::jsonb, 'review', $1::jsonb)`,
-            [JSON.stringify(result)],
-          )
-          const { end } = yield* attempt(secondRun, 1, {
-            state: 'succeeded',
-            active_ms: 0,
-            result,
-          })
-          const submitted = yield* appendOne({
+          const ended = { state: 'succeeded', active_ms: 0, result } as const
+          // Two runs of `plan` and one of `implement`, each with the result.
+          const first = yield* queuedRun(task)
+          const ends = [(yield* attempt(task, first, 1, ended)).end]
+          const second = yield* moveTo(task, 'plan')
+          ends.push((yield* attempt(task, second, 1, ended)).end)
+          const other = yield* moveTo(task, 'implement')
+          ends.push((yield* attempt(task, other, 1, ended)).end)
+          const submitted = yield* appendOne(task, {
             type: 'result.submitted',
-            payload: { stage: 'planning', result },
+            payload: { stage: 'plan', result },
             actor: engine,
           })
-          const reply = yield* remove(submitted.cursor)
+          const reply = yield* remove(task, submitted.cursor)
           const emptied = [
-            { what: 'result', stage: 'planning' },
-            { what: 'run_result', run: ids.run },
-            { what: 'run_result', run: secondRun },
+            { what: 'result', stage: 'plan' },
+            ...[first, second]
+              .sort()
+              .map((run) => ({ what: 'run_result', run }) as const),
           ] as const
           assert.deepStrictEqual(reply, {
             removed: true,
             emptied,
             deleted: { contents: 0, transcripts: [] },
-            same: [{ cursor: end.cursor, type: 'run.ended' }],
+            same: ends.map(({ cursor }) => ({ cursor, type: 'run.ended' })),
           })
-          assert.deepStrictEqual(yield* copies(owner), {
+          assert.deepStrictEqual(yield* copies(owner, task), {
             task: {
               title: 'Add a health check',
-              inputs: { body: '', trust: 'person' },
-              results: { review: result },
+              inputs: { body: 'GET /health answers 200.', trust: 'person' },
+              results: { implement: result },
               emptied,
             },
             runs: [
-              { id: ids.run, result: null },
-              { id: secondRun, result: null },
-              { id: 'run_01m904j938e4ysf3bc1z9s07zm', result },
-            ],
+              { id: first, result: null },
+              { id: second, result: null },
+              { id: other, result },
+            ].sort((a, b) => a.id.localeCompare(b.id)),
           })
-          const again = yield* remove(end.cursor)
-          assert.deepStrictEqual(again.removed && again.emptied, [])
-          assert.deepStrictEqual(again.removed && again.same, [])
+          // The ends of the runs of `plan` hold copies that are empty now.
+          for (const [index, end] of ends.slice(0, 2).entries()) {
+            const again = yield* remove(task, end.cursor)
+            assert.deepStrictEqual(again.removed && again.emptied, [])
+            assert.deepStrictEqual(
+              again.removed && again.same,
+              ends
+                .slice(index + 1)
+                .map(({ cursor }) => ({ cursor, type: 'run.ended' })),
+            )
+          }
         }),
       ),
   )
@@ -531,20 +576,24 @@ describe('a removal empties the copies of the state', () => {
   it.effect('leaves alone a copy that holds another value by now', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        yield* owner.query(`update runs set result = '"later"'`)
-        yield* owner.query(`update tasks set results = '{"planning":"later"}'`)
-        const submitted = yield* appendOne({
+        const { task: id } = yield* createProjectAndTask
+        const run = yield* queuedRun(id)
+        yield* attempt(id, run, 1, {
+          state: 'succeeded',
+          active_ms: 0,
+          result: 'later',
+        })
+        const submitted = yield* appendOne(id, {
           type: 'result.submitted',
-          payload: { stage: 'planning', result: 'first' },
+          payload: { stage: 'plan', result: 'first' },
           actor: engine,
         })
-        const reply = yield* remove(submitted.cursor)
+        const reply = yield* remove(id, submitted.cursor)
         assert.deepStrictEqual(reply.removed && reply.emptied, [])
-        const { task, runs } = yield* copies(owner)
-        assert.deepStrictEqual(task?.results, { planning: 'later' })
+        const { task, runs } = yield* copies(owner, id)
+        assert.deepStrictEqual(task?.results, { plan: 'later' })
         assert.deepStrictEqual(task?.emptied, [])
-        assert.deepStrictEqual(runs, [{ id: ids.run, result: 'later' }])
+        assert.deepStrictEqual(runs, [{ id: run, result: 'later' }])
       }),
     ),
   )
@@ -554,36 +603,41 @@ describe('a removal empties the copies of the state', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          yield* insertRun(owner, { id: secondRun })
-          yield* attempt(ids.run, 1)
-          const { message } = yield* attempt(ids.run, 2)
-          yield* attempt(secondRun, 1)
+          const { task } = yield* createProjectAndTask
+          const run = yield* queuedRun(task)
+          yield* attempt(task, run, 1)
+          const { message } = yield* attempt(task, run, 2)
+          const secondRun = yield* moveTo(task, 'plan')
+          yield* attempt(task, secondRun, 1)
           yield* owner.query(
             `update transcripts set state = 'deleted'
               where run = $1 and attempt = 1`,
-            [ids.run],
+            [run],
           )
-          const reply = yield* remove(message.cursor)
+          const before = (yield* thread(task)).length
+          const reply = yield* remove(task, message.cursor)
           assert.deepStrictEqual(reply.removed && reply.deleted, {
             contents: 0,
-            transcripts: [{ run: ids.run, attempt: 2 }],
+            transcripts: [{ run, attempt: 2 }],
           })
           assert.deepStrictEqual(
             yield* owner.query(
               'select run, attempt, state from transcripts order by run, attempt',
             ),
             [
-              { run: ids.run, attempt: 1, state: 'deleted' },
-              { run: ids.run, attempt: 2, state: 'unwanted' },
+              { run, attempt: 1, state: 'deleted' },
+              { run, attempt: 2, state: 'unwanted' },
               { run: secondRun, attempt: 1, state: 'stored' },
-            ],
+            ].sort((a, b) => a.run.localeCompare(b.run)),
           )
-          assert.deepStrictEqual((yield* newestPayload).deleted, {
+          assert.deepStrictEqual((yield* newestPayload(task)).deleted, {
             contents: 0,
-            transcripts: [{ run: ids.run, attempt: 2 }],
+            transcripts: [{ run, attempt: 2 }],
           })
-          assert.deepStrictEqual(yield* verify, { fits: true, events: 10 })
+          assert.deepStrictEqual(yield* verify(task), {
+            fits: true,
+            events: before + 1,
+          })
         }),
       ),
   )
@@ -595,14 +649,15 @@ describe('a removal deletes stored content', () => {
   it.effect('that only the removed payload referred to, and counts it', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
-        const shared = yield* documentOf('a plan that two events hold')
-        const other = yield* documentOf('a plan that two events hold')
-        const alone = yield* documentOf('a plan of its own')
+        const { task } = yield* createProjectAndTask
+        const shared = yield* documentOf(task, 'a plan that two events hold')
+        const other = yield* documentOf(task, 'a plan that two events hold')
+        const alone = yield* documentOf(task, 'a plan of its own')
         const contentRows = owner.query(
           'select text from contents order by text',
         )
 
-        const first = yield* remove(shared.cursor)
+        const first = yield* remove(task, shared.cursor)
         assert.deepStrictEqual(first.removed && first.deleted.contents, 0)
         assert.deepStrictEqual(first.removed && first.same, [
           { cursor: other.cursor, type: 'artifact.added' },
@@ -612,12 +667,15 @@ describe('a removal deletes stored content', () => {
           { text: 'a plan that two events hold' },
         ])
 
-        const second = yield* remove(other.cursor)
+        const second = yield* remove(task, other.cursor)
         assert.deepStrictEqual(second.removed && second.deleted.contents, 1)
-        const third = yield* remove(alone.cursor)
+        const third = yield* remove(task, alone.cursor)
         assert.deepStrictEqual(third.removed && third.deleted.contents, 1)
         assert.deepStrictEqual(yield* contentRows, [])
-        assert.deepStrictEqual(yield* verify, { fits: true, events: 6 })
+        assert.deepStrictEqual(yield* verify(task), {
+          fits: true,
+          events: created + 6,
+        })
       }),
     ),
   )
@@ -627,9 +685,10 @@ describe('a removal deletes stored content', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
+          const { task } = yield* createProjectAndTask
           const plan = 'a plan that a result and an artifact hold'
-          const artifact = yield* documentOf(plan)
-          const submitted = yield* withTask(ids.task, ({ store, append }) =>
+          const artifact = yield* documentOf(task, plan)
+          const submitted = yield* withTask(task, ({ store, append }) =>
             Effect.flatMap(store(plan), (reference) =>
               append({
                 type: 'result.submitted',
@@ -641,16 +700,19 @@ describe('a removal deletes stored content', () => {
               }),
             ),
           )
-          yield* comment('another text')
-          const first = yield* remove(artifact.cursor)
+          yield* comment(task, 'another text')
+          const first = yield* remove(task, artifact.cursor)
           assert.deepStrictEqual(first.removed && first.same, [
             { cursor: submitted.cursor, type: 'result.submitted' },
           ])
           assert.deepStrictEqual(first.removed && first.deleted.contents, 0)
-          const second = yield* remove(submitted.cursor)
+          const second = yield* remove(task, submitted.cursor)
           assert.deepStrictEqual(second.removed && second.same, [])
           assert.deepStrictEqual(second.removed && second.deleted.contents, 1)
-          assert.deepStrictEqual(yield* verify, { fits: true, events: 5 })
+          assert.deepStrictEqual(yield* verify(task), {
+            fits: true,
+            events: created + 5,
+          })
         }),
       ),
   )
@@ -660,36 +722,37 @@ describe('a removal deletes stored content', () => {
   it.effect(
     'and names a stream event that holds the same text, and no other one',
     () =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
+          const { task } = yield* createProjectAndTask
           const secret = 'the token is 1234'
-          const held = yield* comment(secret)
-          yield* insertRun(owner)
-          const { message } = yield* attempt(ids.run, 1)
-          yield* appendOne({
+          const held = yield* comment(task, secret)
+          const run = yield* queuedRun(task)
+          const { message } = yield* attempt(task, run, 1)
+          yield* appendOne(task, {
             type: 'run.started',
             payload: {},
             actor: engine,
-            run: ids.run,
+            run,
             attempt: 2,
           })
-          const repeated = yield* appendOne({
+          const repeated = yield* appendOne(task, {
             type: 'agent.message',
             payload: { text: secret },
             actor: planner,
             trust: 'agent',
-            run: ids.run,
+            run,
             attempt: 2,
           })
-          const again = yield* comment(secret)
-          const reply = yield* remove(held.cursor)
+          const again = yield* comment(task, secret)
+          const reply = yield* remove(task, held.cursor)
           // In the order of the thread, and without the other message.
           assert.deepStrictEqual(reply.removed && reply.same, [
             { cursor: repeated.cursor, type: 'agent.message' },
             { cursor: again.cursor, type: 'comment.added' },
           ])
           assert.notStrictEqual(message.cursor, repeated.cursor)
-          const second = yield* remove(repeated.cursor)
+          const second = yield* remove(task, repeated.cursor)
           assert.deepStrictEqual(second.removed && second.same, [
             { cursor: again.cursor, type: 'comment.added' },
           ])
@@ -703,51 +766,31 @@ describe('a removal deletes stored content', () => {
       withStore(({ owner }) =>
         Effect.gen(function* () {
           const secret = 'sk-0f3a9c2e7b1d'
-          yield* owner.query(
-            `update tasks set title = $1,
-                    inputs = jsonb_build_object('body', $1::text, 'trust', 'person')`,
-            [secret],
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(
+            newTask(project, { title: secret, body: secret }),
           )
-          yield* insertRun(owner)
-          yield* owner.query('update runs set result = $1', [
-            JSON.stringify(secret),
-          ])
-          yield* owner.query(
-            `update tasks set results = jsonb_build_object('planning', $1::text)`,
-            [secret],
-          )
-          const created = yield* appendOne({
-            type: 'task.created',
-            payload: {
-              title: secret,
-              body: secret,
-              labels: [],
-              needs: [],
-              number: 1,
-              definition: { version: 1, digest: 'a'.repeat(64) },
-              start: 'planning',
-            },
-            actor: alice,
-          })
-          const held = yield* comment(secret)
-          const document = yield* documentOf(secret)
-          const { message, end } = yield* attempt(ids.run, 1, {
+          const [created] = yield* thread(task)
+          const run = yield* queuedRun(task)
+          const held = yield* comment(task, secret)
+          const document = yield* documentOf(task, secret)
+          const { message, end } = yield* attempt(task, run, 1, {
             state: 'succeeded',
             active_ms: 0,
             result: secret,
           })
-          const submitted = yield* appendOne({
+          const submitted = yield* appendOne(task, {
             type: 'result.submitted',
-            payload: { stage: 'planning', result: secret },
+            payload: { stage: 'plan', result: secret },
             actor: engine,
           })
 
           // The task.created, the stream event, and each event that a
           // removal names in `same`.
           const named = new Set<string>()
-          const queue = [created.cursor, message.cursor]
+          const queue = [created?.cursor, message.cursor]
           for (let next = queue.shift(); next; next = queue.shift()) {
-            const reply = yield* remove(next, 'A secret leaked.')
+            const reply = yield* remove(task, next, 'A secret leaked.')
             if (!reply.removed) continue
             for (const { cursor } of reply.same) {
               if (!named.has(cursor)) queue.push(cursor)
@@ -789,20 +832,21 @@ describe('withStructure', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const { end } = yield* attempt(ids.run, 1, {
+          const { task } = yield* createProjectAndTask
+          const run = yield* queuedRun(task)
+          const { end } = yield* attempt(task, run, 1, {
             state: 'failed',
             active_ms: 0,
             result: 'no',
           })
           yield* TestClock.adjust('1 minute')
-          yield* remove(end.cursor, 'first')
-          const removal = (yield* thread).at(-1)
+          yield* remove(task, end.cursor, 'removed first')
+          const removal = (yield* thread(task)).at(-1)
           assert.isDefined(removal)
           yield* TestClock.adjust('1 minute')
-          yield* remove(removal?.cursor ?? '', 'second')
-          const second = (yield* thread).at(-1)
-          const events = withStructure(yield* thread)
+          yield* remove(task, removal?.cursor ?? '', 'second')
+          const second = (yield* thread(task)).at(-1)
+          const events = withStructure(yield* thread(task))
           const at = (cursor: string | undefined) =>
             events.find((event) => event.cursor === cursor)?.payload
           assert.deepStrictEqual(at(end.cursor), {
@@ -829,7 +873,7 @@ describe('withStructure', () => {
             emptied: [],
             deleted: {
               contents: 0,
-              transcripts: [{ run: ids.run, attempt: 1 }],
+              transcripts: [{ run, attempt: 1 }],
             },
             // The reason comes from the removal event, which still holds it.
             removed: {
@@ -839,9 +883,16 @@ describe('withStructure', () => {
               reason: 'second',
             },
           })
-          assert.deepStrictEqual(yield* verify, { fits: true, events: 5 })
-          // The reason of a removal that was removed is in no table.
-          assert.deepStrictEqual(yield* tablesHolding(owner, 'first'), [])
+          assert.deepStrictEqual(yield* verify(task), {
+            fits: true,
+            events: created + 5,
+          })
+          // The reason of a removal that was removed is in no table. The
+          // files of the definition hold the word `first`, and not the reason.
+          assert.deepStrictEqual(
+            yield* tablesHolding(owner, 'removed first'),
+            [],
+          )
         }),
       ),
   )
@@ -851,47 +902,50 @@ describe('withStructure', () => {
 // owner, as someone who changes stored rows would.
 const markByHand = (
   owner: Statements,
+  task: string,
   cursor: string,
   removed: Readonly<Record<string, unknown>>,
 ) =>
   owner.query(
     `update events set payload = $3::jsonb, salt = null, removed = true
       where task = $1 and cursor = $2`,
-    [ids.task, cursor, JSON.stringify({ removed })],
+    [task, cursor, JSON.stringify({ removed })],
   )
 
 describe('the check of a thread after removals', () => {
   it.effect('holds for definition after task.created was removed', () =>
-    Effect.gen(function* () {
-      const database = yield* testDatabase
-      yield* Effect.gen(function* () {
-        const { project } = yield* applyFixture()
-        const { task, created } = yield* insertStartedTask(database, project)
-        const reply = yield* removePayload(task, created.cursor, 'GDPR', bob)
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const [first] = yield* thread(task)
+        const reply = yield* removePayload(
+          task,
+          first?.cursor ?? '',
+          'GDPR',
+          bob,
+        )
         assert.isTrue(reply.removed)
-        assert.deepStrictEqual(yield* verifyThread(database.app, task), {
+        assert.deepStrictEqual(yield* verifyThread(app, task), {
           fits: true,
-          events: 2,
+          events: created + 1,
         })
-      }).pipe(
-        Effect.provideService(Database, database.app),
-        Effect.provide(testTransactionClock),
-      )
-    }),
+      }),
+    ),
   )
 
   it.effect('names a mark that no removal event names', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
-        yield* comment('first')
-        const second = yield* comment('second')
-        const third = yield* comment('third')
-        yield* markByHand(owner, second.cursor, {
+        const { task } = yield* createProjectAndTask
+        yield* comment(task, 'first')
+        const second = yield* comment(task, 'second')
+        const third = yield* comment(task, 'third')
+        yield* markByHand(owner, task, second.cursor, {
           at: '1970-01-01T00:00:00.000Z',
           by: bob,
           cursor: third.cursor,
         })
-        assert.deepStrictEqual(yield* verify, {
+        assert.deepStrictEqual(yield* verify(task), {
           fits: false,
           cursor: second.cursor,
           type: 'comment.added',
@@ -906,14 +960,17 @@ describe('the check of a thread after removals', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          yield* insertRun(owner)
-          const { end } = yield* attempt(ids.run, 1)
-          yield* markByHand(owner, end.cursor, {
+          const { task } = yield* createProjectAndTask
+          const run = yield* queuedRun(task)
+          const { end } = yield* attempt(task, run, 1)
+          // The mark takes the state of the run out of the thread.
+          yield* byHand(owner, task, 'the end of the run is marked by hand')
+          yield* markByHand(owner, task, end.cursor, {
             at: '1970-01-01T00:00:00.000Z',
             by: bob,
             cursor: end.cursor,
           })
-          assert.deepStrictEqual(yield* verify, {
+          assert.deepStrictEqual(yield* verify(task), {
             fits: false,
             cursor: end.cursor,
             type: 'run.ended',
@@ -938,20 +995,21 @@ describe('the check of a thread after removals', () => {
     ({ member, value }) =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          const target = yield* comment('the token is 1234')
-          const other = yield* comment('another token')
+          const { task } = yield* createProjectAndTask
+          const target = yield* comment(task, 'the token is 1234')
+          const other = yield* comment(task, 'another token')
           yield* TestClock.adjust('1 minute')
-          yield* remove(target.cursor)
-          const removal = (yield* thread).at(-1)
+          yield* remove(task, target.cursor)
+          const removal = (yield* thread(task)).at(-1)
           // A second removal, whose event the changed mark can name.
-          yield* remove(other.cursor)
-          const second = (yield* thread).at(-1)
+          yield* remove(task, other.cursor)
+          const second = (yield* thread(task)).at(-1)
           const change = owner.query(
             `update events
                 set payload = jsonb_set(payload, $3::text[], $4::jsonb)
               where task = $1 and cursor = $2`,
             [
-              ids.task,
+              task,
               target.cursor,
               `{removed,${member}}`,
               value ?? JSON.stringify(second?.cursor),
@@ -963,11 +1021,17 @@ describe('the check of a thread after removals', () => {
             type: 'comment.added',
             field: 'removed',
           } as const
-          assert.deepStrictEqual(yield* verify, { fits: true, events: 4 })
-          yield* remove(removal?.cursor ?? '')
-          assert.deepStrictEqual(yield* verify, { fits: true, events: 5 })
+          assert.deepStrictEqual(yield* verify(task), {
+            fits: true,
+            events: created + 4,
+          })
+          yield* remove(task, removal?.cursor ?? '')
+          assert.deepStrictEqual(yield* verify(task), {
+            fits: true,
+            events: created + 5,
+          })
           yield* change
-          assert.deepStrictEqual(yield* verify, changed)
+          assert.deepStrictEqual(yield* verify(task), changed)
         }),
       ),
   )
@@ -979,8 +1043,9 @@ describe('the check of a thread after removals', () => {
     () =>
       withStore(({ app }) =>
         Effect.gen(function* () {
-          const target = yield* comment('the token is 1234')
-          yield* comment('after')
+          const { task } = yield* createProjectAndTask
+          const target = yield* comment(task, 'the token is 1234')
+          yield* comment(task, 'after')
           // A connection that lets a removal in after the first statement
           // of the check that reads the removal events.
           let removed = false
@@ -990,7 +1055,7 @@ describe('the check of a thread after removals', () => {
                 const rows = yield* app.query(text, parameters)
                 if (!removed && text.includes(`'payload.removed'`)) {
                   removed = true
-                  yield* remove(target.cursor).pipe(
+                  yield* remove(task, target.cursor).pipe(
                     Effect.provideService(Database, app),
                     Effect.provide(testTransactionClock),
                     Effect.orDie,
@@ -999,9 +1064,9 @@ describe('the check of a thread after removals', () => {
                 return rows
               }),
           }
-          assert.deepStrictEqual(yield* verifyThread(between, ids.task), {
+          assert.deepStrictEqual(yield* verifyThread(between, task), {
             fits: true,
-            events: 3,
+            events: created + 3,
           })
           assert.isTrue(removed)
         }),
@@ -1011,19 +1076,20 @@ describe('the check of a thread after removals', () => {
   it.effect('names a removal event whose kept was changed by hand', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
-        const submitted = yield* appendOne({
+        const { task } = yield* createProjectAndTask
+        const submitted = yield* appendOne(task, {
           type: 'result.submitted',
           payload: { stage: 'planning', result: 'yes' },
           actor: engine,
         })
-        yield* remove(submitted.cursor)
-        const removal = (yield* thread).at(-1)
+        yield* remove(task, submitted.cursor)
+        const removal = (yield* thread(task)).at(-1)
         yield* owner.query(
           `update events set payload = jsonb_set(payload, '{kept,stage}', '"review"')
             where task = $1 and cursor = $2`,
-          [ids.task, removal?.cursor],
+          [task, removal?.cursor],
         )
-        assert.deepStrictEqual(yield* verify, {
+        assert.deepStrictEqual(yield* verify(task), {
           fits: false,
           cursor: removal?.cursor ?? '',
           type: 'payload.removed',

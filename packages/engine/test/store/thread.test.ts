@@ -1,30 +1,35 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, DateTime, Effect, Exit } from 'effect'
+import { createTask } from '../../src/engine/create.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import { newId } from '../../src/store/ids.ts'
 import { NotFoundError } from '../../src/store/not-found.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
-import { alice, comment, ids, insertTask, withStore } from '../helpers/store.ts'
+import { createProjectAndTask, newTask, queuedRun } from '../helpers/engine.ts'
+import { alice, comment, withStore } from '../helpers/store.ts'
 
 describe('reading a thread', () => {
   it.effect('reads after a cursor, oldest first', () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        const first = yield* comment('first')
-        const second = yield* comment('second')
-        const third = yield* comment('third')
-        assert.deepStrictEqual(yield* readThread(app, ids.task), [
+        const { task } = yield* createProjectAndTask
+        const before = yield* readThread(app, task)
+        const first = yield* comment(task, 'first')
+        const second = yield* comment(task, 'second')
+        const third = yield* comment(task, 'third')
+        assert.deepStrictEqual(yield* readThread(app, task), [
+          ...before,
           first,
           second,
           third,
         ])
         assert.deepStrictEqual(
-          yield* readThread(app, ids.task, { after: first.cursor }),
+          yield* readThread(app, task, { after: first.cursor }),
           [second, third],
         )
         assert.deepStrictEqual(
-          yield* readThread(app, ids.task, { after: third.cursor }),
+          yield* readThread(app, task, { after: third.cursor }),
           [],
         )
       }),
@@ -36,9 +41,13 @@ describe('reading a thread', () => {
     () =>
       withStore(({ app }) =>
         Effect.gen(function* () {
-          yield* withTask(ids.task, ({ append }) =>
+          const { task } = yield* createProjectAndTask
+          const before = (yield* readThread(app, task)).length
+          // The events of the engine and the comments fill a page and one
+          // more.
+          yield* withTask(task, ({ append }) =>
             Effect.forEach(
-              Array.from({ length: 501 }, (_, index) => `${index}`),
+              Array.from({ length: 501 - before }, (_, index) => `${index}`),
               (text) =>
                 append({
                   type: 'comment.added',
@@ -47,13 +56,13 @@ describe('reading a thread', () => {
                 }),
             ),
           )
-          const page = yield* readThread(app, ids.task)
+          const page = yield* readThread(app, task)
           assert.strictEqual(page.length, 500)
           const last = page[499]
-          const next = yield* readThread(app, ids.task, { after: last?.cursor })
+          const next = yield* readThread(app, task, { after: last?.cursor })
           assert.deepStrictEqual(
             next.map((event) => event.payload),
-            [{ text: '500' }],
+            [{ text: `${500 - before}` }],
           )
           assert.strictEqual(next[0]?.prev_hash, last?.hash)
         }),
@@ -63,12 +72,13 @@ describe('reading a thread', () => {
   it.effect('reads a page of the size that the caller gives', () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        const first = yield* comment('first')
-        const second = yield* comment('second')
-        yield* comment('third')
-        assert.deepStrictEqual(yield* readThread(app, ids.task, { limit: 2 }), [
-          first,
-          second,
+        const { task } = yield* createProjectAndTask
+        const [created, entered] = yield* readThread(app, task)
+        yield* comment(task, 'first')
+        yield* comment(task, 'second')
+        assert.deepStrictEqual(yield* readThread(app, task, { limit: 2 }), [
+          created,
+          entered,
         ])
       }),
     ),
@@ -81,8 +91,9 @@ describe('reading a thread', () => {
     (limit) =>
       withStore(({ app }) =>
         Effect.gen(function* () {
-          yield* comment('first')
-          const exit = yield* Effect.exit(readThread(app, ids.task, { limit }))
+          const { task } = yield* createProjectAndTask
+          yield* comment(task, 'first')
+          const exit = yield* Effect.exit(readThread(app, task, { limit }))
           assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause))
           if (Exit.isFailure(exit)) {
             const { message } = Cause.squash(exit.cause) as Error
@@ -96,13 +107,15 @@ describe('reading a thread', () => {
   it.effect('reads a page of one event and of 500', () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        const first = yield* comment('first')
-        yield* comment('second')
-        assert.deepStrictEqual(yield* readThread(app, ids.task, { limit: 1 }), [
-          first,
+        const { task } = yield* createProjectAndTask
+        const [created] = yield* readThread(app, task)
+        yield* comment(task, 'first')
+        yield* comment(task, 'second')
+        assert.deepStrictEqual(yield* readThread(app, task, { limit: 1 }), [
+          created,
         ])
-        const page = yield* readThread(app, ids.task, { limit: 500 })
-        assert.strictEqual(page.length, 2)
+        const page = yield* readThread(app, task, { limit: 500 })
+        assert.strictEqual(page.length, 5)
       }),
     ),
   )
@@ -110,7 +123,10 @@ describe('reading a thread', () => {
   it.effect('reads one class alone', () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
-        const first = yield* comment('first')
+        const { task } = yield* createProjectAndTask
+        const run = yield* queuedRun(task)
+        const engine = yield* readThread(app, task)
+        const first = yield* comment(task, 'first')
         // A stream event by hand, at a position that leaves a gap.
         yield* owner.query(
           `insert into events
@@ -120,9 +136,9 @@ describe('reading a thread', () => {
                    '{"kind":"agent","id":"planner"}', 'agent', $3, 1,
                    '{"text":"x"}', $4, $5, $5, 1, $5, $6)`,
           [
-            ids.task,
-            cursorOf(ids.task, 10),
-            ids.run,
+            task,
+            cursorOf(task, 10),
+            run,
             '0'.repeat(32),
             'a'.repeat(64),
             new Date(0),
@@ -130,18 +146,18 @@ describe('reading a thread', () => {
         )
         yield* owner.query(
           'update tasks set next_position = 11 where id = $1',
-          [ids.task],
+          [task],
         )
-        const last = yield* comment('last')
-        const process = yield* readThread(app, ids.task, { class: 'process' })
-        assert.deepStrictEqual(process, [first, last])
-        const stream = yield* readThread(app, ids.task, { class: 'stream' })
+        const last = yield* comment(task, 'last')
+        const process = yield* readThread(app, task, { class: 'process' })
+        assert.deepStrictEqual(process, [...engine, first, last])
+        const stream = yield* readThread(app, task, { class: 'stream' })
         assert.deepStrictEqual(
           stream.map((event) => event.cursor),
-          [cursorOf(ids.task, 10)],
+          [cursorOf(task, 10)],
         )
         assert.strictEqual(
-          (yield* readThread(app, ids.task, { after: first.cursor })).length,
+          (yield* readThread(app, task, { after: first.cursor })).length,
           2,
         )
       }),
@@ -151,8 +167,9 @@ describe('reading a thread', () => {
   it.effect('gives an event without its position', () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* comment('first')
-        const [event] = yield* readThread(app, ids.task)
+        const { task } = yield* createProjectAndTask
+        yield* comment(task, 'first')
+        const event = (yield* readThread(app, task)).at(-1)
         assert.deepStrictEqual(Object.keys(event ?? {}).sort(), [
           'actor',
           'at',
@@ -174,14 +191,14 @@ describe('reading a thread', () => {
   )
 
   it.effect('refuses a cursor of another task and a made-up cursor', () =>
-    withStore(({ app, owner }) =>
+    withStore(({ app }) =>
       Effect.gen(function* () {
-        const other = yield* newId('tsk', DateTime.makeUnsafe(0))
-        yield* insertTask(owner, { id: other, number: 2 })
-        yield* comment('first')
-        const elsewhere = yield* comment('elsewhere', other)
+        const { project, task } = yield* createProjectAndTask
+        const other = yield* createTask(newTask(project))
+        yield* comment(task, 'first')
+        const elsewhere = yield* comment(other.id, 'elsewhere')
         for (const after of [elsewhere.cursor, 'e1.00000000', 'first']) {
-          const error = yield* Effect.flip(readThread(app, ids.task, { after }))
+          const error = yield* Effect.flip(readThread(app, task, { after }))
           assert.instanceOf(error, CursorError)
           assert.strictEqual(error._tag, 'CursorError')
         }

@@ -1,6 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, DateTime, Deferred, Effect, Exit, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
+import { createTask } from '../../src/engine/create.ts'
 import { CanonicalError } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -9,21 +10,14 @@ import { NotFoundError } from '../../src/store/not-found.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
-import {
-  alice,
-  comment,
-  ids,
-  insertRun,
-  insertTask,
-  withStore,
-} from '../helpers/store.ts'
+import { createProjectAndTask, newTask, queuedRun } from '../helpers/engine.ts'
+import { alice, comment, withStore } from '../helpers/store.ts'
 
 const zeros = '0'.repeat(64)
 
-// The thread of the task of the helpers, as a client reads it.
-const thread = Effect.flatMap(Database, (database) =>
-  readThread(database, ids.task),
-)
+// The thread of the task, as a client reads it.
+const thread = (task: string) =>
+  Effect.flatMap(Database, (database) => readThread(database, task))
 
 // The message of the defect that an effect died with.
 const defectOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -52,9 +46,11 @@ describe('a change to a task', () => {
   it.effect('appends an event with the time of the context', () =>
     withStore(() =>
       Effect.gen(function* () {
+        const { task: id } = yield* createProjectAndTask
+        const before = yield* thread(id)
         yield* TestClock.adjust('5 seconds')
         const { task, at, event } = yield* withTask(
-          ids.task,
+          id,
           ({ task, at, append }) =>
             Effect.map(
               append({
@@ -65,10 +61,10 @@ describe('a change to a task', () => {
               (event) => ({ task, at, event }),
             ),
         )
-        assert.strictEqual(task.id, ids.task)
+        assert.strictEqual(task.id, id)
         assert.strictEqual(DateTime.toEpochMillis(at), 5_000)
         assert.strictEqual(event.at, '1970-01-01T00:00:05.000Z')
-        assert.strictEqual(event.task, ids.task)
+        assert.strictEqual(event.task, id)
         assert.strictEqual(event.type, 'comment.added')
         assert.strictEqual(event.class, 'process')
         assert.strictEqual(event.v, 1)
@@ -77,12 +73,14 @@ describe('a change to a task', () => {
         assert.deepStrictEqual(event.actor, alice)
         assert.deepStrictEqual(event.payload, { text: 'Looks good.' })
         assert.match(event.salt ?? '', /^[0-9a-f]{32}$/)
-        assert.strictEqual(event.prev_hash, zeros)
+        // The chain begins at zeros, and the event follows the end of it.
+        assert.strictEqual(before[0]?.prev_hash, zeros)
+        assert.strictEqual(event.prev_hash, before.at(-1)?.hash)
         assert.isFalse('run' in event || 'attempt' in event)
-        assert.deepStrictEqual(yield* thread, [event])
+        assert.deepStrictEqual(yield* thread(id), [...before, event])
         // The time of the last change of the task is the time of the event.
         yield* TestClock.adjust('1 second')
-        const updated = yield* withTask(ids.task, ({ task }) =>
+        const updated = yield* withTask(id, ({ task }) =>
           Effect.succeed(task.updatedAt),
         )
         assert.strictEqual(DateTime.toEpochMillis(updated), 5_000)
@@ -91,23 +89,25 @@ describe('a change to a task', () => {
   )
 
   it.effect('gives an event the trust level, the run and the attempt', () =>
-    withStore(({ owner }) =>
+    withStore(() =>
       Effect.gen(function* () {
-        yield* insertRun(owner)
-        const event = yield* withTask(ids.task, ({ append }) =>
+        const { task } = yield* createProjectAndTask
+        const run = yield* queuedRun(task)
+        const before = yield* thread(task)
+        const event = yield* withTask(task, ({ append }) =>
           append({
             type: 'comment.added',
             payload: { text: 'Done.' },
             actor: { kind: 'agent', id: 'planner' },
             trust: 'agent',
-            run: ids.run,
+            run,
             attempt: 2,
           }),
         )
         assert.strictEqual(event.trust, 'agent')
-        assert.strictEqual(event.run, ids.run)
+        assert.strictEqual(event.run, run)
         assert.strictEqual(event.attempt, 2)
-        assert.deepStrictEqual(yield* thread, [event])
+        assert.deepStrictEqual(yield* thread(task), [...before, event])
       }),
     ),
   )
@@ -115,15 +115,16 @@ describe('a change to a task', () => {
   it.effect(
     'dies when an event names a run that is not a run of its task, and writes nothing',
     () =>
-      withStore(({ owner }) =>
+      withStore(() =>
         Effect.gen(function* () {
+          const { project, task } = yield* createProjectAndTask
           // A run of a second task: a removal of an event that named it
           // would give up the transcripts of that other task.
-          const other = yield* newId('tsk', DateTime.makeUnsafe(0))
-          yield* insertTask(owner, { id: other, number: 2 })
-          yield* insertRun(owner, { task: other })
+          const other = yield* createTask(newTask(project))
+          const elsewhere = yield* queuedRun(other.id)
+          const before = yield* thread(task)
           const queued = (run: string) =>
-            withTask(ids.task, ({ append }) =>
+            withTask(task, ({ append }) =>
               append({
                 type: 'run.queued',
                 payload: { stage: 'plan', entry: 1, kind: 'agent' },
@@ -132,15 +133,15 @@ describe('a change to a task', () => {
               }),
             )
           assert.include(
-            yield* defectOf(queued(ids.run)),
-            `names the run ${ids.run}, which is no run of the task ${ids.task}`,
+            yield* defectOf(queued(elsewhere)),
+            `names the run ${elsewhere}, which is no run of the task ${task}`,
           )
           const missing = 'run_01m904j938e4ysf3bc1z9s07zk'
           assert.include(
             yield* defectOf(queued(missing)),
-            `names the run ${missing}, which is no run of the task ${ids.task}`,
+            `names the run ${missing}, which is no run of the task ${task}`,
           )
-          assert.deepStrictEqual(yield* thread, [])
+          assert.deepStrictEqual(yield* thread(task), before)
         }),
       ),
   )
@@ -164,9 +165,11 @@ describe('a change to a task', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const first = yield* comment('first')
+          const { task } = yield* createProjectAndTask
+          const before = yield* thread(task)
+          const first = yield* comment(task, 'first')
           const failed = yield* Effect.flip(
-            withTask(ids.task, ({ append }) =>
+            withTask(task, ({ append }) =>
               append({
                 type: 'comment.added',
                 payload: { text: 'second' },
@@ -175,10 +178,13 @@ describe('a change to a task', () => {
             ),
           )
           assert.strictEqual(failed, 'stopped')
-          assert.deepStrictEqual(yield* thread, [first])
-          const third = yield* comment('third')
+          assert.deepStrictEqual(yield* thread(task), [...before, first])
+          const third = yield* comment(task, 'third')
           assert.strictEqual(third.prev_hash, first.hash)
-          assert.strictEqual(third.cursor, (yield* thread)[1]?.cursor)
+          assert.strictEqual(
+            third.cursor,
+            (yield* thread(task))[before.length + 1]?.cursor,
+          )
         }),
       ),
   )
@@ -186,11 +192,12 @@ describe('a change to a task', () => {
   it.effect('dies when the body saved the task and appended nothing', () =>
     withStore(() =>
       Effect.gen(function* () {
+        const { task: id } = yield* createProjectAndTask
         const message = yield* defectOf(
-          withTask(ids.task, ({ save }) => save({ title: 'Renamed' })),
+          withTask(id, ({ save }) => save({ title: 'Renamed' })),
         )
         assert.include(message, 'appended no event')
-        const title = yield* withTask(ids.task, ({ task }) =>
+        const title = yield* withTask(id, ({ task }) =>
           Effect.succeed(task.title),
         )
         assert.strictEqual(title, 'Add a health check')
@@ -201,8 +208,9 @@ describe('a change to a task', () => {
   it.effect('keeps a save together with its event', () =>
     withStore(() =>
       Effect.gen(function* () {
+        const { task: id } = yield* createProjectAndTask
         yield* TestClock.adjust('3 seconds')
-        yield* withTask(ids.task, ({ save, append }) =>
+        yield* withTask(id, ({ save, append }) =>
           Effect.andThen(
             save({ title: 'Add a health check route' }),
             append({
@@ -212,9 +220,7 @@ describe('a change to a task', () => {
             }),
           ),
         )
-        const task = yield* withTask(ids.task, ({ task }) =>
-          Effect.succeed(task),
-        )
+        const task = yield* withTask(id, ({ task }) => Effect.succeed(task))
         assert.strictEqual(task.title, 'Add a health check route')
         assert.strictEqual(DateTime.toEpochMillis(task.updatedAt), 3_000)
       }),
@@ -224,18 +230,20 @@ describe('a change to a task', () => {
   it.effect('lets a body that only reads pass', () =>
     withStore(() =>
       Effect.gen(function* () {
-        const state = yield* withTask(ids.task, ({ task }) =>
+        const { task: id } = yield* createProjectAndTask
+        const before = yield* thread(id)
+        const state = yield* withTask(id, ({ task }) =>
           Effect.succeed(task.state),
         )
         assert.strictEqual(state, 'open')
-        assert.deepStrictEqual(yield* thread, [])
+        assert.deepStrictEqual(yield* thread(id), before)
       }),
     ),
   )
 
   it('takes a body that needs no service', () => {
     const change = withTask(
-      ids.task,
+      'tsk_01m904g9m0fparxt416r4hcvvb',
       () =>
         // @ts-expect-error The body of a change takes no service.
         // @effect-diagnostics-next-line missingEffectContext:off
@@ -251,9 +259,11 @@ describe('append', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
+          const { task } = yield* createProjectAndTask
+          const before = yield* thread(task)
           // One of the seven types of 0.2.
           const message = yield* defectOf(
-            withTask(ids.task, ({ append }) =>
+            withTask(task, ({ append }) =>
               append({
                 type: 'task.read',
                 payload: {},
@@ -262,7 +272,7 @@ describe('append', () => {
             ),
           )
           assert.include(message, 'task.read')
-          assert.deepStrictEqual(yield* thread, [])
+          assert.deepStrictEqual(yield* thread(task), before)
         }),
       ),
   )
@@ -276,8 +286,10 @@ describe('append', () => {
     ({ payload }) =>
       withStore(() =>
         Effect.gen(function* () {
+          const { task } = yield* createProjectAndTask
+          const before = yield* thread(task)
           const message = yield* defectOf(
-            withTask(ids.task, ({ append }) =>
+            withTask(task, ({ append }) =>
               append({
                 type: 'comment.added',
                 payload,
@@ -286,7 +298,7 @@ describe('append', () => {
             ),
           )
           assert.include(message, 'comment.added')
-          assert.deepStrictEqual(yield* thread, [])
+          assert.deepStrictEqual(yield* thread(task), before)
         }),
       ),
   )
@@ -296,10 +308,14 @@ describe('append', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const error = yield* Effect.flip(comment('half of a pair: \uD800'))
+          const { task } = yield* createProjectAndTask
+          const before = yield* thread(task)
+          const error = yield* Effect.flip(
+            comment(task, 'half of a pair: \uD800'),
+          )
           assert.instanceOf(error, CanonicalError)
           assert.strictEqual(error.at, '/text')
-          assert.deepStrictEqual(yield* thread, [])
+          assert.deepStrictEqual(yield* thread(task), before)
         }),
       ),
   )
@@ -310,8 +326,9 @@ describe('append', () => {
   it.effect('takes a payload whose canonical form is at the limit', () =>
     withStore(() =>
       Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
         const text = 'x'.repeat(defaults.thread.payload - around)
-        const event = yield* comment(text)
+        const event = yield* comment(task, text)
         assert.deepStrictEqual(event.payload, { text })
       }),
     ),
@@ -332,10 +349,12 @@ describe('append', () => {
     ({ text }) =>
       withStore(() =>
         Effect.gen(function* () {
-          const message = yield* defectOf(comment(text))
+          const { task } = yield* createProjectAndTask
+          const before = yield* thread(task)
+          const message = yield* defectOf(comment(task, text))
           assert.include(message, 'comment.added')
           assert.include(message, `${defaults.thread.payload} bytes`)
-          assert.deepStrictEqual(yield* thread, [])
+          assert.deepStrictEqual(yield* thread(task), before)
         }),
       ),
   )
@@ -343,8 +362,9 @@ describe('append', () => {
   it.effect('gives two events with the same payload two salts and hashes', () =>
     withStore(() =>
       Effect.gen(function* () {
-        const a = yield* comment('x')
-        const b = yield* comment('x')
+        const { task } = yield* createProjectAndTask
+        const a = yield* comment(task, 'x')
+        const b = yield* comment(task, 'x')
         assert.notStrictEqual(a.salt, b.salt)
         assert.notStrictEqual(a.payload_hash, b.payload_hash)
         // The SHA-256 of the canonical form of { "text": "x" } alone.
@@ -358,13 +378,16 @@ describe('append', () => {
   it.effect('chains twenty writes to one task at the same moment', () =>
     withStore(() =>
       Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const before = yield* thread(task)
         const texts = Array.from({ length: 20 }, (_, index) => `${index}`)
-        yield* Effect.forEach(texts, (text) => comment(text), {
+        yield* Effect.forEach(texts, (text) => comment(task, text), {
           concurrency: 'unbounded',
         })
-        const events = yield* thread
-        assert.strictEqual(events.length, 20)
-        assert.strictEqual(new Set(events.map((e) => e.cursor)).size, 20)
+        const events = yield* thread(task)
+        const length = before.length + 20
+        assert.strictEqual(events.length, length)
+        assert.strictEqual(new Set(events.map((e) => e.cursor)).size, length)
         assert.deepStrictEqual(
           events.map((event) => event.prev_hash),
           [zeros, ...events.slice(0, -1).map((event) => event.hash)],
@@ -378,10 +401,11 @@ describe('the time of a change', () => {
   it.effect('is read after the wait for the lock', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
         const locked = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
         const holder = yield* Effect.forkChild(
-          withTask(ids.task, () =>
+          withTask(task, () =>
             Effect.andThen(
               Deferred.succeed(locked, undefined),
               Deferred.await(release),
@@ -390,7 +414,7 @@ describe('the time of a change', () => {
         )
         yield* Deferred.await(locked)
         const waiter = yield* Effect.forkChild(
-          withTask(ids.task, ({ at }) => Effect.succeed(at)),
+          withTask(task, ({ at }) => Effect.succeed(at)),
         )
         yield* untilWaitingForLock(owner)
         yield* TestClock.adjust('5 seconds')
@@ -411,10 +435,11 @@ describe('the time of a change', () => {
       withStore(
         ({ owner }) =>
           Effect.gen(function* () {
+            const { task } = yield* createProjectAndTask
             const locked = yield* Deferred.make<void>()
             const release = yield* Deferred.make<void>()
             const holder = yield* Effect.forkChild(
-              withTask(ids.task, () =>
+              withTask(task, () =>
                 Effect.andThen(
                   Deferred.succeed(locked, undefined),
                   Deferred.await(release),
@@ -423,7 +448,7 @@ describe('the time of a change', () => {
             )
             yield* Deferred.await(locked)
             const waiter = yield* Effect.forkChild(
-              withTask(ids.task, ({ tx, at }) =>
+              withTask(task, ({ tx, at }) =>
                 tx.query('select now() as begun').pipe(
                   Effect.map(([row]) => ({
                     at: DateTime.toEpochMillis(at),
