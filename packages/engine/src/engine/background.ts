@@ -18,7 +18,6 @@ import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { addComment, refuseEnded } from './move.ts'
 import { needsOf } from './needs.ts'
-import { readState } from './state.ts'
 import { walk } from './walk.ts'
 
 /** An action in the background, as its row names it. */
@@ -122,8 +121,7 @@ export const workStep = Effect.gen(function* () {
  * Arms every action of the task that failed for good again, in one change:
  * the rows have no attempts and are due at once, and the change appends
  * `background.armed` and the comment. A task that needed a decision for
- * `engine_fault` goes back to where it stood: blocked when it stands at no
- * stage, since only a blocked task stands at none, and open otherwise. The
+ * `engine_fault` is blocked again, since only a blocked task gets it. The
  * next step of a worker runs the rows. A task without such a row, and a
  * finished or cancelled task, are refused, and nothing is written.
  */
@@ -153,15 +151,9 @@ export const armActions = (input: TaskArm) =>
       const [row] = yield* tx.query('select reason from tasks where id = $1', [
         task.id,
       ])
-      if (task.state !== 'needs_decision' || row?.reason !== 'engine_fault') {
-        return
+      if (task.state === 'needs_decision' && row?.reason === 'engine_fault') {
+        yield* save({ state: 'blocked', reason: null })
       }
-      const { stage } = yield* readState(tx, task.id)
-      yield* save({
-        state: stage === undefined ? 'blocked' : 'open',
-        reason: null,
-      })
-      yield* walk(context)
     }),
   )
 
@@ -185,7 +177,8 @@ const faultOf = (cause: Cause.Cause<unknown>): string => {
 // workers can take the same row, and the attempt that failed for both counts
 // once. Before the last attempt the row waits for its pause. After it, the
 // row has failed for good: the change appends `background.failed`, and a
-// task that is open or blocked needs a decision.
+// blocked task needs a decision. Why only a blocked task: an unblock action
+// does nothing to any other, so its failure stops none and ends no run.
 const countFailure = (action: BackgroundAction, seen: number, fault: string) =>
   withTask(action.task, (context) =>
     Effect.gen(function* () {
@@ -217,9 +210,8 @@ const countFailure = (action: BackgroundAction, seen: number, fault: string) =>
         payload: { kind: action.kind, attempts, fault },
         actor: engine,
       })
-      if (task.state === 'open' || task.state === 'blocked') {
-        const { stage } = yield* readState(tx, task.id)
-        yield* needDecision(context, 'engine_fault', stage)
+      if (task.state === 'blocked') {
+        yield* needDecision(context, 'engine_fault', undefined)
       }
     }),
   )

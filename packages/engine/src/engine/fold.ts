@@ -209,10 +209,9 @@ export function foldEvents(
         state = 'finished'
         break
       case 'background.armed':
-        // The task goes back to where it stood: only a blocked task stands
-        // at no stage.
+        // Only a blocked task needs a decision for `engine_fault`.
         if (state === 'needs_decision' && reason === 'engine_fault') {
-          state = stage === null ? 'blocked' : 'open'
+          state = 'blocked'
           reason = null
         }
         break

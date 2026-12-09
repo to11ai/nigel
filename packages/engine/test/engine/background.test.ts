@@ -240,6 +240,43 @@ describe('a background action that fails', () => {
     ),
   )
 
+  // Why: an unblock action does nothing to a task that is not blocked, so
+  // its failure stops no such task and ends none of its runs.
+  it.effect('leaves a task that is not blocked as it is', () =>
+    withStore(({ owner }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(solo)
+        const needed = yield* createTask(newTask(project))
+        const { id } = yield* createTask(newTask(project))
+        yield* owner.query(
+          `insert into background (task, kind, key, at)
+           values ($1, 'unblock', $2, to_timestamp(0))`,
+          [id, needed.id],
+        )
+        yield* owner.query('revoke delete on background from nigel_app')
+        for (let attempt = 1; attempt <= 8; attempt++) {
+          yield* workStep
+          yield* TestClock.adjust('10 minutes')
+        }
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(events.at(-1), {
+          type: 'background.failed',
+          payload: { kind: 'unblock', attempts: 8, fault: 'DatabaseError' },
+        })
+        assert.deepInclude(yield* stateOf(id), {
+          state: 'open',
+          reason: null,
+          stage: 'plan',
+        })
+        const [run] = yield* owner.query(
+          'select state from runs where task = $1',
+          [id],
+        )
+        assert.strictEqual(run?.state, 'queued')
+      }),
+    ),
+  )
+
   it.effect('cannot be armed when the task was cancelled', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {
