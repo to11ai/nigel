@@ -1,5 +1,6 @@
-// An owner moves or cancels a task (see Move, cancel and raise in the spec
-// of #5). Both end the live runs of the task in the same change.
+// An owner moves, cancels or raises the time budget of a task (see Move,
+// cancel and raise in the spec of #5). A move and a cancel end the live runs
+// of the task in the same change.
 
 import { Effect } from 'effect'
 import { quoted } from '../definition/words.ts'
@@ -17,6 +18,17 @@ import { walk } from './walk.ts'
 export interface TaskMove {
   readonly task: string
   readonly stage: string
+  /** Masked by the layer that calls, before it calls. */
+  readonly comment?: string | undefined
+  readonly writer: Writer
+  readonly actor: Actor
+}
+
+/** A raise of the limit of the active time of one task. */
+export interface TaskRaise {
+  readonly task: string
+  /** The whole new limit in milliseconds, above the time that is used. */
+  readonly durationMs: number
   /** Masked by the layer that calls, before it calls. */
   readonly comment?: string | undefined
   readonly writer: Writer
@@ -121,5 +133,56 @@ export const cancelTask = (input: TaskCancel) =>
         payload: {},
         actor: input.actor,
       })
+    }),
+  )
+
+/**
+ * Sets the limit of the active time of one task, in one change: the new
+ * limit is the whole limit, and it must be a whole number of milliseconds
+ * above the time that is used. It appends `budget.raised` with the old and
+ * the new limit, and the comment. A task that needed a decision for
+ * `budget_time` is open again, and the walk queues the run that waited. A
+ * task that needs a decision for another reason keeps it. A finished or
+ * cancelled task and any other value are refused, and nothing is written.
+ */
+export const raiseBudget = (input: TaskRaise) =>
+  withTask(input.task, (context) =>
+    Effect.gen(function* () {
+      const { tx, task, append, save } = context
+      yield* refuseEnded(context, 'raised')
+      const state = yield* readState(tx, task.id)
+      if (
+        !Number.isSafeInteger(input.durationMs) ||
+        input.durationMs <= state.activeMs
+      ) {
+        return yield* new TaskRefusedError({
+          input: 'duration',
+          message: `the limit of the task ${task.id} is a whole number of milliseconds above the ${state.activeMs} that it used, and ${input.durationMs} is not`,
+        })
+      }
+      const snapshot = yield* loadDefinition(
+        tx,
+        task.project,
+        task.definitionVersion,
+      )
+      const old =
+        state.timeLimitMs ?? snapshot.definition.project.budget.duration
+      yield* append({
+        type: 'budget.raised',
+        payload: {
+          ...(old === undefined ? {} : { old_ms: old }),
+          new_ms: input.durationMs,
+        },
+        actor: input.actor,
+      })
+      yield* addComment(context, input)
+      yield* save({ timeLimitMs: input.durationMs })
+      const [row] = yield* tx.query('select reason from tasks where id = $1', [
+        task.id,
+      ])
+      if (state.state === 'needs_decision' && row?.reason === 'budget_time') {
+        yield* save({ state: 'open', reason: null })
+        yield* walk(context)
+      }
     }),
   )

@@ -32,6 +32,8 @@ export interface ProcessState {
   rounds: Readonly<Record<string, number>>
   results: Readonly<Record<string, unknown>>
   activeMs: number
+  /** The limit of the active time that a raise set, in milliseconds. */
+  timeLimitMs: number | undefined
 }
 
 /** The state of a task in its process, as its row holds it. */
@@ -40,7 +42,8 @@ export const readState = Effect.fnUntraced(function* (
   task: string,
 ) {
   const [row] = yield* tx.query(
-    `select state, stage, course, visits, verdicts, rounds, results, active_ms
+    `select state, stage, course, visits, verdicts, rounds, results, active_ms,
+            time_limit_ms
        from tasks
       where id = $1`,
     [task],
@@ -54,6 +57,10 @@ export const readState = Effect.fnUntraced(function* (
     rounds: (row?.rounds ?? {}) as ProcessState['rounds'],
     results: (row?.results ?? {}) as ProcessState['results'],
     activeMs: Number(row?.active_ms ?? 0),
+    timeLimitMs:
+      row?.time_limit_ms === null || row?.time_limit_ms === undefined
+        ? undefined
+        : Number(row.time_limit_ms),
   } satisfies ProcessState
 })
 

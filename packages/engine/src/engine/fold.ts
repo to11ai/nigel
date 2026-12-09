@@ -39,6 +39,8 @@ export interface FoldedTask {
   readonly rounds: Readonly<Record<string, number>>
   readonly results: Readonly<Record<string, unknown>>
   readonly activeMs: number
+  /** The limit of the active time that a raise set, or null. */
+  readonly timeLimitMs: number | null
   /** The runs by their id. */
   readonly runs: Readonly<Record<string, FoldedRun>>
 }
@@ -77,6 +79,7 @@ export function foldEvents(
   }
   const results: Record<string, unknown> = {}
   let activeMs = 0
+  let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
   // The result of a stage is the result of its newest run of the entry.
   const keepResult = (name: string, entry: unknown) => {
@@ -195,6 +198,14 @@ export function foldEvents(
       case 'task.finished':
         state = 'finished'
         break
+      case 'budget.raised':
+        timeLimitMs = Number(payload.new_ms)
+        // A task that needed a decision for its time budget goes on.
+        if (state === 'needs_decision' && reason === 'budget_time') {
+          state = 'open'
+          reason = null
+        }
+        break
       case 'task.cancelled':
         state = 'cancelled'
         reason = null
@@ -227,6 +238,7 @@ export function foldEvents(
     rounds,
     results,
     activeMs,
+    timeLimitMs,
     runs: Object.fromEntries(
       [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
     ),

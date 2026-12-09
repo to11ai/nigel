@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "old_ms": {
+      "type": "integer",
+      "maximum": 9007199254740991,
+      "exclusiveMinimum": 0,
+      "description": "The limit of the active time before the raise, in milliseconds; nothing when the task had none."
+    },
+    "new_ms": {
+      "type": "integer",
+      "maximum": 9007199254740991,
+      "exclusiveMinimum": 0,
+      "description": "The new limit of the active time, in milliseconds."
+    }
+  },
+  "required": [
+    "new_ms"
+  ],
+  "additionalProperties": false
+}
