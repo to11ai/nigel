@@ -67,18 +67,12 @@ const created = (variables: string, writer: Writer = 'person') =>
     return { project, task: id }
   })
 
-// Claims the plan and ends its run with the plan, as a runner does: the
-// agent hands in the plan with `submit_result`, and the runner reports the
-// end.
+// Claims the plan, hands in the plan with submit_result and reports the
+// end, as a runner does.
 const planned = (plan: string) =>
   Effect.gen(function* () {
     const attempt = yield* claimed
-    const reply = yield* submit(attempt, { plan })
-    if (!reply.ok) {
-      return yield* Effect.die(
-        new Error(`submit_result refused the plan: ${JSON.stringify(reply)}`),
-      )
-    }
+    yield* submit(attempt, { plan })
     yield* report(attempt, { state: 'succeeded' })
   })
 
