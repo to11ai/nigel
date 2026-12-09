@@ -74,5 +74,47 @@
       },
       "hash": "ce8ed0419ed1fb7afd3f635b18358ef2914178f6e08faef81d993c4772f190ef"
     }
+  ],
+  "gate_digest": [
+    {
+      "input": {
+        "task": "tsk_01m904g9m0fparxt416r4hcvvb",
+        "gate": "plan_approval",
+        "entry": 1,
+        "subject": {
+          "summary": "Add a health check",
+          "steps": ["route", "test"]
+        }
+      },
+      "canonical": "{\"entry\":1,\"gate\":\"plan_approval\",\"subject\":{\"steps\":[\"route\",\"test\"],\"summary\":\"Add a health check\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
+      "digest": "74d983e7e6f90120cde28b6f6d5046258b7da1b4a49dc46387b95eeeede4f082"
+    },
+    {
+      "input": {
+        "task": "tsk_01m904g9m0fparxt416r4hcvvb",
+        "gate": "plan_approval",
+        "entry": 2,
+        "subject": {
+          "summary": "Add a health check",
+          "steps": ["route", "test"]
+        }
+      },
+      "canonical": "{\"entry\":2,\"gate\":\"plan_approval\",\"subject\":{\"steps\":[\"route\",\"test\"],\"summary\":\"Add a health check\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
+      "digest": "7a13ffa6da4900dffe2d64abc5ccb078c58550d199979030b9a0818587623759"
+    },
+    {
+      "input": {
+        "subject": {
+          "z": [{ "b": 2.5, "a": null }],
+          "ä": "Grüße aus 東京 ✓",
+          "a": { "y": true, "x": -0.25 }
+        },
+        "entry": 3,
+        "gate": "review",
+        "task": "tsk_01m904g9m0fparxt416r4hcvvb"
+      },
+      "canonical": "{\"entry\":3,\"gate\":\"review\",\"subject\":{\"a\":{\"x\":-0.25,\"y\":true},\"z\":[{\"a\":null,\"b\":2.5}],\"ä\":\"Grüße aus 東京 ✓\"},\"task\":\"tsk_01m904g9m0fparxt416r4hcvvb\"}",
+      "digest": "0426dc9622612d1ed73f3f0d8b1911f60ebd54884d1a7f987846adad6fe4dbd4"
+    }
   ]
 }
