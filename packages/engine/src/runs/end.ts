@@ -155,10 +155,15 @@ const actionErrors = Effect.fnUntraced(function* (
   handed: ActionResult,
 ) {
   const result = actionResult(handed)
-  const form = yield* Effect.result(canonical(result))
+  // Why the result as a member: `run.ended` holds it one level down, and
+  // the canonical form of that payload must take it.
+  const form = yield* Effect.result(canonical({ result }))
   if (form._tag === 'Failure') {
     return [
-      { path: form.failure.at || '/', message: form.failure.message },
+      {
+        path: form.failure.at.slice('/result'.length) || '/',
+        message: form.failure.message,
+      },
     ] satisfies ReadonlyArray<ResultError>
   }
   const limit = defaults.run.resultBytes

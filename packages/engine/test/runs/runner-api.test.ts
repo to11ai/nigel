@@ -445,6 +445,48 @@ describe('the end of an attempt', () => {
       ),
   )
 
+  // A result of n levels: the result itself, then n - 1 maps inside it.
+  const nested = (levels: number) => {
+    let inner: unknown = {}
+    for (let level = 2; level < levels; level += 1) inner = { a: inner }
+    return { coverage: 1, a: inner }
+  }
+
+  it.effect(
+    'takes a result that run.ended can hold one level deeper, and refuses one level more',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(checked)
+          const deepest = 63
+          // The older task is claimed first.
+          const refused = yield* createTask(newTask(project))
+          yield* TestClock.adjust('1 second')
+          const kept = yield* createTask(newTask(project))
+          const deep = yield* claimed
+          const from = yield* countOf(refused.id)
+          yield* report(deep, {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0, file: nested(deepest + 1) },
+          })
+          yield* report(yield* claimed, {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0, file: nested(deepest) },
+          })
+          const end = (yield* eventsOf(kept.id)).find(
+            ({ type }) => type === 'run.ended',
+          )
+          assert.deepInclude(end?.payload, { state: 'succeeded' })
+          const [rejected, ended] = yield* writtenFrom(refused.id, from)
+          assert.strictEqual(rejected?.type, 'result.rejected')
+          assert.deepInclude(ended?.payload, {
+            state: 'failed',
+            reason: 'result_invalid',
+          })
+        }),
+      ),
+  )
+
   it.effect('does not check the file of a failed command', () =>
     withStore(() =>
       Effect.gen(function* () {
