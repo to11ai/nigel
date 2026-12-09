@@ -1,13 +1,10 @@
 // The end of a run. The runner API records the end of an attempt through
-// `recordEnd`, behind the fence, and the tests call `endRun` directly.
+// `recordEnd`, behind the fence.
 
 import { Effect } from 'effect'
-import { Database } from '../store/database.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
-import { NotFoundError } from '../store/not-found.ts'
-import { type TaskContext, withTask } from '../store/with-task.ts'
-import { engine } from './enter.ts'
+import type { TaskContext } from '../store/with-task.ts'
 import { readState } from './state.ts'
 import { walk } from './walk.ts'
 
@@ -25,9 +22,6 @@ export interface RunEnd {
   readonly activeMs: number
 }
 
-// The states of a run that has not ended.
-const live = new Set(['queued', 'running', 'waiting', 'paused'])
-
 /**
  * Records the end of a run in the change of its task: the run keeps its
  * state, its result or its reason and its active time, has no holder and is
@@ -36,12 +30,19 @@ const live = new Set(['queued', 'running', 'waiting', 'paused'])
  * level of `run.ended` follows the writer of the result: `agent` for an agent
  * run, `external` for an action. With `afterEnd`, an event before it in
  * the change ended the attempt and counted its active time and its usage:
- * the caller gives 0 ms, and `run.ended` holds no usage.
+ * the caller gives 0 ms, and `run.ended` holds no usage. With `held`, the
+ * change ended an attempt that its runner still holds: the run keeps its
+ * holder and is not yet over, and `run.ended` holds no usage, as for a move.
  */
 export const recordEnd = Effect.fnUntraced(function* (
   context: TaskContext,
-  end: RunEnd & { readonly actor: Actor; readonly afterEnd?: boolean },
+  end: RunEnd & {
+    readonly actor: Actor
+    readonly afterEnd?: boolean
+    readonly held?: boolean
+  },
 ) {
+  const held = end.held === true
   const { tx, task, save, append } = context
   const [run] = yield* tx.query('select kind, usage from runs where id = $1', [
     end.run,
@@ -51,7 +52,8 @@ export const recordEnd = Effect.fnUntraced(function* (
   const reason = outcome.state === 'failed' ? outcome.reason : null
   yield* tx.query(
     `update runs set state = $2, result = $3, reason = $4,
-            active_ms = active_ms + $5, over = true, holder = null
+            active_ms = active_ms + $5, over = not $6,
+            holder = case when $6 then holder end
       where id = $1`,
     [
       end.run,
@@ -59,6 +61,7 @@ export const recordEnd = Effect.fnUntraced(function* (
       result === null ? null : JSON.stringify(result),
       reason,
       end.activeMs,
+      held,
     ],
   )
   const { activeMs } = yield* readState(tx, task.id)
@@ -72,6 +75,7 @@ export const recordEnd = Effect.fnUntraced(function* (
         : { reason: outcome.reason }),
       active_ms: end.activeMs,
       ...(end.afterEnd === true ||
+      held ||
       run?.usage === null ||
       run?.usage === undefined
         ? {}
@@ -84,32 +88,3 @@ export const recordEnd = Effect.fnUntraced(function* (
   })
   yield* walk(context)
 })
-
-/**
- * Records the end of a run under the lock of its task, with the engine as
- * its actor. The end of a run that has ended changes nothing.
- */
-export const endRun = (end: RunEnd) =>
-  Effect.gen(function* () {
-    const [found] = yield* (yield* Database).query(
-      'select task from runs where id = $1',
-      [end.run],
-    )
-    if (found === undefined) {
-      return yield* new NotFoundError({
-        what: 'run',
-        id: end.run,
-        message: `no run has the id ${end.run}`,
-      })
-    }
-    return yield* withTask(String(found.task), (context) =>
-      Effect.gen(function* () {
-        const [run] = yield* context.tx.query(
-          'select state from runs where id = $1',
-          [end.run],
-        )
-        if (!live.has(String(run?.state))) return
-        yield* recordEnd(context, { ...end, actor: engine })
-      }),
-    )
-  })
