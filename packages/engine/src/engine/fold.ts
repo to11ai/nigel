@@ -35,6 +35,13 @@ export interface FoldedRun {
   readonly usage: unknown
   /** The attempts whose lease ran out. */
   readonly lostAttempts: number
+  /** The attempts that its runner gave back. */
+  readonly giveBacks: number
+  /**
+   * The time before which no claim takes it after an attempt that could not
+   * run, or null.
+   */
+  readonly nextTry: string | null
 }
 
 /**
@@ -203,6 +210,8 @@ export function foldEvents(
           holder: null,
           usage: null,
           lostAttempts: 0,
+          giveBacks: 0,
+          nextTry: null,
           hasResult: false,
         })
         break
@@ -215,6 +224,7 @@ export function foldEvents(
           attempt: event.attempt ?? null,
           holder: typeof payload.runner === 'string' ? payload.runner : null,
           usage: noUsage,
+          nextTry: null,
         })
         break
       }
@@ -231,6 +241,26 @@ export function foldEvents(
           lostAttempts: run.lostAttempts + 1,
           activeMs: run.activeMs + spent,
           usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
+        })
+        break
+      }
+      case 'run.released':
+      case 'run.retried': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        // A give-back above the limit fails the run, which the run.ended
+        // after it says.
+        runs.set(event.run, {
+          ...run,
+          state: 'queued',
+          holder: null,
+          activeMs: run.activeMs + spent,
+          usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
+          ...(event.type === 'run.released'
+            ? { giveBacks: Number(payload.give_backs) }
+            : { nextTry: String(payload.next_try) }),
         })
         break
       }

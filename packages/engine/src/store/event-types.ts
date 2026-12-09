@@ -621,6 +621,53 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'run.released': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      runner: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The id of the runner that gave the attempt back.',
+      }),
+      give_backs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description:
+          'The attempts of the run that were given back, this one included.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
+    endsAttempt: true,
+  }),
+  'run.retried': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      reason: Schema.Literals([
+        'could_not_run',
+        'reported_could_not_run',
+      ]).annotate({
+        description: 'Why the attempt could not run.',
+      }),
+      next_try: Schema.String.check(
+        Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u),
+      ).annotate({
+        description:
+          'The time before which no claim takes the run for its next attempt.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
+    endsAttempt: true,
+  }),
   'run.spec': eventType({
     class: 'process',
     v: 1,

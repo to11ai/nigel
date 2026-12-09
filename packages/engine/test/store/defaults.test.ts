@@ -85,6 +85,16 @@ test('the lost attempts and the check of the leases are the ones of the table of
   )
 })
 
+test('the give-backs and the tries of a run that could not run are the ones of the table of default numbers', () => {
+  expect(defaultOf('Times a run can be given back')).toBe(
+    `${defaults.lease.giveBacks}`,
+  )
+  const { firstPauseMs, longestPauseMs, giveUpAfterMs } = defaults.couldNotRun
+  expect(defaultOf('A run that could not run is tried again')).toBe(
+    `after ${firstPauseMs / 1000} s, then after twice the pause before, ${longestPauseMs / 60_000} min at most, for ${giveUpAfterMs / 60_000} min`,
+  )
+})
+
 test('the note of a decision is the one of the table of default numbers', () => {
   expect(defaultOf('One note of a decision')).toBe(
     `${defaults.gate.noteBytes / 1024} KB, counted as the bytes of its UTF-8 form`,

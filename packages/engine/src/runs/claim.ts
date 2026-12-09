@@ -43,10 +43,10 @@ export interface Claimed {
  * Claims a queued run whose provider the runner has: the oldest task first,
  * and within one task the oldest run. It reads the candidates without a lock
  * and tries each in a change to its task, which locks the task and then the
- * run. It takes the first run that is still queued and that its task wants,
- * and writes nothing for the others. It gives nothing when it finds none.
- * The change that takes the run builds its spec and appends `run.spec` after
- * `run.started`.
+ * run. It takes the first run that is still queued, whose time for a next
+ * try has come, and that its task wants, and writes nothing for the others.
+ * It gives nothing when it finds none. The change that takes the run builds
+ * its spec and appends `run.spec` after `run.started`.
  *
  * A run whose change fails is passed over: the change wrote nothing, so the
  * run stays queued, the log names the run, its task and the class of the
@@ -73,14 +73,19 @@ export const claimRun = (claim: Claim) =>
         Effect.gen(function* () {
           const { tx, task, at, append } = context
           const run = yield* lockRun(tx, task.id, String(candidate.id))
-          if (run?.state !== 'queued' || !(yield* wantsRun(context, run))) {
+          if (
+            run?.state !== 'queued' ||
+            (run.nextTry !== undefined &&
+              DateTime.toEpochMillis(at) < run.nextTry.getTime()) ||
+            !(yield* wantsRun(context, run))
+          ) {
             return undefined
           }
           const attempt = (run.attempt ?? 0) + 1
           const { leaseMs, heartbeatMs } = defaults.lease
           yield* tx.query(
             `update runs set state = 'running', holder = $2, deadline = $3,
-                    usage = $4, reported_ms = 0
+                    usage = $4, reported_ms = 0, next_try = null
               where id = $1`,
             [
               run.id,
