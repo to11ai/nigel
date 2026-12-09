@@ -109,11 +109,12 @@ const endEach = (
 // On a late check, a live attempt with fewer graces than the default gets
 // one: its deadline moves to one lease from now, whether it has passed or
 // not, and the run is left alone. Otherwise the live attempt ends when its
-// deadline has still passed, or when its runner is gone. An agent run and a
+// deadline has still passed, or when its runner is gone. An agent run that
+// kept a valid result succeeds with it. Any other agent run and a
 // repeatable action count a lost attempt and are queued again, up to the
 // last lost attempt, after which they fail with `runner_lost`. Any other
-// action fails with `outcome_unknown`. A run that fails ends in the same
-// change, and the walk takes the task on.
+// action fails with `outcome_unknown`. A run that ends for good ends in the
+// same change, and the walk takes the task on.
 const endLease = Effect.fnUntraced(function* (
   context: TaskContext,
   id: string,
@@ -142,6 +143,9 @@ const endLease = Effect.fnUntraced(function* (
   }
   const repeatable =
     run.kind === 'agent' || (yield* declaresRepeatable(context, run.stage))
+  // An agent run that kept a valid result succeeds with it, and no lost
+  // attempt is counted.
+  const kept = run.kind === 'agent' && run.result !== null
   // Why one statement that checks again: a heartbeat that came first moved
   // the deadline, and a claim that came first changed the holder. The run
   // is then left alone.
@@ -151,18 +155,19 @@ const endLease = Effect.fnUntraced(function* (
       : ['holder = $3', ending.runner]
   const [ended] = yield* tx.query(
     `update runs set holder = null, deadline = null,
-            lost_attempts = lost_attempts + 1,
+            lost_attempts = lost_attempts + case when $6 then 0 else 1 end,
             active_ms = active_ms + reported_ms,
-            state = case when $4 and lost_attempts + 1 < $5
-                         then 'queued' else 'failed' end
+            state = case when $6 then 'succeeded'
+                         when $4 and lost_attempts + 1 < $5 then 'queued'
+                         else 'failed' end
       where id = $1 and attempt = $2 and state = 'running'
         and ${condition}
       returning state, reported_ms, usage`,
-    [id, attempt, bound, repeatable, defaults.lease.lostAttempts],
+    [id, attempt, bound, repeatable, defaults.lease.lostAttempts, kept],
   )
   if (ended === undefined) return
   const activeMs = Number(ended.reported_ms)
-  const outcome = ended.state === 'queued' ? 'queued' : 'failed'
+  const outcome = ended.state as 'queued' | 'failed' | 'succeeded'
   yield* save({ activeMs: (yield* readState(tx, task.id)).activeMs + activeMs })
   yield* append({
     type: 'run.lease_expired',
@@ -181,10 +186,13 @@ const endLease = Effect.fnUntraced(function* (
   yield* recordEnd(context, {
     run: id,
     attempt,
-    outcome: {
-      state: 'failed',
-      reason: repeatable ? 'runner_lost' : 'outcome_unknown',
-    },
+    outcome:
+      outcome === 'succeeded'
+        ? { state: 'succeeded', result: run.result }
+        : {
+            state: 'failed',
+            reason: repeatable ? 'runner_lost' : 'outcome_unknown',
+          },
     activeMs: 0,
     actor: engine,
     afterEnd: true,

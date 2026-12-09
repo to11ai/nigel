@@ -225,6 +225,18 @@ describe('the registry of event types', () => {
       endsAttempt: true,
     },
     {
+      type: 'run.released',
+      class: 'process',
+      content: [],
+      endsAttempt: true,
+    },
+    {
+      type: 'run.retried',
+      class: 'process',
+      content: [],
+      endsAttempt: true,
+    },
+    {
       type: 'agent.message',
       class: 'stream',
       content: ['text'],

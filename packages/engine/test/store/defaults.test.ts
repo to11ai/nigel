@@ -69,6 +69,18 @@ test('one result is the one of the table of default numbers', () => {
   expect(defaultOf('One result')).toBe(`${defaults.run.resultBytes / 1024} KB`)
 })
 
+test('the refused results of one run are the ones of the table of default numbers', () => {
+  expect(defaultOf('Results of one run that are refused')).toBe(
+    `${defaults.run.refusedResults}, then the run fails`,
+  )
+})
+
+test('the valid results of one run are the ones of the table of default numbers', () => {
+  expect(defaultOf('Valid results of one run')).toBe(
+    `${defaults.run.validResults}, then a further result is refused`,
+  )
+})
+
 test('the lease and the heartbeat are the ones of the table of default numbers', () => {
   expect(defaultOf('Lease of a run')).toBe(`${defaults.lease.leaseMs / 1000} s`)
   expect(defaultOf('Heartbeat of a runner')).toBe(
@@ -93,6 +105,16 @@ test('a late check and its graces are the ones of the table of default numbers',
   )
   expect(defaultOf('Times in a row that a late check moves a deadline')).toBe(
     `${defaults.lease.graces}`,
+  )
+})
+
+test('the give-backs and the tries of a run that could not run are the ones of the table of default numbers', () => {
+  expect(defaultOf('Times a run can be given back')).toBe(
+    `${defaults.lease.giveBacks}`,
+  )
+  const { firstPauseMs, longestPauseMs, giveUpAfterMs } = defaults.couldNotRun
+  expect(defaultOf('A run that could not run is tried again')).toBe(
+    `after ${firstPauseMs / 1000} s, then after twice the pause before, ${longestPauseMs / 60_000} min at most, for ${giveUpAfterMs / 60_000} min`,
   )
 })
 
@@ -130,4 +152,10 @@ test('one batch of a runner is limited as the table of default numbers says', ()
   expect(defaultOf('The key of one batch of a runner')).toBe(
     `${defaults.runs.keyBytes} bytes, counted as the bytes of its UTF-8 form`,
   )
+})
+
+test('a value of a variable held by its digest is the one of the table of default numbers', () => {
+  expect(
+    defaultOf('A value of a variable that `run.spec` holds by its digest'),
+  ).toBe(`longer than ${defaults.spec.valueBytes / 1024} KB`)
 })

@@ -7,15 +7,18 @@ import {
   type ExpressionRead,
   type ExpressionVariables,
   evaluateCondition,
+  evaluateText,
   parseExpression,
   readsOf,
 } from '../definition/expression.ts'
+import type { Variable } from '../definition/run-spec.ts'
 import { listed, quoted } from '../definition/words.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { engine } from './enter.ts'
 import type { ProcessState } from './state.ts'
+import { readTrust, type TextTrust } from './trust.ts'
 
 export type ConditionKey = 'when' | 'passes' | 'stops'
 
@@ -70,6 +73,47 @@ export const evaluateKey = (
       Result.isSuccess(done)
         ? { ...base, value: done.success }
         : { ...base, fault: done.failure.message },
+  )
+}
+
+/**
+ * Works out a value of `with` of a stage as a text, with the trust level of
+ * what it read. A value that cannot be worked out gives the payload of its
+ * `condition.evaluated` instead, with the key `with`, the variable and the
+ * fault.
+ */
+export const evaluateVariable = (
+  graph: ProcessGraph,
+  stage: GraphStage,
+  variable: string,
+  expression: string,
+  variables: ExpressionVariables,
+  removed: ReadonlyArray<string>,
+  texts: TextTrust,
+): Effect.Effect<Result.Result<Variable, Evaluated>> => {
+  const parsed = parseExpression(expression)
+  const reads = Result.isSuccess(parsed) ? readsOf(parsed.success) : []
+  const fault = (message: string) =>
+    Result.fail({
+      stage: stage.name,
+      key: 'with' as const,
+      variable,
+      expression,
+      reads: recordedReads(graph, stage, reads, variables),
+      fault: message,
+    })
+  const gone = removedRead(expression, removed)
+  if (gone !== undefined) return Effect.succeed(fault(gone))
+  return Effect.map(
+    Effect.result(evaluateText(expression, variables)),
+    (done) =>
+      Result.isSuccess(done)
+        ? Result.succeed({
+            name: variable,
+            value: done.success,
+            trust: readTrust(reads, texts),
+          })
+        : fault(done.failure.message),
   )
 }
 
