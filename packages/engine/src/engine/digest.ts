@@ -15,14 +15,22 @@ export interface GateOpening {
   /**
    * The subject of an approval, and `null` for a signal gate. Why it is never
    * `undefined`: the canonical form leaves such a member out, and the object
-   * would lose its fourth member.
+   * would lose a member.
    */
   readonly subject: NonNullable<unknown> | null
+  /**
+   * The salt of this opening: 16 random bytes as 32 lower-case hex
+   * characters. Why: the task, the gate and the entry are known to every
+   * reader of the thread, so a digest without a salt would let a reader find
+   * a removed subject again by hashing guesses.
+   */
+  readonly salt: string
 }
 
 /**
  * The SHA-256 of the canonical form of one object with exactly the members
- * `task`, `gate`, `entry` and `subject`, as 64 lower-case hex characters.
+ * `task`, `gate`, `entry`, `subject` and `salt`, as 64 lower-case hex
+ * characters.
  * Why the entry: the same subject at a later entry gets another digest, so an
  * answer never counts for a later opening.
  */
@@ -31,6 +39,6 @@ export function gateDigest(
 ): Effect.Effect<string, CanonicalError> {
   // Why the members are named one by one: an opening that carries more, such
   // as the stage, must give the same digest.
-  const { task, gate, entry, subject } = opening
-  return Effect.map(canonical({ task, gate, entry, subject }), sha256)
+  const { task, gate, entry, subject, salt } = opening
+  return Effect.map(canonical({ task, gate, entry, subject, salt }), sha256)
 }

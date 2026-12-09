@@ -52,7 +52,7 @@ const gateRow = (task: string, gate: string, entry = 1) =>
   Effect.gen(function* () {
     const [row] = yield* (yield* Database).query(
       `select kind, state, role, subject, subject_stage, subject_field,
-              subject_size, digest, deadline, opened_at
+              subject_size, salt, digest, deadline, opened_at
          from gates where task = $1 and gate = $2 and entry = $3`,
       [task, gate, entry],
     )
@@ -63,6 +63,10 @@ const gateRow = (task: string, gate: string, entry = 1) =>
     }
     return { ...row, ...times } as Record<string, unknown>
   })
+
+// The salt of the gate of a task at an entry, as the table holds it.
+const saltOf = (task: string, gate: string, entry = 1) =>
+  Effect.map(gateRow(task, gate, entry), (row) => String(row?.salt))
 
 // The rows of the actions in the background of a task.
 const backgroundOf = (task: string) =>
@@ -95,8 +99,10 @@ describe('a gate', () => {
           const { project } = yield* applyFiles(yield* fixtureFiles)
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
+          const salt = yield* saltOf(id, 'plan_approval')
+          assert.match(salt, /^[0-9a-f]{32}$/u)
           const digest = sha256(
-            `{"entry":1,"gate":"plan_approval","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
+            `{"entry":1,"gate":"plan_approval","salt":"${salt}","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
           )
           const size = Buffer.byteLength(
             '{"plan":"Füge GET /health hinzu."}',
@@ -135,16 +141,17 @@ describe('a gate', () => {
             subject_stage: 'plan',
             subject_field: null,
             subject_size: size,
+            salt,
             digest,
             deadline: after72h,
             opened_at: '1970-01-01T00:00:00.000Z',
           })
           // The thread records the event as structure, with the default
-          // trust level.
-          const [opened] = (yield* readEvents(id)).filter(
-            ({ type }) => type === 'gate.opened',
-          )
+          // trust level, and no event holds the salt.
+          const thread = yield* readEvents(id)
+          const [opened] = thread.filter(({ type }) => type === 'gate.opened')
           assert.strictEqual(opened?.trust, 'external')
+          assert.notInclude(JSON.stringify(thread), salt)
           // A task that waits is left alone.
           yield* walkTask(id)
           assert.strictEqual((yield* eventsOf(id)).length, events.length)
@@ -159,6 +166,46 @@ describe('a gate', () => {
               deadline: after72h,
             },
           })
+        }),
+      ),
+  )
+
+  it.effect(
+    'gets a salt of its own at each opening, also with the same subject',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          yield* moveTask({
+            task: id,
+            stage: 'plan',
+            comment: 'Hand the same plan in again.',
+            writer: 'person',
+            actor: alice,
+          })
+          yield* succeed(id, plan)
+          const first = yield* gateRow(id, 'plan_approval', 1)
+          const second = yield* gateRow(id, 'plan_approval', 2)
+          assert.deepStrictEqual(second?.subject, first?.subject)
+          assert.match(String(second?.salt), /^[0-9a-f]{32}$/u)
+          assert.notStrictEqual(second?.salt, first?.salt)
+          assert.notStrictEqual(second?.digest, first?.digest)
+          assert.strictEqual(
+            second?.digest,
+            sha256(
+              `{"entry":2,"gate":"plan_approval","salt":"${String(second?.salt)}","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
+            ),
+          )
+          // Another task that opens the same gate with the same subject
+          // differs in the salt as well.
+          const other = yield* createTask(newTask(project))
+          yield* succeed(other.id, plan)
+          assert.notStrictEqual(
+            yield* saltOf(other.id, 'plan_approval'),
+            first?.salt,
+          )
         }),
       ),
   )
@@ -198,7 +245,7 @@ describe('a gate', () => {
         const { id } = yield* createTask(newTask(project))
         yield* succeed(id, plan)
         const digest = sha256(
-          `{"entry":1,"gate":"gate","subject":"Füge GET /health hinzu.","task":"${id}"}`,
+          `{"entry":1,"gate":"gate","salt":"${yield* saltOf(id, 'gate')}","subject":"Füge GET /health hinzu.","task":"${id}"}`,
         )
         const size = Buffer.byteLength('"Füge GET /health hinzu."', 'utf8')
         assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
@@ -233,7 +280,7 @@ describe('a gate', () => {
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
           const digest = sha256(
-            `{"entry":1,"gate":"gate","subject":null,"task":"${id}"}`,
+            `{"entry":1,"gate":"gate","salt":"${yield* saltOf(id, 'gate')}","subject":null,"task":"${id}"}`,
           )
           assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
             type: 'gate.opened',
@@ -321,6 +368,7 @@ describe('reading a gate', () => {
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
           const events = (yield* eventsOf(id)).length
+          const salt = yield* saltOf(id, 'plan_approval')
           const read = yield* readGate({ task: id, gate: 'plan_approval' })
           assert.deepStrictEqual(
             'refused' in read
@@ -338,8 +386,9 @@ describe('reading a gate', () => {
                 '{"plan":"Füge GET /health hinzu."}',
                 'utf8',
               ),
+              salt,
               digest: sha256(
-                `{"entry":1,"gate":"plan_approval","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
+                `{"entry":1,"gate":"plan_approval","salt":"${salt}","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
               ),
             },
           )
@@ -349,6 +398,28 @@ describe('reading a gate', () => {
             (yield* readOpenGate(id, 'plan_approval')).digest,
             'refused' in read ? undefined : read.digest,
           )
+        }),
+      ),
+  )
+
+  it.effect(
+    'gives a gate that opened before gates had a salt, with its digest and without a salt',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          // The row as a gate has it that opened before the column of the
+          // salt: a digest, and no salt to work it out from.
+          const stored = (yield* gateRow(id, 'plan_approval'))?.digest
+          yield* owner.query('update gates set salt = null where task = $1', [
+            id,
+          ])
+          const read = yield* readOpenGate(id, 'plan_approval')
+          assert.strictEqual(read.digest, stored)
+          assert.deepStrictEqual(read.subject, plan)
+          assert.notProperty(read, 'salt')
         }),
       ),
   )
