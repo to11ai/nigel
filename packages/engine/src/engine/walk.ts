@@ -24,7 +24,7 @@ import {
   queueRun,
   runKindOf,
 } from './enter.ts'
-import { openGate } from './gates.ts'
+import { hasOpened, openGate } from './gates.ts'
 import { graphOf } from './graph.ts'
 import { wakeNeeding } from './needs.ts'
 import {
@@ -89,10 +89,16 @@ export const walk = Effect.fnUntraced(function* (
     byStage(state.verdicts, at.name) === undefined &&
     !isLoop(at)
   ) {
-    // A gate starts no run.
     const kind = runKindOf(at)
-    if (kind === undefined) return
     const entered = byStage(state.visits, at.name) ?? 0
+    // A gate starts no run. A task that the walk left at a gate before
+    // 0014_gates.sql entered it without opening it: it opens now.
+    if (kind === undefined) {
+      if (!(yield* hasOpened(tx, task.id, at.name, entered))) {
+        yield* openGate(context, state, at, entered)
+      }
+      return
+    }
     const run = yield* latestRun(tx, task.id, at.name, entered)
     // An entry whose run waited for an earlier one is queued now, when
     // that one is known to be over.

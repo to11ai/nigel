@@ -6,7 +6,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { TaskRefusedError } from '../../src/engine/errors.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
-import { moveTask } from '../../src/engine/move.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
 import { sha256 } from '../../src/store/hash.ts'
@@ -383,6 +383,21 @@ describe('reading a gate', () => {
           writer: 'person',
           actor: alice,
         })
+        assert.deepStrictEqual(
+          yield* readGate({ task: id, gate: 'plan_approval' }),
+          { refused: 'not_open' },
+        )
+      }),
+    ),
+  )
+
+  it.effect('answers not_open once the task is cancelled', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles(yield* fixtureFiles)
+        const { id } = yield* createTask(newTask(project))
+        yield* succeed(id, plan)
+        yield* cancelTask({ task: id, writer: 'person', actor: alice })
         assert.deepStrictEqual(
           yield* readGate({ task: id, gate: 'plan_approval' }),
           { refused: 'not_open' },

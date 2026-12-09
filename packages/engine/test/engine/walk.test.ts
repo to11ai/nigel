@@ -16,6 +16,7 @@ import {
   eventsOf,
   newTask,
   queuedRun,
+  readOpenGate,
   succeed,
   typesOf,
 } from '../helpers/engine.ts'
@@ -134,6 +135,80 @@ describe('an upgrade', () => {
         Effect.provide(testTransactionClock),
       )
     }),
+  )
+})
+
+describe('an upgrade to the table of gates', () => {
+  it.effect(
+    'opens the gate at which the walk left a task before the table of gates',
+    () =>
+      Effect.gen(function* () {
+        const database = yield* testDatabaseUpTo('0013_background_failures.sql')
+        const test = Effect.gen(function* () {
+          const { project } = yield* applyProcess(gated)
+          const { id } = yield* createTask(newTask(project))
+          const run = yield* queuedRun(id)
+          const plan = { plan: 'Add GET /health.' }
+          // What the end of the run wrote before 0014_gates.sql: the walk
+          // entered the gate and stopped there, and the task stayed open.
+          yield* withTask(id, ({ tx, append, save }) =>
+            Effect.gen(function* () {
+              yield* tx.query(
+                `update runs set state = 'succeeded', result = $2, over = true
+                  where id = $1`,
+                [run, JSON.stringify(plan)],
+              )
+              yield* tx.query(
+                `insert into entries (task, stage, number, key)
+                   values ($1, 'plan_approval', 1, $2)`,
+                [id, 'b'.repeat(64)],
+              )
+              yield* append({
+                type: 'run.ended',
+                payload: { state: 'succeeded', active_ms: 0, result: plan },
+                actor: alice,
+                run,
+              })
+              yield* append({
+                type: 'stage.passed',
+                payload: { stage: 'plan', entry: 1 },
+                actor: alice,
+              })
+              yield* append({
+                type: 'stage.entered',
+                payload: { stage: 'plan_approval', entry: 1 },
+                actor: alice,
+              })
+              yield* save({
+                stage: 'plan_approval',
+                visits: { plan: 1, plan_approval: 1 },
+                verdicts: { plan: 'passed' },
+                results: { plan },
+              })
+            }),
+          )
+          yield* migrate(yield* readMigrations).pipe(
+            Effect.provideService(Database, database.owner),
+          )
+          yield* walkTask(id)
+          assert.deepInclude((yield* eventsOf(id)).at(-1), {
+            type: 'gate.opened',
+          })
+          assert.deepInclude(yield* rowOf(id), { state: 'waiting' })
+          assert.deepInclude(yield* readOpenGate(id, 'plan_approval'), {
+            entry: 1,
+            subject: plan,
+          })
+          // The gate is open now, and the walk opens it no second time.
+          const events = (yield* eventsOf(id)).length
+          yield* walkTask(id)
+          assert.strictEqual((yield* eventsOf(id)).length, events)
+        })
+        yield* test.pipe(
+          Effect.provideService(Database, database.app),
+          Effect.provide(testTransactionClock),
+        )
+      }),
   )
 })
 

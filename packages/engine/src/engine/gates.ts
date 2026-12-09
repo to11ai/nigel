@@ -6,7 +6,7 @@ import { DateTime, Effect } from 'effect'
 import type { GraphStage } from '../definition/checks/graph.ts'
 import { quoted } from '../definition/words.ts'
 import { canonical } from '../store/canonical.ts'
-import { Database } from '../store/database.ts'
+import { Database, type Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { NotFoundError } from '../store/not-found.ts'
@@ -173,6 +173,21 @@ export const openGate = Effect.fnUntraced(function* (
   })
 })
 
+/** Whether a gate has a row for this entry, in any state. */
+export const hasOpened = (
+  tx: Statements,
+  task: string,
+  gate: string,
+  entry: number,
+) =>
+  Effect.map(
+    tx.query(
+      'select 1 from gates where task = $1 and gate = $2 and entry = $3',
+      [task, gate, entry],
+    ),
+    (rows) => rows.length > 0,
+  )
+
 /** The open gate of a name at the entry at which the task stands. */
 export interface OpenGate {
   readonly kind: GateKind
@@ -201,7 +216,7 @@ export interface GateRead {
 
 /**
  * Reads the open gate of a name at the entry at which the task stands, and
- * changes nothing. A gate at which the task does not stand, or without an
+ * changes nothing. A gate at which the task does not wait, or without an
  * open row at that entry, answers `not_open`. A name that is no gate of the
  * process of the task is refused as an input, and a task that is not there
  * is a `NotFoundError`.
@@ -212,7 +227,7 @@ export const readGate = (input: GateRead) =>
     return yield* database.transaction((tx) =>
       Effect.gen(function* () {
         const [task] = yield* tx.query(
-          'select project, definition_version, stage, visits from tasks where id = $1',
+          'select project, definition_version, state, stage, visits from tasks where id = $1',
           [input.task],
         )
         if (task === undefined) {
@@ -240,7 +255,13 @@ export const readGate = (input: GateRead) =>
         const visits = task.visits as Readonly<Record<string, number>>
         const notOpen: GateRefusal = { refused: 'not_open' }
         const entry = byStage(visits, stage.name)
-        if (task.stage !== stage.name || entry === undefined) return notOpen
+        if (
+          task.state !== 'waiting' ||
+          task.stage !== stage.name ||
+          entry === undefined
+        ) {
+          return notOpen
+        }
         const [row] = yield* tx.query(
           `select role, subject, subject_size, digest, deadline
              from gates
