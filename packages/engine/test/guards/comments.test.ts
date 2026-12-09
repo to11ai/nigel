@@ -445,6 +445,14 @@ describe('the guard reads the comments of YAML', () => {
       ],
     ],
     [
+      'a heredoc inside a command substitution while another one waits',
+      'run: |\n  cat <<OUTER $(cat <<INNER\n  # no\n  INNER\n  ) # one\n  # no\n  OUTER\n  pnpm check # two\n',
+      [
+        [5, 'one'],
+        [8, 'two'],
+      ],
+    ],
+    [
       'a heredoc whose word holds a dot',
       'run: |\n  cat <<EOF.json\n  # no\n  EOF.json\n  pnpm check # one\n',
       [[5, 'one']],

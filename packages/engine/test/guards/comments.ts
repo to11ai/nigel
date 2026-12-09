@@ -276,18 +276,18 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
     // The body of a heredoc begins after the command that opens it, which a
     // `\` at the end of a line, a quote that is still open, or a `$(` or
     // `((` opened after its `<<` carries on to the next. A heredoc inside a
-    // `$(` begins on the next line, as the shell reads it.
-    const first = heredocs[0]
+    // `$(` begins on the next line, as the shell reads it, also while a
+    // heredoc outside that `$(` waits for its command to end.
     const open =
-      carried === undefined &&
-      quote === undefined &&
-      first !== undefined &&
-      substitutions + arithmetic <= first.depth
-        ? first
-        : undefined
-    if (open !== undefined) {
-      if ((open.tabs ? line.replace(/^\t+/, '') : line) === open.word) {
-        heredocs.shift()
+      carried === undefined && quote === undefined
+        ? heredocs.findIndex(
+            (pending) => substitutions + arithmetic <= pending.depth,
+          )
+        : -1
+    const pending = heredocs[open]
+    if (pending !== undefined) {
+      if ((pending.tabs ? line.replace(/^\t+/, '') : line) === pending.word) {
+        heredocs.splice(open, 1)
       }
       continue
     }
