@@ -7,8 +7,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
-import { byHand } from '../helpers/fold.ts'
-import { claimed, report } from '../helpers/runner.ts'
+import { claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -293,21 +292,13 @@ describe('run.spec', () => {
   it.effect(
     'is recorded for every attempt, and every attempt of an entry has its key',
     () =>
-      withStore((database) =>
+      withStore(() =>
         Effect.gen(function* () {
           const { task } = yield* created
           const first = yield* claimed
-          // Why by hand: a second attempt needs a run that is queued again,
-          // and no change of the engine queues a run again after its attempt
-          // was lost. The update ends the first attempt as such a change
-          // would, without its event.
-          yield* database.owner.query(
-            `update runs set state = 'queued', holder = null, deadline = null,
-                    stream_open = false
-              where id = $1`,
-            [first.run],
-          )
-          yield* byHand(database.owner, task, 'the run is queued again by hand')
+          // The lease of the first attempt runs out. The action is
+          // repeatable, so its run is queued again.
+          yield* passing('2 minutes')
           const second = yield* claimed
           assert.strictEqual(second.run, first.run)
           assert.strictEqual(second.attempt, 2)
