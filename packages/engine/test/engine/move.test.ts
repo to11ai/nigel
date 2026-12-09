@@ -172,7 +172,7 @@ describe('a move', () => {
   )
 
   it.effect(
-    'refuses a stage that the process does not have and a finished task, and writes nothing',
+    'refuses a stage that the process does not have and a finished or cancelled task, and writes nothing',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -196,6 +196,16 @@ describe('a move', () => {
             })
           }
           assert.strictEqual((yield* eventsOf(id)).length, finished)
+          const other = yield* createTask(newTask(project))
+          yield* cancel(other.id)
+          const cancelled = (yield* eventsOf(other.id)).length
+          for (const refused of [move(other.id, 'plan'), cancel(other.id)]) {
+            assert.deepInclude(yield* Effect.flip(refused), {
+              _tag: 'TaskRefusedError',
+              input: 'state',
+            })
+          }
+          assert.strictEqual((yield* eventsOf(other.id)).length, cancelled)
         }),
       ),
   )

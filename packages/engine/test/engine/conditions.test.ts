@@ -25,10 +25,11 @@ const process = (plan: string, implement = '') => `process:
       prompt: Write a short plan.
       result:
         type: object
-        required: [plan, kind, score, stuck, steps, details]
+        required: [plan, kind, priority, score, stuck, steps, details]
         properties:
           plan: { type: string }
           kind: { type: string, enum: [bug, docs] }
+          priority: { type: integer, enum: [1, 2, 3] }
           score: { type: integer }
           stuck: { type: boolean }
           steps: { type: array, items: { type: string, enum: [route, test] } }
@@ -52,6 +53,7 @@ ${implement}
 const plan = {
   plan: 'Add GET /health.',
   kind: 'bug',
+  priority: 2,
   score: 90,
   stuck: false,
   steps: ['route', 'test'],
@@ -168,7 +170,7 @@ describe('a condition', () => {
   )
 
   it.effect(
-    'records an enum and a count of task.visits as they are, and every other value by its kind',
+    'records a text and a number of an enum and a count of task.visits as they are, and every other value by its kind',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -177,7 +179,8 @@ describe('a condition', () => {
         result.kind != "docs" && task.visits.plan >= 1
         && size(result.plan) > 0 && size(result.steps) > 0
         && size(result.details) > 0 && result.details.size > 1.0
-        && size(task.results) >= 0 && result.steps[0] == "route"`),
+        && size(task.results) >= 0 && result.steps[0] == "route"
+        && result.priority == 2`),
           )
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
@@ -196,6 +199,7 @@ describe('a condition', () => {
               // schema declares an enum: `prefixItems` can give the same
               // place another schema.
               { read: 'result.steps[0]', kind: 'text', size: 5 },
+              { read: 'result.priority', value: 2 },
             ],
           )
           assert.deepInclude(condition?.payload as object, { value: true })
