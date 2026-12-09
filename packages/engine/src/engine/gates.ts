@@ -14,6 +14,7 @@ import { NotFoundError } from '../store/not-found.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { needDecision } from './decision.ts'
 import { gateDigest } from './digest.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
@@ -101,9 +102,12 @@ function subjectOf(
  * the change plus the timeout of the gate. A gate opens also while an earlier
  * run of the task is not yet known to be over, because it starts no run.
  *
- * It opens nothing when the stage is no gate, or when the subject of an
+ * It opens nothing when the stage is no gate. When the subject of an
  * approval is missing, `null` or a result that a removal emptied and no
- * move has decided. The task then stands at the gate.
+ * move has decided, the gate does not open either, and the task needs a
+ * decision (`expression_error`) whose `subject` names the subject and which
+ * of the three it is. Why no `condition.evaluated`: a subject is no
+ * condition, and a message would be content in an event of structure.
  */
 export const openGate = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -118,9 +122,14 @@ export const openGate = Effect.fnUntraced(function* (
   // What `gate.opened` holds of the subject: its reference and its size.
   let reference: { subject: SubjectReference; size: number } | undefined
   if (gate.subject !== undefined) {
-    if (undecidedResults(state).includes(gate.subject.stage)) return
     const value = subjectOf(state.results, gate.subject)
-    if (value === undefined || value === null) return
+    const removed = undecidedResults(state).includes(gate.subject.stage)
+    if (removed || value === undefined || value === null) {
+      const absent = removed ? 'removed' : value === null ? 'null' : 'missing'
+      return yield* needDecision(context, 'expression_error', stage.name, {
+        subject: { ...gate.subject, absent },
+      })
+    }
     subject = value
     reference = {
       subject: gate.subject,
