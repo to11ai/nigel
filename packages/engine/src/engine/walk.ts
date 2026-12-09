@@ -21,6 +21,7 @@ import {
   earlierRunOpen,
   engine,
   enterStage,
+  providerOf,
   queueRun,
   runKindOf,
 } from './enter.ts'
@@ -283,7 +284,13 @@ const queue = Effect.fnUntraced(function* (
   if (limit !== undefined && state.activeMs >= limit) {
     return yield* needDecision(context, 'budget_time', stage.name)
   }
-  yield* queueRun(context, stage, kind, entry)
+  yield* queueRun(
+    context,
+    stage,
+    kind,
+    entry,
+    providerOf(snapshot.definition, stage),
+  )
 })
 
 // Ends the round of a loop. After its last round the loop has not passed,

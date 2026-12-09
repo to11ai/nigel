@@ -68,3 +68,10 @@ test('the entries of one stage are the ones of the table of default numbers', ()
 test('one result is the one of the table of default numbers', () => {
   expect(defaultOf('One result')).toBe(`${defaults.run.resultBytes / 1024} KB`)
 })
+
+test('the lease and the heartbeat are the ones of the table of default numbers', () => {
+  expect(defaultOf('Lease of a run')).toBe(`${defaults.lease.leaseMs / 1000} s`)
+  expect(defaultOf('Heartbeat of a runner')).toBe(
+    `${defaults.lease.heartbeatMs / 1000} s`,
+  )
+})

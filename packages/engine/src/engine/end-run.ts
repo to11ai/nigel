@@ -1,10 +1,12 @@
-// The end of a run. The runner API calls it, and the tests call it directly.
+// The end of a run. The runner API records the end of an attempt through
+// `recordEnd`, behind the fence, and the tests call `endRun` directly.
 
 import { Effect } from 'effect'
 import { Database } from '../store/database.ts'
-import type { PayloadOf } from '../store/event-types.ts'
+import type { Actor } from '../store/event.ts'
+import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { NotFoundError } from '../store/not-found.ts'
-import { withTask } from '../store/with-task.ts'
+import { type TaskContext, withTask } from '../store/with-task.ts'
 import { engine } from './enter.ts'
 import { readState } from './state.ts'
 import { walk } from './walk.ts'
@@ -27,10 +29,61 @@ export interface RunEnd {
 const live = new Set(['queued', 'running', 'waiting', 'paused'])
 
 /**
- * Records the end of a run under the lock of its task: the run keeps its
- * state, its result or its reason and its active time, the task adds the
- * active time, `run.ended` holds the result as it is, and the walk takes the
- * task on. The end of a run that has ended changes nothing.
+ * Records the end of a run in the change of its task: the run keeps its
+ * state, its result or its reason and its active time, has no holder and is
+ * over, the task adds the active time, `run.ended` holds the result as it is
+ * with the usage of the attempt, and the walk takes the task on. The trust
+ * level of `run.ended` follows the writer of the result: `agent` for an agent
+ * run, `external` for an action.
+ */
+export const recordEnd = Effect.fnUntraced(function* (
+  context: TaskContext,
+  end: RunEnd & { readonly actor: Actor },
+) {
+  const { tx, task, save, append } = context
+  const [run] = yield* tx.query('select kind, usage from runs where id = $1', [
+    end.run,
+  ])
+  const { outcome } = end
+  const result = outcome.state === 'succeeded' ? outcome.result : null
+  const reason = outcome.state === 'failed' ? outcome.reason : null
+  yield* tx.query(
+    `update runs set state = $2, result = $3, reason = $4,
+            active_ms = active_ms + $5, over = true, holder = null
+      where id = $1`,
+    [
+      end.run,
+      outcome.state,
+      result === null ? null : JSON.stringify(result),
+      reason,
+      end.activeMs,
+    ],
+  )
+  const { activeMs } = yield* readState(tx, task.id)
+  yield* save({ activeMs: activeMs + end.activeMs })
+  yield* append({
+    type: 'run.ended',
+    payload: {
+      state: outcome.state,
+      ...(outcome.state === 'succeeded'
+        ? { result: outcome.result as PayloadOf<'run.ended'>['result'] }
+        : { reason: outcome.reason }),
+      active_ms: end.activeMs,
+      ...(run?.usage === null || run?.usage === undefined
+        ? {}
+        : { usage: run.usage as Usage }),
+    },
+    actor: end.actor,
+    trust: run?.kind === 'agent' ? 'agent' : 'external',
+    run: end.run,
+    ...(end.attempt === undefined ? {} : { attempt: end.attempt }),
+  })
+  yield* walk(context)
+})
+
+/**
+ * Records the end of a run under the lock of its task, with the engine as
+ * its actor. The end of a run that has ended changes nothing.
  */
 export const endRun = (end: RunEnd) =>
   Effect.gen(function* () {
@@ -47,42 +100,12 @@ export const endRun = (end: RunEnd) =>
     }
     return yield* withTask(String(found.task), (context) =>
       Effect.gen(function* () {
-        const { tx, task, save, append } = context
-        const [run] = yield* tx.query('select state from runs where id = $1', [
-          end.run,
-        ])
-        if (!live.has(String(run?.state))) return
-        const { outcome } = end
-        const result = outcome.state === 'succeeded' ? outcome.result : null
-        const reason = outcome.state === 'failed' ? outcome.reason : null
-        yield* tx.query(
-          `update runs set state = $2, result = $3, reason = $4,
-                  active_ms = active_ms + $5, over = true
-            where id = $1`,
-          [
-            end.run,
-            outcome.state,
-            result === null ? null : JSON.stringify(result),
-            reason,
-            end.activeMs,
-          ],
+        const [run] = yield* context.tx.query(
+          'select state from runs where id = $1',
+          [end.run],
         )
-        const { activeMs } = yield* readState(tx, task.id)
-        yield* save({ activeMs: activeMs + end.activeMs })
-        yield* append({
-          type: 'run.ended',
-          payload: {
-            state: outcome.state,
-            ...(outcome.state === 'succeeded'
-              ? { result: outcome.result as PayloadOf<'run.ended'>['result'] }
-              : { reason: outcome.reason }),
-            active_ms: end.activeMs,
-          },
-          actor: engine,
-          run: end.run,
-          ...(end.attempt === undefined ? {} : { attempt: end.attempt }),
-        })
-        yield* walk(context)
+        if (!live.has(String(run?.state))) return
+        yield* recordEnd(context, { ...end, actor: engine })
       }),
     )
   })

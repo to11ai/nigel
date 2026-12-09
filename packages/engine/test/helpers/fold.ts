@@ -79,7 +79,8 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
     [task],
   )
   const runs = yield* on.query(
-    `select id, stage, entry, kind, state, reason, active_ms, result, over
+    `select id, stage, entry, kind, state, reason, active_ms, result, over,
+            attempt, holder, usage
        from runs where task = $1`,
     [task],
   )
@@ -111,6 +112,9 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
           activeMs: Number(run.active_ms),
           result: run.result,
           over: run.over,
+          attempt: run.attempt,
+          holder: run.holder,
+          usage: run.usage,
         },
       ]),
     ),

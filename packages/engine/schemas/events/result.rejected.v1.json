@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Where the fault lies in the result, as a JSON pointer."
+          },
+          "message": {
+            "type": "string",
+            "description": "What does not fit, and what to do."
+          }
+        },
+        "required": [
+          "path",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "description": "Why the result was refused."
+    }
+  },
+  "required": [
+    "errors"
+  ],
+  "additionalProperties": false
+}

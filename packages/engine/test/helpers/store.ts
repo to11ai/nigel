@@ -64,6 +64,37 @@ export const withStore = <A, E>(
     )
   })
 
+/** The runner of the attempts that a test starts by hand. */
+export const testRunner: Actor = { kind: 'runner', id: 'runner-1' }
+
+/**
+ * Starts an attempt of a run in a change of its own: it writes the row of
+ * the run as a claim does, so that the row and the fold of the thread agree,
+ * and appends `run.started`. It gives the event.
+ */
+export const startAttempt = (
+  task: string,
+  run: string,
+  attempt: number,
+  actor: Actor = testRunner,
+) =>
+  withTask(task, ({ tx, append }) =>
+    Effect.andThen(
+      tx.query(
+        `update runs set state = 'running', holder = $2, usage = $3
+          where id = $1`,
+        [run, testRunner.id, JSON.stringify({ tokens: [] })],
+      ),
+      append({
+        type: 'run.started',
+        payload: { runner: testRunner.id },
+        actor,
+        run,
+        attempt,
+      }),
+    ),
+  )
+
 /** Appends a comment of `alice` to the task, in a change of its own. */
 export const comment = (task: string, text: string) =>
   withTask(task, ({ append }) =>
