@@ -4,10 +4,12 @@ import { TestClock } from 'effect/testing'
 import {
   armActions,
   pauseAfter,
+  runAction,
   workStep,
 } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { TaskRefusedError } from '../../src/engine/errors.ts'
+import { cancelTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { applyProcess, eventsOf, newTask, succeed } from '../helpers/engine.ts'
 import { driftOf } from '../helpers/fold.ts'
@@ -161,6 +163,53 @@ describe('a background action that fails', () => {
           assert.deepStrictEqual(yield* driftOf(owner), [])
         }),
       ),
+  )
+
+  // Why: a second worker can take the same row before the first one counts
+  // its failure, and run it after the row waits for its pause or failed for
+  // good.
+  it.effect(
+    'is not run by a worker that took it before it waits or failed',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(solo)
+          const needed = yield* createTask(newTask(project))
+          const { id } = yield* createTask(
+            newTask(project, { needs: [needed.id] }),
+          )
+          yield* succeed(needed.id, {})
+          yield* owner.query('revoke select on definitions from nigel_app')
+          const action = { task: id, kind: 'unblock', key: needed.id } as const
+          yield* workStep
+          assert.isFalse(yield* runAction(action))
+          assert.deepInclude((yield* rowsOf)[0], { attempts: 1, failed: false })
+          for (let attempt = 2; attempt <= 8; attempt++) {
+            yield* TestClock.adjust('10 minutes')
+            yield* workStep
+          }
+          assert.isFalse(yield* runAction(action))
+          assert.deepInclude((yield* rowsOf)[0], { attempts: 8, failed: true })
+        }),
+      ),
+  )
+
+  it.effect('cannot be armed when the task was cancelled', () =>
+    withStore(({ owner }) =>
+      Effect.gen(function* () {
+        const id = yield* failingUnblock(owner)
+        for (let attempt = 1; attempt <= 8; attempt++) {
+          yield* workStep
+          yield* TestClock.adjust('10 minutes')
+        }
+        yield* cancelTask({ task: id, writer: 'person', actor: alice })
+        const refusal = yield* Effect.flip(arm(id))
+        assert.instanceOf(refusal, TaskRefusedError)
+        assert.strictEqual((refusal as TaskRefusedError).input, 'state')
+        assert.strictEqual((yield* eventsOf(id)).at(-1)?.type, 'task.cancelled')
+        assert.deepInclude((yield* rowsOf)[0], { failed: true })
+      }),
+    ),
   )
 
   it.effect('cannot be armed when the task has no failed action', () =>

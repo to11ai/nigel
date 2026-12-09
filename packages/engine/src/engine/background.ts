@@ -16,7 +16,7 @@ import type { Writer } from './create.ts'
 import { needDecision } from './decision.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
-import { addComment } from './move.ts'
+import { addComment, refuseEnded } from './move.ts'
 import { needsOf } from './needs.ts'
 import { readState } from './state.ts'
 import { walk } from './walk.ts'
@@ -51,17 +51,20 @@ export const pauseAfter = (attempt: number): number =>
 
 /**
  * Runs one action in one change to its task, under the lock of that task
- * alone. It deletes the row and, when the row was there, does the action.
- * It gives whether the row was there. A row that runs twice appends nothing
- * the second time.
+ * alone. It deletes the row and, when the row was there, due and not failed
+ * for good, does the action. It gives whether it ran. A row that runs twice
+ * appends nothing the second time. Why the check under the lock: another
+ * worker can have taken the same row and counted a failure since.
  */
 export const runAction = (action: BackgroundAction) =>
   withTask(action.task, (context) =>
     Effect.gen(function* () {
       const deleted = yield* context.tx.query(
-        `delete from background where task = $1 and kind = $2 and key = $3
+        `delete from background
+          where task = $1 and kind = $2 and key = $3 and not failed
+            and at <= $4
           returning task`,
-        [action.task, action.kind, action.key],
+        [action.task, action.kind, action.key, DateTime.toDate(context.at)],
       )
       if (deleted.length === 0) return false
       yield* unblock(context)
@@ -111,13 +114,14 @@ export const workStep = Effect.gen(function* () {
  * `background.armed` and the comment. A task that needed a decision for
  * `engine_fault` goes back to where it stood: blocked when it stands at no
  * stage, since only a blocked task stands at none, and open otherwise. The
- * next step of a worker runs the rows. A task without such a row is
- * refused, and nothing is written.
+ * next step of a worker runs the rows. A task without such a row, and a
+ * finished or cancelled task, are refused, and nothing is written.
  */
 export const armActions = (input: TaskArm) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
+      yield* refuseEnded(context, 'armed')
       const armed = yield* tx.query(
         `update background set attempts = 0, failed = false, at = $2
           where task = $1 and failed

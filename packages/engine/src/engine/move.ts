@@ -45,8 +45,8 @@ export interface TaskCancel {
   readonly actor: Actor
 }
 
-// A finished or cancelled task takes no move and no cancel.
-const refuseEnded = (context: TaskContext, what: string) =>
+/** A finished or cancelled task takes no change of an owner. */
+export const refuseEnded = (context: TaskContext, what: string) =>
   context.task.state === 'finished' || context.task.state === 'cancelled'
     ? Effect.fail(
         new TaskRefusedError({
