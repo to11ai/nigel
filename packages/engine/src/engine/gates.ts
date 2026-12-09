@@ -255,7 +255,7 @@ export const openRow = Effect.fnUntraced(function* (
     return undefined
   }
   const [row] = yield* tx.query(
-    `select role, subject, subject_size, digest, deadline
+    `select role, subject, subject_stage, subject_size, digest, deadline
        from gates
       where task = $1 and gate = $2 and entry = $3 and state = 'open'`,
     [task, gate, entry],
@@ -291,12 +291,13 @@ export interface GateRefusal {
 }
 
 /**
- * Whether a removal emptied the subject of an open approval. Such a gate can
- * no longer be decided: a person cannot approve what can no longer be shown.
- * A signal gate has no subject.
+ * Whether a removal emptied the subject of an open gate: the row keeps the
+ * reference and lost the copy. Such a gate can no longer be decided, as a
+ * person cannot approve what can no longer be shown. A signal gate has no
+ * reference, and every row of an approval has one (`0015_gates.sql`).
  */
-export const subjectRemoved = (kind: GateKind, row: Row) =>
-  kind === 'approval' && row.subject === null
+export const subjectRemoved = (row: Row) =>
+  row.subject_stage !== null && row.subject === null
 
 /** A read of the gate of a task, by the name of the gate. */
 export interface GateRead {
@@ -350,7 +351,7 @@ export const readGate = (input: GateRead) =>
           return { refused: 'not_open' } satisfies GateRefusal
         }
         const { entry, row } = open
-        if (subjectRemoved(gate.kind, row)) {
+        if (subjectRemoved(row)) {
           return { refused: 'subject_removed' } satisfies GateRefusal
         }
         const description = stage.stage.description

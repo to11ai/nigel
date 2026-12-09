@@ -96,7 +96,7 @@ export const decideGate = (input: GateDecision) =>
       if (open === undefined) {
         return { refused: 'not_open' } satisfies GateRefusal
       }
-      if (subjectRemoved(gate.kind, open.row)) {
+      if (subjectRemoved(open.row)) {
         return { refused: 'subject_removed' } satisfies GateRefusal
       }
       if (input.digest === undefined || input.digest === '') {
