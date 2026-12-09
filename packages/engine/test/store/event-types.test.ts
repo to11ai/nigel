@@ -304,12 +304,22 @@ describe('the published JSON Schemas of the payloads', () => {
     ({ file }) => {
       const open = mapsIn(publishedPayloadSchemas[file])
         .filter(({ schema }) => schema.additionalProperties !== false)
+        .filter(({ schema }) => !isMapByName(schema))
         .map(({ at }) => at)
       expect(open).toEqual([])
       expect(mapsIn(publishedPayloadSchemas[file])).not.toEqual([])
     },
   )
 })
+
+// A map whose names the writer chooses, such as the values of variables by
+// name: it names no member of its own, and every member has the schema of its
+// value. Why it is allowed: it has no unknown member, because any name is a
+// member, and its value is still checked.
+const isMapByName = (schema: JsonObject) =>
+  !('properties' in schema) &&
+  typeof schema.additionalProperties === 'object' &&
+  schema.additionalProperties !== null
 
 interface Found {
   // Where the schema lies in the published file, as a JSON pointer.

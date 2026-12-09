@@ -141,7 +141,8 @@ describe('a claim', () => {
           const run = yield* queuedRun(id)
           const from = yield* countOf(id)
           yield* TestClock.adjust('5 seconds')
-          const reply = yield* claimed
+          // The spec has tests of its own.
+          const { spec: _, ...reply } = yield* claimed
           assert.deepStrictEqual(reply, {
             run,
             attempt: 1,
@@ -152,15 +153,21 @@ describe('a claim', () => {
             stage: 'plan',
             kind: 'agent',
           })
-          assert.deepStrictEqual(yield* writtenFrom(id, from), [
-            {
-              type: 'run.started',
-              payload: { runner: 'runner-1' },
-              actor: { kind: 'runner', id: 'runner-1' },
-              trust: 'external',
-              attempt: 1,
-            },
-          ])
+          const [started, spec, ...more] = yield* writtenFrom(id, from)
+          assert.deepStrictEqual(started, {
+            type: 'run.started',
+            payload: { runner: 'runner-1' },
+            actor: { kind: 'runner', id: 'runner-1' },
+            trust: 'external',
+            attempt: 1,
+          })
+          assert.deepInclude(spec, {
+            type: 'run.spec',
+            actor: { kind: 'engine', id: 'engine' },
+            trust: 'external',
+            attempt: 1,
+          })
+          assert.deepStrictEqual(more, [])
           const row = yield* rowOf(run)
           assert.deepInclude(row, {
             state: 'running',

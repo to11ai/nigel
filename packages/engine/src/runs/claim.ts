@@ -3,6 +3,8 @@
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { DateTime, Effect } from 'effect'
+import { engine } from '../engine/enter.ts'
+import { buildSpec, type RunSpec, recordOf } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
@@ -31,6 +33,8 @@ export interface Claimed {
   readonly project: string
   readonly stage: string
   readonly kind: 'agent' | 'action'
+  /** The spec of the run: the runner needs nothing else to start it. */
+  readonly spec: RunSpec
 }
 
 /**
@@ -39,6 +43,8 @@ export interface Claimed {
  * and tries each in a change to its task, which locks the task and then the
  * run. It takes the first run that is still queued and that its task wants,
  * and writes nothing for the others. It gives nothing when it finds none.
+ * The change that takes the run builds its spec and appends `run.spec` after
+ * `run.started`.
  */
 export const claimRun = (claim: Claim) =>
   Effect.gen(function* () {
@@ -82,6 +88,14 @@ export const claimRun = (claim: Claim) =>
             run: run.id,
             attempt,
           })
+          const spec = yield* buildSpec(context, run, attempt)
+          yield* append({
+            type: 'run.spec',
+            payload: recordOf(spec),
+            actor: engine,
+            run: run.id,
+            attempt,
+          })
           return {
             run: run.id,
             attempt,
@@ -91,6 +105,7 @@ export const claimRun = (claim: Claim) =>
             project: task.project,
             stage: run.stage,
             kind: run.kind,
+            spec,
           } satisfies Claimed
         }),
       )
