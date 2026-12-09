@@ -191,7 +191,7 @@ describe('the spec of a run', () => {
 
 describe('a definition that passes its check', () => {
   it.effect(
-    'gets its run claimed when its stage gives almost as much as one event holds inline',
+    'gets its run claimed when its stage gives almost as much as one event holds, its long values by reference',
     () =>
       withStore(() =>
         Effect.gen(function* () {

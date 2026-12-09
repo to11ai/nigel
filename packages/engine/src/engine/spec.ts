@@ -94,23 +94,31 @@ export const buildSpec = Effect.fnUntraced(function* (
 })
 
 /**
- * The payload of `run.spec` for a spec. A value of a variable that is longer
- * than `defaults.spec.valueBytes` in UTF-8 is stored as content, and the
- * payload holds its reference in the place of the value.
+ * The payload of `run.spec` for a spec. A value of a variable that takes more
+ * than `defaults.spec.valueBytes` in the event, without its quotes, is stored
+ * as salted content, and the payload holds its reference in the place of the
+ * value. Why salted: the value can be a text that a removal deletes, and the
+ * digest stays. Why the bytes in the event: the check of a definition counts
+ * a value of `with` at that size, so the event stays within its limit.
  */
 export const recordSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   spec: RunSpec,
 ) {
   const record = recordOf(spec)
-  const values: Record<string, string | ContentReference> = {}
+  const held: Array<[string, string | ContentReference]> = []
   for (const [name, value] of Object.entries(record.values)) {
-    values[name] =
-      Buffer.byteLength(value, 'utf8') > defaults.spec.valueBytes
-        ? yield* context.store(value)
-        : value
+    held.push([
+      name,
+      Buffer.byteLength(JSON.stringify(value), 'utf8') - 2 >
+      defaults.spec.valueBytes
+        ? yield* context.store(value, { salted: true })
+        : value,
+    ])
   }
-  return { ...record, values }
+  // Why `fromEntries`: a variable can be named `__proto__`, which an
+  // assignment would not make a member.
+  return { ...record, values: Object.fromEntries(held) }
 })
 
 // The values of `with` of a stage, worked out as texts with `task` in the

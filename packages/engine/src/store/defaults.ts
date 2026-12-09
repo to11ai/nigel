@@ -38,9 +38,9 @@ export const defaults = {
     lostAttempts: 2,
     checkMs: 5_000,
   },
-  // The bytes in UTF-8 of a value of a variable that `run.spec` holds in
-  // place; a longer one it holds by a reference to stored content.
-  spec: { valueBytes: 16 * 1024 },
+  // The bytes that a value of a variable takes in `run.spec` up to which the
+  // event holds it in place.
+  spec: { valueBytes: eventLimits.valueBytes },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },
 } as const

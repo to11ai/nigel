@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
@@ -189,7 +190,9 @@ describe('a value of with', () => {
           const { task } = yield* created(
             'PLAN: task.results.plan.plan\nSUMMARY: task.results.lint.summary',
           )
-          const long = 'x'.repeat(defaults.spec.valueBytes + 1)
+          // A control character takes 6 bytes in the event and 1 in UTF-8,
+          // so this value passes the limit only as the event holds it.
+          const long = '\u0001'.repeat(defaults.spec.valueBytes / 6 + 1)
           const short = 'y'.repeat(defaults.spec.valueBytes)
           yield* planAndLint(long, short)
           const reply = yield* claimed
@@ -203,10 +206,32 @@ describe('a value of with', () => {
           assert.strictEqual(spec.values?.SUMMARY, short)
           const held = spec.values?.PLAN as { digest: string; size: number }
           assert.strictEqual(held.size, long.length)
+          // Stored with a salt, so the digest is of no use to check a guess.
+          assert.notStrictEqual(
+            held.digest,
+            createHash('sha256').update(long).digest('hex'),
+          )
           const db = yield* Database
           assert.strictEqual(yield* readContent(db, task, held.digest), long)
         }),
       ),
+  )
+})
+
+describe('a variable named __proto__', () => {
+  it.effect('keeps its value in run.spec', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* created('__proto__: "\'proto\'"')
+        yield* planAndLint()
+        const reply = yield* claimed
+        const { values } = yield* specOf(task, reply.run)
+        assert.strictEqual(
+          Object.getOwnPropertyDescriptor(values ?? {}, '__proto__')?.value,
+          'proto',
+        )
+      }),
+    ),
   )
 })
 

@@ -12,7 +12,7 @@ export interface TextTrust {
   /** The title and the body: the level of the writer of the task. */
   readonly title: Trust
   readonly body: Trust
-  /** The labels: the level of the writer of the task, too. */
+  /** The labels: the level of the writer of the task. */
   readonly labels: Trust
   /** The level of the latest result of each stage that has one, by stage. */
   readonly results: Readonly<Record<string, Trust>>
@@ -31,7 +31,7 @@ export const lowest = (levels: Iterable<Trust>): Trust => {
 }
 
 /**
- * The trust level of the title, of the body and of each result of a task,
+ * The trust level of the title, the body, the labels and each result of a task,
  * read from its thread. A result has the level of the event that holds it:
  * the `run.ended` of the run that handed it in, or the `gate.answered` of a
  * decided approval.
