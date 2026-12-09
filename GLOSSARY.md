@@ -139,6 +139,24 @@ One claim of a run by a runner. A run that loses its runner gets a new attempt.
 **Lease**:
 The time for which an attempt holds its run. The runner renews it with a heartbeat.
 
+**Spec**:
+What a run is given when it is claimed: its prompt or its command, its environment, its variables and the names of its secrets.
+
+**Ended**:
+Said of an attempt: it no longer holds its run, and the engine refuses what it writes for the run. Its runner can still confirm that it is over, and from 0.2 a late report of its end or of its usage is kept and changes no state (see [Runs, runners and workspaces](docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces)).
+_Avoid_: closed, stopped
+
+**Over**:
+Said of an attempt: the engine knows that nothing of it still executes, because its runner reported or confirmed its end, its lease ran out, or its runner is gone. An attempt that a move or a cancel ended is not over yet.
+_Avoid_: done, finished
+
+**Lost attempt**:
+An attempt that the engine ended because its lease ran out or its runner was gone.
+
+**Give-back**:
+A runner that stops hands a run back before the run has ended. The run is queued again, and no lost attempt is counted.
+_Avoid_: release, except in the name of the event
+
 **Placement**:
 Where the harness of a run executes: inside the sandbox of the work, or split from it.
 
