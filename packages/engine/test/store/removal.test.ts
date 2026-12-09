@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import {
   Database,
@@ -28,6 +29,7 @@ import {
   succeed,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
+import { claimed, steer } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
 
@@ -651,6 +653,12 @@ describe('a removal empties the copies of the state', () => {
             { key: 'plan_approval:1', at: '1970-01-01T01:00:00.000Z' },
             { key: 'plan_approval:2', at: '1970-01-04T00:00:00.000Z' },
           ])
+          // The agent handed the result in with result.submitted, which
+          // holds the same text.
+          const submitted = (yield* thread(task)).find(
+            ({ type, run }) => type === 'result.submitted' && run === first,
+          )
+          yield* remove(task, submitted?.cursor ?? '')
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
         }),
       ),
@@ -694,6 +702,78 @@ describe('a removal empties the copies of the state', () => {
             subject_field: 'plan',
             salt: null,
           })
+        }),
+      ),
+  )
+
+  it.effect(
+    'of a comment: the steering message that holds it, and the transcripts of the run that was handed it',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = '[REDACTED:sk-secret]'
+          const { project } = yield* applyProcess(chain)
+          // `handed` gets its messages with a heartbeat, `waiting` does not.
+          const handed = yield* createTask(newTask(project))
+          const first = yield* claimed
+          const waiting = yield* createTask(newTask(project))
+          const second = yield* claimed
+          const cursors = new Map<string, string>()
+          for (const { id: task } of [handed, waiting]) {
+            const run = task === handed.id ? first.run : second.run
+            const held = yield* comment(task, secret)
+            cursors.set(task, held.cursor)
+            yield* steer(owner, {
+              task,
+              run,
+              number: 1,
+              kind: 'comment',
+              text: `Comment from alice: ${secret}`,
+              events: [held.cursor],
+            })
+            yield* steer(owner, {
+              task,
+              run,
+              number: 2,
+              kind: 'comment',
+              text: 'Comment from alice: hi',
+            })
+          }
+          yield* heartbeat({
+            attempts: [{ run: first.run, attempt: 1, activeMs: 0 }],
+          })
+          const one = yield* remove(handed.id, cursors.get(handed.id) ?? '')
+          assert.deepStrictEqual(one.removed && one.emptied, [
+            { what: 'message', run: first.run, number: 1 },
+          ])
+          assert.deepStrictEqual(one.removed && one.deleted.transcripts, [
+            { run: first.run, attempt: 1 },
+          ])
+          const two = yield* remove(waiting.id, cursors.get(waiting.id) ?? '')
+          assert.deepStrictEqual(two.removed && two.emptied, [
+            { what: 'message', run: second.run, number: 1 },
+          ])
+          assert.deepStrictEqual(two.removed && two.deleted.transcripts, [])
+          for (const run of [first.run, second.run]) {
+            assert.deepStrictEqual(
+              yield* owner.query(
+                'select number, text from steering where run = $1 order by number',
+                [run],
+              ),
+              [
+                { number: 1, text: '' },
+                { number: 2, text: 'Comment from alice: hi' },
+              ],
+            )
+          }
+          const [task] = yield* owner.query(
+            'select emptied from tasks where id = $1',
+            [handed.id],
+          )
+          assert.deepStrictEqual(task?.emptied, [
+            { what: 'message', run: first.run, number: 1 },
+          ])
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
         }),
       ),
   )
@@ -924,6 +1004,15 @@ describe('a removal deletes stored content', () => {
           const [created] = yield* thread(task)
           const run = yield* queuedRun(task)
           const held = yield* comment(task, secret)
+          yield* steer(owner, {
+            task,
+            run,
+            number: 1,
+            kind: 'comment',
+            text: `Comment from alice: ${secret}`,
+            events: [held.cursor],
+          })
+          assert.include(yield* tablesHolding(owner, secret), 'steering')
           const document = yield* documentOf(task, secret)
           const { message, end } = yield* attempt(task, run, 1, {
             state: 'succeeded',

@@ -21,6 +21,8 @@ export interface LockedRun {
   /** The runner that holds the newest attempt, or nothing. */
   readonly holder: string | undefined
   readonly result: unknown
+  /** The time before which no claim takes it, or nothing. */
+  readonly nextTry: Date | undefined
 }
 
 /**
@@ -33,7 +35,7 @@ export const lockRun = Effect.fnUntraced(function* (
   run: string,
 ) {
   const [row] = yield* tx.query(
-    `select state, stage, entry, kind, attempt, holder, result from runs
+    `select state, stage, entry, kind, attempt, holder, result, next_try from runs
       where id = $1 and task = $2 for update`,
     [run, task],
   )
@@ -47,6 +49,7 @@ export const lockRun = Effect.fnUntraced(function* (
     attempt: row.attempt === null ? undefined : Number(row.attempt),
     holder: row.holder === null ? undefined : String(row.holder),
     result: row.result as unknown,
+    nextTry: row.next_try === null ? undefined : (row.next_try as Date),
   } satisfies LockedRun
 })
 

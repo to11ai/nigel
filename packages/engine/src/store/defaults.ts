@@ -26,14 +26,16 @@ export const defaults = {
   // The attempts of an action in the background, and the pause after a
   // failed one: it starts at the first pause and doubles, up to the longest.
   background: { attempts: 8, firstPauseMs: 5_000, longestPauseMs: 600_000 },
-  // The bytes of one result in UTF-8. The `document` of an artifact can be
-  // as long.
-  run: { resultBytes: 256 * 1024 },
+  // The bytes of one result in UTF-8, the refused results of one run, the
+  // last of which fails it, and the valid results of one run, after which a
+  // further one is refused. The `document` of an artifact can be as long as
+  // a result.
+  run: { resultBytes: 256 * 1024, refusedResults: 3, validResults: 20 },
   // The lease of an attempt, the interval at which a runner renews it, the
   // lost attempts after which a run fails, the interval at which the
   // control loop checks the leases, the intervals after the check before
-  // beyond which a check is late, and the graces in a row that late checks
-  // give a lease.
+  // beyond which a check is late, the graces in a row that late checks
+  // give a lease, and the times a run can be given back.
   lease: {
     leaseMs: 60_000,
     heartbeatMs: 15_000,
@@ -41,6 +43,29 @@ export const defaults = {
     checkMs: 5_000,
     lateAfterChecks: 2,
     graces: 3,
+    giveBacks: 5,
+  },
+  // What a runner appends: the agent messages and tool calls that one
+  // attempt stores, the bytes of the text of one agent message or one
+  // summary of a compaction in UTF-8, the bytes of one tool call event in
+  // its canonical form and of the text of one output event in UTF-8, the
+  // events of one batch, the bytes of the key of a batch in UTF-8, and the
+  // bytes of the usage of one attempt in its canonical form.
+  runs: {
+    messages: 50_000,
+    textBytes: 64 * 1024,
+    eventBytes: 16 * 1024,
+    batchEvents: 500,
+    keyBytes: 200,
+    usageBytes: 64 * 1024,
+  },
+  // The pause before the next try of a run that could not run: it starts at
+  // the first pause and doubles, up to the longest. The run fails once the
+  // time since its first such end reaches the last value.
+  couldNotRun: {
+    firstPauseMs: 10_000,
+    longestPauseMs: 300_000,
+    giveUpAfterMs: 1_800_000,
   },
   // The bytes that a value of a variable takes in `run.spec` up to which the
   // event holds it in place.

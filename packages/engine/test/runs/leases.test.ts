@@ -11,7 +11,7 @@ import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { claim, claimed, passing, report } from '../helpers/runner.ts'
+import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // Two actions that start a task each: `lint` may run twice, `deploy` not.
@@ -100,8 +100,8 @@ describe('a heartbeat', () => {
             ],
           })
           assert.deepStrictEqual(reply, [
-            { run: a.run, attempt: 1, alive: true },
-            { run: b.run, attempt: 1, alive: true },
+            { run: a.run, attempt: 1, alive: true, steering: [] },
+            { run: b.run, attempt: 1, alive: true, steering: [] },
           ])
           // The deadline is the time of the change plus one lease.
           assert.strictEqual(yield* deadlineOf(a.run), 110_000)
@@ -184,7 +184,7 @@ describe('a heartbeat', () => {
             { run: ended.run, attempt: 1, alive: false, why: 'ended' },
             { run: old.run, attempt: 1, alive: false, why: 'superseded' },
             { run: unwanted.run, attempt: 1, alive: false, why: 'unwanted' },
-            { run: kept.run, attempt: 1, alive: true },
+            { run: kept.run, attempt: 1, alive: true, steering: [] },
           ])
           assert.deepInclude(yield* rowOf(kept.run), { reported_ms: '2000' })
           assert.deepInclude(yield* rowOf(again.run), {
@@ -231,7 +231,7 @@ describe('a heartbeat', () => {
             yield* heartbeat({
               attempts: [{ run: attempt.run, attempt: 1, activeMs: 1000 }],
             }),
-            [{ run: attempt.run, attempt: 1, alive: true }],
+            [{ run: attempt.run, attempt: 1, alive: true, steering: [] }],
           )
           yield* passing('5 seconds')
           assert.deepInclude(yield* rowOf(attempt.run), { state: 'running' })
@@ -430,6 +430,56 @@ describe('the check of the leases', () => {
           assert.deepInclude(yield* claimed, {
             task: repeatable.id,
             attempt: 2,
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'ends an agent run with the result that it kept, and counts no lost attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id } = yield* createTask(newTask(project))
+          const attempt = yield* claimed
+          yield* submit(attempt, { plan: 'Add GET /health.' })
+          yield* heartbeat({
+            attempts: [{ run: attempt.run, attempt: 1, activeMs: 7000 }],
+          })
+          const from = yield* countOf(id)
+          yield* passing('1 minute')
+          const [expired, ended, ...after] = yield* writtenFrom(id, from)
+          assert.deepInclude(expired, { type: 'run.lease_expired', attempt: 1 })
+          assert.deepInclude(expired?.payload, {
+            outcome: 'succeeded',
+            active_ms: 7000,
+          })
+          assert.deepStrictEqual(ended, {
+            type: 'run.ended',
+            payload: {
+              state: 'succeeded',
+              result: { plan: 'Add GET /health.' },
+              active_ms: 0,
+            },
+            actor: { kind: 'engine', id: 'engine' },
+            attempt: 1,
+          })
+          // The walk judges the stage as after a report of the end.
+          assert.deepStrictEqual(
+            after.map(({ type }) => type),
+            ['stage.passed', 'stage.entered', 'run.queued'],
+          )
+          assert.deepInclude(yield* rowOf(attempt.run), {
+            state: 'succeeded',
+            holder: null,
+            lost_attempts: 0,
+            active_ms: '7000',
+            over: true,
+          })
+          assert.deepInclude(yield* taskRowOf(id), {
+            state: 'open',
+            active_ms: '7000',
           })
         }),
       ),

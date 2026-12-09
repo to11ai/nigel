@@ -5,7 +5,7 @@ This document records the choices for milestone 0.1. A choice changes here first
 ## API and CLI
 
 - **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move, raise); threads (history from a cursor, live stream, a check of the hashes, the removal of a payload); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets. From 0.3 it also serves one typed stream of milestones over the tasks that the reader may see, which boards and the console read.
-- **Runner protocol:** claim, heartbeat, append events, deliver steering messages, finish, release. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease. One append carries several events and is one write. From 0.2 the protocol carries a version, and the control plane refuses a runner whose version it does not speak. When its messages are decided, one of them carries a blob for an attempt: the raw transcript and a file that an agent attached.
+- **Runner protocol:** claim, heartbeat, which delivers the steering messages, append events, finish, release. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease. One append carries several events and is one write. From 0.2 the protocol carries a version, and the control plane refuses a runner whose version it does not speak. When its messages are decided, one of them carries a blob for an attempt: the raw transcript and a file that an agent attached.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move, verify, remove-payload), and store skills.
 - **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
 - **Reading a thread.** A client reads from a cursor, in pages of a fixed maximum size, and follows the live stream from the last cursor it got. A cursor is a string that the client does not interpret, and positions are not gapless (see [The event contract](tasks-and-process.md#the-event-contract)). A client skips an event type or a version that it does not know and still moves on, and it shows an actor of a kind that it does not know as unknown. An older client therefore works with a newer server.
@@ -301,6 +301,9 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One file that an agent attaches | 10 MB |
 | Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
 | One tool call event | 16 KB; longer arguments are cut, and a mark says so |
+| Events in one batch of a runner | 500 |
+| The key of one batch of a runner | 200 bytes, counted as the bytes of its UTF-8 form |
+| The usage of one attempt | 64 KB, counted as the bytes of its canonical form; a usage event that would pass it refuses its batch |
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
 | Rounds of a loop that declares no `max` | 3 |
@@ -310,11 +313,12 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Output of one run | 1 MB: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
+| Valid results of one run | 20, then a further result is refused |
 | One value of `with`, and any text that an evaluation gives | 32 KB, counted as the bytes of its UTF-8 form; a longer one fails as an expression that passed a limit, and is never cut |
 | The `document` of an artifact | as long as one result |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
-| One update, one question or one agent message | 64 KB |
+| One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
 | One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
 | Requests that one attempt has open at the same time (from 0.2) | 64 |
