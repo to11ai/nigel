@@ -11,9 +11,14 @@
       "enum": [
         "when",
         "passes",
-        "stops"
+        "stops",
+        "with"
       ],
-      "description": "The key of the stage that holds the condition."
+      "description": "The key of the stage that holds the condition, or with for a value of a variable of its run that could not be worked out."
+    },
+    "variable": {
+      "type": "string",
+      "description": "The variable of with whose value is the expression."
     },
     "expression": {
       "type": "string",

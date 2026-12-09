@@ -2,12 +2,24 @@
 // the run is claimed (see What a run was given in
 // docs/design/tasks-and-process.md#the-event-contract).
 
-import { Effect } from 'effect'
-import { specOf } from '../definition/run-spec.ts'
+import { Effect, Result } from 'effect'
+import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import {
+  type RunSpec,
+  recordOf,
+  specOf,
+  type Variable,
+} from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
+import type { ContentReference } from '../store/content.ts'
+import { defaults } from '../store/defaults.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { evaluateVariable, variablesOf } from './conditions.ts'
+import { SpecRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
+import { readState, undecidedResults } from './state.ts'
+import { textTrust } from './trust.ts'
 
 /** The run whose spec is built, as the claim locked it. */
 export interface SpecRun {
@@ -19,7 +31,9 @@ export interface SpecRun {
 /**
  * Builds the spec of an attempt of a run under the lock of its task, from the
  * definition snapshot of the task and the rows of the database alone. It
- * adds the six variables of nigel to what the definition gives the run.
+ * works out the values of `with` of the stage and adds the six variables of
+ * nigel to what the definition gives the run. It fails with
+ * `SpecRefusedError` when a value of `with` cannot be worked out.
  */
 export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -32,13 +46,12 @@ export const buildSpec = Effect.fnUntraced(function* (
     task.project,
     task.definitionVersion,
   ).pipe(Effect.orDie)
+  const graph = graphOf(snapshot)
+  const at = graph.stage(run.stage)
   // Why the cast: a snapshot was parsed without an error, so each stage was
   // read whole, and a run is queued only for an agent stage or an action.
-  const stage = graphOf(snapshot).stage(run.stage)?.stage as
-    | AgentStage
-    | RunStage
-    | undefined
-  if (stage === undefined) {
+  const stage = at?.stage as AgentStage | RunStage | undefined
+  if (at === undefined || stage === undefined) {
     return yield* Effect.die(
       new Error(`the stage ${run.stage} of the run ${run.id} is not defined`),
     )
@@ -63,12 +76,80 @@ export const buildSpec = Effect.fnUntraced(function* (
       new Error(`the run ${run.id} has no idempotency key`),
     )
   }
-  return specOf(stage, environmentName, environment, {
-    project: task.project,
-    task: task.id,
-    stage: run.stage,
-    run: run.id,
-    attempt: String(attempt),
-    key: row.key,
-  })
+  const given = yield* worked(context, graph, at, stage.with)
+  return specOf(
+    stage,
+    environmentName,
+    environment,
+    {
+      project: task.project,
+      task: task.id,
+      stage: run.stage,
+      run: run.id,
+      attempt: String(attempt),
+      key: row.key,
+    },
+    given,
+  )
+})
+
+/**
+ * The payload of `run.spec` for a spec. A value of a variable that is longer
+ * than `defaults.spec.valueBytes` in UTF-8 is stored as content, and the
+ * payload holds its reference in the place of the value.
+ */
+export const recordSpec = Effect.fnUntraced(function* (
+  context: TaskContext,
+  spec: RunSpec,
+) {
+  const record = recordOf(spec)
+  const values: Record<string, string | ContentReference> = {}
+  for (const [name, value] of Object.entries(record.values)) {
+    values[name] =
+      Buffer.byteLength(value, 'utf8') > defaults.spec.valueBytes
+        ? yield* context.store(value)
+        : value
+  }
+  return { ...record, values }
+})
+
+// The values of `with` of a stage, worked out as texts with `task` in the
+// order of their names, each with the trust level of what it read. The first
+// that cannot be worked out refuses the spec.
+const worked = Effect.fnUntraced(function* (
+  context: TaskContext,
+  graph: ProcessGraph,
+  stage: GraphStage,
+  declared: Readonly<Record<string, string>>,
+) {
+  const names = Object.keys(declared).sort()
+  if (names.length === 0) return []
+  const { tx, task } = context
+  const state = yield* readState(tx, task.id)
+  const variables = variablesOf(graph, task.labels, state)
+  const removed = undecidedResults(state)
+  const texts = yield* textTrust(tx, task.id)
+  const given: Array<Variable> = []
+  for (const name of names) {
+    const expression = declared[name] ?? ''
+    const done = yield* evaluateVariable(
+      graph,
+      stage,
+      name,
+      expression,
+      variables,
+      removed,
+      texts,
+    )
+    if (Result.isFailure(done)) {
+      return yield* new SpecRefusedError({
+        reason: 'expression_error',
+        stage: stage.name,
+        variable: name,
+        evaluated: done.failure,
+      })
+    }
+    given.push(done.success)
+  }
+  return given
 })

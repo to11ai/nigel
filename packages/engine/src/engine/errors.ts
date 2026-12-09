@@ -1,4 +1,5 @@
 import { Schema } from 'effect'
+import { eventTypes } from '../store/event-types.ts'
 
 /**
  * A change to a task that the engine refuses because of one of its inputs.
@@ -20,5 +21,21 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
       'note',
     ]),
     message: Schema.String,
+  },
+) {}
+
+/**
+ * The spec of a run that cannot be built, so the run does not start: a value
+ * of `with` of its stage cannot be worked out. `reason` is the reason of the
+ * decision that the task then needs, and `evaluated` the payload of the
+ * `condition.evaluated` that records the fault. Nothing was written.
+ */
+export class SpecRefusedError extends Schema.TaggedError<SpecRefusedError>()(
+  'SpecRefusedError',
+  {
+    reason: Schema.Literals(['expression_error']),
+    stage: Schema.String,
+    variable: Schema.String,
+    evaluated: eventTypes['condition.evaluated'].payload,
   },
 ) {}

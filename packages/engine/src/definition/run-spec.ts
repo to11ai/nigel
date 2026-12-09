@@ -96,27 +96,39 @@ const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
 /**
  * The spec of a run of a stage in its environment. The variables come in
- * this order: the `env` of the environment, the `env` of the stage, then
- * the variables that nigel sets. A later one takes the place of an earlier
- * one with the same name. Without `identity` the spec holds no variable of
- * nigel: the check of a definition measures the part of an environment so.
+ * this order: the `env` of the environment, the `env` of the stage, the
+ * values of `with` that the claim worked out (`given`), then the variables
+ * that nigel sets. A later one takes the place of an earlier one with the
+ * same name. Without `identity` the spec holds no variable of nigel: the
+ * check of a definition measures the part of an environment so.
  */
 export function specOf(
   stage: RunStageKeys,
   environmentName: string,
   environment: EnvironmentKeys,
   identity?: RunIdentity,
+  given: ReadonlyArray<Variable> = [],
 ): RunSpec {
-  const values: Readonly<Record<string, string>> = {
-    ...environment.env,
-    ...stage.env,
-    ...(identity === undefined ? {} : nigelVariables(identity)),
+  // Why `person` for a value of `env` and for a variable of nigel: the one is
+  // the text of a definition that a member applied, and nigel sets the other.
+  const asText = (values: Readonly<Record<string, string>>) =>
+    Object.entries(values).map(([name, value]) => ({
+      name,
+      value,
+      trust: 'person' as const,
+    }))
+  const byNameOf = new Map<string, Variable>()
+  for (const variable of [
+    ...asText(environment.env),
+    ...asText(stage.env),
+    ...given,
+    ...asText(identity === undefined ? {} : nigelVariables(identity)),
+  ]) {
+    byNameOf.set(variable.name, variable)
   }
-  // Why `person` for each: a value of `env` is the text of a definition that
-  // a member applied, and nigel sets its own variables.
-  const variables = Object.entries(values)
-    .sort(([a], [b]) => byName(a, b))
-    .map(([name, value]) => ({ name, value, trust: 'person' as const }))
+  const variables = [...byNameOf.values()].sort((a, b) =>
+    byName(a.name, b.name),
+  )
   const common = {
     environment: {
       name: environmentName,
