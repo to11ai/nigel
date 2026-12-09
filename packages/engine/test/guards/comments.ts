@@ -267,7 +267,9 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
   // joins the two lines there.
   let carried: boolean | undefined
   for (const [index, line] of lines.entries()) {
-    const open = heredocs[0]
+    // The body of a heredoc begins after the command that opens it, which a
+    // `\` at the end of a line carries on to the next.
+    const open = carried === undefined ? heredocs[0] : undefined
     if (open !== undefined) {
       if ((open.tabs ? line.replace(/^\t+/, '') : line) === open.word) {
         heredocs.shift()
