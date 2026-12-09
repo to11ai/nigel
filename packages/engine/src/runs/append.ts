@@ -3,7 +3,7 @@
 
 import { Effect, Exit, Schema } from 'effect'
 import { graphOf } from '../engine/graph.ts'
-import { canonical } from '../store/canonical.ts'
+import { canonical, canonicalExceeds } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import {
@@ -14,6 +14,7 @@ import {
   Usage,
 } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
+import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { RunnerInputError } from './errors.ts'
 import { type LockedRun, withAttempt } from './fence.ts'
@@ -101,6 +102,22 @@ export const appendEvents = (batch: Batch) =>
         return yield* refuse(
           index,
           `the event ${index} has the type ${event.type}, which a runner does not append`,
+        )
+      }
+      // Why before the fence: the canonical form of a payload is a second
+      // copy of it, and the change builds it under the lock of the task. An
+      // event that is too large is refused here from its size alone, so the
+      // change builds the form only of an event that is not. An empty
+      // runner stands for the one that the attempt fills in, which is
+      // longer.
+      const sent = filled(event, '', batch.attempt)
+      const over = overLimit(event.type, sent, (limit) =>
+        canonicalExceeds(sent, limit),
+      )
+      if (over !== undefined) {
+        return yield* refuse(
+          index,
+          `the event ${index} (${event.type}) ${over}`,
         )
       }
     }
@@ -218,7 +235,11 @@ const checked = Effect.fnUntraced(function* (
         `the payload of ${named} cannot be stored at ${form.failure.at || '/'}: ${form.failure.message}`,
       )
     }
-    const over = overLimit(event.type, payload, form.success)
+    const over = overLimit(
+      event.type,
+      payload,
+      (limit) => bytes(form.success) > limit,
+    )
     if (over !== undefined) return yield* refuse(index, `${named} ${over}`)
     events.push({
       index,
@@ -241,12 +262,22 @@ const filled = (event: AppendedEvent, runner: string, attempt: number) => {
   return event.payload
 }
 
-const bytes = (text: unknown) => Buffer.byteLength(String(text), 'utf8')
+// The bytes of a text in UTF-8, and nothing for a value that is no text.
+const bytes = (text: unknown) =>
+  typeof text === 'string' ? Buffer.byteLength(text, 'utf8') : 0
 
-// What the event holds above its limit, or nothing.
-const overLimit = (type: string, payload: unknown, form: string) => {
+// What the event holds above its limit, or nothing. `formPasses` says
+// whether the canonical form of the payload is longer than a limit: from the
+// form once there is one, and before that from the size of the payload.
+const overLimit = (
+  type: string,
+  payload: unknown,
+  formPasses: (limit: number) => boolean,
+) => {
   const { textBytes, eventBytes } = defaults.runs
-  const members = payload as Readonly<Record<string, unknown>>
+  const members: Readonly<Record<string, unknown>> = isObject(payload)
+    ? payload
+    : {}
   if (type === 'agent.message' && bytes(members.text) > textBytes) {
     return `holds more than ${textBytes / 1024} KB of text`
   }
@@ -256,15 +287,14 @@ const overLimit = (type: string, payload: unknown, form: string) => {
   // The mark of output that was left out holds no text.
   if (
     (type === 'setup.output' || type === 'action.output') &&
-    typeof members.text === 'string' &&
     bytes(members.text) > eventBytes
   ) {
     return `holds more than ${eventBytes / 1024} KB of output`
   }
-  if (type === 'tool.call' && bytes(form) > eventBytes) {
+  if (type === 'tool.call' && formPasses(eventBytes)) {
     return `is larger than ${eventBytes / 1024} KB`
   }
-  if (bytes(form) > defaults.thread.payload) {
+  if (formPasses(defaults.thread.payload)) {
     return `is larger than ${defaults.thread.payload / 1024 / 1024} MB`
   }
   return undefined

@@ -425,6 +425,43 @@ describe('a batch of a runner', () => {
     ),
   )
 
+  it.effect(
+    'refuses an event that is too large before it reads anything of the run',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          yield* report(plan, { state: 'failed', reason: 'setup_failed' })
+          // The attempt has ended, so the fence refuses a batch that fits.
+          assert.deepInclude(
+            yield* Effect.flip(append(plan, 'k1', [message('fits')])),
+            { _tag: 'AttemptRefusedError', why: 'ended' },
+          )
+          for (const large of [
+            message('x'.repeat(defaults.runs.textBytes + 1)),
+            {
+              type: 'harness.notice',
+              payload: { text: 'x'.repeat(defaults.thread.payload) },
+            },
+            {
+              type: 'tool.call',
+              payload: {
+                id: 't1',
+                kind: 'execute',
+                title: 'x'.repeat(defaults.runs.eventBytes),
+                status: 'started',
+              },
+            },
+          ]) {
+            assert.deepInclude(
+              yield* Effect.flip(append(plan, 'k1', [message('fits'), large])),
+              { _tag: 'RunnerInputError', input: 'events', event: 1 },
+            )
+          }
+        }),
+      ),
+  )
+
   it.effect('goes through the fence of the attempt', () =>
     withStore(() =>
       Effect.gen(function* () {
