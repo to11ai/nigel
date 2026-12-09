@@ -202,6 +202,23 @@ describe('a claim', () => {
         }),
       ),
   )
+
+  it.effect('takes the run of a task that waits at the stage of the run', () =>
+    withStore((database) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        // Why by hand: a task waits only at a gate, and a gate starts no run.
+        yield* database.owner.query(
+          `update tasks set state = 'waiting' where id = $1`,
+          [id],
+        )
+        yield* byHand(database.owner, id, 'the task waits by hand')
+        assert.deepInclude(yield* claim(), { run, attempt: 1, task: id })
+      }),
+    ),
+  )
 })
 
 describe('the fence of an attempt', () => {
@@ -279,6 +296,28 @@ describe('the fence of an attempt', () => {
           { _tag: 'AttemptRefusedError', why: 'unwanted' },
         )
         assert.strictEqual(yield* countOf(id), before)
+      }),
+    ),
+  )
+
+  it.effect('takes the end of an attempt whose task waits', () =>
+    withStore((database) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const { id } = yield* createTask(newTask(project))
+        const attempt = yield* claimed
+        // Why by hand: a task waits only at a gate, and a gate starts no run.
+        yield* database.owner.query(
+          `update tasks set state = 'waiting' where id = $1`,
+          [id],
+        )
+        yield* byHand(database.owner, id, 'the task waits by hand')
+        yield* report(attempt, { state: 'failed', reason: 'setup_failed' })
+        assert.deepInclude(yield* rowOf(attempt.run), {
+          state: 'failed',
+          reason: 'setup_failed',
+        })
+        assert.deepInclude((yield* eventsOf(id)).at(-1), { type: 'run.ended' })
       }),
     ),
   )

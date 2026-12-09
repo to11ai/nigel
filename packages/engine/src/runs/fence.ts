@@ -50,9 +50,13 @@ export const lockRun = Effect.fnUntraced(function* (
   } satisfies LockedRun
 })
 
+// The states of a task in which it wants the run of its stage.
+const wanting = new Set(['open', 'waiting'])
+
 /**
- * Whether the task wants the run: the task is open and stands at the stage
- * and the entry of the run.
+ * Whether the task wants the run: the task is open or waits, and stands at
+ * the stage and the entry of the run. A task that waits at a gate stands at
+ * the gate, which has no run.
  */
 export const wantsRun = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -60,7 +64,7 @@ export const wantsRun = Effect.fnUntraced(function* (
 ) {
   const state = yield* readState(context.tx, context.task.id)
   return (
-    state.state === 'open' &&
+    wanting.has(state.state) &&
     state.stage === run.stage &&
     byStage(state.visits, run.stage) === run.entry
   )
