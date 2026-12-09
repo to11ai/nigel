@@ -289,6 +289,11 @@ describe('the guard reads the comments of SQL', () => {
       ],
     ],
     [
+      'an escape string that holds an escaped quote',
+      "select E'can\\'t -- no', e'\\\\' -- one\n",
+      [[1, 'one']],
+    ],
+    [
       'a text in dollar quotes, and the body of a block',
       'select $$-- no$$, $t$/* no */$t$; -- one\ndo $$ begin -- two\nend $$;\n',
       [
@@ -409,6 +414,16 @@ describe('the guard reads the comments of YAML', () => {
         [3, 'one'],
         [4, 'two'],
       ],
+    ],
+    [
+      'a heredoc whose word stands with a space after it, and one with tabs before it',
+      'steps:\n  - run: |\n      cat <<EOF\n      EOF \n      # no\n      EOF\n      cat <<-END\n      \t\tEND\n      pnpm check # one\n',
+      [[9, 'one']],
+    ],
+    [
+      'a word that goes on after a backslash at the end of a line',
+      'steps:\n  - run: |\n      echo a\\\n      # no\n      echo b \\\n        # one\n',
+      [[6, 'one']],
     ],
     [
       'a script with heredocs',

@@ -176,9 +176,17 @@ function commentsOfSql(text: string): Comment[] {
       if (char === "'" || char === '"') {
         // A doubled quote inside a text stands for one quote. It reads as the
         // end of one text and the beginning of the next, which changes
-        // nothing here.
-        const end = text.indexOf(char, at + 1)
-        at = end === -1 || end >= to ? to : end + 1
+        // nothing here. In an escape string, `E'...'`, a `\` takes the next
+        // character as it is.
+        const escapes =
+          char === "'" &&
+          /[eE]/.test(text[at - 1] ?? '') &&
+          !/[\w$]/.test(text[at - 2] ?? '')
+        at += 1
+        while (at < to && text[at] !== char) {
+          at += escapes && text[at] === '\\' ? 2 : 1
+        }
+        at = Math.min(at + 1, to)
         word = ''
       } else if (dollar !== undefined) {
         // Dollar quotes hold a text, or after `as` or `do` the body of a
@@ -234,9 +242,10 @@ function commentsOfSql(text: string): Comment[] {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// The mark that opens a heredoc, with the word that ends it in group 1, 2
-// or 3. A `<<` before a number shifts it, and `<<<` passes a word.
-const heredoc = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][\w-]*))/y
+// The mark that opens a heredoc: `-` in group 1 when tabs may stand before
+// the word that ends it, and that word in group 2, 3 or 4. A `<<` before a
+// number shifts it, and `<<<` passes a word.
+const heredoc = /<<(-?)\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][\w-]*))/y
 
 // The comments of a script, by the index of their line. A comment begins at
 // a `#` that begins a word, outside a quoted text: at the start of a line,
@@ -249,15 +258,24 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
   const comments: Array<[number, string]> = []
   let quote: string | undefined
   let arithmetic = 0
-  const heredocs: string[] = []
+  // The heredocs that are open, each with its word and whether tabs may
+  // stand before the word (`<<-`).
+  const heredocs: Array<{ readonly word: string; readonly tabs: boolean }> = []
+  // Whether a word began before a `\` that ended the line before. The shell
+  // joins the two lines there.
+  let carried: boolean | undefined
   for (const [index, line] of lines.entries()) {
-    if (heredocs.length > 0) {
-      if (line.trim() === heredocs[0]) heredocs.shift()
+    const open = heredocs[0]
+    if (open !== undefined) {
+      if ((open.tabs ? line.replace(/^\t+/, '') : line) === open.word) {
+        heredocs.shift()
+      }
       continue
     }
     // Whether a word begins here: at the start of the line, and after a
     // space or an operator that no `\` takes as it is.
-    let boundary = true
+    let boundary = carried ?? true
+    carried = undefined
     for (let at = 0; at < line.length; at++) {
       const char = line[at] ?? ''
       const before = line[at - 1]
@@ -275,8 +293,10 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
       if (quote !== undefined) {
         if (quote === '"' && char === '\\') at += 1
         else if (char === quote) quote = undefined
-      } else if (char === '\\') at += 1
-      else if (char === '"' || char === "'") quote = char
+      } else if (char === '\\') {
+        if (at === line.length - 1) carried = wasBoundary
+        at += 1
+      } else if (char === '"' || char === "'") quote = char
       else if (line.startsWith('((', at)) {
         arithmetic += 1
         at += 1
@@ -286,7 +306,10 @@ function commentsOfScript(lines: string[]): Array<[number, string]> {
         at += 1
         boundary = true
       } else if (opened !== null) {
-        heredocs.push(opened[1] ?? opened[2] ?? opened[3] ?? '')
+        heredocs.push({
+          word: opened[2] ?? opened[3] ?? opened[4] ?? '',
+          tabs: opened[1] === '-',
+        })
         at += opened[0].length - 1
       } else if (char === '#' && wasBoundary) {
         const comment = line.slice(at + 1).trim()
@@ -325,8 +348,15 @@ function commentsOfYaml(text: string): Comment[] {
       }
     }
     const first = text.slice(0, start).split('\n').length
+    // The lines without the indentation of the value, which the first line
+    // with text sets. Why: the shell never sees it, so it is no space
+    // between words, and it does not stand before the word that ends a
+    // heredoc.
+    const lines = scalar.source.split('\n')
+    const indent = /^ */.exec(lines.find((line) => line.trim() !== '') ?? '')
+    const width = indent?.[0].length ?? 0
     for (const [index, comment] of commentsOfScript(
-      scalar.source.split('\n'),
+      lines.map((line) => line.replace(new RegExp(`^ {0,${width}}`), '')),
     )) {
       comments.push({ line: first + index, text: comment })
     }
