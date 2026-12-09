@@ -18,7 +18,7 @@ import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { engine } from './enter.ts'
 import type { ProcessState } from './state.ts'
-import { readTrust, type TextTrust } from './trust.ts'
+import { reachOf, readTrust, type TextTrust } from './trust.ts'
 
 export type ConditionKey = 'when' | 'passes' | 'stops'
 
@@ -132,15 +132,14 @@ export function removedRead(
   const parsed = parseExpression(expression)
   if (Result.isFailure(parsed)) return undefined
   const read = new Set<string>()
-  for (const { variable, steps, scoped } of readsOf(parsed.success)) {
-    if (scoped || variable !== 'task') continue
-    const [first, second] = steps
+  for (const each of readsOf(parsed.success)) {
+    const results = reachOf(each)?.results ?? 'none'
     const named =
-      first?.kind === 'field' && first.name !== 'results'
+      results === 'none'
         ? []
-        : first?.kind === 'field' && second?.kind === 'field'
-          ? removed.filter((stage) => stage === second.name)
-          : removed
+        : results === 'all'
+          ? removed
+          : removed.filter((stage) => stage === results.stage)
     for (const stage of named) read.add(stage)
   }
   const stages = removed.filter((stage) => read.has(stage)).map(quoted)
