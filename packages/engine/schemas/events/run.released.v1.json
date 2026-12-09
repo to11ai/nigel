@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "runner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id of the runner that gave the attempt back."
+    },
+    "give_backs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The attempts of the run that were given back, this one included."
+    },
+    "active_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "The active time of the attempt in milliseconds."
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "type": "object",
+          "properties": {
+            "used": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "The tokens of the context that were used."
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "The tokens that the context holds."
+            }
+          },
+          "required": [
+            "used",
+            "size"
+          ],
+          "additionalProperties": false,
+          "description": "The newest size of the context."
+        },
+        "tokens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string",
+                "description": "The model."
+              },
+              "kind": {
+                "type": "string",
+                "description": "The kind of the tokens as the harness or the provider names it, such as input or cache_read."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "The tokens of this model and kind."
+              }
+            },
+            "required": [
+              "model",
+              "kind",
+              "count"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The tokens for each model and kind."
+        },
+        "cost": {
+          "type": "object",
+          "properties": {
+            "usd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "The cost of the session so far in US dollars."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "harness",
+                "price_table"
+              ],
+              "description": "Which way gave the amount: the report of the harness, or the price table."
+            }
+          },
+          "required": [
+            "usd",
+            "source"
+          ],
+          "additionalProperties": false,
+          "description": "The newest cost, when one is known."
+        }
+      },
+      "required": [
+        "tokens"
+      ],
+      "additionalProperties": false,
+      "description": "What the attempt used."
+    },
+    "stream_events": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "The number of the stream events of the attempt."
+    },
+    "stream_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The hash of the last stream event of the attempt, or of its run.started event when it has none."
+    }
+  },
+  "required": [
+    "runner",
+    "give_backs",
+    "active_ms",
+    "usage"
+  ],
+  "additionalProperties": false
+}
