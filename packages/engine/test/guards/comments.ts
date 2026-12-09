@@ -166,6 +166,9 @@ function commentsOfSql(text: string): Comment[] {
   // Reads the text between two places.
   const scan = (from: number, to: number): void => {
     let at = from
+    // The last word read, in lower case. A comment and white space keep it,
+    // and every other character forgets it.
+    let word = ''
     while (at < to) {
       const char = text[at]
       dollarQuote.lastIndex = at
@@ -176,6 +179,7 @@ function commentsOfSql(text: string): Comment[] {
         // nothing here.
         const end = text.indexOf(char, at + 1)
         at = end === -1 || end >= to ? to : end + 1
+        word = ''
       } else if (dollar !== undefined) {
         // Dollar quotes hold a text, or after `as` or `do` the body of a
         // function or a block, which is SQL with comments. Why the body is
@@ -183,10 +187,9 @@ function commentsOfSql(text: string): Comment[] {
         // closes it, whatever the body holds.
         const close = text.indexOf(dollar, at + dollar.length)
         const end = close === -1 || close >= to ? to : close
-        if (/\b(?:as|do)\s*$/i.test(text.slice(from, at))) {
-          scan(at + dollar.length, end)
-        }
+        if (word === 'as' || word === 'do') scan(at + dollar.length, end)
         at = Math.min(end + dollar.length, to)
+        word = ''
       } else if (text.startsWith('--', at)) {
         const end = Math.min(endOfLine(text, at), to)
         comments.push(...linesBetween(text, at + 2, end))
@@ -211,7 +214,16 @@ function commentsOfSql(text: string): Comment[] {
           } else at += 1
         }
         comments.push(...linesBetween(text, begin, end))
-      } else at += 1
+      } else if (/[A-Za-z_]/.test(char ?? '')) {
+        const found = /[\w$]+/y
+        found.lastIndex = at
+        const read = found.exec(text)?.[0] ?? ''
+        word = read.toLowerCase()
+        at += read.length
+      } else {
+        if (!/\s/.test(char ?? '')) word = ''
+        at += 1
+      }
     }
   }
 
