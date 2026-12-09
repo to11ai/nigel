@@ -255,11 +255,13 @@ export function foldEvents(
         // A claimed run that a change cancelled, and an agent run that the
         // last refused result failed, are not yet known to be over: the
         // runner confirms that, or its lease runs out. Until then the runner
-        // holds its attempt. Why `result_invalid` alone tells it: an agent
-        // run fails with it only through the refused results.
+        // holds its attempt. Why the engine as the actor: a runner can also
+        // report `result_invalid`, and its own report ends the attempt.
         const over = !(
           (payload.state === 'cancelled' && event.attempt !== undefined) ||
-          (run.kind === 'agent' && payload.reason === 'result_invalid')
+          (run.kind === 'agent' &&
+            payload.reason === 'result_invalid' &&
+            event.actor.kind === 'engine')
         )
         runs.set(event.run, {
           ...run,
@@ -364,7 +366,18 @@ export function foldEvents(
         break
       case 'payload.removed':
         if (Array.isArray(payload.emptied)) {
-          emptied.push(...(payload.emptied as ReadonlyArray<KeptCopy>))
+          const copies = payload.emptied as ReadonlyArray<KeptCopy>
+          emptied.push(...copies)
+          // Why here and not only through the removed event: a removal of
+          // result.submitted also empties the result that a run.ended which
+          // stays holds.
+          for (const copy of copies) {
+            if (copy.what === 'result') delete results[copy.stage]
+            const run = copy.what === 'run_result' && runs.get(copy.run)
+            if (run) {
+              runs.set(copy.run, { ...run, result: null, hasResult: false })
+            }
+          }
         }
         break
       case 'task.moved': {

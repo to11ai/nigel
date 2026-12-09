@@ -432,6 +432,48 @@ describe('a tool call', () => {
 
 describe('the fold of a run with results', () => {
   it.effect(
+    'gives no result after a removal of result.submitted, also when run.ended holds the same result',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedPlan
+          yield* submit(attempt, { plan: 'A secret plan.' })
+          yield* report(attempt, { state: 'succeeded' })
+          const submitted = (yield* readThread(yield* Database, task)).find(
+            ({ type }) => type === 'result.submitted',
+          )
+          yield* removePayload(
+            task,
+            submitted?.cursor ?? '',
+            'A secret.',
+            alice,
+          )
+          const folded = yield* foldTask(yield* Database, task)
+          assert.isNull(folded.runs[attempt.run]?.result)
+          assert.notProperty(folded.results, 'plan')
+          assert.deepInclude(yield* rowOf(attempt.run), { result: null })
+        }),
+      ),
+  )
+
+  it.effect(
+    'gives a run that its runner reports failed with result_invalid as over',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedPlan
+          yield* report(attempt, { state: 'failed', reason: 'result_invalid' })
+          const { runs } = yield* foldTask(yield* Database, task)
+          assert.deepInclude(runs[attempt.run], { holder: null, over: true })
+          assert.deepInclude(yield* rowOf(attempt.run), {
+            holder: null,
+            over: true,
+          })
+        }),
+      ),
+  )
+
+  it.effect(
     'gives the result and the reason of a run after a refused and after a valid result',
     () =>
       withStore(() =>
