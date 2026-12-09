@@ -1,8 +1,10 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -722,6 +724,47 @@ describe('a batch of a runner', () => {
           assert.strictEqual(ended?.attempt, plan.attempt)
           assert.deepInclude(ended?.payload, { state: 'cancelled', usage })
           assert.deepStrictEqual(yield* usageOf(plan.run), usage)
+        }),
+      ),
+  )
+
+  it.effect.each([
+    [
+      'a give-back',
+      'run.released',
+      (of: { readonly run: string; readonly attempt: number }) =>
+        giveBack({ run: of.run, attempt: of.attempt, activeMs: 1000 }),
+    ],
+    [
+      'a run that could not run',
+      'run.retried',
+      (of: { readonly run: string; readonly attempt: number }) =>
+        report(of, { state: 'failed', reason: 'could_not_run' }),
+    ],
+  ] as const)(
+    '%s carries the usage of the attempt, and the next claim sets it back',
+    ([, type, end]) =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const usage = {
+            context: { used: 10, size: 100 },
+            tokens: [{ model: 'opus', kind: 'input', count: 5 }],
+            cost: { usd: 0.25, source: 'harness' },
+          }
+          yield* append(plan, 'k1', [{ type: 'usage', payload: usage }])
+          const from = yield* countOf(plan.task)
+          yield* end(plan)
+          const [ended] = yield* writtenFrom(plan.task, from)
+          assert.strictEqual(ended?.type, type)
+          assert.deepInclude(ended?.payload, { usage })
+          // The run is queued again and keeps the usage of the attempt that
+          // ended, until the next claim.
+          assert.deepStrictEqual(yield* usageOf(plan.run), usage)
+          yield* TestClock.adjust('1 minute')
+          const next = yield* claimed
+          assert.strictEqual(next.attempt, 2)
+          assert.deepStrictEqual(yield* usageOf(plan.run), { tokens: [] })
         }),
       ),
   )
