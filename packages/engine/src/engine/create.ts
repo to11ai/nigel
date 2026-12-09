@@ -6,8 +6,10 @@ import { listed, quoted } from '../definition/words.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { withNewTask } from '../store/with-task.ts'
+import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf, startNamed } from './graph.ts'
+import { lockNeeds } from './needs.ts'
 import { walk } from './walk.ts'
 
 /**
@@ -35,6 +37,8 @@ export interface NewTask {
   readonly labels: ReadonlyArray<string>
   /** The stage of the top that the task starts at; `process.start` without. */
   readonly start?: string | undefined
+  /** The tasks of the project that it needs, by their ids or short forms. */
+  readonly needs?: ReadonlyArray<string> | undefined
   readonly writer: Writer
   /** Who caused the creation. */
   readonly actor: Actor
@@ -49,8 +53,11 @@ export interface CreatedTask {
 /**
  * Creates a task in one transaction under the lock of its project: it takes
  * the next number of the project, keeps the active definition snapshot,
- * appends `task.created` and enters the start. A project without a snapshot
- * and a start that is no start are refused, and nothing is written.
+ * appends `task.created` and enters the start. A task with a need that is not
+ * finished is blocked instead: it appends `task.blocked` and enters no stage.
+ * A project without a snapshot, a start that is no start, and a need that
+ * names no task of the project or a cancelled one are refused, and nothing
+ * is written.
  */
 export const createTask = (input: NewTask) =>
   withNewTask(input.project, ({ tx, project, insert }) =>
@@ -74,10 +81,16 @@ export const createTask = (input: NewTask) =>
           message: `${quoted(name)} is no start of the process, which starts at ${listed(start.failure.map(quoted), 'or')}`,
         })
       }
+      const { needs, waiting } = yield* lockNeeds(
+        tx,
+        project.id,
+        input.needs ?? [],
+      )
       const context = yield* insert({
         title: input.title,
         inputs: { body: input.body, trust: trustOf[input.writer] },
         labels: input.labels,
+        needs,
         definitionVersion: snapshot.version,
       })
       yield* context.append({
@@ -86,7 +99,7 @@ export const createTask = (input: NewTask) =>
           title: input.title,
           body: input.body,
           labels: input.labels,
-          needs: [],
+          needs,
           number: context.task.number,
           definition: { version: snapshot.version, digest: snapshot.digest },
           start: start.success.name,
@@ -94,8 +107,17 @@ export const createTask = (input: NewTask) =>
         actor: input.actor,
         trust: trustOf[input.writer],
       })
-      // The course begins at the start, and the walk enters it.
+      // The course begins at the start, and the walk enters it once the
+      // task is not blocked.
       yield* context.save({ course: start.success.name })
+      if (waiting.length > 0) {
+        yield* context.save({ state: 'blocked' })
+        yield* context.append({
+          type: 'task.blocked',
+          payload: { needs: waiting },
+          actor: engine,
+        })
+      }
       yield* walk(context)
       return {
         id: context.task.id,

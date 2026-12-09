@@ -188,6 +188,8 @@ export interface NewTaskFields {
   readonly title: string
   readonly inputs: TaskInputs
   readonly labels: ReadonlyArray<string>
+  /** The ids of the tasks of the project that it needs. */
+  readonly needs: ReadonlyArray<string>
   /** The version of the definition snapshot of the project that it keeps. */
   readonly definitionVersion: number
 }
@@ -284,8 +286,8 @@ export function withNewTask<A, E>(
               const [row] = yield* tx.query(
                 `insert into tasks
                    (id, project, number, definition_version, title, inputs,
-                    labels, state, created_at, updated_at)
-                 values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $8)
+                    labels, needs, state, created_at, updated_at)
+                 values ($1, $2, $3, $4, $5, $6, $7, $9, 'open', $8, $8)
                  returning ${taskColumns}, next_position, process_hash`,
                 [
                   id,
@@ -296,6 +298,7 @@ export function withNewTask<A, E>(
                   JSON.stringify(fields.inputs),
                   JSON.stringify(fields.labels),
                   DateTime.toDate(at),
+                  JSON.stringify(fields.needs),
                 ],
               )
               const inserted = row as Row

@@ -101,6 +101,10 @@ A task can name other tasks of its project that it needs. Until they are finishe
 
 The transaction that creates a task takes the lock of every task that it needs, in the order of their ids, before it reads their state. Unblocking is a change to the blocked task under its own lock, with an event, and a claimed row does it. No other transaction holds the locks of two tasks.
 
+- **The end of a needed task writes rows.** The change that finishes or cancels a task writes one row for each blocked task that needs it. It takes the lock of none of them. A row names the blocked task, its kind (`unblock`) and a key, the id of the task that ended.
+- **A worker claims a row by deleting it.** The delete is the first step of a change to the task of the row, under the lock of that task. **Why.** The lock of the task then always comes before the lock of the row, and a second run of the same row finds it gone and appends nothing.
+- **The change reads the needs again.** A task that is no longer blocked is left as it is. When a need was cancelled, the task needs a decision (`needed_task_cancelled`). When every need is finished, the task gets `task.unblocked`, which has no member, and the walk enters its start. Otherwise the task stays blocked, and the row of the last need to end unblocks it.
+
 From 0.3 a project declares the inputs of its tasks as a JSON Schema, for example a channel and an audience. A signal file fills them from its event with expressions. A person fills them on the command line or through the API. The engine refuses a task whose inputs do not match. Inputs are set when the task is created and never change, so every stage sees the same values. Expressions read them as `task.inputs.<name>`. In 0.1 a task has a title, a body and labels. Labels are set when the task is created and do not change.
 
 The process engine reacts to events in thread order. A reaction and its effects are saved in one transaction, so a crash can neither lose a reaction nor apply it twice. Messages to outside systems go through an outbox with retries.

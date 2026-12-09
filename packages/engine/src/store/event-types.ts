@@ -44,6 +44,11 @@ const runId = Schema.String.check(
   Schema.isPattern(/^run_[0-9a-hjkmnp-tv-z]{26}$/u),
 )
 
+// The id of a task.
+const taskId = Schema.String.check(
+  Schema.isPattern(/^tsk_[0-9a-hjkmnp-tv-z]{26}$/u),
+)
+
 // The name of a stage of the process of the task.
 const stageName = Schema.String.annotate({
   description: 'The name of a stage of the process.',
@@ -379,6 +384,18 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'task.blocked': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      needs: Schema.Array(taskId).check(Schema.isMinLength(1)).annotate({
+        description:
+          'The ids of the tasks that the task needs and that are not finished.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'task.cancelled': eventType({
     class: 'process',
     v: 1,
@@ -398,9 +415,7 @@ export const eventTypes = {
       labels: Schema.Array(Schema.String).annotate({
         description: 'The labels of the task.',
       }),
-      needs: Schema.Array(
-        Schema.String.check(Schema.isPattern(/^tsk_[0-9a-hjkmnp-tv-z]{26}$/u)),
-      ).annotate({
+      needs: Schema.Array(taskId).annotate({
         description: 'The ids of the tasks of the project that it needs.',
       }),
       number: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
@@ -445,6 +460,12 @@ export const eventTypes = {
       to: stageName.annotate({
         description: 'The stage where the course of the task now begins.',
       }),
+      needs: Schema.optionalKey(
+        Schema.Array(taskId).check(Schema.isMinLength(1)).annotate({
+          description:
+            'The tasks that the task needs and that were not finished: the move takes it on without them.',
+        }),
+      ),
     }),
     content: [],
     endsAttempt: false,
@@ -466,6 +487,14 @@ export const eventTypes = {
       ),
       rounds: Schema.optionalKey(rounds),
     }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'task.unblocked': eventType({
+    class: 'process',
+    v: 1,
+    // No member: every task that it needs is finished.
+    payload: Schema.Record(Schema.String, Schema.Never),
     content: [],
     endsAttempt: false,
   }),

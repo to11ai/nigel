@@ -73,8 +73,8 @@ export const driftOf = (on: Statements) =>
 // The rows of a task, in the form that the fold gives.
 const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
   const [row] = yield* on.query(
-    `select state, reason, stage, course, visits, verdicts, rounds, results,
-            active_ms, time_limit_ms
+    `select state, reason, needs, stage, course, visits, verdicts, rounds,
+            results, active_ms, time_limit_ms
        from tasks where id = $1`,
     [task],
   )
@@ -87,6 +87,7 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
     task: {
       state: row?.state,
       reason: row?.reason,
+      needs: row?.needs,
       stage: row?.stage,
       course: row?.course,
       visits: row?.visits,
