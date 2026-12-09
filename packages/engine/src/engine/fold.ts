@@ -208,6 +208,13 @@ export function foldEvents(
       case 'task.finished':
         state = 'finished'
         break
+      case 'background.armed':
+        // Only a blocked task needs a decision for `engine_fault`.
+        if (state === 'needs_decision' && reason === 'engine_fault') {
+          state = 'blocked'
+          reason = null
+        }
+        break
       case 'budget.raised':
         timeLimitMs = Number(payload.new_ms)
         // A task that needed a decision for its time budget goes on.

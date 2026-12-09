@@ -128,6 +128,38 @@ export const eventTypes = {
     references: ['document'],
     endsAttempt: false,
   }),
+  'background.armed': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      actions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description:
+          'The actions in the background that failed for good and that an owner armed again.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'background.failed': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      kind: Schema.Literals(['unblock']).annotate({
+        description: 'The kind of the action in the background.',
+      }),
+      attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description: 'The attempts that failed.',
+      }),
+      fault: Schema.String.check(
+        Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]*$/u),
+      ).annotate({
+        description:
+          'The class of the fault of the last attempt, such as DatabaseError. Never its message.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'budget.raised': eventType({
     class: 'process',
     v: 1,

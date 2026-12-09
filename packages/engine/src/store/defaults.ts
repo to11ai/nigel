@@ -19,6 +19,9 @@ export const defaults = {
   expression: expressionLimits,
   // The entries of one stage per task, across rounds and loops.
   engine: { stageEntries: 5 },
+  // The attempts of an action in the background, and the pause after a
+  // failed one: it starts at the first pause and doubles, up to the longest.
+  background: { attempts: 8, firstPauseMs: 5_000, longestPauseMs: 600_000 },
   // The bytes of one result in UTF-8. The `document` of an artifact can be
   // as long.
   run: { resultBytes: 256 * 1024 },

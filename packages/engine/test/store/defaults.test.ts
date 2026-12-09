@@ -50,6 +50,15 @@ test('the size of a stored content is the one of the table of default numbers', 
   )
 })
 
+test('the attempts of a background action are the ones of the table of default numbers', () => {
+  const { attempts, firstPauseMs, longestPauseMs } = defaults.background
+  expect(
+    defaultOf('Attempts of a background action or of a message of the outbox'),
+  ).toBe(
+    `${attempts}, with a pause that starts at ${firstPauseMs / 1000} s and doubles, ${longestPauseMs / 60_000} min at most`,
+  )
+})
+
 test('the entries of one stage are the ones of the table of default numbers', () => {
   expect(defaultOf('Entries of one stage per task')).toBe(
     `${defaults.engine.stageEntries}`,
