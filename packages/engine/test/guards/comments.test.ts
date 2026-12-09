@@ -24,9 +24,13 @@ const positionRule = 'a comment points by position and names nothing'
 const rules: ReadonlyArray<{
   readonly rule: string
   readonly patterns: ReadonlyArray<RegExp>
+  // What the author writes instead. The failure says it, so the fix is in
+  // front of whoever reads the failure, a person or an agent.
+  readonly fix: string
 }> = [
   {
     rule: numberRule,
+    fix: 'say what the code does, or name the section of the design that says why; the issue keeps the plan',
     patterns: [
       /(?<![\w&])#\d+(?![\w-])/g,
       /[\w.-]+\/[\w.-]+#\d+(?![\w-])/g,
@@ -35,16 +39,19 @@ const rules: ReadonlyArray<{
   },
   {
     rule: linkRule,
+    fix: 'say what the code does, or name the section of the design that says why; the issue keeps the plan',
     patterns: [/\/(?:issues|pulls?|merge_requests)\/\d+/gi],
   },
   {
     rule: markerRule,
+    fix: 'do the work now, or open an issue for it and let the comment say what the code does today',
     patterns: [/\b(?:TODO|FIXME|HACK|XXX)\b/g, /@todo\b/gi],
   },
   {
     // Why the pattern looks at the next word: "above the limit" and "below
     // a key" say where a value lies and point to no other comment.
     rule: positionRule,
+    fix: 'name what the comment means: the function, the statement or the section',
     patterns: [
       /\b(?:as|see|described|mentioned|noted|explained|listed|shown|stated|defined|discussed)\s+(?:above|below)\b(?!\s+(?:the|an?|its?|this|that|these|those|every|each|any|all|\d))/gi,
     ],
@@ -92,6 +99,11 @@ function faultsIn(comments: ReadonlyArray<Comment>): Fault[] {
   return [...faults.values()].sort((a, b) => a.line - b.line)
 }
 
+// The line of a failure: where the fault is, the rule, the text and the
+// fix.
+const failureOf = (path: string, { line, rule, text }: Fault): string =>
+  `${path}:${line}: ${rule}: ${text} Fix: ${rules.find((entry) => entry.rule === rule)?.fix}.`
+
 // Nothing when the guard does not know how this kind of file writes a
 // comment.
 function faultsOf(path: string, text: string): Fault[] | undefined {
@@ -133,9 +145,7 @@ test('no comment holds a number, a link, a marker or a bare pointer', async () =
       found.push(`${file.path}: the guard cannot read this kind of file`)
       continue
     }
-    for (const { line, rule, text } of faults) {
-      found.push(`${file.path}:${line}: ${rule}: ${text}`)
-    }
+    for (const fault of faults) found.push(failureOf(file.path, fault))
   }
   expect(found).toEqual([])
   // Why: a folder that is not there has no files, and a guard that reads no
@@ -281,6 +291,14 @@ describe('the guard reads the comments of SQL', () => {
     [
       'a text in dollar quotes, and the body of a block',
       'select $$-- no$$, $t$/* no */$t$; -- one\ndo $$ begin -- two\nend $$;\n',
+      [
+        [1, 'one'],
+        [2, 'two'],
+      ],
+    ],
+    [
+      'a comment between `as` and the body of a function',
+      'create function f() returns int as /* one */ $$\n  -- two\n  select 1\n$$ language sql;\n',
       [
         [1, 'one'],
         [2, 'two'],
@@ -524,10 +542,14 @@ test('the guard reads comments only', () => {
   expect(faultsOf('example.yaml', "title: 'TODO #12'\n")).toEqual([])
 })
 
-test('a failure names the line in which the fault begins', () => {
+test('a failure names the line in which the fault begins, and the fix', () => {
   const text =
     'const a = 1\n// fine\n\n// the reason stands in pull\n// request 34\n'
-  expect(faultsOf('example.ts', text)).toEqual([
+  const faults = faultsOf('example.ts', text) ?? []
+  expect(faults).toEqual([
     { line: 4, rule: numberRule, text: 'the reason stands in pull' },
+  ])
+  expect(faults.map((fault) => failureOf('example.ts', fault))).toEqual([
+    `example.ts:4: ${numberRule}: the reason stands in pull Fix: say what the code does, or name the section of the design that says why; the issue keeps the plan.`,
   ])
 })
