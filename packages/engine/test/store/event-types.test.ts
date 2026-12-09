@@ -28,6 +28,33 @@ describe('the registry of event types', () => {
     })
   })
 
+  test('holds gate.answered, a process event whose note is content', () => {
+    const { payload, ...entry } = eventTypes['gate.answered']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['note'],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    const answer = {
+      gate: 'plan_approval',
+      entry: 1,
+      state: 'rejected',
+      digest: 'a'.repeat(64),
+      role: 'approver',
+      board: 'cli',
+      shown: 'none',
+    }
+    expect(fits(answer)).toBe(true)
+    expect(fits({ ...answer, note: 'Too broad.' })).toBe(true)
+    // The board, how the subject was shown and the digest take only the
+    // forms of 0.1.
+    expect(fits({ ...answer, board: 'slack' })).toBe(false)
+    expect(fits({ ...answer, shown: 'board' })).toBe(false)
+    expect(fits({ ...answer, digest: 'a'.repeat(63) })).toBe(false)
+  })
+
   test('holds artifact.added: a link that can have a title, or a document that has one', () => {
     const { payload, ...entry } = eventTypes['artifact.added']
     expect(entry).toEqual({

@@ -24,6 +24,7 @@ import {
   createProjectAndTask,
   newTask,
   queuedRun,
+  reject,
   succeed,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
@@ -387,7 +388,7 @@ const copies = (owner: Statements, id: string) =>
 const gateRows = (owner: Statements, id: string) =>
   owner.query(
     `select gate, entry, state, subject, subject_stage, subject_field,
-            subject_size, digest
+            subject_size, salt, digest
        from gates where task = $1 order by gate, entry`,
     [id],
   )
@@ -591,7 +592,7 @@ describe('a removal empties the copies of the state', () => {
   )
 
   it.effect(
-    'of a result: the subject of each gate that holds it, and the timer of such an open gate is due at once',
+    'of a result: the subject and the salt of each gate that holds it, and the timer of such an open gate is due at once',
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
@@ -628,11 +629,23 @@ describe('a removal empties the copies of the state', () => {
           // The subject is gone, and the structure of the gate stays.
           const after = yield* gateRows(owner, task)
           const structure = (rows: typeof after) =>
-            rows.map(({ subject: _, ...rest }) => rest)
+            rows.map(({ subject: _, salt: __, ...rest }) => rest)
           assert.deepStrictEqual(structure(after), structure(before))
           assert.deepStrictEqual(
             after.map(({ subject }) => subject),
             [null, later],
+          )
+          // The salt goes with the subject, so nothing is left that a guess
+          // of the subject can be hashed with. The later gate keeps its own.
+          const [emptiedSalt, keptSalt] = before.map(({ salt }) => String(salt))
+          assert.match(emptiedSalt ?? '', /^[0-9a-f]{32}$/u)
+          assert.deepStrictEqual(
+            after.map(({ salt }) => salt),
+            [null, keptSalt],
+          )
+          assert.deepStrictEqual(
+            yield* tablesHolding(owner, emptiedSalt ?? ''),
+            [],
           )
           assert.deepStrictEqual(yield* timers(owner, task), [
             { key: 'plan_approval:1', at: '1970-01-01T01:00:00.000Z' },
@@ -679,6 +692,7 @@ describe('a removal empties the copies of the state', () => {
           assert.deepInclude((yield* gateRows(owner, task))[0], {
             subject: null,
             subject_field: 'plan',
+            salt: null,
           })
         }),
       ),
@@ -861,6 +875,38 @@ describe('a removal deletes stored content', () => {
           assert.deepStrictEqual(second.removed && second.same, [
             { cursor: again.cursor, type: 'comment.added' },
           ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'of gate.answered: the note of the gate, and keeps the answer',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const note = 'The plan leaks [REDACTED:sk-secret].'
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* succeed(task, { plan: 'Add GET /health.' })
+          yield* reject(task, 'plan_approval', note)
+          const answered = (yield* thread(task)).find(
+            ({ type }) => type === 'gate.answered',
+          )
+          const reply = yield* remove(task, answered?.cursor ?? '')
+          assert.deepStrictEqual(reply.removed && reply.emptied, [
+            { what: 'gate_answer', gate: 'plan_approval', entry: 1 },
+          ])
+          const [row] = yield* owner.query(
+            `select state, note, answered_by from gates
+              where task = $1 and gate = 'plan_approval' and entry = 1`,
+            [task],
+          )
+          assert.deepStrictEqual(row, {
+            state: 'rejected',
+            note: null,
+            answered_by: alice,
+          })
+          assert.deepStrictEqual(yield* tablesHolding(owner, note), [])
         }),
       ),
   )

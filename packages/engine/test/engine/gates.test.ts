@@ -9,7 +9,9 @@ import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { Database } from '../../src/store/database.ts'
+import type { PayloadOf } from '../../src/store/event-types.ts'
 import { sha256 } from '../../src/store/hash.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
@@ -52,7 +54,7 @@ const gateRow = (task: string, gate: string, entry = 1) =>
   Effect.gen(function* () {
     const [row] = yield* (yield* Database).query(
       `select kind, state, role, subject, subject_stage, subject_field,
-              subject_size, digest, deadline, opened_at
+              subject_size, salt, digest, deadline, opened_at
          from gates where task = $1 and gate = $2 and entry = $3`,
       [task, gate, entry],
     )
@@ -63,6 +65,10 @@ const gateRow = (task: string, gate: string, entry = 1) =>
     }
     return { ...row, ...times } as Record<string, unknown>
   })
+
+// The salt of the gate of a task at an entry, as the table holds it.
+const saltOf = (task: string, gate: string, entry = 1) =>
+  Effect.map(gateRow(task, gate, entry), (row) => String(row?.salt))
 
 // The rows of the actions in the background of a task.
 const backgroundOf = (task: string) =>
@@ -95,8 +101,10 @@ describe('a gate', () => {
           const { project } = yield* applyFiles(yield* fixtureFiles)
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
+          const salt = yield* saltOf(id, 'plan_approval')
+          assert.match(salt, /^[0-9a-f]{32}$/u)
           const digest = sha256(
-            `{"entry":1,"gate":"plan_approval","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
+            `{"entry":1,"gate":"plan_approval","salt":"${salt}","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
           )
           const size = Buffer.byteLength(
             '{"plan":"Füge GET /health hinzu."}',
@@ -135,16 +143,17 @@ describe('a gate', () => {
             subject_stage: 'plan',
             subject_field: null,
             subject_size: size,
+            salt,
             digest,
             deadline: after72h,
             opened_at: '1970-01-01T00:00:00.000Z',
           })
           // The thread records the event as structure, with the default
-          // trust level.
-          const [opened] = (yield* readEvents(id)).filter(
-            ({ type }) => type === 'gate.opened',
-          )
+          // trust level, and no event holds the salt.
+          const thread = yield* readEvents(id)
+          const [opened] = thread.filter(({ type }) => type === 'gate.opened')
           assert.strictEqual(opened?.trust, 'external')
+          assert.notInclude(JSON.stringify(thread), salt)
           // A task that waits is left alone.
           yield* walkTask(id)
           assert.strictEqual((yield* eventsOf(id)).length, events.length)
@@ -159,6 +168,46 @@ describe('a gate', () => {
               deadline: after72h,
             },
           })
+        }),
+      ),
+  )
+
+  it.effect(
+    'gets a salt of its own at each opening, also with the same subject',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          yield* moveTask({
+            task: id,
+            stage: 'plan',
+            comment: 'Hand the same plan in again.',
+            writer: 'person',
+            actor: alice,
+          })
+          yield* succeed(id, plan)
+          const first = yield* gateRow(id, 'plan_approval', 1)
+          const second = yield* gateRow(id, 'plan_approval', 2)
+          assert.deepStrictEqual(second?.subject, first?.subject)
+          assert.match(String(second?.salt), /^[0-9a-f]{32}$/u)
+          assert.notStrictEqual(second?.salt, first?.salt)
+          assert.notStrictEqual(second?.digest, first?.digest)
+          assert.strictEqual(
+            second?.digest,
+            sha256(
+              `{"entry":2,"gate":"plan_approval","salt":"${String(second?.salt)}","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
+            ),
+          )
+          // Another task that opens the same gate with the same subject
+          // differs in the salt as well.
+          const other = yield* createTask(newTask(project))
+          yield* succeed(other.id, plan)
+          assert.notStrictEqual(
+            yield* saltOf(other.id, 'plan_approval'),
+            first?.salt,
+          )
         }),
       ),
   )
@@ -198,7 +247,7 @@ describe('a gate', () => {
         const { id } = yield* createTask(newTask(project))
         yield* succeed(id, plan)
         const digest = sha256(
-          `{"entry":1,"gate":"gate","subject":"Füge GET /health hinzu.","task":"${id}"}`,
+          `{"entry":1,"gate":"gate","salt":"${yield* saltOf(id, 'gate')}","subject":"Füge GET /health hinzu.","task":"${id}"}`,
         )
         const size = Buffer.byteLength('"Füge GET /health hinzu."', 'utf8')
         assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
@@ -233,7 +282,7 @@ describe('a gate', () => {
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
           const digest = sha256(
-            `{"entry":1,"gate":"gate","subject":null,"task":"${id}"}`,
+            `{"entry":1,"gate":"gate","salt":"${yield* saltOf(id, 'gate')}","subject":null,"task":"${id}"}`,
           )
           assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
             type: 'gate.opened',
@@ -311,6 +360,152 @@ describe('a gate', () => {
   )
 })
 
+// Asserts that the gate of the task did not open: it has no row, no
+// `gate.opened` and no timer, and the task needs a decision at the gate with
+// the member that names the subject that is not there. No condition is
+// recorded for the subject.
+const notOpened = (
+  task: string,
+  subject: PayloadOf<'task.needs_decision'>['subject'],
+  entry = 1,
+) =>
+  Effect.gen(function* () {
+    assert.isUndefined(yield* gateRow(task, 'gate', entry))
+    const events = yield* eventsOf(task)
+    assert.notInclude(
+      events.map(({ type }) => type),
+      'gate.opened',
+    )
+    assert.deepStrictEqual(
+      (yield* backgroundOf(task)).filter(({ kind }) => kind === 'expire'),
+      [],
+    )
+    assert.deepStrictEqual(yield* stateOf(task), {
+      state: 'needs_decision',
+      stage: 'gate',
+    })
+    assert.deepStrictEqual(events.slice(-2), [
+      { type: 'stage.entered', payload: { stage: 'gate', entry } },
+      {
+        type: 'task.needs_decision',
+        payload: { reason: 'expression_error', stage: 'gate', subject },
+      },
+    ])
+    // The fold gives the task that needs a decision, without a gate.
+    const folded = yield* foldTask(yield* Database, task)
+    assert.strictEqual(folded.state, 'needs_decision')
+    assert.strictEqual(folded.reason, 'expression_error')
+    assert.deepStrictEqual(folded.gates, {})
+  })
+
+describe('a gate whose subject is not there', () => {
+  it.effect(
+    'does not open on a missing result, which a move reaches without a run of the stages before it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            gated('      approval: { who: approver }'),
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* moveTask({
+            task: id,
+            stage: 'gate',
+            comment: 'The plan is in the issue.',
+            writer: 'person',
+            actor: alice,
+          })
+          yield* notOpened(id, { stage: 'plan', absent: 'missing' })
+        }),
+      ),
+  )
+
+  it.effect('does not open on a field that is null, and names the field', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan, risk]
+        properties:
+          plan: { type: string }
+          risk: { type: [string, "null"] }
+    gate:
+      needs: plan
+      when: task.results.plan.risk != null
+      approval: { who: approver, subject: task.results.plan.risk }
+    implement:
+      needs: gate
+      agent: builder
+      prompt: Implement the plan.
+`)
+        const { id } = yield* createTask(newTask(project))
+        yield* succeed(id, { ...plan, risk: null })
+        // Without a risk the gate is skipped. A move enters it without
+        // reading its `when`.
+        assert.deepInclude(yield* stateOf(id), { stage: 'implement' })
+        yield* moveTask({
+          task: id,
+          stage: 'gate',
+          comment: 'Approve the plan anyway.',
+          writer: 'person',
+          actor: alice,
+        })
+        yield* notOpened(id, { stage: 'plan', field: 'risk', absent: 'null' })
+      }),
+    ),
+  )
+
+  it.effect(
+    'does not open on a removed result, and reads it as missing after the move that decides it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    implement:
+      needs: plan
+      agent: builder
+      prompt: Implement the plan.
+    gate:
+      needs: implement
+      approval: { who: approver, subject: task.results.plan }
+`)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          const thread = yield* readEvents(id)
+          const ended = thread.find(({ type }) => type === 'run.ended')
+          assert.isDefined(ended)
+          yield* removePayload(id, ended.cursor, 'A secret.', alice)
+          yield* succeed(id, { done: true })
+          yield* notOpened(id, { stage: 'plan', absent: 'removed' })
+          yield* moveTask({
+            task: id,
+            stage: 'gate',
+            comment: 'Ask again without the plan.',
+            writer: 'person',
+            actor: alice,
+          })
+          yield* notOpened(id, { stage: 'plan', absent: 'missing' }, 2)
+        }),
+      ),
+  )
+})
+
 describe('reading a gate', () => {
   it.effect(
     'gives the open gate at the entry at which the task stands, and changes nothing',
@@ -321,6 +516,7 @@ describe('reading a gate', () => {
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
           const events = (yield* eventsOf(id)).length
+          const salt = yield* saltOf(id, 'plan_approval')
           const read = yield* readGate({ task: id, gate: 'plan_approval' })
           assert.deepStrictEqual(
             'refused' in read
@@ -338,8 +534,9 @@ describe('reading a gate', () => {
                 '{"plan":"Füge GET /health hinzu."}',
                 'utf8',
               ),
+              salt,
               digest: sha256(
-                `{"entry":1,"gate":"plan_approval","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
+                `{"entry":1,"gate":"plan_approval","salt":"${salt}","subject":{"plan":"Füge GET /health hinzu."},"task":"${id}"}`,
               ),
             },
           )
@@ -349,6 +546,28 @@ describe('reading a gate', () => {
             (yield* readOpenGate(id, 'plan_approval')).digest,
             'refused' in read ? undefined : read.digest,
           )
+        }),
+      ),
+  )
+
+  it.effect(
+    'gives a gate that opened before gates had a salt, with its digest and without a salt',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          // The row as a gate has it that opened before the column of the
+          // salt: a digest, and no salt to work it out from.
+          const stored = (yield* gateRow(id, 'plan_approval'))?.digest
+          yield* owner.query('update gates set salt = null where task = $1', [
+            id,
+          ])
+          const read = yield* readOpenGate(id, 'plan_approval')
+          assert.strictEqual(read.digest, stored)
+          assert.deepStrictEqual(read.subject, plan)
+          assert.notProperty(read, 'salt')
         }),
       ),
   )

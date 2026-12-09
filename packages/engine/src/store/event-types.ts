@@ -74,6 +74,17 @@ export const linkPattern = /^https?:\/\/[^\s"<>\p{Cc}]+$/u
 // A verdict on one entry of a stage.
 const verdict = Schema.Struct({ stage: stageName, entry: entryNumber })
 
+// Where the subject of an approval comes from: a stage, and the field of
+// its result when the subject names one.
+const subjectReference = {
+  stage: stageName,
+  field: Schema.optionalKey(
+    Schema.String.annotate({
+      description: 'The field of the result that the subject names.',
+    }),
+  ),
+}
+
 // The rounds of a loop that used them up.
 const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The rounds of the loop, when a loop used them up.',
@@ -88,6 +99,11 @@ const emptiedCopy = Schema.Union([
   Schema.Struct({ what: Schema.Literal('run_result'), run: runId }),
   Schema.Struct({
     what: Schema.Literal('gate_subject'),
+    gate: stageName,
+    entry: entryNumber,
+  }),
+  Schema.Struct({
+    what: Schema.Literal('gate_answer'),
     gate: stageName,
     entry: entryNumber,
   }),
@@ -306,6 +322,38 @@ export const eventTypes = {
     content: ['reads', 'fault'],
     endsAttempt: false,
   }),
+  'gate.answered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      state: Schema.Literals(['approved', 'rejected']).annotate({
+        description: 'The answer: an approval or a rejection.',
+      }),
+      note: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The note of the person who decided.',
+        }),
+      ),
+      digest: hash.annotate({
+        description:
+          'The digest of the open gate, which the answer carried and the engine compared.',
+      }),
+      role: Schema.Literals(['approver', 'owner']).annotate({
+        description: 'The role that the gate asks for.',
+      }),
+      board: Schema.Literals(['cli', 'api']).annotate({
+        description: 'The board that the answer came through.',
+      }),
+      shown: Schema.Literals(['client', 'none']).annotate({
+        description:
+          'How the subject was shown: client when the client declared that it showed the whole subject, none when it declared nothing.',
+      }),
+    }),
+    content: ['note'],
+    endsAttempt: false,
+  }),
   'gate.opened': eventType({
     class: 'process',
     v: 1,
@@ -326,13 +374,10 @@ export const eventTypes = {
       }),
       digest: hash.annotate({
         description:
-          'The digest of the task, the gate, the entry and the subject, which an answer carries.',
+          'The digest of the task, the gate, the entry, the subject and the salt of the gate, which an answer carries.',
       }),
       subject: Schema.optionalKey(
-        Schema.Struct({
-          stage: stageName,
-          field: Schema.optionalKey(Schema.String),
-        }).annotate({
+        Schema.Struct(subjectReference).annotate({
           description:
             'Where the subject of an approval comes from: the result of a stage, or one field of it. A signal gate has none.',
         }),
@@ -672,6 +717,15 @@ export const eventTypes = {
         stageName.annotate({ description: 'The stage that the reason is at.' }),
       ),
       rounds: Schema.optionalKey(rounds),
+      subject: Schema.optionalKey(
+        Schema.Struct({
+          ...subjectReference,
+          absent: Schema.Literals(['missing', 'null', 'removed']),
+        }).annotate({
+          description:
+            'The subject of an approval that is not there when the gate would open, with expression_error: its stage, the field when the subject names one, and whether it is missing, null or a removed result.',
+        }),
+      ),
     }),
     content: [],
     endsAttempt: false,

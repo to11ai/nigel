@@ -36,7 +36,7 @@
     "digest": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "The digest of the task, the gate, the entry and the subject, which an answer carries."
+      "description": "The digest of the task, the gate, the entry, the subject and the salt of the gate, which an answer carries."
     },
     "subject": {
       "type": "object",
@@ -46,7 +46,8 @@
           "description": "The name of a stage of the process."
         },
         "field": {
-          "type": "string"
+          "type": "string",
+          "description": "The field of the result that the subject names."
         }
       },
       "required": [

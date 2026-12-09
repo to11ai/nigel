@@ -34,4 +34,6 @@ export const defaults = {
     lostAttempts: 2,
     checkMs: 5_000,
   },
+  // The bytes of the note of a decision at a gate in UTF-8.
+  gate: { noteBytes: 64 * 1024 },
 } as const

@@ -84,3 +84,9 @@ test('the lost attempts and the check of the leases are the ones of the table of
     `every ${defaults.lease.checkMs / 1000} s`,
   )
 })
+
+test('the note of a decision is the one of the table of default numbers', () => {
+  expect(defaultOf('One note of a decision')).toBe(
+    `${defaults.gate.noteBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
+  )
+})
