@@ -4,7 +4,8 @@
 // its task, so the lock of the task comes first, and a second run of the
 // same row finds it gone and does nothing. A failed attempt is counted, and
 // the row waits for a pause that grows; after the last attempt the row has
-// failed for good, and the task needs a decision.
+// failed for good, and a blocked task needs a decision. The kinds are the
+// unblock of a task and the expiry of a gate, its timer.
 
 import { Cause, DateTime, Effect, Exit } from 'effect'
 import { Database } from '../store/database.ts'
@@ -16,6 +17,7 @@ import type { Writer } from './create.ts'
 import { needDecision } from './decision.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
+import { expireGate } from './gates.ts'
 import { addComment, refuseEnded } from './move.ts'
 import { needsOf } from './needs.ts'
 import { walk } from './walk.ts'
@@ -23,8 +25,11 @@ import { walk } from './walk.ts'
 /** An action in the background, as its row names it. */
 export interface BackgroundAction {
   readonly task: string
-  readonly kind: 'unblock'
-  /** For `unblock`, the id of the needed task that ended. */
+  readonly kind: 'unblock' | 'expire'
+  /**
+   * For `unblock`, the id of the needed task that ended; for `expire`, the
+   * gate and its entry, as `<gate>:<entry>`.
+   */
   readonly key: string
   /** The failed attempts of the row when a worker took it. */
   readonly attempts?: number
@@ -75,16 +80,19 @@ export const runAction = (action: BackgroundAction) =>
         ],
       )
       if (deleted.length === 0) return false
-      yield* unblock(context)
+      if (action.kind === 'unblock') {
+        yield* unblock(context)
+      } else if (yield* expireGate(context, action.key)) {
+        yield* walk(context)
+      }
       return true
     }),
   )
 
 /**
- * One step of a worker: it runs the oldest row of `unblock` whose time has
- * come and that has not failed for good. When the run fails, it counts the
- * attempt in a change of its own. It gives false when no row is due. Why
- * only `unblock`: no action runs the timer of a gate, of the kind `expire`.
+ * One step of a worker: it runs the oldest row whose time has come and that
+ * has not failed for good, of any kind. When the run fails, it counts the
+ * attempt in a change of its own. It gives false when no row is due.
  */
 export const workStep = Effect.gen(function* () {
   const database = yield* Database
@@ -94,7 +102,7 @@ export const workStep = Effect.gen(function* () {
       const at = yield* clock.time(tx)
       const [row] = yield* tx.query(
         `select task, kind, key, attempts from background
-          where kind = 'unblock' and not failed and at <= $1
+          where not failed and at <= $1
           order by at, task collate "C", kind, key collate "C" limit 1`,
         [DateTime.toDate(at)],
       )
@@ -181,7 +189,10 @@ export const faultOf = (cause: Cause.Cause<unknown>): string => {
 // once. Before the last attempt the row waits for its pause. After it, the
 // row has failed for good: the change appends `background.failed`, and a
 // blocked task needs a decision. Why only a blocked task: an unblock action
-// does nothing to any other, so its failure stops none and ends no run.
+// does nothing to any other, so its failure stops none and ends no run. A
+// task whose expiry failed keeps waiting at its open gate, which a person
+// can still answer. Why not needs decision: that state waits for a person
+// as well, and it would leave an open gate at a task that no longer waits.
 const countFailure = (action: BackgroundAction, seen: number, fault: string) =>
   withTask(action.task, (context) =>
     Effect.gen(function* () {

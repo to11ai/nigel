@@ -3,6 +3,11 @@
 // gate under the lock of the task, and the walk takes the task on.
 
 import { DateTime, Effect } from 'effect'
+import {
+  canonical,
+  canonicalExceeds,
+  unsafeNumberAt,
+} from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf } from '../store/event-types.ts'
@@ -23,27 +28,45 @@ import { graphOf } from './graph.ts'
 import { byStage, gateKey, readState } from './state.ts'
 import { walk } from './walk.ts'
 
-/** A decision of a person at an approval. */
-export interface GateDecision {
+/** What every answer of a person at a gate carries. */
+interface GateAnswer {
   readonly task: string
   /** The name of the gate. */
   readonly gate: string
-  readonly decision: 'approved' | 'rejected'
   /** The digest of the open gate that was shown. */
   readonly digest?: string | undefined
-  /** Masked by the layer that calls, before it calls. */
-  readonly note?: string | undefined
   readonly writer: Writer
-  /** The person who decided: an actor of the kind `user`. */
+  /** The person who answered: an actor of the kind `user`. */
   readonly actor: Actor
   readonly board: PayloadOf<'gate.answered'>['board']
   readonly shown: PayloadOf<'gate.answered'>['shown']
 }
 
-/** A decision that the engine took: the head of the thread after it. */
+/** A decision of a person at an approval. */
+export interface GateDecision extends GateAnswer {
+  readonly decision: 'approved' | 'rejected'
+  /** Masked by the layer that calls, before it calls. */
+  readonly note?: string | undefined
+}
+
+/** The payload of a signal gate that a person sends. */
+export interface GateSignal extends GateAnswer {
+  /** A JSON value. Masked by the layer that calls, before it calls. */
+  readonly payload: unknown
+}
+
+/** An answer that the engine took: the head of the thread after it. */
 export interface GateAnswered {
   readonly head: Head
 }
+
+/** What the row of the gate and `gate.answered` keep of an answer. */
+type Answered =
+  | { readonly state: 'approved' | 'rejected'; readonly note?: string }
+  | {
+      readonly state: 'received'
+      readonly payload: PayloadOf<'gate.answered'>['payload']
+    }
 
 /**
  * Decides an approval in one change to its task. A name that is no gate of
@@ -61,35 +84,105 @@ export interface GateAnswered {
  * reply holds the head of the thread after the events of the walk.
  */
 export const decideGate = (input: GateDecision) =>
+  answerGate(
+    input,
+    'approval',
+    Effect.suspend(() =>
+      input.note !== undefined &&
+      Buffer.byteLength(input.note, 'utf8') > defaults.gate.noteBytes
+        ? Effect.fail(
+            new TaskRefusedError({
+              input: 'note',
+              message: `the note of a decision has at most ${defaults.gate.noteBytes} bytes in UTF-8`,
+            }),
+          )
+        : Effect.succeed({
+            state: input.decision,
+            ...(input.note === undefined ? {} : { note: input.note }),
+          } satisfies Answered),
+    ),
+  )
+
+/**
+ * Sends the payload of a signal gate in one change to its task, as
+ * `decideGate` decides an approval, and with the same refusals in the same
+ * order. A signal gate has no subject, so it never answers
+ * `subject_removed`. A name that is no gate of the process, the name of an
+ * approval, an actor that is no user, and a payload that is larger than one
+ * result, that the canonical form refuses or that holds a number which is
+ * not the same in every language, are refused as an input, and nothing is
+ * written. A payload that is taken sets the row to `received` with it, and
+ * the walk reads `{ payload }` as the result of the gate.
+ */
+export const signalGate = (input: GateSignal) =>
+  answerGate(
+    input,
+    'signal',
+    Effect.gen(function* () {
+      const fault = yield* payloadFault(input.payload)
+      if (fault !== undefined) {
+        return yield* new TaskRefusedError({ input: 'payload', message: fault })
+      }
+      return {
+        state: 'received',
+        payload: input.payload as PayloadOf<'gate.answered'>['payload'],
+      } satisfies Answered
+    }),
+  )
+
+// The member around the payload, which `gate.answered` holds one level down.
+const wrapper = '{"payload":}'
+
+// What is wrong with a payload, or nothing. Why the rules of a result: the
+// payload is the result of the gate. Why the payload as a member:
+// `gate.answered` holds it one level down, and the canonical form of that
+// payload must take it.
+const payloadFault = Effect.fnUntraced(function* (payload: unknown) {
+  // Why apart: the canonical form leaves out a member that is `undefined`.
+  if (payload === undefined) return 'the payload is no JSON value'
+  const limit = defaults.run.resultBytes
+  const tooLarge = `the payload is larger than ${limit / 1024} KB in the canonical form`
+  // Why first: the canonical form of a value of any size is a second copy.
+  if (canonicalExceeds({ payload }, limit + wrapper.length)) return tooLarge
+  const form = yield* Effect.result(canonical({ payload }))
+  if (form._tag === 'Failure') {
+    const at = form.failure.at.slice('/payload'.length) || '/'
+    return `the value at ${at} has no canonical form: ${form.failure.message}`
+  }
+  if (Buffer.byteLength(form.success, 'utf8') - wrapper.length > limit) {
+    return tooLarge
+  }
+  const unsafe = unsafeNumberAt(payload)
+  if (unsafe !== undefined) {
+    return `the number at ${unsafe || '/'} is not the same in every language; write it as text`
+  }
+  return undefined
+})
+
+// Takes an answer of a person at a gate of that kind in one change, as
+// `decideGate` describes. `answered` checks the inputs of the kind and gives
+// what the row and the event keep.
+const answerGate = (
+  input: GateAnswer,
+  kind: 'approval' | 'signal',
+  answered: Effect.Effect<Answered, TaskRefusedError>,
+) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, at } = context
       const graph = graphOf(
         yield* loadDefinition(tx, task.project, task.definitionVersion),
       )
-      const { stage, gate } = yield* gateStage(
-        graph,
-        task.id,
-        input.gate,
-        'approval',
-      )
+      const { stage, gate } = yield* gateStage(graph, task.id, input.gate, kind)
       // Why the layer that calls is not trusted with it: only a person
-      // decides, and the actor is the user of the token.
+      // answers, and the actor is the user of the token.
       if (input.actor.kind !== 'user') {
         return yield* new TaskRefusedError({
           input: 'actor',
-          message: `only a user decides a gate, and the actor is of the kind ${input.actor.kind}`,
+          message: `only a user answers a gate, and the actor is of the kind ${input.actor.kind}`,
         })
       }
-      if (
-        input.note !== undefined &&
-        Buffer.byteLength(input.note, 'utf8') > defaults.gate.noteBytes
-      ) {
-        return yield* new TaskRefusedError({
-          input: 'note',
-          message: `the note of a decision has at most ${defaults.gate.noteBytes} bytes in UTF-8`,
-        })
-      }
+      const answer = yield* answered
       const state = yield* readState(tx, task.id)
       const refuse = (reason: GateRefusal['refused']) =>
         refuseAnswer(context, {
@@ -115,15 +208,16 @@ export const decideGate = (input: GateDecision) =>
       if (input.digest !== digest) return yield* refuse('digest_mismatch')
       yield* tx.query(
         `update gates
-            set state = $4, note = $5, answered_by = $6, answered_at = $7,
-                board = $8, shown = $9
+            set state = $4, note = $5, payload = $6, answered_by = $7,
+                answered_at = $8, board = $9, shown = $10
           where task = $1 and gate = $2 and entry = $3`,
         [
           task.id,
           stage.name,
           open.entry,
-          input.decision,
-          input.note ?? null,
+          answer.state,
+          'note' in answer ? answer.note : null,
+          'payload' in answer ? JSON.stringify(answer.payload) : null,
           JSON.stringify(input.actor),
           DateTime.toDate(at),
           input.board,
@@ -140,8 +234,7 @@ export const decideGate = (input: GateDecision) =>
         payload: {
           gate: stage.name,
           entry: open.entry,
-          state: input.decision,
-          ...(input.note === undefined ? {} : { note: input.note }),
+          ...answer,
           digest,
           role: gate.role,
           board: input.board,

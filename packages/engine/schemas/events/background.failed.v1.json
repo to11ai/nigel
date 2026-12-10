@@ -3,15 +3,12 @@
   "type": "object",
   "properties": {
     "kind": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "unblock"
-          ]
-        }
+      "type": "string",
+      "enum": [
+        "unblock",
+        "expire"
       ],
-      "description": "The kind of the action in the background."
+      "description": "The kind of the action in the background: the unblock of a task, or the expiry of a gate."
     },
     "attempts": {
       "type": "integer",
