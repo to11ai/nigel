@@ -49,15 +49,6 @@ const zeroFree = (type: InputType) =>
 // character: a name of a map, or a text.
 const holderKey = 'nigelZeroIn'
 
-// The keys that the tokens of a JSON pointer stand for.
-const keysOf = (pointer: string): ReadonlyArray<string> =>
-  pointer === ''
-    ? []
-    : pointer
-        .slice(1)
-        .split('/')
-        .map((token) => token.replaceAll('~1', '/').replaceAll('~0', '~'))
-
 /**
  * A text that the database keeps: a title, a comment, a key, the id of an
  * actor. One with a zero character is refused, by the name of its member.
@@ -89,7 +80,7 @@ export const StoredJson = Schema.Unknown.check(
       return found === undefined
         ? undefined
         : {
-            path: keysOf(found.at),
+            path: found.keys,
             issue: new SchemaIssue.InvalidValue({
               [holderKey]: found.name ? 'name' : 'text',
             }),

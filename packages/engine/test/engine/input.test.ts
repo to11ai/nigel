@@ -202,6 +202,7 @@ describe('an engine tool that declares its arguments', () => {
     reason: Schema.optionalKey(Text),
     questions: Schema.optionalKey(Schema.Array(Schema.Struct({ text: Text }))),
     versions: Schema.optionalKey(TextMap(Schema.Array(Text))),
+    details: Schema.optionalKey(StoredJson),
   })
   // Why no context and no run: the body of this tool reads neither.
   const context = undefined as unknown as TaskContext
@@ -243,6 +244,10 @@ describe('an engine tool that declares its arguments', () => {
             'questions[1].text',
             { questions: [{ text: 'one' }, { text: zero }] },
           ],
+          // Inside a JSON value, an item of a list and a name that is a
+          // number are told apart.
+          ['details.by[1]', { details: { by: ['alice', zero] } }],
+          ['details.by.1', { details: { by: { 1: zero } } }],
         ] as const
         for (const [argument, more] of ways) {
           const outcome = yield* tool(context, run, { ...args, ...more })

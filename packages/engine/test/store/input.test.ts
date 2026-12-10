@@ -69,6 +69,12 @@ describe('the three types of an input', () => {
     })
     assert.deepStrictEqual(faultOf(StoredJson, { by: ['alice', zero] }), {
       kind: 'zero',
+      path: ['by', 1],
+      name: false,
+    })
+    // A name that is a number is no place in a list.
+    assert.deepStrictEqual(faultOf(StoredJson, { by: { 1: zero } }), {
+      kind: 'zero',
       path: ['by', '1'],
       name: false,
     })
