@@ -373,8 +373,9 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      kind: Schema.Literals(['unblock']).annotate({
-        description: 'The kind of the action in the background.',
+      kind: Schema.Literals(['unblock', 'expire']).annotate({
+        description:
+          'The kind of the action in the background: the unblock of a task, or the expiry of a gate.',
       }),
       attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
         description: 'The attempts that failed.',
@@ -475,18 +476,47 @@ export const eventTypes = {
     content: ['reads', 'fault'],
     endsAttempt: false,
   }),
+  'follow_up.added': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      key: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description:
+          'The key that the agent gave the follow-up, unique within the task.',
+      }),
+      title: Schema.String.annotate({
+        description: 'The title of the work that the agent will not do.',
+      }),
+      reason: Schema.String.annotate({
+        description: 'Why the work is left out of this task.',
+      }),
+      stage: stageName.annotate({
+        description: 'The stage of the run that recorded it.',
+      }),
+    }),
+    // Why the key: the agent wrote it, so it can hold a secret.
+    content: ['key', 'title', 'reason'],
+    endsAttempt: false,
+  }),
   'gate.answered': eventType({
     class: 'process',
     v: 1,
     payload: Schema.Struct({
       gate: stageName.annotate({ description: 'The name of the gate.' }),
       entry: entryNumber,
-      state: Schema.Literals(['approved', 'rejected']).annotate({
-        description: 'The answer: an approval or a rejection.',
+      state: Schema.Literals(['approved', 'rejected', 'received']).annotate({
+        description:
+          'The answer: an approval or a rejection at an approval, and received for the payload of a signal gate.',
       }),
       note: Schema.optionalKey(
         Schema.String.annotate({
           description: 'The note of the person who decided.',
+        }),
+      ),
+      payload: Schema.optionalKey(
+        Schema.Json.annotate({
+          description:
+            'The payload of a signal gate: the JSON value that the person sent.',
         }),
       ),
       digest: hash.annotate({
@@ -505,7 +535,22 @@ export const eventTypes = {
       }),
       refusals: Schema.optionalKey(gateRefusals),
     }),
-    content: ['note'],
+    content: ['note', 'payload'],
+    endsAttempt: false,
+  }),
+  'gate.expired': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      reason: Schema.Literals(['timeout', 'subject_removed']).annotate({
+        description:
+          'Why the gate expired: its timeout passed, or a removal emptied its subject.',
+      }),
+      refusals: Schema.optionalKey(gateRefusals),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'gate.closed': eventType({
@@ -862,6 +907,16 @@ export const eventTypes = {
             }),
           ),
         }).annotate({ description: 'The harness of the agent.' }),
+        prompt: ContentReference.annotate({
+          description:
+            'The prompt that the engine built, as a reference to stored content with a salt of its own.',
+        }),
+        events: Schema.Array(
+          Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
+        ).annotate({
+          description:
+            'The cursors of the events whose text the prompt holds, in the order of the thread.',
+        }),
         // The text of the instructions and of the skills stays in the
         // definition snapshot of the task, so the digests are structure.
         instructions: hash.annotate({
@@ -1119,7 +1174,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:
@@ -1177,6 +1232,17 @@ export const eventTypes = {
       }),
     }),
     content: ['title'],
+    endsAttempt: false,
+  }),
+  'update.posted': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'A note of the agent on its progress.',
+      }),
+    }),
+    content: ['text'],
     endsAttempt: false,
   }),
   usage: eventType({

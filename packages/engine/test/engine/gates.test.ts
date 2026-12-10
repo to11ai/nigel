@@ -1,8 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Effect } from 'effect'
-import { TestClock } from 'effect/testing'
 import { decideGate } from '../../src/engine/answer.ts'
-import { workStep } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { TaskRefusedError } from '../../src/engine/errors.ts'
 import { foldTask } from '../../src/engine/fold.ts'
@@ -214,28 +212,23 @@ describe('a gate', () => {
       ),
   )
 
-  it.effect(
-    'writes its timer, due at the deadline, which no step of a worker takes yet',
-    () =>
-      withStore(() =>
-        Effect.gen(function* () {
-          const { project } = yield* applyFiles(yield* fixtureFiles)
-          const { id } = yield* createTask(newTask(project))
-          yield* succeed(id, plan)
-          const timers = yield* backgroundOf(id)
-          assert.deepStrictEqual(
-            timers.map(({ kind, key, at }) => ({
-              kind,
-              key,
-              at: (at as Date).toISOString(),
-            })),
-            [{ kind: 'expire', key: 'plan_approval:1', at: after72h }],
-          )
-          yield* TestClock.adjust('73 hours')
-          assert.isFalse(yield* workStep)
-          assert.strictEqual((yield* backgroundOf(id)).length, 1)
-        }),
-      ),
+  it.effect('writes its timer, due at the deadline', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles(yield* fixtureFiles)
+        const { id } = yield* createTask(newTask(project))
+        yield* succeed(id, plan)
+        const timers = yield* backgroundOf(id)
+        assert.deepStrictEqual(
+          timers.map(({ kind, key, at }) => ({
+            kind,
+            key,
+            at: (at as Date).toISOString(),
+          })),
+          [{ kind: 'expire', key: 'plan_approval:1', at: after72h }],
+        )
+      }),
+    ),
   )
 
   it.effect('binds the one field that its subject names', () =>

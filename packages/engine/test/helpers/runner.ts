@@ -43,15 +43,19 @@ let calls = 0
 export const submit = (
   of: { readonly run: string; readonly attempt: number },
   result: unknown,
+  id?: string,
+) => call(of, 'submit_result', { result }, id)
+
+/**
+ * Calls an engine tool for the attempt, with the id of the call, or a new
+ * one.
+ */
+export const call = (
+  of: { readonly run: string; readonly attempt: number },
+  tool: string,
+  args: unknown,
   id = `call-${++calls}`,
-) =>
-  callTool({
-    run: of.run,
-    attempt: of.attempt,
-    id,
-    tool: 'submit_result',
-    arguments: { result },
-  })
+) => callTool({ run: of.run, attempt: of.attempt, id, tool, arguments: args })
 
 /** A steering message for a run that a test writes by hand. */
 export interface HandWrittenSteering {
