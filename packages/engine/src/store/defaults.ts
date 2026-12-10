@@ -93,6 +93,9 @@ export const defaults = {
   // The bytes that a value of a variable takes in `run.spec` up to which the
   // event holds it in place.
   spec: { valueBytes: eventLimits.valueBytes },
+  // The characters of the line of an open tool call in the part of a prompt
+  // for earlier attempts, and the newest open tool calls that it lists.
+  prompt: { callChars: 200, openCalls: 100 },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },
 } as const

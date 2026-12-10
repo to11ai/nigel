@@ -15,7 +15,7 @@ import type {
   Row,
   Statements,
 } from './database.ts'
-import type { Actor } from './event.ts'
+import type { Actor, Event } from './event.ts'
 import {
   type EventTypeEntry,
   eventTypeOf,
@@ -23,7 +23,13 @@ import {
   type PayloadOf,
 } from './event-types.ts'
 import type { NotFoundError } from './not-found.ts'
-import { isObject, isRemovalMark } from './structure.ts'
+import {
+  allowingRemoval,
+  isObject,
+  isRemovalMark,
+  removalsByCursor,
+} from './structure.ts'
+import { eventColumns, eventOf } from './thread.ts'
 import type { TransactionClock } from './transaction-clock.ts'
 import { actorHoldsZero, UnstorableTextError } from './unstorable.ts'
 import { withTask } from './with-task.ts'
@@ -162,6 +168,32 @@ export function removePayload(
           ? [{ run: String(run), attempt: Number(row.attempt) }]
           : []
       const prompts = [...own, ...specs.filter(({ stored }) => stored)]
+      // The runs of the run.spec events that were removed before and listed
+      // the event. Why the removal events are read: the list of a removed
+      // run.spec is structure, and its removal event kept it.
+      const removedSpecs = (yield* tx.query(
+        `select ${eventColumns} from events
+          where task = $1 and type = 'run.spec' and removed
+          order by position`,
+        [task],
+      )).map(eventOf)
+      const removals =
+        removedSpecs.length === 0
+          ? new Map<string, Event>()
+          : removalsByCursor(
+              (yield* tx.query(
+                `select ${eventColumns} from events
+                  where task = $1 and type = 'payload.removed'
+                  order by position`,
+                [task],
+              )).map(eventOf),
+            )
+      const removedReaders = removedSpecs
+        .filter((spec) => {
+          const listed = allowingRemoval(spec, removals)?.kept.events
+          return Array.isArray(listed) && listed.includes(cursor)
+        })
+        .map((spec) => String(spec.run))
 
       // 4. The copies that the state of the task keeps.
       const emptied = yield* emptyCopies(tx, at, task, type, run, payload)
@@ -182,12 +214,20 @@ export function removePayload(
 
       // 5. The raw transcripts of the run that wrote the event, of each run
       // that was handed a steering message that held it, and of each attempt
-      // whose prompt held it.
+      // whose prompt held it. The runs that read the content are the run of
+      // a removed run.spec, which was given its content, each run whose
+      // prompt held it, also when its run.spec was removed before, and each
+      // run that was handed such a message.
       const handed = messages
         .filter(({ handed }) => handed)
         .map(({ run }) => run)
       const runs = [
-        ...new Set([...specs.map(({ run }) => run), ...handed]),
+        ...new Set([
+          ...(type === 'run.spec' ? [String(run)] : []),
+          ...specs.map(({ run }) => run),
+          ...removedReaders,
+          ...handed,
+        ]),
       ].sort()
       const whole = [
         ...new Set([...(run === undefined ? [] : [run]), ...handed]),

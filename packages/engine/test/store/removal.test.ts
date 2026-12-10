@@ -32,7 +32,7 @@ import {
   signal,
   succeed,
 } from '../helpers/engine.ts'
-import { byHand } from '../helpers/fold.ts'
+import { byHand, driftOfTask } from '../helpers/fold.ts'
 import { call, claimed, report, steer, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
@@ -785,11 +785,21 @@ describe('a removal empties the copies of the state', () => {
           assert.deepStrictEqual(one.removed && one.deleted.transcripts, [
             { run: first.run, attempt: 1 },
           ])
+          // The run that was handed the message read it.
+          assert.deepStrictEqual((yield* newestPayload(handed.id)).runs, [
+            first.run,
+          ])
           const two = yield* remove(waiting.id, cursors.get(waiting.id) ?? '')
           assert.deepStrictEqual(two.removed && two.emptied, [
             { what: 'message', run: second.run, number: 1 },
           ])
           assert.deepStrictEqual(two.removed && two.deleted.transcripts, [])
+          assert.deepStrictEqual((yield* newestPayload(waiting.id)).runs, [])
+          // Why each task by name: `steer` leaves both out of the check of
+          // the fold when the database is dropped.
+          for (const { id } of [handed, waiting]) {
+            assert.deepStrictEqual(yield* driftOfTask(owner, id), [])
+          }
           for (const run of [first.run, second.run]) {
             assert.deepStrictEqual(
               yield* owner.query(
@@ -1578,15 +1588,44 @@ describe('a removal reaches the prompts', () => {
           const removal = (yield* newestOf(task, 'payload.removed'))
             ?.payload as PayloadOf<'payload.removed'>
           assert.deepStrictEqual(removal.kept as unknown, structure)
-          assert.deepStrictEqual(removal.prompts, [
-            { run: review.run, attempt: review.attempt },
-          ])
+          assert.deepStrictEqual(
+            { prompts: removal.prompts, runs: removal.runs },
+            {
+              prompts: [{ run: review.run, attempt: review.attempt }],
+              runs: [review.run],
+            },
+          )
           const after = yield* promptOf(owner, task, review.run)
           assert.strictEqual(after.stored, 0)
           assert.notInclude(
             yield* tablesHolding(owner, 'Review the plan.'),
             'contents',
           )
+        }),
+      ),
+  )
+
+  it.effect(
+    'after its run.spec was removed names the run whose prompt held the event, from the list that the removal of the run.spec kept',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, review } = yield* atReview('Add GET /health.')
+          const spec = yield* newestOf(task, 'run.spec', review.run)
+          yield* remove(task, spec?.cursor ?? '')
+          // The removal of the run.spec is removed as well, so the list
+          // lies in the removal event of that removal.
+          const first = yield* newestOf(task, 'payload.removed')
+          yield* remove(task, first?.cursor ?? '')
+          const submitted = yield* newestOf(task, 'result.submitted')
+          yield* remove(task, submitted?.cursor ?? '')
+          const removal = (yield* newestOf(task, 'payload.removed'))
+            ?.payload as PayloadOf<'payload.removed'>
+          assert.deepStrictEqual(
+            { prompts: removal.prompts, runs: removal.runs },
+            { prompts: [], runs: [review.run] },
+          )
+          assert.strictEqual(yield* transcriptOf(owner, review), 'unwanted')
         }),
       ),
   )

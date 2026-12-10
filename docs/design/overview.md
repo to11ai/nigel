@@ -42,7 +42,7 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 - **Control lives at the edges:** sandbox, tool access, spend and human approval.
 - **Storage is Postgres.** There is no message broker.
 - **One transaction.** A change to a task, its events and every intention that follows from it commit in one transaction. An intention is what the engine means to do next, such as a run to queue, a gate to open or a message to send.
-- **Background work is claimed.** Every background action is a row that a worker claims. The worker checks under the lock of the task that the action is still wanted, and the action can run twice without harm.
+- **Background work is claimed.** Every background action is a row that a worker claims. The worker checks under the lock of the task that the action is still wanted, and the action can run twice without harm. The one exception is the delete of the object of a raw transcript (see [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)).
 - **Outside Postgres, at least once.** Everything outside Postgres happens at least once and carries an idempotency key.
 - **Nothing waits under the lock of a task.** While the lock of a task is held, the engine reads and writes the database and computes. No other input or output happens: no call to an outside system, no file, no plug-in that can wait.
 - **Ideas are borrowed from other projects; code is not.**

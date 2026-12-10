@@ -713,7 +713,7 @@ export const eventTypes = {
       }),
       runs: Schema.Array(runId).annotate({
         description:
-          'The runs that read the content: each run whose prompt held it, and each run that was handed a steering message that held it, sorted.',
+          'The runs that read the content: each run whose prompt held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted.',
       }),
     }),
     content: ['reason'],
