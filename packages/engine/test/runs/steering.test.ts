@@ -231,6 +231,8 @@ describe('a steering message', () => {
             writer: 'person',
             actor: alice,
           })
+          // The move ended the attempt and marked the message at its time.
+          yield* TestClock.adjust('10 seconds')
           assert.deepStrictEqual(
             yield* heartbeat({
               attempts: [
@@ -240,7 +242,7 @@ describe('a steering message', () => {
             [{ run: b.run, attempt: 1, alive: false, why: 'ended' }],
           )
           assert.deepInclude((yield* rowsOf(owner, b.run))[0], {
-            delivered: null,
+            delivered: 0,
           })
           assert.deepStrictEqual(yield* delivered(second.id), [])
         }),

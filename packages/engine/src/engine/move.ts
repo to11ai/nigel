@@ -4,6 +4,7 @@
 
 import { Effect } from 'effect'
 import { quoted } from '../definition/words.ts'
+import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
@@ -13,6 +14,7 @@ import { TaskRefusedError } from './errors.ts'
 import { closeGate, standingGate } from './gates.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
 import { needsOf, wakeNeeding } from './needs.ts'
+import { messageOf, retoldComment } from './prompt.ts'
 import { decideAll, readState } from './state.ts'
 import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
@@ -58,19 +60,85 @@ export const refuseEnded = (context: TaskContext, what: string) =>
       )
     : Effect.void
 
-/** Appends the comment of a change by an owner, when there is one. */
-export const addComment = (
+/**
+ * Where a comment goes: `run` when a run of the task is running or
+ * waiting, which gets it as a steering message, and `thread` otherwise,
+ * where the next prompt holds it.
+ */
+export type CommentPath = 'run' | 'thread'
+
+/**
+ * The message of the refusal of a comment that is empty, of white space
+ * only or above its limit of bytes in UTF-8, or nothing for one that fits.
+ */
+export const commentFault = (text: string) => {
+  const limit = defaults.comment.textBytes
+  return text.trim() === ''
+    ? 'a comment needs a text that is not empty'
+    : Buffer.byteLength(text, 'utf8') > limit
+      ? `a comment has at most ${limit} bytes in UTF-8`
+      : undefined
+}
+
+/**
+ * Appends the comment of a change by an owner, when there is one. A
+ * comment that `commentFault` refuses is refused with the input `comment`,
+ * and the change then writes nothing.
+ */
+export const addComment = Effect.fnUntraced(function* (
   context: TaskContext,
   input: Pick<TaskMove, 'comment' | 'writer' | 'actor'>,
-) =>
-  input.comment === undefined
-    ? Effect.void
-    : context.append({
-        type: 'comment.added',
-        payload: { text: input.comment },
-        actor: input.actor,
-        trust: trustOf[input.writer],
-      })
+) {
+  if (input.comment === undefined) return
+  const fault = commentFault(input.comment)
+  if (fault !== undefined) {
+    return yield* new TaskRefusedError({ input: 'comment', message: fault })
+  }
+  yield* postComment(context, { ...input, text: input.comment })
+})
+
+/**
+ * Appends `comment.added` at the level of its writer. Each run of the task
+ * that is running or waiting gets a steering message of the kind `comment`
+ * that names the event. It gives where the comment went.
+ */
+export const postComment = Effect.fnUntraced(function* (
+  context: TaskContext,
+  input: Pick<TaskMove, 'writer' | 'actor'> & { readonly text: string },
+) {
+  const { tx, task } = context
+  const trust = trustOf[input.writer]
+  const added = yield* context.append({
+    type: 'comment.added',
+    payload: { text: input.text },
+    actor: input.actor,
+    trust,
+  })
+  const runs = yield* tx.query(
+    `select id from runs where task = $1 and state in ('running', 'waiting')
+      order by id`,
+    [task.id],
+  )
+  const retold = retoldComment(
+    input.actor.name ?? input.actor.id,
+    input.text,
+    trust,
+  )
+  for (const { id } of runs) {
+    yield* tx.query(
+      `insert into steering (task, run, number, kind, text, events)
+       values ($1, $2,
+               (select coalesce(max(number), 0) + 1 from steering
+                 where run = $2),
+               'comment', $3,
+               array(select position from events
+                      where task = $1 and cursor = $4))`,
+      [task.id, id, yield* messageOf(retold), added.cursor],
+    )
+  }
+  const path: CommentPath = runs.length > 0 ? 'run' : 'thread'
+  return path
+})
 
 /**
  * Puts a task at a stage of its process, also one of another start, in one

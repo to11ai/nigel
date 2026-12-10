@@ -101,4 +101,6 @@ export const defaults = {
   prompt: { callChars: 200, openCalls: 100 },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },
+  // The bytes of the text of one comment in UTF-8.
+  comment: { textBytes: 64 * 1024 },
 } as const
