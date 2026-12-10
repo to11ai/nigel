@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { Context, Effect, Layer } from 'effect'
 import { inject, type ProvidedContext } from 'vitest'
 import { Database, DatabaseError } from '../../src/store/database.ts'
@@ -109,6 +110,53 @@ export const onServer = (text: string, parameters?: ReadonlyArray<unknown>) =>
   Database.connect(inject('databaseOwnerAddress')).pipe(
     Effect.flatMap((server) => server.query(text, parameters)),
     Effect.scoped,
+  )
+
+/**
+ * A proxy in front of the test server for the role of the control plane in
+ * the database `name`. It forwards each connection until `end` is called.
+ * `end` ends every connection through it, and afterwards the proxy ends each
+ * new connection at once. `address` names the database through the proxy.
+ */
+export const endingProxy = (name: string) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      const target = new URL(inDatabase('databaseAppAddress', name))
+      const sockets = new Set<Socket>()
+      let ended = false
+      const server = createServer((client) => {
+        sockets.add(client)
+        client.on('error', () => {})
+        if (ended) {
+          client.destroy()
+          return
+        }
+        // PostgreSQL listens on 5432 when the address names no port.
+        const upstream = connect(Number(target.port || 5432), target.hostname)
+        sockets.add(upstream)
+        client.pipe(upstream)
+        upstream.pipe(client)
+        client.on('error', () => upstream.destroy())
+        upstream.on('error', () => client.destroy())
+      })
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+      const address = new URL(target)
+      address.hostname = '127.0.0.1'
+      address.port = String((server.address() as AddressInfo).port)
+      const end = () => {
+        ended = true
+        for (const socket of sockets) socket.destroy()
+      }
+      return {
+        address: address.href,
+        end: Effect.sync(end),
+        close: () => {
+          end()
+          server.close()
+        },
+      }
+    }),
+    (proxy) => Effect.sync(() => proxy.close()),
   )
 
 function inDatabase(address: keyof ProvidedContext, name: string): string {
