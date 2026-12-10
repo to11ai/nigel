@@ -814,6 +814,23 @@ export const eventTypes = {
     content: [],
     endsAttempt: true,
   }),
+  'run.over': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt that a change ended.
+    payload: Schema.Struct({
+      way: Schema.Literals(['confirmed', 'deadline', 'runner_gone']).annotate({
+        description:
+          'How the attempt became known to be over: its runner confirmed it, its deadline passed, or its runner is known to be gone.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description:
+          'The active time of the attempt in milliseconds that the run.ended before it did not count.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'run.queued': eventType({
     class: 'process',
     v: 1,

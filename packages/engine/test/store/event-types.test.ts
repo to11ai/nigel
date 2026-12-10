@@ -331,6 +331,12 @@ describe('the registry of event types', () => {
       endsAttempt: true,
     },
     {
+      type: 'run.over',
+      class: 'process',
+      content: [],
+      endsAttempt: false,
+    },
+    {
       type: 'run.released',
       class: 'process',
       content: [],
