@@ -516,6 +516,55 @@ describe('a result by hand', () => {
       ),
   )
 
+  it.effect(
+    'after a third refused result judges the stage at once, and the next run waits until the failed run is over',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id } = yield* createTask(newTask(project))
+          const attempt = yield* claimOf(id)
+          for (const plan of [1, 2, 3]) yield* submit(attempt, { plan })
+          const from = yield* countOf(id)
+          yield* handIn(id, 'plan', { plan: 'Add GET /health.' })
+          const types = (yield* writtenFrom(id, from)).map(({ type }) => type)
+          assert.deepStrictEqual(types.slice(-2), [
+            'stage.passed',
+            'stage.entered',
+          ])
+          assert.isUndefined(yield* claim())
+          const over = yield* countOf(id)
+          yield* confirmOver({
+            run: attempt.run,
+            attempt: attempt.attempt,
+            activeMs: 2000,
+          })
+          const written = yield* writtenFrom(id, over)
+          assert.deepStrictEqual(
+            written.map(({ type, payload }) => ({ type, payload })),
+            [
+              {
+                type: 'run.over',
+                payload: { way: 'confirmed', active_ms: 2000 },
+              },
+              {
+                type: 'run.queued',
+                payload: { stage: 'measure', entry: 1, kind: 'action' },
+              },
+            ],
+          )
+          // A repeat of the confirmation queues nothing more.
+          const repeated = yield* countOf(id)
+          yield* confirmOver({
+            run: attempt.run,
+            attempt: attempt.attempt,
+            activeMs: 2000,
+          })
+          assert.strictEqual(yield* countOf(id), repeated)
+        }),
+      ),
+  )
+
   it.effect('of an action that succeeded passes its stage', () =>
     withStore(() =>
       Effect.gen(function* () {
