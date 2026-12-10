@@ -3,7 +3,7 @@
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { Effect } from 'effect'
-import { recordEnd } from '../engine/end-run.ts'
+import { endAtTaskLimit, recordEnd, taskTimeUsedUp } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { readState } from '../engine/state.ts'
 import { defaults } from '../store/defaults.ts'
@@ -23,8 +23,9 @@ export interface GiveBack {
  * give-back and no lost attempt, and is queued again with no holder.
  * `run.released` carries the active time and the usage of the attempt, and
  * the task adds the active time. The give-back above the limit fails the run
- * with `release_limit`: `run.ended` follows in the same change, and the walk
- * takes the task on.
+ * with `release_limit`, and a give-back after which the task has no time
+ * left fails it with `budget_time`: `run.ended` follows in the same change,
+ * and the walk takes the task on.
  */
 export const giveBack = (back: GiveBack) =>
   Effect.gen(function* () {
@@ -62,12 +63,16 @@ export const giveBack = (back: GiveBack) =>
           run: run.id,
           attempt: back.attempt,
         })
-        if (givenBack?.state === 'queued') return
+        const ended = { run: run.id, attempt: back.attempt, activeMs: 0 }
+        if (givenBack?.state === 'queued') {
+          if (yield* taskTimeUsedUp(context)) {
+            yield* endAtTaskLimit(context, { ...ended, afterEnd: true })
+          }
+          return
+        }
         yield* recordEnd(context, {
-          run: run.id,
-          attempt: back.attempt,
+          ...ended,
           outcome: { state: 'failed', reason: 'release_limit' },
-          activeMs: 0,
           actor: engine,
           afterEnd: true,
         })

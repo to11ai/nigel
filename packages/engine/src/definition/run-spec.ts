@@ -64,17 +64,26 @@ export interface AgentGiven {
   readonly secrets: ReadonlyArray<string>
 }
 
+/**
+ * The time limit of a run: its own limit, or what is left of the limit of
+ * its task when that is less, and which of the two it is.
+ */
+export interface TimeLimit {
+  readonly timeLimitMs: number
+  readonly timeLimitOf: 'run' | 'task'
+}
+
 /** What a runner gets to start a run. The lists of names are sorted. */
 export type RunSpec =
   | ({
       readonly kind: 'agent'
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
-    } & AgentGiven)
-  | {
+    } & AgentGiven &
+      TimeLimit)
+  | ({
       readonly kind: 'action'
       readonly command: string
-      readonly timeoutMs: number
       readonly repeatable: boolean
       /** The exit code that says the command could not run. */
       readonly couldNotRun?: number
@@ -83,25 +92,27 @@ export type RunSpec =
       readonly secrets: ReadonlyArray<string>
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
-    }
+    } & TimeLimit)
 
 /**
- * What a stage declares for its run. An agent stage brings what its agent
- * and its skills give the run.
+ * What a stage declares for its run, with the time limit that the claim
+ * worked out. An agent stage brings what its agent and its skills give the
+ * run.
  */
-export type RunStageKeys =
+export type RunStageKeys = (
   | (Pick<AgentStage, 'kind' | 'env'> & { readonly given: AgentGiven })
   | Pick<
       RunStage,
       | 'kind'
       | 'run'
-      | 'timeout'
       | 'repeatable'
       | 'could_not_run'
       | 'result'
       | 'secrets'
       | 'env'
     >
+) &
+  TimeLimit
 
 /** What an agent file declares for a run. */
 export type AgentKeys = Pick<
@@ -220,6 +231,8 @@ export function specOf(
       ...(environment.warm === undefined ? {} : { warmMs: environment.warm }),
     },
     variables,
+    timeLimitMs: stage.timeLimitMs,
+    timeLimitOf: stage.timeLimitOf,
   }
   if (stage.kind === 'agent') {
     return { kind: 'agent', ...stage.given, ...common }
@@ -227,7 +240,6 @@ export function specOf(
   return {
     kind: 'action',
     command: stage.run,
-    timeoutMs: stage.timeout,
     repeatable: stage.repeatable,
     ...(stage.could_not_run === undefined
       ? {}
@@ -280,6 +292,10 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
   const values = Object.fromEntries(
     spec.variables.map(({ name, value }) => [name, value]),
   )
+  const timeLimit = {
+    time_limit_ms: spec.timeLimitMs,
+    time_limit_of: spec.timeLimitOf,
+  }
   if (spec.kind === 'agent') {
     return {
       kind: 'agent' as const,
@@ -291,6 +307,7 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
       skills: spec.skills.map(skillRecordOf),
       secrets: spec.secrets,
       environment,
+      ...timeLimit,
       variables,
       values,
     }
@@ -298,13 +315,13 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
   return {
     kind: 'action' as const,
     command: spec.command,
-    timeout_ms: spec.timeoutMs,
     repeatable: spec.repeatable,
     ...(spec.couldNotRun === undefined
       ? {}
       : { could_not_run: spec.couldNotRun }),
     secrets: spec.secrets,
     environment,
+    ...timeLimit,
     variables,
     values,
   }

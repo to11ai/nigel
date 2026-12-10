@@ -3,7 +3,12 @@
 
 import { DateTime, Effect } from 'effect'
 import { checkValue, compileSchema } from '../definition/declared-schema.ts'
-import { type RunOutcome, recordEnd } from '../engine/end-run.ts'
+import {
+  endAtTaskLimit,
+  type RunOutcome,
+  recordEnd,
+  taskTimeUsedUp,
+} from '../engine/end-run.ts'
 import { graphOf } from '../engine/graph.ts'
 import { readState } from '../engine/state.ts'
 import { canonical, unsafeNumberAt } from '../store/canonical.ts'
@@ -100,7 +105,8 @@ const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])
 // time. The pause doubles with each such end of the run, up to the longest.
 // It gives false, and writes nothing, for another reason and once the time
 // since the first such end, which the thread holds, has reached the limit:
-// the run then ends with its reason.
+// the run then ends with its reason. When the task has no time left after
+// the attempt, the run fails with `budget_time` here, and it gives true.
 const tryAgain = Effect.fnUntraced(function* (
   context: TaskContext,
   run: LockedRun,
@@ -122,6 +128,17 @@ const tryAgain = Effect.fnUntraced(function* (
   const since = before?.since
   if (since instanceof Date && now - since.getTime() >= giveUpAfterMs) {
     return false
+  }
+  // A run whose task has no time left after this attempt is not queued
+  // again: it fails with `budget_time`, and its own report ended the
+  // attempt, so `run.ended` counts the active time.
+  if (yield* taskTimeUsedUp(context, end.activeMs)) {
+    yield* endAtTaskLimit(context, {
+      run: run.id,
+      attempt: end.attempt,
+      activeMs: end.activeMs,
+    })
+    return true
   }
   const pauseMs = Math.min(firstPauseMs * 2 ** tries, longestPauseMs)
   const nextTry = DateTime.add(at, { milliseconds: pauseMs })

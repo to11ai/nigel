@@ -5,6 +5,7 @@
 
 import { Effect } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
+import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import type { Actor, Event } from '../store/event.ts'
 import { noUsage, type PayloadOf } from '../store/event-types.ts'
@@ -42,6 +43,11 @@ export interface FoldedRun {
    * run, or null.
    */
   readonly nextTry: string | null
+  /**
+   * Which limit the time limit of its newest attempt was, `run` or `task`, or
+   * null before the first one started.
+   */
+  readonly timeLimitOf: TimeLimit['timeLimitOf'] | null
 }
 
 /**
@@ -214,9 +220,22 @@ export function foldEvents(
           lostAttempts: 0,
           giveBacks: 0,
           nextTry: null,
+          timeLimitOf: null,
           hasResult: false,
         })
         break
+      case 'run.spec': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        if (run === undefined || event.run === undefined) break
+        runs.set(event.run, {
+          ...run,
+          timeLimitOf:
+            payload.time_limit_of === 'run' || payload.time_limit_of === 'task'
+              ? payload.time_limit_of
+              : run.timeLimitOf,
+        })
+        break
+      }
       case 'run.started': {
         const run = event.run === undefined ? undefined : runs.get(event.run)
         if (run === undefined || event.run === undefined) break
@@ -306,6 +325,13 @@ export function foldEvents(
           result: hasResult ? payload.result : null,
           over,
           hasResult,
+          // The engine fails a run with `budget_time` only when it would be
+          // queued again and its task has no time left: a stop at the limit
+          // of the task.
+          timeLimitOf:
+            payload.reason === 'budget_time' && event.actor.kind === 'engine'
+              ? 'task'
+              : run.timeLimitOf,
         })
         // The walk keeps the result of a run that succeeded before it reads
         // anything of it: while the task is open and stands at the entry of

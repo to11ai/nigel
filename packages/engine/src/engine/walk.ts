@@ -9,6 +9,7 @@ import type {
   Level,
   ProcessGraph,
 } from '../definition/checks/graph.ts'
+import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { loadDefinition, type Snapshot } from '../store/snapshots.ts'
@@ -32,6 +33,7 @@ import {
   byStage,
   type ProcessState,
   readState,
+  timeLeft,
   undecidedResults,
   type Verdict,
 } from './state.ts'
@@ -124,6 +126,18 @@ export const walk = Effect.fnUntraced(function* (
         return
       }
       if (live.has(run.state)) return
+      // A run that stopped at the limit of the task needs a decision with
+      // `budget_time`. Once a raise came after its last claim, before or
+      // after the stop, a new run of the entry is queued, after the check of
+      // the budget. Why not the check alone: a runner can count a little
+      // less than the limit at which it stopped the run.
+      if (stoppedAtTaskLimit(run)) {
+        if (!run.raisedSinceClaim) {
+          return yield* needDecision(context, 'budget_time', at.name)
+        }
+        yield* queue(context, state, snapshot, at, kind, entered)
+        return
+      }
       // A run that failed is no verdict on the work, also inside a loop.
       if (run.state === 'failed') {
         return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
@@ -306,8 +320,8 @@ const queue = Effect.fnUntraced(function* (
   entry: number,
 ) {
   if (yield* earlierRunOpen(context)) return
-  const limit = state.timeLimitMs ?? snapshot.definition.project.budget.duration
-  if (limit !== undefined && state.activeMs >= limit) {
+  const left = timeLeft(state, snapshot.definition.project)
+  if (left !== undefined && left <= 0) {
     return yield* needDecision(context, 'budget_time', stage.name)
   }
   yield* queueRun(
@@ -472,9 +486,18 @@ const latestRun = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const [row] = yield* tx.query(
-    `select state, reason, result from runs
-      where task = $1 and stage = $2 and entry = $3
-      order by id desc limit 1`,
+    `select r.state, r.reason, r.result, r.time_limit_of,
+            exists (
+              select 1 from events raised
+               where raised.task = r.task and raised.type = 'budget.raised'
+                 and raised.position > (
+                   select max(started.position) from events started
+                    where started.task = r.task and started.run = r.id
+                      and started.type = 'run.started')
+            ) as raised_since_claim
+       from runs r
+      where r.task = $1 and r.stage = $2 and r.entry = $3
+      order by r.id desc limit 1`,
     [task, stage, entry],
   )
   if (row === undefined) return undefined
@@ -482,5 +505,21 @@ const latestRun = Effect.fnUntraced(function* (
     state: String(row.state),
     reason: row.reason === null ? undefined : String(row.reason),
     result: row.result as unknown,
+    timeLimitOf: row.time_limit_of as TimeLimit['timeLimitOf'] | null,
+    /** Whether a raise came after the last claim of the run. */
+    raisedSinceClaim: row.raised_since_claim === true,
   }
 })
+
+// Whether a run failed because it stopped at the time limit of its task: its
+// time limit was the one of the task, and it failed with the reason of a
+// stop at a time limit, `budget_time` for an agent run and `timeout` for an
+// action.
+const stoppedAtTaskLimit = (run: {
+  readonly state: string
+  readonly reason: string | undefined
+  readonly timeLimitOf: TimeLimit['timeLimitOf'] | null
+}) =>
+  run.state === 'failed' &&
+  run.timeLimitOf === 'task' &&
+  (run.reason === 'budget_time' || run.reason === 'timeout')

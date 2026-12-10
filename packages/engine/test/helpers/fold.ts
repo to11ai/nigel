@@ -100,7 +100,8 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
   )
   const runs = yield* on.query(
     `select id, stage, entry, kind, state, reason, active_ms, result, over,
-            attempt, holder, usage, lost_attempts, give_backs, next_try
+            attempt, holder, usage, lost_attempts, give_backs, next_try,
+            time_limit_of
        from runs where task = $1`,
     [task],
   )
@@ -146,6 +147,7 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
           giveBacks: run.give_backs,
           nextTry:
             run.next_try === null ? null : (run.next_try as Date).toISOString(),
+          timeLimitOf: run.time_limit_of,
         },
       ]),
     ),

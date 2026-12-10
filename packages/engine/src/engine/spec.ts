@@ -4,6 +4,7 @@
 
 import { Effect, Result } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import type { Project } from '../definition/project.ts'
 import {
   agentGiven,
   type RunSpec,
@@ -12,6 +13,7 @@ import {
   type Skill,
   skillNames,
   specOf,
+  type TimeLimit,
   type Variable,
 } from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
@@ -23,7 +25,12 @@ import { evaluateVariable, variablesOf } from './conditions.ts'
 import { SpecRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
 import { promptOf, promptParts } from './prompt.ts'
-import { type ProcessState, readState, undecidedResults } from './state.ts'
+import {
+  type ProcessState,
+  readState,
+  timeLeft,
+  undecidedResults,
+} from './state.ts'
 import { type TextTrust, textTrust } from './trust.ts'
 
 /** The run whose spec is built, as the claim locked it. */
@@ -79,7 +86,10 @@ export const buildSpec = Effect.fnUntraced(function* (
   let events: ReadonlyArray<string> = []
   let environmentName: string
   if (stage.kind === 'run') {
-    keys = stage
+    keys = {
+      ...stage,
+      ...(yield* timeLimitFor(context, definition.project, stage.timeout)),
+    }
     environmentName = stage.environment
   } else {
     const agent = definition.agents[stage.agent]
@@ -121,6 +131,11 @@ export const buildSpec = Effect.fnUntraced(function* (
         skills,
         versions,
       ),
+      ...(yield* timeLimitFor(
+        context,
+        definition.project,
+        agent.budget.duration ?? defaults.run.agentTimeMs,
+      )),
     }
     environmentName = agent.environment
   }
@@ -187,6 +202,24 @@ export const recordSpec = Effect.fnUntraced(function* (
   // Why `fromEntries`: a variable can be named `__proto__`, which an
   // assignment would not make a member.
   return { ...record, values: Object.fromEntries(held) }
+})
+
+// The time limit of a run whose own limit is `ownMs`: what the task has
+// left when that is not more, and otherwise its own. Why the limit of the
+// task when the two are equal: the stop then uses up the task, and a retry
+// would find no time left. The walk checks the limit of the task before it
+// queues a run, so the claim does not check it again.
+const timeLimitFor = Effect.fnUntraced(function* (
+  context: TaskContext,
+  project: Pick<Project, 'budget'>,
+  ownMs: number,
+) {
+  const left = timeLeft(yield* readState(context.tx, context.task.id), project)
+  return (
+    left !== undefined && left <= ownMs
+      ? { timeLimitMs: Math.max(left, 0), timeLimitOf: 'task' }
+      : { timeLimitMs: ownMs, timeLimitOf: 'run' }
+  ) satisfies TimeLimit
 })
 
 // The values of `with` of a stage, worked out as texts with `task` in the

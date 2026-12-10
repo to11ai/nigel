@@ -15,6 +15,7 @@ import {
   skillNames,
   skillRecordOf,
   specOf,
+  type TimeLimit,
 } from '../run-spec.ts'
 import type { AgentStage, RunStage } from '../stage.ts'
 import { counted, quoted } from '../words.ts'
@@ -97,8 +98,13 @@ export const runSize: CrossCheck = ({ read }) => {
   for (const { name, stage, path } of stages) {
     let environment: string | undefined
     let given = 0
+    // The own time limit of the run: the timeout of an action, and the
+    // budget of an agent or its default. Before an agent was read, the
+    // default.
+    let ownMs: number = defaults.run.agentTimeMs
     if (stage.kind === 'run') {
       environment = stage.environment
+      ownMs = stage.timeout ?? definitionLimits.actionTimeout
     } else if (stage.kind === 'agent') {
       const agentName = stage.agent
       const agent =
@@ -106,6 +112,7 @@ export const runSize: CrossCheck = ({ read }) => {
           ? read.agents[agentName]
           : undefined
       environment = agent?.environment
+      ownMs = agent?.budget?.duration ?? ownMs
       if (agentName !== undefined && agent !== undefined) {
         given = agentSize(agentName, agent) + promptEvents
         const skills = skillNames(itemsOf(agent.skills), itemsOf(stage.skills))
@@ -136,7 +143,13 @@ export const runSize: CrossCheck = ({ read }) => {
       fromEnvironment +
       given +
       bytesOf(
-        specOf(stageKeys(stage), '', noEnvironment, identityOf(name), worked),
+        specOf(
+          stageKeys(stage, ownMs),
+          '',
+          noEnvironment,
+          identityOf(name),
+          worked,
+        ),
       ) +
       worked.length * eventLimits.valueBytes
     if (size <= limit) continue
@@ -181,8 +194,23 @@ const noGiven: AgentGiven = {
   secrets: [],
 }
 
-// A stage that gives its run nothing, to measure an environment alone.
-const noStage: RunStageKeys = { kind: 'agent', env: {}, given: noGiven }
+// The time limit of a run whose own limit is `ownMs`, as the most bytes that
+// `run.spec` holds it in. The claim works the limit out, and it is never
+// above the own limit of the run. Why `task`: it is one byte longer than
+// `run`.
+const widestLimit = (ownMs: number): TimeLimit => ({
+  timeLimitMs: ownMs,
+  timeLimitOf: 'task',
+})
+
+// A stage that gives its run nothing, to measure an environment alone. Its
+// time limit is left out of the part of an environment and of an agent.
+const noStage: RunStageKeys = {
+  kind: 'agent',
+  env: {},
+  given: noGiven,
+  ...widestLimit(0),
+}
 
 // What an agent gives its run without its skills, as far as it was read,
 // to measure the part of an agent alone. The runner names the versions of
@@ -209,6 +237,7 @@ const agentKeys = (name: string, agent: Partly<Agent>): RunStageKeys => {
       [],
       undefined,
     ),
+    ...widestLimit(0),
   }
 }
 
@@ -260,19 +289,28 @@ const environmentKeys = (
   ...(environment.warm === undefined ? {} : { warm: environment.warm }),
 })
 
-// What a stage declares for its run, as far as it was read. The result
-// schema is left out: the runner gets it, and `run.spec` does not hold it.
-const stageKeys = (stage: Partly<AgentStage | RunStage>): RunStageKeys =>
+// What a stage declares for its run, as far as it was read, with the time
+// limit that its own limit `ownMs` allows. The result schema is left out:
+// the runner gets it, and `run.spec` does not hold it.
+const stageKeys = (
+  stage: Partly<AgentStage | RunStage>,
+  ownMs: number,
+): RunStageKeys =>
   stage.kind === 'run'
     ? {
         kind: 'run',
         run: stage.run ?? '',
-        timeout: stage.timeout ?? definitionLimits.actionTimeout,
         repeatable: stage.repeatable ?? false,
         ...(stage.could_not_run === undefined
           ? {}
           : { could_not_run: stage.could_not_run }),
         secrets: itemsOf(stage.secrets),
         env: membersOf(stage.env),
+        ...widestLimit(ownMs),
       }
-    : { kind: 'agent', env: membersOf(stage.env), given: noGiven }
+    : {
+        kind: 'agent',
+        env: membersOf(stage.env),
+        given: noGiven,
+        ...widestLimit(ownMs),
+      }

@@ -112,6 +112,10 @@ describe('what a stage gives its run', () => {
                     skills: [],
                     secrets: [],
                   },
+                  // The time limit with which the check measures the part
+                  // of an environment.
+                  timeLimitMs: 0,
+                  timeLimitOf: 'task',
                 },
                 'big-env',
                 {
