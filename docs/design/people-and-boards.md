@@ -39,7 +39,7 @@ nigel does not serve the protocol of another board, and it does not keep its thr
 
 | Level | From | Who | What the engine does |
 | --- | --- | --- | --- |
-| Comment | 0.1 | Commenter | Delivers it to the running agent: during the turn when the adapter can, otherwise at the start of the next turn. The sender is told which. |
+| Comment | 0.1 | Commenter | Delivers it to a running or waiting agent, during the turn when the adapter can and at the start of the next turn when it cannot. When no agent is running or waiting, the next prompt holds it. The reply says which: `run` or `thread`. |
 | Answer | 0.1 | The people asked, or an owner | Closes the open question. |
 | Approve or reject | 0.1 | Approver | Closes an approval gate. Typed text never does. |
 | Redirect | 0.1 | Owner | Interrupts the current turn and starts a new one in the same session with the instruction. |
@@ -51,6 +51,7 @@ When several people act at once, the engine puts every action into the task's th
 
 - The first valid answer to a question or a gate wins, and a gate that asks for several approvals closes at the one that completes them (see [The process](tasks-and-process.md#the-process)). A later one is refused and recorded, and its sender is told who answered. A late answer to a question is also kept as a comment, so the agent still reads it.
 - Comments reach the agent in the order of the thread.
+- **A comment** is one change to the task. An empty text, one of white space only and one above its limit (see [Default numbers](implementation.md#default-numbers)) are refused, and so is a task that is finished or cancelled; nothing is written then. Otherwise it appends `comment.added` at the level of its writer. The same change writes a steering message of the kind `comment` for each run of the task that is running or waiting, which names the event, and the reply is `run`. Otherwise no message is written, and the reply is `thread`. A comment closes no question and no gate, and it changes no state. The comment of a move and of the other changes of an owner goes the same way.
 - A comment never closes an approval gate.
 
 **A hold on new work** (from 0.3). An owner can hold a project, and an operator can hold the deployment. While a hold stands, no run is queued or claimed. Signals are still stored and triaged, and the thread of each waiting task says that a hold is the reason. An owner lifts the hold of a project, and an operator that of the deployment: `nigel project hold <name>` and `nigel project release <name>`, and `nigel hold` and `nigel release` for the deployment.

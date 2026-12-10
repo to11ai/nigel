@@ -16,6 +16,7 @@ export interface OwnerTexts {
   readonly digest?: string | undefined
   readonly note?: string | undefined
   readonly comment?: string | undefined
+  readonly text?: string | undefined
 }
 
 /**
@@ -41,6 +42,7 @@ export const refuseZero = (
         ['digest', 'the digest', holdsZero(texts.digest ?? '')],
         ['note', 'the note', holdsZero(texts.note ?? '')],
         ['comment', 'the comment', holdsZero(texts.comment ?? '')],
+        ['text', 'the text', holdsZero(texts.text ?? '')],
       ] as const
     ).find(([, , holds]) => holds)
     return held === undefined

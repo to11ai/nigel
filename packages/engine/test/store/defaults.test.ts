@@ -214,3 +214,9 @@ test('the open tool calls of a prompt are the ones of the table of default numbe
     ),
   ).toMatch(new RegExp(`^the newest ${openCalls};`))
 })
+
+test('one comment is the one of the table of default numbers', () => {
+  expect(defaultOf('One comment')).toBe(
+    `${defaults.comment.textBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
+  )
+})
