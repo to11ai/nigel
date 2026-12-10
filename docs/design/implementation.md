@@ -317,6 +317,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One value of `with`, and any text that an evaluation gives | 32 KB, counted as the bytes of its UTF-8 form; a longer one fails as an expression that passed a limit, and is never cut |
 | The `document` of an artifact | as long as one result |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
+| The longest cursor that the check of a definition counts | 21 characters: `e`, a position of up to 2^53 − 1 in base 36, which is 11 characters, `.` and 8 hex characters; the engine holds a position as a number of JavaScript, which is exact up to 2^53 − 1, so it writes no larger one |
 | Updates of one run | 200 |
 | One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |

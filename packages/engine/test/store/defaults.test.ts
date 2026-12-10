@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { cursorOf } from '../../src/store/cursor.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { repositoryRoot } from '../guards/source.ts'
 
@@ -158,4 +159,13 @@ test('a value of a variable held by its digest is the one of the table of defaul
   expect(
     defaultOf('A value of a variable that `run.spec` holds by its digest'),
   ).toBe(`longer than ${defaults.spec.valueBytes / 1024} KB`)
+})
+
+test('the longest cursor is the one of the table of default numbers, and the cursor of the highest position has it', () => {
+  expect(
+    defaultOf('The longest cursor that the check of a definition counts'),
+  ).toMatch(new RegExp(`^${defaults.thread.cursorChars} characters`))
+  expect(cursorOf('tsk_x', Number.MAX_SAFE_INTEGER)).toHaveLength(
+    defaults.thread.cursorChars,
+  )
 })
