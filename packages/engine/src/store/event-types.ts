@@ -702,6 +702,19 @@ export const eventTypes = {
           description: 'The raw transcripts that were given up.',
         }),
       }).annotate({ description: 'What the removal deleted.' }),
+      prompts: Schema.Array(
+        Schema.Struct({
+          run: runId,
+          attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+        }),
+      ).annotate({
+        description:
+          'The run and the attempt of each stored prompt that held the content and that the removal deleted, in the order of the thread.',
+      }),
+      runs: Schema.Array(runId).annotate({
+        description:
+          'The runs that read the content: each run whose prompt held it, and each run that was handed a steering message that held it, sorted.',
+      }),
     }),
     content: ['reason'],
     endsAttempt: false,

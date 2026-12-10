@@ -433,6 +433,8 @@ describe('the registry of event types', () => {
         contents: 1,
         transcripts: [{ run: 'run_01m904j938e4ysf3bc1z9s07zj', attempt: 1 }],
       },
+      prompts: [{ run: 'run_01m904j938e4ysf3bc1z9s07zj', attempt: 1 }],
+      runs: ['run_01m904j938e4ysf3bc1z9s07zj'],
     }
     const decode = Schema.decodeUnknownExit(payload, {
       onExcessProperty: 'error',

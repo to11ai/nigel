@@ -30,6 +30,9 @@ const named: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/store/migrations/0007_retention.sql': [
     'the task of delete_stream_events: the change of that task calls it',
   ],
+  'src/store/migrations/0034_removed_prompts.sql': [
+    'the event of a removal, in the remove_payload that takes the prompts away as well: a change of its task calls it',
+  ],
   'src/store/snapshots.ts': [
     'the project of an apply: an apply locks one project and no task',
   ],

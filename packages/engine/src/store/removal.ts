@@ -51,12 +51,15 @@ type Members = Readonly<Record<string, unknown>>
  * Removes the payload of the event at `cursor` of the task, in one change:
  * it deletes the contents that only that event referred to, empties every
  * copy that the state of the task keeps, a steering message among them,
- * gives up the raw transcripts of the run that wrote the event and of each
- * run that was handed a message that held it, appends `payload.removed`
- * with the actor and the trust level `person`, and lets the database
- * replace the payload by the mark. It replies with what it emptied and deleted, and with every other
- * event of the task that holds the same content. An unknown cursor
- * and a payload that was removed before change nothing.
+ * deletes each stored prompt whose `run.spec` lists the event, gives up the
+ * raw transcripts of the run that wrote the event, of each run that was
+ * handed a message that held it and of the attempt of each such prompt,
+ * appends `payload.removed` with the actor and the trust level `person`,
+ * and lets the database replace the payload by the mark and take the
+ * references to the prompts away. It replies with what it emptied and
+ * deleted, and with every other event of the task that holds the same
+ * content. An unknown cursor and a payload that was removed before change
+ * nothing.
  */
 export function removePayload(
   task: string,
@@ -73,7 +76,7 @@ export function removePayload(
       // 1. The event of the cursor.
       const position = yield* positionOf(task, cursor)
       const [row] = yield* tx.query(
-        `select type, run, payload from events
+        `select type, run, attempt, payload from events
           where task = $1 and position = $2`,
         [task, position],
       )
@@ -91,14 +94,7 @@ export function removePayload(
       // 2. The payload and the stored content of every reference in it, and
       // the other events that hold the same content.
       const texts = yield* referencedTexts(tx, task)
-      const same = yield* sameContent(
-        tx,
-        task,
-        position,
-        payload,
-        content,
-        texts,
-      )
+      const same = yield* sameContent(tx, task, position, type, payload, texts)
 
       // 3. The contents that only this event refers to. They are deleted
       // after step 7, in which the database takes the references of the
@@ -112,6 +108,36 @@ export function removePayload(
         [task, position],
       )
       const digests = only.map((row) => String(row.digest))
+
+      // The run.spec of each attempt whose prompt held the event, and
+      // whether its prompt is still stored. A prompt is salted, so no other
+      // event refers to it. It is deleted after step 7 as well.
+      const specs = (yield* tx.query(
+        `select s.run, s.attempt, s.payload -> 'prompt' ->> 'digest' as digest,
+                exists (select 1 from event_contents r
+                         where r.task = s.task and r.position = s.position
+                           and r.digest = s.payload -> 'prompt' ->> 'digest')
+                  as stored
+           from events s
+          where s.task = $1 and s.type = 'run.spec' and not s.removed
+            and s.payload -> 'events' ? $2
+          order by s.position`,
+        [task, cursor],
+      )).map((spec) => ({
+        run: String(spec.run),
+        attempt: Number(spec.attempt),
+        digest: String(spec.digest),
+        stored: spec.stored === true,
+      }))
+      // The prompt of a run.spec that is removed itself is among the
+      // contents that only it refers to.
+      const own =
+        type === 'run.spec' &&
+        isObject(payload.prompt) &&
+        digests.includes(String(payload.prompt.digest))
+          ? [{ run: String(run), attempt: Number(row.attempt) }]
+          : []
+      const prompts = [...own, ...specs.filter(({ stored }) => stored)]
 
       // 4. The copies that the state of the task keeps.
       const emptied = yield* emptyCopies(tx, at, task, type, run, payload)
@@ -130,19 +156,29 @@ export function removePayload(
         )
       }
 
-      // 5. The raw transcripts of the run that wrote the event, and of each
-      // run that was handed a steering message that held it.
-      const readers = [
-        ...new Set([
-          ...(run === undefined ? [] : [run]),
-          ...messages.filter(({ handed }) => handed).map(({ run }) => run),
-        ]),
+      // 5. The raw transcripts of the run that wrote the event, of each run
+      // that was handed a steering message that held it, and of each attempt
+      // whose prompt held it.
+      const handed = messages
+        .filter(({ handed }) => handed)
+        .map(({ run }) => run)
+      const runs = [
+        ...new Set([...specs.map(({ run }) => run), ...handed]),
+      ].sort()
+      const whole = [
+        ...new Set([...(run === undefined ? [] : [run]), ...handed]),
       ]
       const transcripts = (yield* tx.query(
         `update transcripts set state = 'unwanted'
-          where run = any($1::text[]) and state = 'stored'
+          where state = 'stored'
+            and (run = any($1::text[])
+              or (run, attempt) in (select * from unnest($2::text[], $3::int[])))
          returning run, attempt`,
-        [readers],
+        [
+          whole,
+          specs.map(({ run }) => run),
+          specs.map(({ attempt }) => attempt),
+        ],
       ))
         .map((given) => ({
           run: String(given.run),
@@ -156,7 +192,11 @@ export function removePayload(
       const kept = Object.fromEntries(
         Object.entries(payload).filter(([member]) => !content.includes(member)),
       )
-      const deleted = { contents: digests.length, transcripts }
+      const gone = [
+        ...digests,
+        ...specs.filter(({ stored }) => stored).map(({ digest }) => digest),
+      ]
+      const deleted = { contents: gone.length, transcripts }
       yield* append({
         type: 'payload.removed',
         payload: {
@@ -166,6 +206,8 @@ export function removePayload(
           kept: kept as Removed['kept'],
           emptied,
           deleted,
+          prompts: prompts.map(({ run, attempt }) => ({ run, attempt })),
+          runs,
         },
         actor,
         trust: 'person',
@@ -176,13 +218,14 @@ export function removePayload(
       )
 
       // 7. The mark, which the removal event allows, and the contents of
-      // step 3, to which nothing refers any more.
+      // step 3 and the prompts, to which the database lets nothing refer
+      // any more.
       yield* tx.query('select remove_payload($1, $2)', [task, position])
-      const gone = yield* deleteUnreferenced(tx, task, digests)
-      if (gone !== digests.length) {
+      const count = yield* deleteUnreferenced(tx, task, gone)
+      if (count !== gone.length) {
         return yield* Effect.die(
           new Error(
-            `the removal of ${cursor} deleted ${gone} contents, and its event says ${digests.length}`,
+            `the removal of ${cursor} deleted ${count} contents, and its event says ${gone.length}`,
           ),
         )
       }
@@ -244,18 +287,29 @@ function resolved(
 // can hold a reference among other members, and it then holds the same
 // content as an event whose member is that reference alone. Why an empty
 // text is left out: it holds no text, and every empty body would match it.
+// Each value of a variable of run.spec is a form of its own. Why each value
+// alone: a variable whose value is the
+// removed text alone holds the same content. With `inner`, each text inside
+// the values is a form too, so that such a variable is found by the text of
+// a result that it read.
 const contentForms = (
+  type: string,
   payload: Members,
-  content: ReadonlyArray<string>,
   position: unknown,
   texts: ReadonlyMap<string, string>,
+  inner = false,
 ) => {
   const found: Array<string> = []
-  const values = content
+  const values = (eventTypeOf(type)?.content ?? [])
     .filter((member) => Object.hasOwn(payload, member))
     .map((member) => resolved(payload[member], position, texts, found))
-  return Effect.forEach([...values, ...found], (value) =>
-    canonical(value).pipe(Effect.orElseSucceed(() => undefined)),
+    .flatMap((value) =>
+      type === 'run.spec' && isObject(value) ? Object.values(value) : [value],
+    )
+  const all = [...values, ...found]
+  return Effect.forEach(
+    inner ? [...all, ...all.flatMap(textsIn)] : all,
+    (value) => canonical(value).pipe(Effect.orElseSucceed(() => undefined)),
   ).pipe(
     Effect.map(
       (forms) =>
@@ -268,18 +322,29 @@ const contentForms = (
   )
 }
 
+// The texts inside a value, at any depth.
+const textsIn = (value: unknown): ReadonlyArray<string> =>
+  typeof value === 'string'
+    ? [value]
+    : Array.isArray(value)
+      ? value.flatMap(textsIn)
+      : isObject(value)
+        ? Object.values(value).flatMap(textsIn)
+        : []
+
 // Every other event of the task that is not removed and whose payload holds
 // the same value in a content member, in the order of the thread.
 const sameContent = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
   position: number,
+  type: string,
   payload: Members,
-  content: ReadonlyArray<string>,
   texts: ReadonlyMap<string, string>,
 ) {
-  const removed = yield* contentForms(payload, content, position, texts)
+  const removed = yield* contentForms(type, payload, position, texts)
   if (removed.size === 0) return []
+  const read = yield* contentForms(type, payload, position, texts, true)
   const others = yield* tx.query(
     `select position, cursor, type, payload from events
       where task = $1 and class = 'process' and not removed
@@ -290,13 +355,15 @@ const sameContent = Effect.fnUntraced(function* (
   const same: Array<SameContent & { readonly position: number }> = []
   for (const other of others) {
     if (!isObject(other.payload) || isRemovalMark(other.payload)) continue
+    const kind = String(other.type)
     const forms = yield* contentForms(
+      kind,
       other.payload,
-      eventTypeOf(String(other.type))?.content ?? [],
       other.position,
       texts,
     )
-    if ([...forms].some((form) => removed.has(form))) {
+    const against = kind === 'run.spec' ? read : removed
+    if ([...forms].some((form) => against.has(form))) {
       same.push({
         position: Number(other.position),
         cursor: String(other.cursor),

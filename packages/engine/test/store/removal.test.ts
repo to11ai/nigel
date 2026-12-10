@@ -23,14 +23,16 @@ import { testTransactionClock } from '../helpers/clock.ts'
 import {
   applyProcess,
   chain,
+  claimOf,
   createProjectAndTask,
   newTask,
   queuedRun,
   reject,
+  signal,
   succeed,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { call, claimed, steer } from '../helpers/runner.ts'
+import { call, claimed, report, steer, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
 
@@ -49,6 +51,8 @@ const allowRemoval = (task: string, cursor: string, type = 'comment.added') =>
         kept: {},
         emptied: [],
         deleted: { contents: 0, transcripts: [] },
+        prompts: [],
+        runs: [],
       },
       actor: bob,
       trust: 'person',
@@ -301,6 +305,8 @@ describe('removePayload', () => {
                 kept: {},
                 emptied: [],
                 deleted: { contents: 0, transcripts: [] },
+                prompts: [],
+                runs: [],
               },
             },
           )
@@ -1139,6 +1145,251 @@ const tablesHolding = (owner: Statements, text: string) =>
     return holding
   })
 
+// A plan, then a review whose prompt shows the plan, with the lines of its
+// `with`, and a signal gate after the review.
+const reviewed = (variables: string) => `process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    review:
+      needs: plan
+      agent: planner
+      prompt: Review the plan.
+      with:
+        ${variables}
+    merged:
+      needs: review
+      signal: {}
+    implement:
+      needs: merged
+      agent: builder
+      prompt: Implement the plan.
+`
+
+// A task whose plan is the text, and the attempt of its review.
+const atReview = (plan: string, variables = 'PLAN: task.results.plan.plan') =>
+  Effect.gen(function* () {
+    const { project } = yield* applyProcess(reviewed(variables))
+    const { id: task } = yield* createTask(newTask(project))
+    const planned = yield* claimOf(task)
+    yield* submit(planned, { plan })
+    yield* report(planned, { state: 'succeeded' })
+    return { task, planned, review: yield* claimOf(task) }
+  })
+
+// The newest event of a type in the thread.
+const newestOf = (task: string, type: string, run?: string) =>
+  Effect.map(thread(task), (events) =>
+    events.findLast(
+      (event) =>
+        event.type === type && (run === undefined || event.run === run),
+    ),
+  )
+
+// The prompt of the run.spec of a run: its reference in the payload, and
+// whether the event still refers to a stored content under its digest.
+const promptOf = (owner: Statements, task: string, run: string) =>
+  Effect.gen(function* () {
+    const spec = yield* newestOf(task, 'run.spec', run)
+    const prompt = (
+      spec?.payload as { prompt?: { digest: string } } | undefined
+    )?.prompt
+    const [row] = yield* owner.query(
+      `select count(r.digest)::int as referred, count(c.digest)::int as stored
+         from events e
+           left join event_contents r
+             on r.task = e.task and r.position = e.position and r.digest = $3
+           left join contents c on c.task = e.task and c.digest = $3
+        where e.task = $1 and e.cursor = $2`,
+      [task, spec?.cursor, prompt?.digest],
+    )
+    return { prompt, referred: row?.referred, stored: row?.stored }
+  })
+
+// The state of the raw transcript of an attempt.
+const transcriptOf = (
+  owner: Statements,
+  of: { readonly run: string; readonly attempt: number },
+) =>
+  Effect.map(
+    owner.query(
+      'select state from transcripts where run = $1 and attempt = $2',
+      [of.run, of.attempt],
+    ),
+    ([row]) => row?.state,
+  )
+
+describe('a removal reaches the prompts', () => {
+  it.effect(
+    'deletes each prompt that showed the removed event, keeps its reference, and gives up the transcript of its attempt',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, planned, review } = yield* atReview('Add GET /health.')
+          const before = yield* promptOf(owner, task, review.run)
+          assert.deepStrictEqual([before.referred, before.stored], [1, 1])
+          const submitted = yield* newestOf(task, 'result.submitted')
+          const reply = yield* remove(task, submitted?.cursor ?? '')
+          assert.isTrue(reply.removed)
+          const removal = (yield* newestOf(task, 'payload.removed'))
+            ?.payload as PayloadOf<'payload.removed'>
+          assert.deepStrictEqual(removal.prompts, [
+            { run: review.run, attempt: review.attempt },
+          ])
+          assert.deepStrictEqual(removal.runs, [review.run])
+          assert.deepStrictEqual(
+            removal.deleted.transcripts,
+            [
+              { run: planned.run, attempt: planned.attempt },
+              { run: review.run, attempt: review.attempt },
+            ].sort((a, b) => (a.run < b.run ? -1 : 1)),
+          )
+          assert.deepStrictEqual(yield* promptOf(owner, task, review.run), {
+            prompt: before.prompt,
+            referred: 0,
+            stored: 0,
+          })
+          assert.strictEqual(yield* transcriptOf(owner, review), 'unwanted')
+
+          // The run.ended of the plan holds the same result. The prompt is
+          // gone, so the second removal deletes none and names the run.
+          const ended = yield* newestOf(task, 'run.ended', planned.run)
+          yield* remove(task, ended?.cursor ?? '')
+          const again = (yield* newestOf(task, 'payload.removed'))
+            ?.payload as PayloadOf<'payload.removed'>
+          assert.deepStrictEqual(
+            { prompts: again.prompts, runs: again.runs },
+            { prompts: [], runs: [review.run] },
+          )
+          assert.deepStrictEqual((yield* verify(task)).fits, true)
+        }),
+      ),
+  )
+
+  it.effect('deletes the prompt that showed the answer of a signal gate', () =>
+    withStore(({ owner }) =>
+      Effect.gen(function* () {
+        const { task, review } = yield* atReview('Add GET /health.')
+        yield* submit(review, {})
+        yield* report(review, { state: 'succeeded' })
+        yield* signal(task, 'merged', { merged: 'by alice' })
+        const implement = yield* claimOf(task)
+        const answered = yield* newestOf(task, 'gate.answered')
+        const spec = yield* newestOf(task, 'run.spec', implement.run)
+        assert.include(
+          (spec?.payload as { events: Array<string> } | undefined)?.events ??
+            [],
+          answered?.cursor,
+        )
+        yield* remove(task, answered?.cursor ?? '')
+        yield* byHand(
+          owner,
+          task,
+          'the removal of a signal answer leaves its payload in the row of the gate and in the results, and the fold gives neither',
+        )
+        const removal = (yield* newestOf(task, 'payload.removed'))
+          ?.payload as PayloadOf<'payload.removed'>
+        assert.deepStrictEqual(removal.prompts, [
+          { run: implement.run, attempt: implement.attempt },
+        ])
+        assert.deepStrictEqual(removal.runs, [implement.run])
+        const after = yield* promptOf(owner, task, implement.run)
+        assert.deepStrictEqual([after.referred, after.stored], [0, 0])
+        assert.strictEqual(yield* transcriptOf(owner, implement), 'unwanted')
+      }),
+    ),
+  )
+
+  it.effect.each([
+    ['names a run.spec whose variable holds the text alone', 'PLAN', true],
+    [
+      'does not name a run.spec whose variable built the text into a longer value',
+      'BOTH',
+      false,
+    ],
+  ] as const)('%s', ([, name, named]) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, review } = yield* atReview(
+          'Add GET /health.',
+          name === 'PLAN'
+            ? 'PLAN: task.results.plan.plan'
+            : 'BOTH: task.results.plan.plan + task.labels[0]',
+        )
+        const submitted = yield* newestOf(task, 'result.submitted')
+        const spec = yield* newestOf(task, 'run.spec', review.run)
+        const reply = yield* remove(task, submitted?.cursor ?? '')
+        assert.isTrue(reply.removed)
+        const same = reply.removed ? reply.same.map(({ cursor }) => cursor) : []
+        assert.strictEqual(same.includes(spec?.cursor ?? ''), named)
+      }),
+    ),
+  )
+
+  it.effect(
+    'of run.spec takes the values out and deletes its prompt, and keeps the reference, the digests, the time limit and the names',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, review } = yield* atReview('Add GET /health.')
+          const spec = yield* newestOf(task, 'run.spec', review.run)
+          const { values, ...structure } = (spec?.payload ?? {}) as Record<
+            string,
+            unknown
+          >
+          assert.strictEqual(
+            (values as Record<string, string>).PLAN,
+            'Add GET /health.',
+          )
+          yield* remove(task, spec?.cursor ?? '')
+          const removal = (yield* newestOf(task, 'payload.removed'))
+            ?.payload as PayloadOf<'payload.removed'>
+          assert.deepStrictEqual(removal.kept as unknown, structure)
+          assert.deepStrictEqual(removal.prompts, [
+            { run: review.run, attempt: review.attempt },
+          ])
+          const after = yield* promptOf(owner, task, review.run)
+          assert.strictEqual(after.stored, 0)
+          assert.notInclude(
+            yield* tablesHolding(owner, 'Review the plan.'),
+            'contents',
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'and after every event that held a result is removed, no table holds it, a prompt among them',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = '[REDACTED:sk-secret]'
+          const { task } = yield* atReview(secret)
+          assert.include(yield* tablesHolding(owner, secret), 'contents')
+          const submitted = yield* newestOf(task, 'result.submitted')
+          const queue = [submitted?.cursor]
+          const named = new Set<string>()
+          for (let next = queue.shift(); next; next = queue.shift()) {
+            const reply = yield* remove(task, next)
+            if (!reply.removed) continue
+            for (const { cursor } of reply.same) {
+              if (!named.has(cursor)) queue.push(cursor)
+              named.add(cursor)
+            }
+          }
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        }),
+      ),
+  )
+})
+
 describe('withStructure', () => {
   it.effect(
     'gives each removed event its kept members next to the mark, also a removed removal event',
@@ -1188,6 +1439,8 @@ describe('withStructure', () => {
               contents: 0,
               transcripts: [{ run, attempt: 1 }],
             },
+            prompts: [],
+            runs: [],
             // The reason comes from the removal event, which still holds it.
             removed: {
               at: '1970-01-01T00:02:00.000Z',
