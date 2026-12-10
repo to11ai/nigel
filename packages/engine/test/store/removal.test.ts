@@ -1106,6 +1106,60 @@ describe('a removal deletes stored content', () => {
   )
 
   it.effect(
+    'of gate.answered at a signal gate: the subject of an approval that holds the payload, whose timer is due at once',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = 'merged with [REDACTED:sk-secret]'
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    gate:
+      needs: plan
+      signal: {}
+    approve:
+      needs: gate
+      approval: { who: approver }
+`)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* succeed(task, { plan: 'Add GET /health.' })
+          yield* signal(task, 'gate', { note: secret })
+          assert.deepInclude((yield* gateRows(owner, task))[0], {
+            gate: 'approve',
+            subject: { payload: { note: secret } },
+          })
+          yield* TestClock.adjust('1 hour')
+          const answered = (yield* thread(task)).find(
+            ({ type }) => type === 'gate.answered',
+          )
+          const reply = yield* remove(task, answered?.cursor ?? '')
+          assert.deepStrictEqual(reply.removed && reply.emptied, [
+            { what: 'result', stage: 'gate' },
+            { what: 'gate_subject', gate: 'approve', entry: 1 },
+            { what: 'gate_answer', gate: 'gate', entry: 1 },
+          ])
+          assert.deepInclude((yield* gateRows(owner, task))[0], {
+            gate: 'approve',
+            subject: null,
+            salt: null,
+          })
+          assert.deepStrictEqual(yield* timers(owner, task), [
+            { key: 'approve:1', at: '1970-01-01T01:00:00.000Z' },
+          ])
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        }),
+      ),
+  )
+
+  it.effect(
     'of a result: the subject of a gate that was answered, and no timer',
     () =>
       withStore(({ owner }) =>
