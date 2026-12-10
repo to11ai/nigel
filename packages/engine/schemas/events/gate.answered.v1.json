@@ -16,13 +16,17 @@
       "type": "string",
       "enum": [
         "approved",
-        "rejected"
+        "rejected",
+        "received"
       ],
-      "description": "The answer: an approval or a rejection."
+      "description": "The answer: an approval or a rejection at an approval, and received for the payload of a signal gate."
     },
     "note": {
       "type": "string",
       "description": "The note of the person who decided."
+    },
+    "payload": {
+      "description": "The payload of a signal gate: the JSON value that the person sent."
     },
     "digest": {
       "type": "string",
@@ -52,6 +56,53 @@
         "none"
       ],
       "description": "How the subject was shown: client when the client declared that it showed the whole subject, none when it declared nothing."
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "service",
+                  "agent",
+                  "engine",
+                  "runner",
+                  "outside"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "actor",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "description": "How often each person was refused at the gate and its entry, in the order of the ids of the actors. Left out when nobody was refused."
     }
   },
   "required": [

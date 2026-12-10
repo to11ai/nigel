@@ -6,7 +6,12 @@
 
 import { readdir, readFile } from 'node:fs/promises'
 import { Effect, Schema } from 'effect'
-import { Database, type DatabaseError, type Statements } from './database.ts'
+import {
+  Database,
+  type DatabaseError,
+  type NoAnswerError,
+  type Statements,
+} from './database.ts'
 import { sha256 } from './hash.ts'
 
 /** A migration file: its name and its text. */
@@ -56,7 +61,7 @@ export const migrate = Effect.fnUntraced(function* (
   migrations: ReadonlyArray<Migration>,
 ): Effect.fn.Return<
   ReadonlyArray<string>,
-  MigrationChangedError | DatabaseError,
+  MigrationChangedError | DatabaseError | NoAnswerError,
   Database
 > {
   const database = yield* Database

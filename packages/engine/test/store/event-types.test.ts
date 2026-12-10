@@ -28,12 +28,12 @@ describe('the registry of event types', () => {
     })
   })
 
-  test('holds gate.answered, a process event whose note is content', () => {
+  test('holds gate.answered, a process event whose note and payload are content', () => {
     const { payload, ...entry } = eventTypes['gate.answered']
     expect(entry).toEqual({
       class: 'process',
       v: 1,
-      content: ['note'],
+      content: ['note', 'payload'],
       endsAttempt: false,
     })
     const fits = Schema.is(payload)
@@ -48,11 +48,79 @@ describe('the registry of event types', () => {
     }
     expect(fits(answer)).toBe(true)
     expect(fits({ ...answer, note: 'Too broad.' })).toBe(true)
+    expect(
+      fits({ ...answer, state: 'received', payload: { merged: true } }),
+    ).toBe(true)
+    expect(fits({ ...answer, state: 'received', payload: null })).toBe(true)
     // The board, how the subject was shown and the digest take only the
     // forms of 0.1.
     expect(fits({ ...answer, board: 'slack' })).toBe(false)
     expect(fits({ ...answer, shown: 'board' })).toBe(false)
     expect(fits({ ...answer, digest: 'a'.repeat(63) })).toBe(false)
+    // The refusals of the gate: one item for each person, and the member is
+    // left out when nobody was refused.
+    const refusals = [
+      { actor: { kind: 'user', id: 'alice' }, count: 2 },
+      { actor: { kind: 'user', id: 'bob' }, count: 1 },
+    ]
+    expect(fits({ ...answer, refusals })).toBe(true)
+    expect(fits({ ...answer, refusals: [] })).toBe(false)
+    expect(fits({ ...answer, refusals: [{ ...refusals[0], count: 0 }] })).toBe(
+      false,
+    )
+  })
+
+  test('holds gate.refused, a process event whose digest is content', () => {
+    const { payload, ...entry } = eventTypes['gate.refused']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['digest'],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    for (const reason of [
+      'not_open',
+      'subject_removed',
+      'digest_missing',
+      'digest_mismatch',
+    ]) {
+      expect(fits({ gate: 'plan_approval', reason })).toBe(true)
+    }
+    expect(fits({ gate: 'plan_approval', reason: 'unknown_gate' })).toBe(false)
+    // The digest that the caller sent, cut at 64 characters.
+    const refused = { gate: 'plan_approval', reason: 'digest_mismatch' }
+    expect(fits({ ...refused, digest: 'not a digest' })).toBe(true)
+    expect(fits({ ...refused, digest: '😀'.repeat(64) })).toBe(true)
+    expect(fits({ ...refused, digest: 'a'.repeat(65) })).toBe(false)
+  })
+
+  test('holds gate.expired, a process event of structure with the refusals of its gate', () => {
+    const { payload, ...entry } = eventTypes['gate.expired']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: [],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    const expired = { gate: 'plan_approval', entry: 1, reason: 'timeout' }
+    expect(fits(expired)).toBe(true)
+    expect(fits({ ...expired, reason: 'subject_removed' })).toBe(true)
+    expect(fits({ ...expired, reason: 'moved' })).toBe(false)
+    expect(fits({ ...expired, entry: 0 })).toBe(false)
+    const refusals = [{ actor: { kind: 'user', id: 'alice' }, count: 1 }]
+    expect(fits({ ...expired, refusals })).toBe(true)
+    expect(fits({ ...expired, refusals: [] })).toBe(false)
+  })
+
+  test('holds gate_expired as a reason of task.needs_decision, and expire as a kind of background.failed', () => {
+    const needs = Schema.is(eventTypes['task.needs_decision'].payload)
+    expect(needs({ reason: 'gate_expired', stage: 'plan_approval' })).toBe(true)
+    const failed = Schema.is(eventTypes['background.failed'].payload)
+    expect(
+      failed({ kind: 'expire', attempts: 8, fault: 'DatabaseError' }),
+    ).toBe(true)
   })
 
   test('holds artifact.added: a link that can have a title, or a document that has one', () => {
@@ -103,6 +171,131 @@ describe('the registry of event types', () => {
     expect(fits({ runner: '' })).toBe(false)
   })
 
+  test('holds the events that a runner appends, with the content that each names', () => {
+    const entries = Object.fromEntries(
+      (
+        [
+          'setup.output',
+          'action.output',
+          'agent.message',
+          'tool.call',
+          'usage',
+          'harness.notice',
+          'run.tools',
+          'session.compacted',
+        ] as const
+      ).map((type) => {
+        const { payload: _, ...entry } = eventTypes[type]
+        return [type, entry]
+      }),
+    )
+    const stream = (content: ReadonlyArray<string>) => ({
+      class: 'stream',
+      v: 1,
+      content,
+      endsAttempt: false,
+    })
+    expect(entries).toEqual({
+      'setup.output': stream(['text']),
+      'action.output': stream(['text']),
+      'agent.message': stream(['text']),
+      'tool.call': stream(['title']),
+      usage: stream([]),
+      'harness.notice': stream(['text']),
+      'run.tools': { ...stream([]), class: 'process' },
+      'session.compacted': { ...stream(['summary']), class: 'process' },
+    })
+    const output = Schema.is(eventTypes['setup.output'].payload)
+    const line = {
+      command: 'npm ci',
+      phase: 'setup',
+      stream: 'out',
+      text: 'ok',
+    }
+    expect(output(line)).toBe(true)
+    expect(output({ ...line, phase: 'run' })).toBe(false)
+    expect(output({ ...line, stream: 'stdout' })).toBe(false)
+    // The mark of output that was left out holds the bytes and nothing else.
+    const { phase: _, ...block } = line
+    for (const [type, whole] of [
+      ['setup.output', line],
+      ['action.output', block],
+    ] as const) {
+      const decode = Schema.decodeUnknownExit(eventTypes[type].payload, {
+        onExcessProperty: 'error',
+      })
+      const fits = (payload: unknown) => Exit.isSuccess(decode(payload))
+      expect(fits(whole)).toBe(true)
+      expect(fits({ left_out: 2_097_152 })).toBe(true)
+      expect(fits({ left_out: 0 })).toBe(false)
+      expect(fits({ left_out: 1.5 })).toBe(false)
+      expect(fits({ ...whole, left_out: 1 })).toBe(false)
+    }
+    // The output of an action has no phase.
+    expect(
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(eventTypes['action.output'].payload, {
+          onExcessProperty: 'error',
+        })(line),
+      ),
+    ).toBe(false)
+    const call = Schema.is(eventTypes['tool.call'].payload)
+    const started = {
+      id: 't1',
+      kind: 'execute',
+      title: 'ls',
+      status: 'started',
+    }
+    expect(call(started)).toBe(true)
+    expect(call({ ...started, kind: '*' })).toBe(false)
+    expect(call({ ...started, status: 'cancelled' })).toBe(false)
+    // A harness that reports less leaves the rest out.
+    const usage = Schema.is(eventTypes.usage.payload)
+    expect(usage({})).toBe(true)
+    expect(usage({ cost: { usd: 0.1, source: 'harness' } })).toBe(true)
+    expect(usage({ tokens: [{ model: 'm', kind: 'input', count: -1 }] })).toBe(
+      false,
+    )
+  })
+
+  test('holds update.posted, a process event whose text is content', () => {
+    const { payload, ...entry } = eventTypes['update.posted']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    expect(Exit.isSuccess(decode({ text: 'Tests pass now.' }))).toBe(true)
+    expect(Exit.isSuccess(decode({ text: 'x', run: 'y' }))).toBe(false)
+  })
+
+  test('holds follow_up.added, a process event whose key, title and reason are content', () => {
+    const { payload, ...entry } = eventTypes['follow_up.added']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['key', 'title', 'reason'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    const added = {
+      key: 'flaky-login-test',
+      title: 'The login test is flaky',
+      reason: 'It fails one run in ten.',
+      stage: 'implement',
+    }
+    expect(Exit.isSuccess(decode(added))).toBe(true)
+    expect(Exit.isSuccess(decode({ ...added, key: '' }))).toBe(false)
+    const { stage: _, ...withoutStage } = added
+    expect(Exit.isSuccess(decode(withoutStage))).toBe(false)
+  })
+
   test('holds result.rejected, whose errors are content', () => {
     const { payload, ...entry } = eventTypes['result.rejected']
     expect(entry).toEqual({
@@ -133,6 +326,24 @@ describe('the registry of event types', () => {
     },
     {
       type: 'run.lease_expired',
+      class: 'process',
+      content: [],
+      endsAttempt: true,
+    },
+    {
+      type: 'run.over',
+      class: 'process',
+      content: [],
+      endsAttempt: false,
+    },
+    {
+      type: 'run.released',
+      class: 'process',
+      content: [],
+      endsAttempt: true,
+    },
+    {
+      type: 'run.retried',
       class: 'process',
       content: [],
       endsAttempt: true,
@@ -222,6 +433,8 @@ describe('the registry of event types', () => {
         contents: 1,
         transcripts: [{ run: 'run_01m904j938e4ysf3bc1z9s07zj', attempt: 1 }],
       },
+      prompts: [{ run: 'run_01m904j938e4ysf3bc1z9s07zj', attempt: 1 }],
+      runs: ['run_01m904j938e4ysf3bc1z9s07zj'],
     }
     const decode = Schema.decodeUnknownExit(payload, {
       onExcessProperty: 'error',

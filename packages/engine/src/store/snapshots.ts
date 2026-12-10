@@ -14,7 +14,12 @@ import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
 import { validateDefinition } from '../definition/validate.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
-import { Database, type DatabaseError, type Statements } from './database.ts'
+import {
+  Database,
+  type DatabaseError,
+  type NoAnswerError,
+  type Statements,
+} from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor } from './event.ts'
 import { sha256 } from './hash.ts'
@@ -116,7 +121,7 @@ export const applyDefinition = Effect.fnUntraced(function* (
   options: ApplyOptions = {},
 ): Effect.fn.Return<
   ApplyReply,
-  CanonicalError | NotFoundError | DatabaseError,
+  CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   // The whole check: every file, and how the files fit together.
@@ -163,7 +168,7 @@ const apply = (
   options: ApplyOptions,
 ): Effect.Effect<
   ApplyReply,
-  CanonicalError | NotFoundError | DatabaseError
+  CanonicalError | NotFoundError | DatabaseError | NoAnswerError
 > => {
   const name = definition.project.name
   return database.transaction((tx) =>

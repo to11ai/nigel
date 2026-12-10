@@ -9,6 +9,7 @@ import type {
   Level,
   ProcessGraph,
 } from '../definition/checks/graph.ts'
+import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { loadDefinition, type Snapshot } from '../store/snapshots.ts'
@@ -32,6 +33,7 @@ import {
   byStage,
   type ProcessState,
   readState,
+  timeLeft,
   undecidedResults,
   type Verdict,
 } from './state.ts'
@@ -93,8 +95,14 @@ export const walk = Effect.fnUntraced(function* (
     const kind = runKindOf(at)
     const entered = byStage(state.visits, at.name) ?? 0
     // What the entry handed in: the result of its run, or the answer of a
-    // gate, which holds `approved` and `rejected`.
+    // gate, which holds `approved` and `rejected` or `payload`.
     let result: unknown
+    // By its kind an agent stage passes, an action stage when its command
+    // succeeded, an approval when it was approved, and a signal gate when
+    // its payload came.
+    let passed: boolean
+    // Why the run ended, or nothing for a gate.
+    let reason: string | undefined
     if (kind === undefined) {
       // A gate starts no run. A task that the walk left at a gate before
       // 0015_gates.sql entered it without opening it: it opens now.
@@ -103,8 +111,14 @@ export const walk = Effect.fnUntraced(function* (
         yield* openGate(context, state, at, entered)
         return
       }
+      // An expired gate gets no verdict, also inside a loop. Why: nobody
+      // judged the work, and another round would ask the same person.
+      if (gate.state === 'expired') {
+        return yield* needDecision(context, 'gate_expired', at.name)
+      }
       if (gate.result === undefined) return
       result = gate.result
+      passed = gate.state !== 'rejected'
     } else {
       const run = yield* latestRun(tx, task.id, at.name, entered)
       // An entry whose run waited for an earlier one is queued now, when
@@ -114,14 +128,38 @@ export const walk = Effect.fnUntraced(function* (
         return
       }
       if (live.has(run.state)) return
+      // A run that stopped at the limit of the task needs a decision with
+      // `budget_time`. Once a raise came after its last claim, before or
+      // after the stop, a new run of the entry is queued, after the check of
+      // the budget. Why not the check alone: a runner can count a little
+      // less than the limit at which it stopped the run.
+      if (stoppedAtTaskLimit(run)) {
+        if (!run.raisedSinceClaim) {
+          return yield* needDecision(context, 'budget_time', at.name)
+        }
+        yield* queue(context, state, snapshot, at, kind, entered)
+        return
+      }
       // A run that failed is no verdict on the work, also inside a loop.
+      // Once an owner retried it, a new run of the entry is queued, after
+      // the check of the budget.
       if (run.state === 'failed') {
-        return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
+        if (!run.retried) {
+          return yield* needDecision(
+            context,
+            `run_failed:${run.reason}`,
+            at.name,
+          )
+        }
+        yield* queue(context, state, snapshot, at, kind, entered)
+        return
       }
       // A cancelled run ended with a change that set the task to need a
       // decision; the move after it makes a new entry.
       if (run.state !== 'succeeded') return
       result = run.result
+      reason = run.reason
+      passed = kind === 'agent' || (isObject(result) && result.ok === true)
     }
     const entry = byStage(state.visits, at.name) ?? 1
     // The result is kept first, so the conditions read it. A new result of
@@ -134,8 +172,9 @@ export const walk = Effect.fnUntraced(function* (
     const variables = variablesOf(graph, task.labels, state, result)
     const removed = undecidedResults(state)
     // The artifacts come from the result before `stops` is read. A model
-    // wrote the result of an agent stage.
-    const trust = kind === 'agent' ? 'agent' : 'external'
+    // wrote the result of an agent stage, and an owner a result by hand.
+    const trust =
+      reason === 'by_hand' ? 'person' : kind === 'agent' ? 'agent' : 'external'
     if (!(yield* attachArtifacts(context, at, variables, trust, removed))) {
       return yield* needDecision(context, 'expression_error', at.name)
     }
@@ -149,12 +188,6 @@ export const walk = Effect.fnUntraced(function* (
     if (stops?.value === true) {
       return yield* needDecision(context, 'stopped', at.name)
     }
-    // By its kind an agent stage passes, an action stage when its command
-    // succeeded, and an approval when it was approved.
-    let passed =
-      kind === 'agent' ||
-      (isObject(result) &&
-        result[kind === undefined ? 'approved' : 'ok'] === true)
     // `passes` is read only for a stage that passed by its kind.
     if (passed) {
       const passes = yield* judge(
@@ -301,8 +334,8 @@ const queue = Effect.fnUntraced(function* (
   entry: number,
 ) {
   if (yield* earlierRunOpen(context)) return
-  const limit = state.timeLimitMs ?? snapshot.definition.project.budget.duration
-  if (limit !== undefined && state.activeMs >= limit) {
+  const left = timeLeft(state, snapshot.definition.project)
+  if (left !== undefined && left <= 0) {
     return yield* needDecision(context, 'budget_time', stage.name)
   }
   yield* queueRun(
@@ -467,9 +500,18 @@ const latestRun = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const [row] = yield* tx.query(
-    `select state, reason, result from runs
-      where task = $1 and stage = $2 and entry = $3
-      order by id desc limit 1`,
+    `select r.state, r.reason, r.result, r.time_limit_of, r.retried,
+            exists (
+              select 1 from events raised
+               where raised.task = r.task and raised.type = 'budget.raised'
+                 and raised.position > (
+                   select max(started.position) from events started
+                    where started.task = r.task and started.run = r.id
+                      and started.type = 'run.started')
+            ) as raised_since_claim
+       from runs r
+      where r.task = $1 and r.stage = $2 and r.entry = $3
+      order by r.id desc limit 1`,
     [task, stage, entry],
   )
   if (row === undefined) return undefined
@@ -477,5 +519,23 @@ const latestRun = Effect.fnUntraced(function* (
     state: String(row.state),
     reason: row.reason === null ? undefined : String(row.reason),
     result: row.result as unknown,
+    timeLimitOf: row.time_limit_of as TimeLimit['timeLimitOf'] | null,
+    /** Whether a raise came after the last claim of the run. */
+    raisedSinceClaim: row.raised_since_claim === true,
+    /** An owner retried it: the walk queues a new run of its entry. */
+    retried: row.retried === true,
   }
 })
+
+// Whether a run failed because it stopped at the time limit of its task: its
+// time limit was the one of the task, and it failed with the reason of a
+// stop at a time limit, `budget_time` for an agent run and `timeout` for an
+// action.
+const stoppedAtTaskLimit = (run: {
+  readonly state: string
+  readonly reason: string | undefined
+  readonly timeLimitOf: TimeLimit['timeLimitOf'] | null
+}) =>
+  run.state === 'failed' &&
+  run.timeLimitOf === 'task' &&
+  (run.reason === 'budget_time' || run.reason === 'timeout')

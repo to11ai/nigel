@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "gate": {
+      "type": "string",
+      "description": "The name of the gate."
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "not_open",
+        "subject_removed",
+        "digest_missing",
+        "digest_mismatch"
+      ],
+      "description": "Why the answer was refused: the gate had no open row at the entry at which the task stood, a removal emptied its subject, the answer carried no digest, or another digest than the stored one."
+    },
+    "digest": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The digest that the answer carried, cut at 64 characters. None when it carried none or an empty one."
+    }
+  },
+  "required": [
+    "gate",
+    "reason"
+  ],
+  "additionalProperties": false
+}

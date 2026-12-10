@@ -1,5 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
+  "properties": {
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "The name of a stage of the process."
+      },
+      "minItems": 1,
+      "description": "The gates that the change closed: the open gate of the entry at which the task stood. Left out when it closed none."
+    }
+  },
   "additionalProperties": false
 }

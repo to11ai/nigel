@@ -6,7 +6,7 @@
 
 import { Schema } from 'effect'
 import { ContentReference } from './content.ts'
-import { Trust } from './event.ts'
+import { Actor, Trust } from './event.ts'
 
 // A member of any of the shapes that a payload can take.
 type MemberOf<T> = T extends unknown ? keyof T & string : never
@@ -86,9 +86,43 @@ const subjectReference = {
   ),
 }
 
+/**
+ * The characters that `gate.refused` keeps of the digest that a refused
+ * answer carried: as many as a digest has.
+ */
+export const refusedDigestCharacters = 64
+
+// How often each person was refused at a gate and its entry, which the event
+// that closes the gate carries. Why at least one item: the member is left
+// out when nobody was refused.
+const gateRefusals = Schema.Array(
+  Schema.Struct({
+    actor: Actor,
+    count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  }),
+)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'How often each person was refused at the gate and its entry, in the order of the ids of the actors. Left out when nobody was refused.',
+  })
+
+// The gates that a move or a cancel closed.
+const closedGates = Schema.Array(stageName)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'The gates that the change closed: the open gate of the entry at which the task stood. Left out when it closed none.',
+  })
+
 // The rounds of a loop that used them up.
 const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The rounds of the loop, when a loop used them up.',
+})
+
+// The id of a steering message: its number within its run.
+const steeringId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+  description: 'The id of a steering message, its number within its run.',
 })
 
 // A copy that a removal emptied: one entry for each, in the order of the
@@ -108,7 +142,47 @@ const emptiedCopy = Schema.Union([
     gate: stageName,
     entry: entryNumber,
   }),
+  Schema.Struct({
+    what: Schema.Literal('message'),
+    run: runId,
+    number: steeringId,
+  }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
+
+// The newest size of the context, as a harness reports it.
+const contextUsage = Schema.Struct({
+  used: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: 'The tokens of the context that were used.',
+  }),
+  size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: 'The tokens that the context holds.',
+  }),
+})
+
+// Tokens for each model and kind.
+const tokenCounts = Schema.Array(
+  Schema.Struct({
+    model: Schema.String.annotate({ description: 'The model.' }),
+    kind: Schema.String.annotate({
+      description:
+        'The kind of the tokens as the harness or the provider names it, such as input or cache_read.',
+    }),
+    count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: 'The tokens of this model and kind.',
+    }),
+  }),
+)
+
+// The cost of the session so far, with the way that gave it.
+const sessionCost = Schema.Struct({
+  usd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: 'The cost of the session so far in US dollars.',
+  }),
+  source: Schema.Literals(['harness', 'price_table']).annotate({
+    description:
+      'Which way gave the amount: the report of the harness, or the price table.',
+  }),
+})
 
 /**
  * What an attempt used: how much of the context, the tokens for each model
@@ -117,37 +191,15 @@ const emptiedCopy = Schema.Union([
  */
 export const Usage = Schema.Struct({
   context: Schema.optionalKey(
-    Schema.Struct({
-      used: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The tokens of the context that were used.',
-      }),
-      size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The tokens that the context holds.',
-      }),
-    }).annotate({ description: 'The newest size of the context.' }),
+    contextUsage.annotate({ description: 'The newest size of the context.' }),
   ),
-  tokens: Schema.Array(
-    Schema.Struct({
-      model: Schema.String.annotate({ description: 'The model.' }),
-      kind: Schema.String.annotate({
-        description:
-          'The kind of the tokens as the harness or the provider names it, such as input or cache_read.',
-      }),
-      count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The tokens of this model and kind.',
-      }),
-    }),
-  ).annotate({ description: 'The tokens for each model and kind.' }),
+  tokens: tokenCounts.annotate({
+    description: 'The tokens for each model and kind.',
+  }),
   cost: Schema.optionalKey(
-    Schema.Struct({
-      usd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: 'The cost of the session so far in US dollars.',
-      }),
-      source: Schema.Literals(['harness', 'price_table']).annotate({
-        description:
-          'Which way gave the amount: the report of the harness, or the price table.',
-      }),
-    }).annotate({ description: 'The newest cost, when one is known.' }),
+    sessionCost.annotate({
+      description: 'The newest cost, when one is known.',
+    }),
   ),
 }).annotate({ description: 'What the attempt used.' })
 export type Usage = typeof Usage.Type
@@ -184,6 +236,14 @@ const runSpecCommon = {
       }),
     ),
   }).annotate({ description: 'The environment of the run.' }),
+  time_limit_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description:
+      'The time limit of the run in milliseconds: its own limit, or what is left of the limit of the task when that is less.',
+  }),
+  time_limit_of: Schema.Literals(['run', 'task']).annotate({
+    description:
+      'Which limit the time limit is: run for the own limit of the run, task for what the task had left.',
+  }),
   variables: Schema.Array(
     Schema.Struct({
       name: Schema.String.annotate({ description: 'The name of a variable.' }),
@@ -230,7 +290,47 @@ const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
 })
 
+// The output of a command: the stream that it wrote to and a block of its
+// text.
+const outputMembers = {
+  command: Schema.String.annotate({
+    description: 'The command, as the definition names it.',
+  }),
+  stream: Schema.Literals(['out', 'error']).annotate({
+    description: 'The stream that the command wrote to.',
+  }),
+  text: Schema.String.annotate({ description: 'A block of the output.' }),
+}
+
+// The mark of output that was left out. Why an event of its own form: the
+// runner keeps the beginning and the end of the output of a run, and the
+// mark between them counts what it dropped.
+const leftOut = Schema.Struct({
+  left_out: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+    description:
+      'The bytes of output that the runner left out between the event before this one and the event after it.',
+  }),
+})
+
+// The id of a runner.
+const runnerId = Schema.String.check(Schema.isMinLength(1)).annotate({
+  description: 'The id of the runner that holds the attempt.',
+})
+
+// The number of an attempt of a run, counted from 1.
+const attemptNumber = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+).annotate({ description: 'The attempt of the run.' })
+
 export const eventTypes = {
+  'action.output': eventType({
+    class: 'stream',
+    v: 1,
+    // A block of the output of the command of an action, or the mark.
+    payload: Schema.Union([Schema.Struct(outputMembers), leftOut]),
+    content: ['text'],
+    endsAttempt: false,
+  }),
   'agent.message': eventType({
     class: 'stream',
     v: 1,
@@ -281,8 +381,9 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      kind: Schema.Literals(['unblock']).annotate({
-        description: 'The kind of the action in the background.',
+      kind: Schema.Literals(['unblock', 'expire']).annotate({
+        description:
+          'The kind of the action in the background: the unblock of a task, or the expiry of a gate.',
       }),
       attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
         description: 'The attempts that failed.',
@@ -383,18 +484,47 @@ export const eventTypes = {
     content: ['reads', 'fault'],
     endsAttempt: false,
   }),
+  'follow_up.added': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      key: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description:
+          'The key that the agent gave the follow-up, unique within the task.',
+      }),
+      title: Schema.String.annotate({
+        description: 'The title of the work that the agent will not do.',
+      }),
+      reason: Schema.String.annotate({
+        description: 'Why the work is left out of this task.',
+      }),
+      stage: stageName.annotate({
+        description: 'The stage of the run that recorded it.',
+      }),
+    }),
+    // Why the key: the agent wrote it, so it can hold a secret.
+    content: ['key', 'title', 'reason'],
+    endsAttempt: false,
+  }),
   'gate.answered': eventType({
     class: 'process',
     v: 1,
     payload: Schema.Struct({
       gate: stageName.annotate({ description: 'The name of the gate.' }),
       entry: entryNumber,
-      state: Schema.Literals(['approved', 'rejected']).annotate({
-        description: 'The answer: an approval or a rejection.',
+      state: Schema.Literals(['approved', 'rejected', 'received']).annotate({
+        description:
+          'The answer: an approval or a rejection at an approval, and received for the payload of a signal gate.',
       }),
       note: Schema.optionalKey(
         Schema.String.annotate({
           description: 'The note of the person who decided.',
+        }),
+      ),
+      payload: Schema.optionalKey(
+        Schema.Json.annotate({
+          description:
+            'The payload of a signal gate: the JSON value that the person sent.',
         }),
       ),
       digest: hash.annotate({
@@ -411,8 +541,39 @@ export const eventTypes = {
         description:
           'How the subject was shown: client when the client declared that it showed the whole subject, none when it declared nothing.',
       }),
+      refusals: Schema.optionalKey(gateRefusals),
     }),
-    content: ['note'],
+    content: ['note', 'payload'],
+    endsAttempt: false,
+  }),
+  'gate.expired': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      reason: Schema.Literals(['timeout', 'subject_removed']).annotate({
+        description:
+          'Why the gate expired: its timeout passed, or a removal emptied its subject.',
+      }),
+      refusals: Schema.optionalKey(gateRefusals),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'gate.closed': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      reason: Schema.Literals(['moved', 'cancelled']).annotate({
+        description:
+          'Why the gate closed without an answer: a move or a cancel of the task.',
+      }),
+      refusals: Schema.optionalKey(gateRefusals),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'gate.opened': eventType({
@@ -451,6 +612,48 @@ export const eventTypes = {
       ),
     }),
     content: [],
+    endsAttempt: false,
+  }),
+  'gate.refused': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      reason: Schema.Literals([
+        'not_open',
+        'subject_removed',
+        'digest_missing',
+        'digest_mismatch',
+      ]).annotate({
+        description:
+          'Why the answer was refused: the gate had no open row at the entry at which the task stood, a removal emptied its subject, the answer carried no digest, or another digest than the stored one.',
+      }),
+      digest: Schema.optionalKey(
+        Schema.String.check(
+          Schema.makeFilter(
+            (text: string) => [...text].length <= refusedDigestCharacters,
+            {
+              expected: `a text of at most ${refusedDigestCharacters} characters`,
+              toJsonSchema: () => ({ maxLength: refusedDigestCharacters }),
+            },
+          ),
+        ).annotate({
+          description: `The digest that the answer carried, cut at ${refusedDigestCharacters} characters. None when it carried none or an empty one.`,
+        }),
+      ),
+    }),
+    content: ['digest'],
+    endsAttempt: false,
+  }),
+  'harness.notice': eventType({
+    class: 'stream',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'What the harness or the runner says about the session.',
+      }),
+    }),
+    content: ['text'],
     endsAttempt: false,
   }),
   'loop.round_started': eventType({
@@ -499,6 +702,19 @@ export const eventTypes = {
           description: 'The raw transcripts that were given up.',
         }),
       }).annotate({ description: 'What the removal deleted.' }),
+      prompts: Schema.Array(
+        Schema.Struct({
+          run: runId,
+          attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+        }),
+      ).annotate({
+        description:
+          'The run and the attempt of each stored prompt that held the content and that the removal deleted, in the order of the thread.',
+      }),
+      runs: Schema.Array(runId).annotate({
+        description:
+          'The runs that read the content: each run whose prompt held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted.',
+      }),
     }),
     content: ['reason'],
     endsAttempt: false,
@@ -535,6 +751,12 @@ export const eventTypes = {
       result: Schema.Json.annotate({
         description: 'The result: a JSON value or a reference.',
       }),
+      by_hand: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'True when an owner handed the result in by hand; left out for the result of an agent.',
+        }),
+      ),
     }),
     content: ['result'],
     endsAttempt: false,
@@ -576,7 +798,8 @@ export const eventTypes = {
       ),
       reason: Schema.optionalKey(
         runReason.annotate({
-          description: 'Why a run that failed or was cancelled ended.',
+          description:
+            'Why a run that failed or was cancelled ended, or by_hand for a run whose result an owner handed in.',
         }),
       ),
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -619,6 +842,23 @@ export const eventTypes = {
     content: [],
     endsAttempt: true,
   }),
+  'run.over': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt that a change ended.
+    payload: Schema.Struct({
+      way: Schema.Literals(['confirmed', 'deadline', 'runner_gone']).annotate({
+        description:
+          'How the attempt became known to be over: its runner confirmed it, its deadline passed, or its runner is known to be gone.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description:
+          'The active time of the attempt in milliseconds that the run.ended before it did not count.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'run.queued': eventType({
     class: 'process',
     v: 1,
@@ -633,20 +873,124 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'run.released': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      runner: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The id of the runner that gave the attempt back.',
+      }),
+      give_backs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description:
+          'The attempts of the run that were given back, this one included.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
+    endsAttempt: true,
+  }),
+  'run.retried': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      reason: Schema.Literals([
+        'could_not_run',
+        'reported_could_not_run',
+      ]).annotate({
+        description: 'Why the attempt could not run.',
+      }),
+      next_try: Schema.String.check(
+        Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u),
+      ).annotate({
+        description:
+          'The time before which no claim takes the run for its next attempt.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
+    endsAttempt: true,
+  }),
   'run.spec': eventType({
     class: 'process',
     v: 1,
     // The event names the attempt.
     payload: Schema.Union([
-      Schema.Struct({ kind: Schema.Literal('agent'), ...runSpecCommon }),
+      Schema.Struct({
+        kind: Schema.Literal('agent'),
+        agent: Schema.String.annotate({
+          description: 'The agent of the stage.',
+        }),
+        harness: Schema.Struct({
+          type: Schema.String.annotate({
+            description: 'The type of the harness.',
+          }),
+          model: Schema.optionalKey(
+            Schema.String.annotate({
+              description: 'The model, when the agent names one.',
+            }),
+          ),
+          auth: Schema.optionalKey(
+            Schema.String.annotate({
+              description:
+                'The name of the secret that holds the credential of the model, when the agent names one.',
+            }),
+          ),
+          versions: Schema.optionalKey(
+            Schema.Array(Schema.String).annotate({
+              description:
+                'The versions that the runner named for the type at the claim, when it named any.',
+            }),
+          ),
+        }).annotate({ description: 'The harness of the agent.' }),
+        prompt: ContentReference.annotate({
+          description:
+            'The prompt that the engine built, as a reference to stored content with a salt of its own.',
+        }),
+        events: Schema.Array(
+          Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
+        ).annotate({
+          description:
+            'The cursors of the events whose text the prompt holds, in the order of the thread.',
+        }),
+        // The text of the instructions and of the skills stays in the
+        // definition snapshot of the task, so the digests are structure.
+        instructions: hash.annotate({
+          description:
+            'The SHA-256 of the instructions, the body of the agent file.',
+        }),
+        skills: Schema.Array(
+          Schema.Struct({
+            name: Schema.String.annotate({ description: 'The skill.' }),
+            files: Schema.Record(Schema.String, hash).annotate({
+              description:
+                'The SHA-256 of the text of each file of the skill, by its path in the skill.',
+            }),
+          }),
+        ).annotate({
+          description:
+            'The skills of the agent, then those of the stage, each once.',
+        }),
+        secrets: secretNames.annotate({
+          description:
+            'The names of the secrets of the agent file besides the one of auth, sorted.',
+        }),
+        ...runSpecCommon,
+      }),
       Schema.Struct({
         kind: Schema.Literal('action'),
         command: Schema.String.annotate({
           description: 'The command of the action, as the stage names it.',
         }),
-        timeout_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate(
-          { description: 'How long the command may run, in milliseconds.' },
-        ),
         repeatable: Schema.Boolean.annotate({
           description: 'Whether running the command twice does no harm.',
         }),
@@ -677,6 +1021,63 @@ export const eventTypes = {
       }),
     }),
     content: [],
+    endsAttempt: false,
+  }),
+  'run.tools': eventType({
+    class: 'process',
+    v: 1,
+    // The control plane fills the runner and the attempt from the attempt
+    // of the call.
+    payload: Schema.Struct({
+      runner: runnerId,
+      attempt: attemptNumber,
+      servers: Schema.Array(
+        Schema.Struct({
+          name: Schema.String.annotate({
+            description: 'The name under which the agent has the tool server.',
+          }),
+          tools: Schema.Array(
+            Schema.Struct({
+              name: Schema.String.annotate({ description: 'The tool.' }),
+              digest: hash.annotate({
+                description:
+                  'The SHA-256 of the name, the description and the input schema of the tool, in the canonical form.',
+              }),
+            }),
+          ).annotate({ description: 'The tools of the server, in its order.' }),
+        }),
+      ).annotate({ description: 'Each tool server of the agent.' }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'session.compacted': eventType({
+    class: 'process',
+    v: 1,
+    // The control plane fills the attempt from the attempt of the call.
+    payload: Schema.Struct({
+      attempt: attemptNumber,
+      summary: Schema.String.annotate({
+        description: 'The summary that the harness kept of the context.',
+      }),
+    }),
+    content: ['summary'],
+    endsAttempt: false,
+  }),
+  'setup.output': eventType({
+    class: 'stream',
+    v: 1,
+    // A block of the output of a setup or a start command, or the mark.
+    payload: Schema.Union([
+      Schema.Struct({
+        ...outputMembers,
+        phase: Schema.Literals(['setup', 'start']).annotate({
+          description: 'Whether a setup or a start command wrote it.',
+        }),
+      }),
+      leftOut,
+    ]),
+    content: ['text'],
     endsAttempt: false,
   }),
   'stage.entered': eventType({
@@ -710,6 +1111,19 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'steering.delivered': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the run and the attempt.
+    payload: Schema.Struct({
+      ids: Schema.Array(steeringId).annotate({
+        description:
+          'The ids of the steering messages that the runner confirmed, in their order.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'task.blocked': eventType({
     class: 'process',
     v: 1,
@@ -725,8 +1139,7 @@ export const eventTypes = {
   'task.cancelled': eventType({
     class: 'process',
     v: 1,
-    // No member.
-    payload: Schema.Record(Schema.String, Schema.Never),
+    payload: Schema.Struct({ gates: Schema.optionalKey(closedGates) }),
     content: [],
     endsAttempt: false,
   }),
@@ -792,6 +1205,7 @@ export const eventTypes = {
             'The tasks that the task needs and that were not finished: the move takes it on without them.',
         }),
       ),
+      gates: Schema.optionalKey(closedGates),
     }),
     content: [],
     endsAttempt: false,
@@ -802,7 +1216,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|removed_content|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:
@@ -825,11 +1239,87 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'task.retried': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      run: runId.annotate({
+        description:
+          'The failed run that an owner runs again; the run.queued after it names the new run.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'task.unblocked': eventType({
     class: 'process',
     v: 1,
     // No member: every task that it needs is finished.
     payload: Schema.Record(Schema.String, Schema.Never),
+    content: [],
+    endsAttempt: false,
+  }),
+  'tool.call': eventType({
+    class: 'stream',
+    v: 1,
+    // A call is stored at its start and at its end.
+    payload: Schema.Struct({
+      id: Schema.String.annotate({
+        description: 'The id of the call within the session.',
+      }),
+      kind: Schema.Literals([
+        'read',
+        'edit',
+        'delete',
+        'move',
+        'search',
+        'execute',
+        'think',
+        'fetch',
+        'other',
+      ]).annotate({ description: 'The kind of the call.' }),
+      title: Schema.String.annotate({
+        description: 'What the call does, as the harness names it.',
+      }),
+      status: Schema.Literals(['started', 'completed', 'failed']).annotate({
+        description: 'Whether the call started, completed or failed.',
+      }),
+    }),
+    content: ['title'],
+    endsAttempt: false,
+  }),
+  'update.posted': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'A note of the agent on its progress.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
+  usage: eventType({
+    class: 'stream',
+    v: 1,
+    // What was used since the usage event before it. A harness that
+    // reports less leaves the rest out.
+    payload: Schema.Struct({
+      context: Schema.optionalKey(
+        contextUsage.annotate({ description: 'The size of the context now.' }),
+      ),
+      tokens: Schema.optionalKey(
+        tokenCounts.annotate({
+          description:
+            'The tokens for each model and kind since the usage event before it.',
+        }),
+      ),
+      cost: Schema.optionalKey(
+        sessionCost.annotate({
+          description: 'The cost of the session so far.',
+        }),
+      ),
+    }),
     content: [],
     endsAttempt: false,
   }),

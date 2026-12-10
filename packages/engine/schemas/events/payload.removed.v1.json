@@ -144,6 +144,33 @@
               "entry"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "what": {
+                "type": "string",
+                "enum": [
+                  "message"
+                ]
+              },
+              "run": {
+                "type": "string",
+                "pattern": "^run_[0-9a-hjkmnp-tv-z]{26}$"
+              },
+              "number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "The id of a steering message, its number within its run."
+              }
+            },
+            "required": [
+              "what",
+              "run",
+              "number"
+            ],
+            "additionalProperties": false
           }
         ],
         "description": "A copy that the state of the task kept."
@@ -189,6 +216,37 @@
       ],
       "additionalProperties": false,
       "description": "What the removal deleted."
+    },
+    "prompts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "pattern": "^run_[0-9a-hjkmnp-tv-z]{26}$"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "run",
+          "attempt"
+        ],
+        "additionalProperties": false
+      },
+      "description": "The run and the attempt of each stored prompt that held the content and that the removal deleted, in the order of the thread."
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^run_[0-9a-hjkmnp-tv-z]{26}$"
+      },
+      "description": "The runs that read the content: each run whose prompt held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted."
     }
   },
   "required": [
@@ -197,7 +255,9 @@
     "reason",
     "kept",
     "emptied",
-    "deleted"
+    "deleted",
+    "prompts",
+    "runs"
   ],
   "additionalProperties": false
 }

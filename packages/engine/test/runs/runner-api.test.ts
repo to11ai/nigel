@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
+import { confirmOver } from '../../src/runs/confirm.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
@@ -824,6 +825,14 @@ describe('the fold of a run', () => {
             over: true,
           },
         )
+        // The runner of the attempt that the move ended confirms it.
+        yield* confirmOver({ run: attempt.run, attempt: 1, activeMs: 2000 })
+        assert.deepInclude((yield* foldTask(database, id)).runs[attempt.run], {
+          state: 'cancelled',
+          holder: null,
+          over: true,
+          activeMs: 2000,
+        })
       }),
     ),
   )

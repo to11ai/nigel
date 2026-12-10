@@ -8,11 +8,13 @@ import { isObject } from '../../src/store/structure.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
+  claimOf,
   eventsOf,
   newTask,
   succeed,
   typesOf,
 } from '../helpers/engine.ts'
+import { report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // A plan, then a change, then a check. Each test gives the change and the
@@ -53,6 +55,18 @@ const removePlan = (task: string) =>
     return yield* removePayload(task, ended?.cursor ?? '', 'A secret.', alice)
   })
 
+// Claims the change, removes the plan, and ends the change with its result.
+// Why claimed first: a prompt that would hold the removed plan starts no run
+// until a move decides, and a run that was claimed before the removal goes
+// on.
+const implementWithoutPlan = (task: string, pr_url: string) =>
+  Effect.gen(function* () {
+    const implement = yield* claimOf(task)
+    yield* removePlan(task)
+    yield* submit(implement, { pr_url })
+    yield* report(implement, { state: 'succeeded' })
+  })
+
 // The row of the task, as far as these tests read it.
 const rowOf = (on: Statements, task: string) =>
   Effect.map(
@@ -91,12 +105,14 @@ describe('a removed result', () => {
           )
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, { plan: 'Add GET /health.' })
+          const implement = yield* claimOf(id)
           yield* removePlan(id)
           const removed = yield* rowOf(database.app, id)
           assert.strictEqual(removed?.state, 'open')
           assert.strictEqual(removed?.stage, 'implement')
           assert.deepStrictEqual(removed?.results, {})
-          yield* succeed(id, { pr_url: 'https://example.com/acme/api/1' })
+          yield* submit(implement, { pr_url: 'https://example.com/acme/api/1' })
+          yield* report(implement, { state: 'succeeded' })
           const stopped = yield* rowOf(database.app, id)
           assert.strictEqual(stopped?.state, 'needs_decision')
           assert.strictEqual(stopped?.reason, 'expression_error')
@@ -115,8 +131,7 @@ describe('a removed result', () => {
         )
         const { id } = yield* createTask(newTask(project))
         yield* succeed(id, { plan: 'Add GET /health.' })
-        yield* removePlan(id)
-        yield* succeed(id, { pr_url: 'https://example.com/acme/api/1' })
+        yield* implementWithoutPlan(id, 'https://example.com/acme/api/1')
         // The owner decides: the change is made again without the plan.
         yield* moveTask({
           task: id,
@@ -209,8 +224,7 @@ describe('a removed result', () => {
           const { project } = yield* applyProcess(process(implement, check))
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, { plan: 'Add GET /health.' })
-          yield* removePlan(id)
-          yield* succeed(id, { pr_url: 'https://example.com/acme/api/1' })
+          yield* implementWithoutPlan(id, 'https://example.com/acme/api/1')
           const stopped = yield* rowOf(database.app, id)
           assert.strictEqual(stopped?.state, 'needs_decision')
           assert.strictEqual(stopped?.reason, 'expression_error')
@@ -231,8 +245,7 @@ describe('a removed result', () => {
         )
         const { id } = yield* createTask(newTask(project))
         yield* succeed(id, { plan: 'Add GET /health.' })
-        yield* removePlan(id)
-        yield* succeed(id, { pr_url: 'https://example.com/acme/api/1' })
+        yield* implementWithoutPlan(id, 'https://example.com/acme/api/1')
         const checked = yield* rowOf(database.app, id)
         assert.strictEqual(checked?.state, 'open')
         assert.strictEqual(checked?.stage, 'check')

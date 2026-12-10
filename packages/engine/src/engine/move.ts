@@ -1,6 +1,6 @@
 // An owner moves, cancels or raises the time budget of a task (see The
 // process in docs/design/tasks-and-process.md). A move and a cancel end the
-// live runs of the task in the same change.
+// live runs of the task and close its open gate in the same change.
 
 import { Effect } from 'effect'
 import { quoted } from '../definition/words.ts'
@@ -10,9 +10,10 @@ import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, type Writer } from './create.ts'
 import { endLiveRuns } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
+import { closeGate, standingGate } from './gates.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
 import { needsOf, wakeNeeding } from './needs.ts'
-import { readState } from './state.ts'
+import { decideAll, readState } from './state.ts'
 import { walk } from './walk.ts'
 
 /** A move of a task to a stage of its process, by the name of the stage. */
@@ -72,12 +73,15 @@ export const addComment = (
 
 /**
  * Puts a task at a stage of its process, also one of another start, in one
- * change: it ends the live runs, appends `task.moved` and the comment, and
- * sets the task open. The course of the task now begins at the stage: every
- * stage that it follows from counts as passed without an event, and every
- * other stage is open again. The walk then enters the stage, and each loop
- * around it at round 1. A stage that the process does not have and a task
- * that is finished or cancelled are refused, and nothing is written.
+ * change: it ends the live runs, closes the open gate at which the task
+ * waits, appends `task.moved` and the comment, and sets the task open. The
+ * course of the task now begins at the stage: every stage that it follows
+ * from counts as passed without an event, and every other stage is open
+ * again. The walk then enters the stage, and each loop
+ * around it at round 1. A stage that the process does not have, a task
+ * that is finished or cancelled, and a move past an open gate without a
+ * comment or with one of white space only are refused, and nothing is
+ * written.
  */
 export const moveTask = (input: TaskMove) =>
   withTask(input.task, (context) =>
@@ -100,41 +104,53 @@ export const moveTask = (input: TaskMove) =>
           message: `${quoted(input.stage)} is no stage of the process of the task ${task.id}`,
         })
       }
-      const { stage, emptied } = yield* readState(tx, task.id)
+      const state = yield* readState(tx, task.id)
+      const { stage, emptied } = state
+      // Why a comment: a move past an open gate must show, so the thread
+      // holds the person, the reason and the gate that it closed.
+      const open = yield* standingGate(context, state)
+      if (open !== undefined && (input.comment ?? '').trim() === '') {
+        return yield* new TaskRefusedError({
+          input: 'comment',
+          message: `the task ${task.id} waits at the gate ${quoted(open.gate)}, and a move past an open gate needs a comment that says why`,
+        })
+      }
       // The task goes on without the needs that are not finished.
       const unfinished = (yield* needsOf(tx, task.id))
         .filter(({ state }) => state !== 'finished')
         .map(({ id }) => String(id))
       yield* endLiveRuns(context, 'moved')
+      const closed = yield* closeGate(context, open, 'moved', input.actor)
       yield* append({
         type: 'task.moved',
         payload: {
           ...(stage === undefined ? {} : { from: stage }),
           to: target.name,
           ...(unfinished.length === 0 ? {} : { needs: unfinished }),
+          ...closed,
         },
         actor: input.actor,
       })
       yield* addComment(context, input)
       // The task stands at no stage until the walk enters the target. The
-      // move is the decision of the owner about every removed result: an
-      // expression reads it as missing from now on.
+      // move is the decision of the owner about every removed title, body
+      // and result: an expression reads a result as missing from now on,
+      // and a prompt says in their place that they were removed.
       yield* save({
         state: 'open',
         reason: null,
         stage: null,
         course: target.name,
         verdicts: movedVerdicts(graph, target),
-        emptied: emptied.map((copy) =>
-          copy.what === 'result' ? { ...copy, decided: true } : copy,
-        ),
+        emptied: decideAll(emptied),
       })
       yield* walk(context, target)
     }),
   )
 
 /**
- * Cancels a task in one change: it ends the live runs, appends the comment,
+ * Cancels a task in one change: it ends the live runs, closes the open gate
+ * at which the task waits, which needs no comment, appends the comment,
  * sets the task cancelled and appends `task.cancelled` as the last event. A
  * finished or cancelled task is refused, and nothing is written.
  */
@@ -142,12 +158,17 @@ export const cancelTask = (input: TaskCancel) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       yield* refuseEnded(context, 'cancelled')
+      const open = yield* standingGate(
+        context,
+        yield* readState(context.tx, context.task.id),
+      )
       yield* endLiveRuns(context, 'cancelled')
+      const closed = yield* closeGate(context, open, 'cancelled', input.actor)
       yield* addComment(context, input)
       yield* context.save({ state: 'cancelled', reason: null })
       yield* context.append({
         type: 'task.cancelled',
-        payload: {},
+        payload: closed,
         actor: input.actor,
       })
       yield* wakeNeeding(context)
@@ -159,7 +180,8 @@ export const cancelTask = (input: TaskCancel) =>
  * limit is the whole limit, and it must be a whole number of milliseconds
  * above the time that is used. It appends `budget.raised` with the old and
  * the new limit, and the comment. A task that needed a decision for
- * `budget_time` is open again, and the walk queues the run that waited. A
+ * `budget_time` is open again, and the walk queues the run that waited, or
+ * a new run of the entry whose run stopped at the limit of the task. A
  * task that needs a decision for another reason keeps it. A finished or
  * cancelled task and any other value are refused, and nothing is written.
  */

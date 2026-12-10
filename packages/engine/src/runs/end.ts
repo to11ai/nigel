@@ -1,13 +1,20 @@
 // A runner reports the end of a running attempt (see The end of an attempt
 // in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { Effect } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { checkValue, compileSchema } from '../definition/declared-schema.ts'
-import { type RunOutcome, recordEnd } from '../engine/end-run.ts'
+import {
+  endAtTaskLimit,
+  type RunOutcome,
+  recordEnd,
+  taskTimeUsedUp,
+} from '../engine/end-run.ts'
 import { graphOf } from '../engine/graph.ts'
+import { readState } from '../engine/state.ts'
 import { canonical, unsafeNumberAt } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
+import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
@@ -47,8 +54,9 @@ export interface AttemptEnd {
  * run that succeeded ends with the result that it kept, or fails with
  * `no_result`. An action that succeeded is checked, and a result that fails
  * a check appends `result.rejected` and fails the run with `result_invalid`.
- * A reason that is not in the list, and an input that does not fit, are a
- * `RunnerInputError`, and nothing is written.
+ * A run that could not run is queued again for a next try (see
+ * `tryAgain`). A reason that is not in the list, and an input that does not
+ * fit, are a `RunnerInputError`, and nothing is written.
  */
 export const endAttempt = (end: AttemptEnd) =>
   Effect.gen(function* () {
@@ -71,6 +79,12 @@ export const endAttempt = (end: AttemptEnd) =>
     return yield* withAttempt(end.run, end.attempt, (context, run) =>
       Effect.gen(function* () {
         const actor: Actor = { kind: 'runner', id: String(run.holder) }
+        if (
+          reported.state === 'failed' &&
+          (yield* tryAgain(context, run, end, reported.reason, actor))
+        ) {
+          return
+        }
         const outcome = yield* outcomeOf(context, run, reported, actor)
         yield* recordEnd(context, {
           run: run.id,
@@ -82,6 +96,75 @@ export const endAttempt = (end: AttemptEnd) =>
       }),
     )
   })
+
+// The reasons of an attempt that could not run and changed nothing.
+const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])
+
+// Queues a run whose attempt could not run again, with no holder and a time
+// for its next try, and appends `run.retried`; the task adds the active
+// time. The pause doubles with each such end of the run, up to the longest.
+// It gives false, and writes nothing, for another reason and once the time
+// since the first such end, which the thread holds, has reached the limit:
+// the run then ends with its reason. When the task has no time left after
+// the attempt, the run fails with `budget_time` here, and it gives true.
+const tryAgain = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: LockedRun,
+  end: AttemptEnd,
+  reason: string,
+  actor: Actor,
+) {
+  if (!couldNotRun.has(reason)) return false
+  const { tx, task, at, save, append } = context
+  const [before] = yield* tx.query(
+    `select count(*)::int as tries, min(at) as since from events
+      where task = $1 and run = $2 and type = 'run.retried'`,
+    [task.id, run.id],
+  )
+  const tries = Number(before?.tries ?? 0)
+  const { firstPauseMs, longestPauseMs, giveUpAfterMs } = defaults.couldNotRun
+  const now = DateTime.toEpochMillis(at)
+  // Why a test for a date: `since` is null before the first such end.
+  const since = before?.since
+  if (since instanceof Date && now - since.getTime() >= giveUpAfterMs) {
+    return false
+  }
+  // A run whose task has no time left after this attempt is not queued
+  // again: it fails with `budget_time`, and its own report ended the
+  // attempt, so `run.ended` counts the active time.
+  if (yield* taskTimeUsedUp(context, end.activeMs)) {
+    yield* endAtTaskLimit(context, {
+      run: run.id,
+      attempt: end.attempt,
+      activeMs: end.activeMs,
+    })
+    return true
+  }
+  const pauseMs = Math.min(firstPauseMs * 2 ** tries, longestPauseMs)
+  const nextTry = DateTime.add(at, { milliseconds: pauseMs })
+  const [queued] = yield* tx.query(
+    `update runs set state = 'queued', holder = null, deadline = null,
+            next_try = $2, active_ms = active_ms + $3
+      where id = $1
+      returning usage`,
+    [run.id, DateTime.toDate(nextTry), end.activeMs],
+  )
+  const { activeMs } = yield* readState(tx, task.id)
+  yield* save({ activeMs: activeMs + end.activeMs })
+  yield* append({
+    type: 'run.retried',
+    payload: {
+      reason: reason as PayloadOf<'run.retried'>['reason'],
+      next_try: DateTime.formatIso(nextTry),
+      active_ms: end.activeMs,
+      usage: queued?.usage as Usage,
+    },
+    actor,
+    run: run.id,
+    attempt: end.attempt,
+  })
+  return true
+})
 
 // How the run ends, from what the runner reported.
 const outcomeOf = Effect.fnUntraced(function* (
@@ -116,7 +199,7 @@ const outcomeOf = Effect.fnUntraced(function* (
         'an action that succeeded hands in ok as true or false and exit_code as a whole number',
     })
   }
-  const errors = yield* actionErrors(context, run, handed)
+  const errors = yield* actionErrors(context, run.stage, handed)
   if (errors.length > 0) {
     yield* context.append({
       type: 'result.rejected',
@@ -133,9 +216,11 @@ const outcomeOf = Effect.fnUntraced(function* (
   } satisfies RunOutcome
 })
 
-// The result of an action: what the command wrote, with `ok` and
-// `exit_code`. A file that holds no object adds nothing.
-const actionResult = (handed: ActionResult) => ({
+/**
+ * The result of an action: what the command wrote, with `ok` and
+ * `exit_code`. A file that holds no object adds nothing.
+ */
+export const actionResult = (handed: ActionResult) => ({
   ...(isObject(handed.file) ? handed.file : {}),
   ok: handed.ok,
   exit_code: handed.exit_code,
@@ -234,12 +319,14 @@ export const schemaErrors = Effect.fnUntraced(function* (
   return mismatch === undefined ? [] : [mismatch]
 })
 
-// What does not fit in the result of an action: its form always, and its
-// schema without `ok` and `exit_code` when `ok` is true. The file of a
-// failed command is not checked.
-const actionErrors = Effect.fnUntraced(function* (
+/**
+ * What does not fit in the result of an action of the stage: its form
+ * always, and its schema without `ok` and `exit_code` when `ok` is true. The
+ * file of a failed command is not checked.
+ */
+export const actionErrors = Effect.fnUntraced(function* (
   context: TaskContext,
-  run: LockedRun,
+  stage: string,
   handed: ActionResult,
 ) {
   const form = yield* formErrors(actionResult(handed), 'the command pushes')
@@ -248,7 +335,7 @@ const actionErrors = Effect.fnUntraced(function* (
   if (handed.file !== undefined && !isObject(handed.file)) {
     return [{ path: '/', message: 'the result file holds no JSON object' }]
   }
-  const declared = yield* declaredStage(context, run.stage)
+  const declared = yield* declaredStage(context, stage)
   if (declared?.result === undefined) return []
-  return yield* schemaErrors(run.stage, declared.result, handed.file ?? {})
+  return yield* schemaErrors(stage, declared.result, handed.file ?? {})
 })

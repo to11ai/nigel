@@ -5,6 +5,7 @@
 
 import { Effect } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
+import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import type { Actor, Event } from '../store/event.ts'
 import { noUsage, type PayloadOf } from '../store/event-types.ts'
@@ -14,7 +15,7 @@ import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
-import { decisionResult, gateKey, type Verdict } from './state.ts'
+import { decideAll, gateKey, gateResult, type Verdict } from './state.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -35,6 +36,23 @@ export interface FoldedRun {
   readonly usage: unknown
   /** The attempts whose lease ran out. */
   readonly lostAttempts: number
+  /** The attempts that its runner gave back. */
+  readonly giveBacks: number
+  /**
+   * The time before which no claim takes it after an attempt that could not
+   * run, or null.
+   */
+  readonly nextTry: string | null
+  /**
+   * Which limit the time limit of its newest attempt was, `run` or `task`, or
+   * null before the first one started.
+   */
+  readonly timeLimitOf: TimeLimit['timeLimitOf'] | null
+  /**
+   * Whether an owner retried it after it failed: while it is the newest run
+   * of its entry, the walk queues a new run of the entry.
+   */
+  readonly retried: boolean
 }
 
 /**
@@ -53,6 +71,8 @@ export interface FoldedGate {
   readonly shown?: PayloadOf<'gate.answered'>['shown']
   /** The note of a decision, unless it was removed. */
   readonly note?: string
+  /** The payload of a signal gate, a JSON value, unless it was removed. */
+  readonly payload?: unknown
 }
 
 /** A task, as the fold gives it. */
@@ -203,9 +223,25 @@ export function foldEvents(
           holder: null,
           usage: null,
           lostAttempts: 0,
+          giveBacks: 0,
+          nextTry: null,
+          timeLimitOf: null,
+          retried: false,
           hasResult: false,
         })
         break
+      case 'run.spec': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        if (run === undefined || event.run === undefined) break
+        runs.set(event.run, {
+          ...run,
+          timeLimitOf:
+            payload.time_limit_of === 'run' || payload.time_limit_of === 'task'
+              ? payload.time_limit_of
+              : run.timeLimitOf,
+        })
+        break
+      }
       case 'run.started': {
         const run = event.run === undefined ? undefined : runs.get(event.run)
         if (run === undefined || event.run === undefined) break
@@ -215,6 +251,7 @@ export function foldEvents(
           attempt: event.attempt ?? null,
           holder: typeof payload.runner === 'string' ? payload.runner : null,
           usage: noUsage,
+          nextTry: null,
         })
         break
       }
@@ -235,6 +272,26 @@ export function foldEvents(
         })
         break
       }
+      case 'run.released':
+      case 'run.retried': {
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        // A give-back above the limit fails the run, which the run.ended
+        // after it says.
+        runs.set(event.run, {
+          ...run,
+          state: 'queued',
+          holder: null,
+          activeMs: run.activeMs + spent,
+          usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
+          ...(event.type === 'run.released'
+            ? { giveBacks: Number(payload.give_backs) }
+            : { nextTry: String(payload.next_try) }),
+        })
+        break
+      }
       case 'result.submitted': {
         // A valid result that an agent handed in is kept on its run, and a
         // later one takes its place. Removed, it is no longer kept.
@@ -250,15 +307,21 @@ export function foldEvents(
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
+        // A result by hand sets the task open, and the walk judges it.
+        if (payload.reason === 'by_hand') {
+          state = 'open'
+          reason = null
+        }
         if (run === undefined || event.run === undefined) break
         const hasResult = Object.hasOwn(payload, 'result')
         // A claimed run that a change cancelled, and an agent run that the
         // last refused result failed, are not yet known to be over: the
-        // runner confirms that, or its lease runs out. Until then the runner
-        // holds its attempt. Why the engine as the actor: a runner can also
+        // runner still holds its attempt until run.over. A run that was
+        // queued again after an attempt has no runner, and a cancel makes it
+        // over at once. Why the engine as the actor: a runner can also
         // report `result_invalid`, and its own report ends the attempt.
         const over = !(
-          (payload.state === 'cancelled' && event.attempt !== undefined) ||
+          (payload.state === 'cancelled' && run.state !== 'queued') ||
           (run.kind === 'agent' &&
             payload.reason === 'result_invalid' &&
             event.actor.kind === 'engine')
@@ -273,6 +336,13 @@ export function foldEvents(
           result: hasResult ? payload.result : null,
           over,
           hasResult,
+          // The engine fails a run with `budget_time` only when it would be
+          // queued again and its task has no time left: a stop at the limit
+          // of the task.
+          timeLimitOf:
+            payload.reason === 'budget_time' && event.actor.kind === 'engine'
+              ? 'task'
+              : run.timeLimitOf,
         })
         // The walk keeps the result of a run that succeeded before it reads
         // anything of it: while the task is open and stands at the entry of
@@ -291,6 +361,21 @@ export function foldEvents(
             (copy) => copy.what !== 'result' || copy.stage !== run.stage,
           )
         }
+        break
+      }
+      case 'run.over': {
+        // An attempt that a change ended is over, and the time above what
+        // run.ended counted counts for the task.
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        runs.set(event.run, {
+          ...run,
+          holder: null,
+          over: true,
+          activeMs: run.activeMs + spent,
+        })
         break
       }
       case 'stage.skipped':
@@ -324,18 +409,41 @@ export function foldEvents(
           board: payload.board as NonNullable<FoldedGate['board']>,
           shown: payload.shown as NonNullable<FoldedGate['shown']>,
           ...(typeof payload.note === 'string' ? { note: payload.note } : {}),
+          ...(Object.hasOwn(payload, 'payload')
+            ? { payload: payload.payload }
+            : {}),
         }
         // The answer is the result of the gate, which the walk keeps before
         // it reads anything of it, as after a run that succeeded.
         state = 'open'
         answers.set(
           key,
-          decisionResult(payload.state as 'approved' | 'rejected'),
+          gateResult(
+            payload.state as PayloadOf<'gate.answered'>['state'],
+            payload.payload,
+          ),
         )
         keepResult(name, payload.entry)
         emptied = emptied.filter(
           (copy) => copy.what !== 'result' || copy.stage !== name,
         )
+        break
+      }
+      case 'gate.closed': {
+        // A closed gate has no verdict and no result.
+        const key = gateKey(String(payload.gate), Number(payload.entry))
+        const opened = gates[key]
+        if (opened !== undefined) gates[key] = { ...opened, state: 'closed' }
+        break
+      }
+      case 'gate.expired': {
+        const key = gateKey(String(payload.gate), Number(payload.entry))
+        const opened = gates[key]
+        if (opened === undefined) break
+        // An expired gate has no result, so the results keep what an
+        // earlier entry left.
+        gates[key] = { ...opened, state: 'expired' }
+        state = 'open'
         break
       }
       case 'task.needs_decision':
@@ -345,6 +453,16 @@ export function foldEvents(
       case 'task.finished':
         state = 'finished'
         break
+      case 'task.retried': {
+        // The walk queues a new run of the entry of the retried run.
+        state = 'open'
+        reason = null
+        const run = runs.get(String(payload.run))
+        if (run !== undefined) {
+          runs.set(String(payload.run), { ...run, retried: true })
+        }
+        break
+      }
       case 'background.armed':
         // Only a blocked task needs a decision for `engine_fault`.
         if (state === 'needs_decision' && reason === 'engine_fault') {
@@ -381,10 +499,8 @@ export function foldEvents(
         }
         break
       case 'task.moved': {
-        // The move decided every removed result.
-        emptied = emptied.map((copy) =>
-          copy.what === 'result' ? { ...copy, decided: true } : copy,
-        )
+        // The move decided every removed title, body and result.
+        emptied = decideAll(emptied)
         state = 'open'
         reason = null
         stage = null

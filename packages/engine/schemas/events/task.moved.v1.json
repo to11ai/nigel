@@ -18,6 +18,15 @@
       },
       "minItems": 1,
       "description": "The tasks that the task needs and that were not finished: the move takes it on without them."
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "The name of a stage of the process."
+      },
+      "minItems": 1,
+      "description": "The gates that the change closed: the open gate of the entry at which the task stood. Left out when it closed none."
     }
   },
   "required": [

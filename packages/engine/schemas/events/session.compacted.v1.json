@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The attempt of the run."
+    },
+    "summary": {
+      "type": "string",
+      "description": "The summary that the harness kept of the context."
+    }
+  },
+  "required": [
+    "attempt",
+    "summary"
+  ],
+  "additionalProperties": false
+}

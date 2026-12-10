@@ -33,8 +33,8 @@ export const lowest = (levels: Iterable<Trust>): Trust => {
 /**
  * The trust level of the title, the body, the labels and each result of a task,
  * read from its thread. A result has the level of the event that holds it:
- * the `run.ended` of the run that handed it in, or the `gate.answered` of a
- * decided approval.
+ * the `run.ended` of the run that handed it in, or the `gate.answered` of an
+ * answered gate.
  */
 export const textTrust = Effect.fnUntraced(function* (
   tx: Statements,
@@ -68,32 +68,62 @@ export const textTrust = Effect.fnUntraced(function* (
   } satisfies TextTrust
 })
 
+/** What a read reaches of the texts of a task. */
+export interface TaskReach {
+  readonly labels: boolean
+  /** No result, the result of one stage, or every result. */
+  readonly results: 'none' | 'all' | { readonly stage: string }
+}
+
+/**
+ * What one read of an expression reaches of the texts of a task, or nothing
+ * for a read of no text of a task. A read of `task` as a whole, or of a
+ * member that only the evaluation knows, reaches the labels and every
+ * result. A read of `task.results` without a stage, or of a stage that only
+ * the evaluation knows, such as `task.results[name]`, reaches every result.
+ * A count of `task.visits` is no text.
+ */
+export function reachOf({
+  variable,
+  steps,
+  scoped,
+}: ExpressionRead): TaskReach | undefined {
+  if (scoped || variable !== 'task') return undefined
+  const [first, second] = steps
+  if (first?.kind !== 'field') return { labels: true, results: 'all' }
+  if (first.name === 'labels') return { labels: true, results: 'none' }
+  if (first.name !== 'results') return undefined
+  return {
+    labels: false,
+    results: second?.kind === 'field' ? { stage: second.name } : 'all',
+  }
+}
+
 /**
  * The trust level of what an expression reads of a task: the lowest level of
- * its reads. `task.labels` has the level of the writer of the task, and
- * `task.results.<stage>` the level of that result. A read of `task.results`
- * without a stage, or of a stage that only the evaluation knows, has the
- * lowest level of all results. A count of `task.visits`
- * has the level `person`, because the engine keeps it.
+ * what its reads reach. `task.labels` has the level of the writer of the
+ * task, and a result the level of the event that holds it. A count of
+ * `task.visits` has the level `person`, because the engine keeps it.
  */
 export function readTrust(
   reads: ReadonlyArray<ExpressionRead>,
   texts: TextTrust,
 ): Trust {
-  const all = Object.values(texts.results)
   return lowest(
-    reads.flatMap(({ variable, steps, scoped }): ReadonlyArray<Trust> => {
-      if (scoped || variable !== 'task') return []
-      const [first, second] = steps
-      // A read of the whole task, or of a member that only the evaluation
-      // knows, can read each of them.
-      if (first?.kind !== 'field') return [texts.labels, ...all]
-      if (first.name === 'labels') return [texts.labels]
-      if (first.name !== 'results') return []
-      if (second?.kind !== 'field') return all
-      return Object.hasOwn(texts.results, second.name)
-        ? [texts.results[second.name] as Trust]
-        : []
+    reads.flatMap((read): ReadonlyArray<Trust> => {
+      const reach = reachOf(read)
+      if (reach === undefined) return []
+      const { results } = reach
+      return [
+        ...(reach.labels ? [texts.labels] : []),
+        ...(results === 'none'
+          ? []
+          : results === 'all'
+            ? Object.values(texts.results)
+            : Object.hasOwn(texts.results, results.stage)
+              ? [texts.results[results.stage] as Trust]
+              : []),
+      ]
     }),
   )
 }

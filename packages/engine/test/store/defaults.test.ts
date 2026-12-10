@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { cursorOf } from '../../src/store/cursor.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { repositoryRoot } from '../guards/source.ts'
 
@@ -108,9 +109,64 @@ test('a late check and its graces are the ones of the table of default numbers',
   )
 })
 
+test('the give-backs and the tries of a run that could not run are the ones of the table of default numbers', () => {
+  expect(defaultOf('Times a run can be given back')).toBe(
+    `${defaults.lease.giveBacks}`,
+  )
+  const { firstPauseMs, longestPauseMs, giveUpAfterMs } = defaults.couldNotRun
+  expect(defaultOf('A run that could not run is tried again')).toBe(
+    `after ${firstPauseMs / 1000} s, then after twice the pause before, ${longestPauseMs / 60_000} min at most, for ${giveUpAfterMs / 60_000} min`,
+  )
+})
+
+test('the repeat of a call that got no answer is the one of the table of default numbers', () => {
+  const { firstPauseMs, longestPauseMs } = defaults.noAnswer
+  expect(
+    defaultOf('A runner repeats a call that the control plane did not answer'),
+  ).toBe(
+    `after ${firstPauseMs / 1000} s, then after twice the pause before, ${longestPauseMs / 1000} s at most`,
+  )
+})
+
+test('the time limit of an agent run that names none is the one of the table of default numbers', () => {
+  expect(
+    defaultOf('Time limit of an agent run whose agent names no budget'),
+  ).toBe(`${defaults.run.agentTimeMs / 3_600_000} h`)
+})
+
 test('the note of a decision is the one of the table of default numbers', () => {
   expect(defaultOf('One note of a decision')).toBe(
     `${defaults.gate.noteBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
+  )
+})
+
+test('the events that a runner appends are limited as the table of default numbers says', () => {
+  const { messages, textBytes, eventBytes } = defaults.runs
+  expect(defaultOf('Agent messages and tool calls of one attempt')).toMatch(
+    new RegExp(`^${messages.toLocaleString('en-US')} events;`),
+  )
+  expect(defaultOf('One tool call event')).toMatch(
+    new RegExp(`^${eventBytes / 1024} KB;`),
+  )
+  expect(defaultOf('One output event')).toBe(`${eventBytes / 1024} KB`)
+  expect(
+    defaultOf(
+      'One update, one question, one agent message or one summary of a compaction',
+    ),
+  ).toBe(`${textBytes / 1024} KB`)
+})
+
+test('one batch of a runner is limited as the table of default numbers says', () => {
+  expect(defaultOf('Events in one batch of a runner')).toBe(
+    `${defaults.runs.batchEvents}`,
+  )
+  expect(defaultOf('The usage of one attempt')).toMatch(
+    new RegExp(
+      `^${defaults.runs.usageBytes / 1024} KB, counted as the bytes of its canonical form;`,
+    ),
+  )
+  expect(defaultOf('The key of one batch of a runner')).toBe(
+    `${defaults.runs.keyBytes} bytes, counted as the bytes of its UTF-8 form`,
   )
 })
 
@@ -118,4 +174,43 @@ test('a value of a variable held by its digest is the one of the table of defaul
   expect(
     defaultOf('A value of a variable that `run.spec` holds by its digest'),
   ).toBe(`longer than ${defaults.spec.valueBytes / 1024} KB`)
+})
+
+test('the longest cursor is the one of the table of default numbers, and the cursor of the highest position has it', () => {
+  expect(
+    defaultOf('The longest cursor that the check of a definition counts'),
+  ).toMatch(new RegExp(`^${defaults.thread.cursorChars} characters`))
+  expect(cursorOf('tsk_x', Number.MAX_SAFE_INTEGER)).toHaveLength(
+    defaults.thread.cursorChars,
+  )
+})
+
+test('what the engine tools take is limited as the table of default numbers says', () => {
+  const { updates, updateBytes, artifacts, followUps, keyBytes } =
+    defaults.tools
+  expect(defaultOf('Updates of one run')).toBe(`${updates}`)
+  expect(
+    defaultOf(
+      'One update, one question, one agent message or one summary of a compaction',
+    ),
+  ).toBe(`${updateBytes / 1024} KB`)
+  expect(defaultOf('Artifacts of one run')).toBe(`${artifacts}`)
+  expect(defaultOf('Follow-ups of one task')).toBe(`${followUps}`)
+  expect(defaultOf('The key of one follow-up')).toBe(
+    `${keyBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
+})
+
+test('the open tool calls of a prompt are the ones of the table of default numbers', () => {
+  const { callChars, openCalls } = defaults.prompt
+  expect(
+    defaultOf(
+      'The line of an open tool call in the part of a prompt for earlier attempts',
+    ),
+  ).toMatch(new RegExp(`^${callChars} characters;`))
+  expect(
+    defaultOf(
+      'Open tool calls that the part of a prompt for earlier attempts lists',
+    ),
+  ).toMatch(new RegExp(`^the newest ${openCalls};`))
 })
