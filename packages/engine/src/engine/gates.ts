@@ -28,6 +28,7 @@ import {
   gateKey,
   gateResult,
   type ProcessState,
+  readState,
   undecidedResults,
 } from './state.ts'
 
@@ -402,6 +403,54 @@ export const endRefusals = Effect.fnUntraced(function* (
     .sort((a, b) => (a.person < b.person ? -1 : a.person > b.person ? 1 : 0))
     .map(({ actor, count }) => ({ actor, count }))
   return refusals.length === 0 ? {} : { refusals }
+})
+
+/**
+ * Expires the gate that a timer names by its key, `<gate>:<entry>`, in the
+ * change of the worker that claimed the timer. When the task still waits at
+ * that gate and entry and its row is open, the row becomes `expired`, the
+ * change appends `gate.expired` with its reason and the refusals of the gate
+ * and its entry and ends their rows, and sets the task open. It gives
+ * whether it expired the gate, and the caller then takes the task on with
+ * the walk, which makes it need a decision (`gate_expired`). Otherwise it
+ * does nothing, so a timer can run twice without harm. The reason is
+ * `subject_removed` when a removal emptied the subject of the gate, which
+ * makes its timer due at once, and `timeout` otherwise.
+ */
+export const expireGate = Effect.fnUntraced(function* (
+  context: TaskContext,
+  key: string,
+) {
+  const { tx, task } = context
+  // Why the last colon: the entry is a number, and the name comes before it.
+  const split = key.lastIndexOf(':')
+  const gate = key.slice(0, split)
+  const entry = Number(key.slice(split + 1))
+  const state = yield* readState(tx, task.id)
+  const open = yield* openRow(
+    tx,
+    task.id,
+    { ...state, state: task.state },
+    gate,
+  )
+  if (open === undefined || open.entry !== entry) return false
+  yield* tx.query(
+    `update gates set state = 'expired'
+      where task = $1 and gate = $2 and entry = $3`,
+    [task.id, gate, entry],
+  )
+  yield* context.append({
+    type: 'gate.expired',
+    payload: {
+      gate,
+      entry,
+      reason: subjectRemoved(open.row) ? 'subject_removed' : 'timeout',
+      ...(yield* endRefusals(tx, task.id, gate, entry)),
+    },
+    actor: engine,
+  })
+  yield* context.save({ state: 'open' })
+  return true
 })
 
 /**
