@@ -238,6 +238,29 @@ describe('what a stage gives its run', () => {
     expect(await limits(process(9), more)).toEqual([])
   })
 
+  test('counts the events of the newest 100 open tool calls for an agent stage', async () => {
+    // A prompt can list 100 open tool calls of earlier attempts, each a
+    // cursor of up to 24 bytes in the event: 2,400 bytes. An environment of
+    // 2,094,000 bytes leaves an agent stage alone about 1 KB more than the
+    // rest of its run needs, so it passes the limit, and one of 2,092,000
+    // bytes does not.
+    const files = await fixture('issue-to-pr')
+    const planner = (files['agents/planner.md'] ?? '').replace(
+      'environment: docker-node',
+      'environment: big-env',
+    )
+    const process =
+      'process:\n  start: plan\n  stages:\n    plan:\n      agent: planner\n      prompt: Write a short plan.\n'
+    const withEnvironment = (bytes: number) => ({
+      'agents/planner.md': planner,
+      'environments/big-env.yaml': environment(quotes(bytes)),
+    })
+    expect(await limits(process, withEnvironment(2_094_000))).toEqual([
+      expect.objectContaining({ path: '/process/stages/plan' }),
+    ])
+    expect(await limits(process, withEnvironment(2_092_000))).toEqual([])
+  })
+
   test('says nothing about the example', async () => {
     expect(
       validateDefinition(await fixture('issue-to-pr')).problems.filter(

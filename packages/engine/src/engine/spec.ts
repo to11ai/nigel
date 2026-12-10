@@ -116,11 +116,19 @@ export const buildSpec = Effect.fnUntraced(function* (
       ? harnesses[agent.harness.type]
       : undefined
     const prompt = yield* promptOf(
-      yield* promptParts(tx, task, graph, state, texts, {
-        name: run.stage,
-        prompt: stage.prompt,
-        result: stage.result,
-      }),
+      yield* promptParts(
+        tx,
+        task,
+        graph,
+        state,
+        texts,
+        {
+          name: run.stage,
+          prompt: stage.prompt,
+          result: stage.result,
+        },
+        run.id,
+      ),
     )
     events = prompt.events
     keys = {

@@ -200,3 +200,17 @@ test('what the engine tools take is limited as the table of default numbers says
     `${keyBytes} bytes, counted as the bytes of its UTF-8 form`,
   )
 })
+
+test('the open tool calls of a prompt are the ones of the table of default numbers', () => {
+  const { callChars, openCalls } = defaults.prompt
+  expect(
+    defaultOf(
+      'The line of an open tool call in the part of a prompt for earlier attempts',
+    ),
+  ).toMatch(new RegExp(`^${callChars} characters;`))
+  expect(
+    defaultOf(
+      'Open tool calls that the part of a prompt for earlier attempts lists',
+    ),
+  ).toMatch(new RegExp(`^the newest ${openCalls};`))
+})
