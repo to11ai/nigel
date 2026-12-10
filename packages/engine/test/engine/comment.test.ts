@@ -224,7 +224,7 @@ describe('a comment', () => {
   )
 
   it.effect(
-    'of a change by an owner has the same limit, and its change writes nothing',
+    'of a change by an owner is refused when it is blank or too long, and its change writes nothing',
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
@@ -232,17 +232,19 @@ describe('a comment', () => {
           const { id: task } = yield* createTask(newTask(project))
           yield* claimed
           const before = yield* countOf(owner, task)
-          const comment = 'é'.repeat(defaults.comment.textBytes / 2 + 1)
-          const changes = [
-            raiseBudget({ task, durationMs: 99_000_000, comment, ...by }),
-            moveTask({ task, stage: 'implement', comment, ...by }),
-            cancelTask({ task, comment, ...by }),
-          ]
-          for (const change of changes) {
-            assert.deepInclude(yield* Effect.flip(change), {
-              _tag: 'TaskRefusedError',
-              input: 'comment',
-            })
+          const long = 'é'.repeat(defaults.comment.textBytes / 2 + 1)
+          for (const comment of ['', ' \n', long]) {
+            const changes = [
+              raiseBudget({ task, durationMs: 99_000_000, comment, ...by }),
+              moveTask({ task, stage: 'implement', comment, ...by }),
+              cancelTask({ task, comment, ...by }),
+            ]
+            for (const change of changes) {
+              assert.deepInclude(yield* Effect.flip(change), {
+                _tag: 'TaskRefusedError',
+                input: 'comment',
+              })
+            }
           }
           assert.deepStrictEqual(yield* countOf(owner, task), before)
         }),

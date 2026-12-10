@@ -68,29 +68,31 @@ export const refuseEnded = (context: TaskContext, what: string) =>
 export type CommentPath = 'run' | 'thread'
 
 /**
- * Whether a comment is above its limit of bytes in UTF-8, and the message
- * of the refusal.
+ * The message of the refusal of a comment that is empty, of white space
+ * only or above its limit of bytes in UTF-8, or nothing for one that fits.
  */
-export const commentTooLong = (text: string) => {
+export const commentFault = (text: string) => {
   const limit = defaults.comment.textBytes
-  return Buffer.byteLength(text, 'utf8') > limit
-    ? `a comment has at most ${limit} bytes in UTF-8`
-    : undefined
+  return text.trim() === ''
+    ? 'a comment needs a text that is not empty'
+    : Buffer.byteLength(text, 'utf8') > limit
+      ? `a comment has at most ${limit} bytes in UTF-8`
+      : undefined
 }
 
 /**
  * Appends the comment of a change by an owner, when there is one. A
- * comment above its limit is refused with the input `comment`, and the
- * change then writes nothing.
+ * comment that `commentFault` refuses is refused with the input `comment`,
+ * and the change then writes nothing.
  */
 export const addComment = Effect.fnUntraced(function* (
   context: TaskContext,
   input: Pick<TaskMove, 'comment' | 'writer' | 'actor'>,
 ) {
   if (input.comment === undefined) return
-  const long = commentTooLong(input.comment)
-  if (long !== undefined) {
-    return yield* new TaskRefusedError({ input: 'comment', message: long })
+  const fault = commentFault(input.comment)
+  if (fault !== undefined) {
+    return yield* new TaskRefusedError({ input: 'comment', message: fault })
   }
   yield* postComment(context, { ...input, text: input.comment })
 })

@@ -6,7 +6,7 @@ import type { Actor } from '../store/event.ts'
 import { withTask } from '../store/with-task.ts'
 import type { Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
-import { commentTooLong, postComment, refuseEnded } from './move.ts'
+import { commentFault, postComment, refuseEnded } from './move.ts'
 import { refuseZero } from './texts.ts'
 
 /** A comment of a person on a task. */
@@ -31,15 +31,9 @@ export const commentTask = (input: TaskComment) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       yield* refuseZero(input)
-      if (input.text.trim() === '') {
-        return yield* new TaskRefusedError({
-          input: 'text',
-          message: 'a comment needs a text that is not empty',
-        })
-      }
-      const long = commentTooLong(input.text)
-      if (long !== undefined) {
-        return yield* new TaskRefusedError({ input: 'text', message: long })
+      const fault = commentFault(input.text)
+      if (fault !== undefined) {
+        return yield* new TaskRefusedError({ input: 'text', message: fault })
       }
       yield* refuseEnded(context, 'commented on')
       return yield* postComment(context, input)
