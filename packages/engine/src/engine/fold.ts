@@ -75,6 +75,16 @@ export interface FoldedGate {
   readonly payload?: unknown
 }
 
+/**
+ * A question of a task, as the fold gives it. A removal empties its text,
+ * so the fold gives no text.
+ */
+export interface FoldedQuestion {
+  /** The run that asked it. */
+  readonly run: string
+  readonly state: string
+}
+
 /** A task, as the fold gives it. */
 export interface FoldedTask {
   readonly state: TaskState
@@ -97,6 +107,8 @@ export interface FoldedTask {
   readonly runs: Readonly<Record<string, FoldedRun>>
   /** The gates by their name and their entry, as `<gate>:<entry>`. */
   readonly gates: Readonly<Record<string, FoldedGate>>
+  /** The questions by their number. */
+  readonly questions: Readonly<Record<string, FoldedQuestion>>
 }
 
 type Members = Readonly<Record<string, unknown>>
@@ -138,6 +150,7 @@ export function foldEvents(
   let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
   const gates: Record<string, FoldedGate> = {}
+  const questions: Record<string, FoldedQuestion> = {}
   // The result of each gate that a person decided, by its key.
   const answers = new Map<string, unknown>()
   // The result of a stage is the result of its newest run of the entry, or
@@ -446,6 +459,15 @@ export function foldEvents(
         state = 'open'
         break
       }
+      case 'question.asked': {
+        // An open question makes its run and the task wait.
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        if (run === undefined || event.run === undefined) break
+        questions[String(payload.number)] = { run: event.run, state: 'open' }
+        runs.set(event.run, { ...run, state: 'waiting' })
+        state = 'waiting'
+        break
+      }
       case 'task.needs_decision':
         state = 'needs_decision'
         reason = String(payload.reason)
@@ -535,6 +557,7 @@ export function foldEvents(
       [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
     ),
     gates,
+    questions,
   }
 }
 

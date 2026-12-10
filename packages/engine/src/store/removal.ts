@@ -529,6 +529,19 @@ const emptyCopies = Effect.fnUntraced(function* (
     if (ofGate.length > 0) emptied.push({ what: 'gate_answer', gate, entry })
     return emptied
   }
+  // The text of a question. Its number, its run and its state stay: they
+  // are structure.
+  if (type === 'question.asked') {
+    const number = Number(payload.number)
+    const ofQuestion = yield* tx.query(
+      `update questions set text = ''
+        where task = $1 and number = $2 and text <> ''
+       returning number`,
+      [task, number],
+    )
+    if (ofQuestion.length > 0) emptied.push({ what: 'question', number })
+    return emptied
+  }
   if (
     (type !== 'result.submitted' && type !== 'run.ended') ||
     !Object.hasOwn(payload, 'result')

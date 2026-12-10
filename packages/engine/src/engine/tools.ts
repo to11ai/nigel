@@ -25,6 +25,8 @@ export interface ToolRun {
   readonly attempt: number
   /** The agent of the stage, by the name of its agent file. */
   readonly actor: Actor
+  /** The valid result that the run keeps, or null. */
+  readonly result: unknown
 }
 
 /** What `get_task` answers: each text with its trust level. */
@@ -51,11 +53,16 @@ export interface TaskView {
 
 /** What one of these tools answers the agent. */
 export type EngineToolReply =
-  | { readonly ok: true; readonly message: string }
+  | {
+      readonly ok: true
+      readonly message: string
+      /** The numbers of the questions that `ask` opened, in its order. */
+      readonly questions?: ReadonlyArray<number>
+    }
   | { readonly ok: true; readonly task: TaskView }
   | {
       readonly ok: false
-      readonly fault: 'arguments' | 'limit'
+      readonly fault: 'arguments' | 'limit' | 'result_kept'
       readonly message: string
     }
 
@@ -71,8 +78,10 @@ type Tool = (
   args: unknown,
 ) => Effect.Effect<ToolOutcome, CanonicalError | DatabaseError | NoAnswerError>
 
-const refused = (fault: 'arguments' | 'limit', message: string) =>
-  ({ reply: { ok: false, fault, message }, appended: false }) as const
+const refused = (
+  fault: Extract<EngineToolReply, { readonly ok: false }>['fault'],
+  message: string,
+) => ({ reply: { ok: false, fault, message }, appended: false }) as const
 
 // Whether the arguments are an object with the members that a tool names,
 // each a text, and no other member.
@@ -334,10 +343,119 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
   return { reply, appended: true } satisfies ToolOutcome
 })
 
+/**
+ * Opens one or more questions: one `question.asked` for each, in the order
+ * of the call, each with the next number of the task and a row in the table
+ * of questions. The run and the task wait, and the reply holds the numbers
+ * and tells the agent to end its turn.
+ */
+const ask: Tool = Effect.fnUntraced(function* (context, run, args) {
+  if (
+    !isObject(args) ||
+    Object.keys(args).length !== 1 ||
+    !Array.isArray(args.questions) ||
+    args.questions.length === 0 ||
+    !args.questions.every((question) => texts(question, ['text']))
+  ) {
+    return refused(
+      'arguments',
+      'ask takes questions, a list of one or more questions, each an object with a text',
+    )
+  }
+  const asked = args.questions.map((question) => question.text ?? '')
+  const zero = asked.findIndex(holdsZero)
+  if (zero >= 0) {
+    return refused(
+      'arguments',
+      `The argument questions[${zero}].text ${zeroRefused}. Send the call again without that character.`,
+    )
+  }
+  const questions = asked.map((text) => text.toWellFormed())
+  const empty = questions.indexOf('')
+  if (empty >= 0) {
+    return refused(
+      'arguments',
+      `The text of questions[${empty}] is empty. Ask in words.`,
+    )
+  }
+  const { questionBytes } = defaults.tools
+  const long = questions.findIndex((text) => bytes(text) > questionBytes)
+  if (long >= 0) {
+    return refused(
+      'limit',
+      `A question holds at most ${questionBytes / 1024} KB of text, and questions[${long}] holds more. Shorten it.`,
+    )
+  }
+  // Why: a result wins over a question, so the question would be skipped at
+  // once.
+  if (run.result !== null) {
+    return refused(
+      'result_kept',
+      'The run keeps a valid result, and a result wins over a question. End your turn, or hand in another result.',
+    )
+  }
+  const { tx, task, append, save } = context
+  // Why a limit for the open questions of a run and none for a call or a
+  // task: a skill that questions a person in many rounds asks more than any
+  // fixed number, and an agent in a loop reaches this limit at once.
+  const { openQuestions } = defaults.tools
+  const [counted] = yield* tx.query(
+    `select count(*)::int as n from questions
+      where task = $1 and run = $2 and state = 'open'`,
+    [task.id, run.id],
+  )
+  const open = Number(counted?.n)
+  if (open + questions.length > openQuestions) {
+    return refused(
+      'limit',
+      `A run has at most ${openQuestions} open questions. It has ${open} open, and this call asks ${questions.length}.`,
+    )
+  }
+  const [last] = yield* tx.query(
+    'select coalesce(max(number), 0)::int as n from questions where task = $1',
+    [task.id],
+  )
+  const numbers: Array<number> = []
+  for (const text of questions) {
+    const number = Number(last?.n) + numbers.length + 1
+    yield* tx.query(
+      `insert into questions (task, number, run, text, state)
+       values ($1, $2, $3, $4, 'open')`,
+      [task.id, number, run.id, text],
+    )
+    yield* append({
+      type: 'question.asked',
+      payload: { number, text },
+      actor: run.actor,
+      trust: 'agent',
+      run: run.id,
+      attempt: run.attempt,
+    })
+    numbers.push(number)
+  }
+  yield* tx.query(`update runs set state = 'waiting' where id = $1`, [run.id])
+  yield* save({ state: 'waiting' })
+  return {
+    reply: {
+      ok: true,
+      questions: numbers,
+      message: `Asked as ${numbers.length === 1 ? 'question' : 'questions'} ${listed(numbers)}. End your turn now. The answers come in your next turn.`,
+    },
+    appended: true,
+  } satisfies ToolOutcome
+})
+
+// Numbers as a list in words: `1`, `1 and 2`, `1, 2 and 3`.
+const listed = (numbers: ReadonlyArray<number>) =>
+  numbers.length === 1
+    ? String(numbers[0])
+    : `${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`
+
 /** The tools of this module by their names. */
 export const engineTools: Readonly<Record<string, Tool>> = {
   get_task: getTask,
   post_update: postUpdate,
+  ask,
   add_artifact: addArtifact,
   add_follow_up: addFollowUp,
 }

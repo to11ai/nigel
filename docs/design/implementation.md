@@ -307,7 +307,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | A run that could not run is tried again | after 10 s, then after twice the pause before, 5 min at most, for 30 min |
 | A queued run that no runner can execute: the thread says why after (from 0.2) | 1 min |
 | A queued run that no runner can execute: the task needs a decision after (from 0.2) | 30 min |
-| Questions of one `ask` call | 10 |
+| Open questions of one run | 30 |
 | Artifacts of one run | 20 |
 | One file that an agent attaches | 10 MB |
 | Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
@@ -336,6 +336,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Updates of one run | 200 |
 | One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
+| One comment | 64 KB, counted as the bytes of its UTF-8 form |
 | One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
 | Requests that one attempt has open at the same time (from 0.2) | 64 |
 | The relay writes what an attempt used of its part of a budget (from 0.2) | every 30 s |

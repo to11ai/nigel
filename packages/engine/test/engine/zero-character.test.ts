@@ -2,6 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { decideGate, signalGate } from '../../src/engine/answer.ts'
 import { armActions } from '../../src/engine/background.ts'
+import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
@@ -145,6 +146,17 @@ describe('a zero character in text that enters the engine', () => {
               moveTask({ task, stage: 'plan', ...who, actor: nameless }),
             ],
             ['cancel', 'comment', cancelTask({ task, comment: zero, ...who })],
+            ['comment', 'text', commentTask({ task, text: zero, ...who })],
+            [
+              'comment',
+              'actor',
+              commentTask({
+                task,
+                text: 'Keep it small.',
+                ...who,
+                actor: nameless,
+              }),
+            ],
             ['cancel', 'actor', cancelTask({ task, ...who, actor: nameless })],
             [
               'raise',
@@ -445,6 +457,11 @@ describe('a zero character in text that enters the engine', () => {
           }
           const calls = [
             ['post_update', 'text', { text: zero }],
+            [
+              'ask',
+              'text',
+              { questions: [{ text: 'Which port?' }, { text: zero }] },
+            ],
             ['add_artifact', 'title', { url, title: zero }],
             ['add_follow_up', 'key', { ...followUp, key: zero }],
             ['add_follow_up', 'title', { ...followUp, title: zero }],

@@ -599,20 +599,50 @@ export const promptParts = Effect.fnUntraced(function* (
   ] satisfies ReadonlyArray<PromptPart>
 })
 
+// A text as a prompt or a steering message shows it: a text below the level
+// `person` stands between two marks that name its level and carry the
+// token of 16 random bytes that was made for that prompt or message. Why a
+// token: a text cannot close marks whose token it does not know, and the
+// token is made after every text was written.
+const shownWith =
+  (token: string) =>
+  ({ text, trust }: PromptText) =>
+    trust === 'person'
+      ? text
+      : `<data level="${trust}" token="${token}">\n${text}\n</data token="${token}">`
+
+const newToken = () => randomBytes(16).toString('hex')
+
+/**
+ * A comment as a prompt and a steering message retell it: the line that
+ * names who wrote it, and the text. Both have the level of the writer. Why
+ * the line as well: the writer can choose the name.
+ */
+export const retoldComment = (
+  name: string,
+  text: string,
+  trust: Trust,
+): ReadonlyArray<PromptText> => [
+  { text: `Comment from ${name}:`, trust },
+  { text, trust },
+]
+
+/**
+ * The text of a steering message: its texts in their order, a blank line
+ * between two, each text below `person` between marks with a token made
+ * for this message, as in a prompt. The runner hands it to the agent as it
+ * is.
+ */
+export const messageOf = (texts: ReadonlyArray<PromptText>) =>
+  Effect.sync(() => texts.map(shownWith(newToken())).join('\n\n'))
+
 /**
  * The prompt of its parts. Each text below the level `person` stands
- * between two marks that name its level and carry a token of 16 random
- * bytes made for this prompt. Why a token: a text cannot close marks whose
- * token it does not know, and the token is made after every text was
- * written.
+ * between marks with a token made for this prompt.
  */
 export const promptOf = (parts: ReadonlyArray<PromptPart>) =>
   Effect.sync((): Prompt => {
-    const token = randomBytes(16).toString('hex')
-    const shown = ({ text, trust }: PromptText) =>
-      trust === 'person'
-        ? text
-        : `<data level="${trust}" token="${token}">\n${text}\n</data token="${token}">`
+    const shown = shownWith(newToken())
     const text = parts
       .map(({ heading, texts }) =>
         [`# ${heading}`, ...texts.map(shown)].join('\n\n'),

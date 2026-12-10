@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The number of the question within its task, counted from 1 over all its runs."
+    },
+    "text": {
+      "type": "string",
+      "description": "The question, in the words of the agent."
+    }
+  },
+  "required": [
+    "number",
+    "text"
+  ],
+  "additionalProperties": false
+}
