@@ -934,6 +934,33 @@ describe('add_follow_up', () => {
         }),
       ),
   )
+  it.effect('counts a removed follow-up for the limit of the task', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* claimedImplement
+        for (let n = 1; n <= 50; n++) {
+          yield* call(attempt, 'add_follow_up', { ...followUp, key: `k${n}` })
+        }
+        const first = (yield* readThread(yield* Database, task)).find(
+          ({ type }) => type === 'follow_up.added',
+        )
+        yield* removePayload(task, first?.cursor ?? '', 'A secret.', alice)
+        const before = yield* countOf(task)
+        // The key of the removed one is free, and the task is still full.
+        for (const key of ['k1', 'k51']) {
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', { ...followUp, key }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'A task holds at most 50 follow-ups.',
+            },
+          )
+        }
+        assert.strictEqual(yield* countOf(task), before)
+      }),
+    ),
+  )
 })
 
 describe('the engine tools', () => {
