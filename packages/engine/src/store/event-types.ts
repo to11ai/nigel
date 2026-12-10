@@ -1237,7 +1237,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|removed_content|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:

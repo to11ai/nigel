@@ -100,12 +100,16 @@ export const defaults = {
   // The characters of the line of an open tool call in the part of a prompt
   // for earlier attempts, the newest open tool calls that it lists, the
   // last characters of the output of a failed action that a prompt holds,
-  // and the newest blocks of that output that it reads them from.
+  // the newest blocks of that output that it reads them from, the
+  // characters of a prompt with its marks, above which it is cut, and the
+  // first characters that a result keeps which the cut shortens.
   prompt: {
     callChars: 200,
     openCalls: 100,
     outputChars: 4000,
     outputBlocks: 100,
+    chars: 400_000,
+    resultChars: 2000,
   },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },

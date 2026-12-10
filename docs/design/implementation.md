@@ -242,6 +242,7 @@ type DecisionReason =
   | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'   // expression_error: also a value of `with` that a claim cannot work out
   | 'engine_fault'           // a background action failed every time
   | 'removed_content'        // the prompt of a run would hold a title, a body or a result that a removal emptied and no move has decided
+  | 'prompt_too_large'       // the thread cannot record the prompt of a run after its cut: it is longer than one stored content, or its events do not fit in `run.spec`
   | 'budget_tokens' | 'budget_money' | 'publish_failed' | 'no_runner'   // from 0.2
   | 'question_expired'       // from 0.3
   | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, interrupt_timeout, harness_version, tool_server,
@@ -318,7 +319,8 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Timeout of a gate that declares none | 7 d |
 | Timeout of an action | 30 min |
 | Rounds of a loop that declares no `max` | 3 |
-| Text given to a fresh session | 60,000 characters |
+| Text given to a fresh session | 400,000 characters with its marks, counted as code points; above that the engine leaves out updates and then shortens results |
+| What a result keeps that a prompt above its limit shortens | its first 2,000 characters, counted as code points |
 | The line of an open tool call in the part of a prompt for earlier attempts | 200 characters; a longer line is cut, and its last character, `…`, says so |
 | Open tool calls that the part of a prompt for earlier attempts lists | the newest 100; a line says how many older ones were left out, and `run.spec` does not list their events |
 | The end of the output of a failed action in a prompt | the last 4,000 characters of the newest 100 blocks, with characters counted as code points |

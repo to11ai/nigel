@@ -43,14 +43,20 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
  * is the reason of the decision that the task then needs:
  * `removed_content` when the prompt would hold a title, a body or a result
  * that a removal emptied and no move has decided, `expression_error` when a
- * value of `with` of the stage cannot be worked out. `evaluated` is then the
- * payload of the `condition.evaluated` that records the fault. Nothing was
- * written.
+ * value of `with` of the stage cannot be worked out, `prompt_too_large`
+ * when the thread cannot record the prompt after its cut: it is longer than
+ * one content, or its events do not fit in `run.spec`. `evaluated` is the
+ * payload of the `condition.evaluated` that records the fault of a value of
+ * `with`. Nothing was written.
  */
 export class SpecRefusedError extends Schema.TaggedError<SpecRefusedError>()(
   'SpecRefusedError',
   {
-    reason: Schema.Literals(['removed_content', 'expression_error']),
+    reason: Schema.Literals([
+      'removed_content',
+      'expression_error',
+      'prompt_too_large',
+    ]),
     stage: Schema.String,
     evaluated: Schema.optionalKey(eventTypes['condition.evaluated'].payload),
   },

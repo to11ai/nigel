@@ -8,6 +8,7 @@ import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
+import type { PromptLimits } from '../engine/prompt.ts'
 import { buildSpec, recordSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
@@ -24,6 +25,12 @@ export interface Claim {
   readonly providers: ReadonlyArray<string>
   /** For each harness type, the versions that the adapters of the runner name. */
   readonly harnesses: Readonly<Record<string, ReadonlyArray<string>>>
+}
+
+/** What a claim takes in the place of a default number. A test sets it. */
+export interface ClaimOptions {
+  /** The limits of the prompt of an agent run. */
+  readonly prompt?: PromptLimits
 }
 
 /** What the runner gets for the attempt that its claim started. */
@@ -49,7 +56,8 @@ export interface Claimed {
  * try has come, and that its task wants, and writes nothing for the others.
  * It gives nothing when it finds none. The change that takes the run builds
  * its spec and appends `run.spec` after `run.started`. A spec that cannot be
- * built starts no run: because the prompt would hold removed content, or
+ * built or recorded starts no run: because the prompt would hold removed
+ * content, because the thread cannot record the prompt after its cut, or
  * because a value of `with` cannot be worked out, and then the change
  * appends the `condition.evaluated` of the fault. The task needs a decision,
  * which cancels the queued run, and the claim goes on with the next run.
@@ -64,7 +72,7 @@ export interface Claimed {
  * harness that holds a zero character, are a `RunnerInputError`, and
  * nothing is claimed.
  */
-export const claimRun = (claim: Claim) =>
+export const claimRun = (claim: Claim, options: ClaimOptions = {}) =>
   Effect.gen(function* () {
     if (claim.runner === '') {
       return yield* new RunnerInputError({
@@ -109,12 +117,22 @@ export const claimRun = (claim: Claim) =>
             return undefined
           }
           const attempt = (run.attempt ?? 0) + 1
+          // Why the payload of `run.spec` before the run starts: a spec
+          // that the thread cannot record refuses the claim, and nothing
+          // of the attempt is written then.
           const built = yield* buildSpec(
             context,
             run,
             attempt,
             claim.harnesses,
+            options.prompt,
           ).pipe(
+            Effect.flatMap((spec) =>
+              Effect.map(recordSpec(context, spec, run.stage), (record) => ({
+                ...spec,
+                record,
+              })),
+            ),
             Effect.catchTag('SpecRefusedError', (refused) =>
               Effect.gen(function* () {
                 if (refused.evaluated !== undefined) {
@@ -153,7 +171,7 @@ export const claimRun = (claim: Claim) =>
           })
           yield* append({
             type: 'run.spec',
-            payload: yield* recordSpec(context, built),
+            payload: built.record,
             actor: engine,
             run: run.id,
             attempt,

@@ -3,11 +3,16 @@ import { assert, describe, it } from '@effect/vitest'
 import { Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { RunSpec } from '../../src/definition/run-spec.ts'
+import { validateDefinition } from '../../src/definition/validate.ts'
+import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask, raiseBudget } from '../../src/engine/move.ts'
+import type { PromptLimits } from '../../src/engine/prompt.ts'
 import { retryTask } from '../../src/engine/retry.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
+import { claimRun } from '../../src/runs/claim.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import type { Event } from '../../src/store/event.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -18,6 +23,7 @@ import {
   newTask,
   signal,
   succeed,
+  withProcess,
 } from '../helpers/engine.ts'
 import {
   call,
@@ -25,8 +31,10 @@ import {
   claimed,
   passing,
   report,
+  runner,
   submit,
 } from '../helpers/runner.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // A plan, an approval by a person, two actions and a review. `lint` stands
@@ -327,7 +335,7 @@ describe('the prompt of an agent run', () => {
       ),
   )
 
-  it.effect('is not cut', () =>
+  it.effect('holds a long body whole below its limit', () =>
     withStore(() =>
       Effect.gen(function* () {
         const { project } = yield* applyProcess(process)
@@ -1355,6 +1363,469 @@ describe('the parts that retell the thread', () => {
               held.filter((index) => index !== mark),
             ),
           )
+        }),
+      ),
+  )
+})
+
+describe('a prompt above its limit', () => {
+  // The characters of a text, as the limit counts them.
+  const chars = (text: string) => Array.from(text).length
+
+  const textOf = (attempt: { readonly spec: RunSpec }) =>
+    attempt.spec.kind === 'agent' ? attempt.spec.prompt : ''
+
+  // A prompt without the token of its marks, which is made for each prompt.
+  const plain = (text: string) =>
+    text.replace(/token="[0-9a-f]{32}"/gu, 'token=""')
+
+  // Claims the queued run of the task as `runner`, with limits of a prompt
+  // in the place of the default ones.
+  const claimWith = (task: string, limits: Partial<PromptLimits>) =>
+    Effect.gen(function* () {
+      const reply = yield* claimRun(runner, {
+        prompt: { ...defaults.prompt, ...limits },
+      })
+      if (reply?.task !== task) {
+        return yield* Effect.die(
+          new Error(`the claim did not take the run of ${task}`),
+        )
+      }
+      return reply
+    })
+
+  const posted = [
+    'Read the code.',
+    'Found the router in src/app.ts.',
+    'Half of the plan stands.',
+  ] as const
+
+  // A task whose first run of `plan` failed: it posted three updates, and a
+  // person commented between the second and the third. An owner retried, so
+  // the prompt of the run that is queued holds all of them.
+  const retried = (project: string) =>
+    Effect.gen(function* () {
+      const { id: task } = yield* createTask(newTask(project))
+      const first = yield* claimOf(task)
+      yield* call(first, 'post_update', { text: posted[0] })
+      yield* call(first, 'post_update', { text: posted[1] })
+      yield* commentTask({
+        task,
+        text: 'Keep the old route.',
+        writer: 'person',
+        actor: alice,
+      })
+      yield* call(first, 'post_update', { text: posted[2] })
+      yield* report(first, { state: 'failed', reason: 'setup_failed' })
+      yield* TestClock.adjust(Duration.seconds(1))
+      yield* retryTask({ task, writer: 'person', actor: alice })
+      return task
+    })
+
+  const update = (text: string): ReadonlyArray<Marked> => [
+    { level: 'person', text: 'Update from planner:' },
+    { level: 'agent', text },
+  ]
+  const comment: ReadonlyArray<Marked> = [
+    { level: 'person', text: 'Comment from alice:' },
+    { level: 'person', text: 'Keep the old route.' },
+  ]
+  const notesOf = (attempt: { readonly spec: RunSpec }) =>
+    paragraphsOf(read(textOf(attempt)), '# Decisions and notes')
+
+  it.effect(
+    'holds a prompt at its limit whole, and leaves out the oldest updates of one above it, with a line that counts them',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const whole = yield* claimWith(yield* retried(project), {})
+          assert.deepStrictEqual(notesOf(whole), [
+            ...update(posted[0]),
+            ...update(posted[1]),
+            ...comment,
+            ...update(posted[2]),
+          ])
+          const length = chars(textOf(whole))
+          const atLimit = yield* claimWith(yield* retried(project), {
+            chars: length,
+          })
+          assert.strictEqual(plain(textOf(atLimit)), plain(textOf(whole)))
+
+          // One character less than the prompt takes: the oldest update
+          // goes, and that is enough.
+          const task = yield* retried(project)
+          const above = yield* claimWith(task, { chars: length - 1 })
+          assert.deepStrictEqual(notesOf(above), [
+            {
+              level: 'person',
+              text: '(1 older update of this stage was left out)',
+            },
+            ...update(posted[1]),
+            ...comment,
+            ...update(posted[2]),
+          ])
+          assert.isBelow(chars(textOf(above)), length)
+          // run.spec names no event of the update that was left out.
+          const events = yield* threadOf(task)
+          const [oldest, ...newer] = events
+            .filter((event) => event.type === 'update.posted')
+            .map((event) => event.cursor)
+          const listed =
+            (
+              events.find(
+                (event) => event.type === 'run.spec' && event.run === above.run,
+              )?.payload as { events?: ReadonlyArray<string> } | undefined
+            )?.events ?? []
+          assert.notInclude(listed, oldest)
+          assert.includeMembers([...listed], newer)
+
+          // One character less than that prompt takes: two updates go. The
+          // line stays the first of its part, and the comment of a person
+          // stays.
+          const two = yield* claimWith(yield* retried(project), {
+            chars: chars(textOf(above)) - 1,
+          })
+          assert.deepStrictEqual(notesOf(two), [
+            {
+              level: 'person',
+              text: '(2 older updates of this stage were left out)',
+            },
+            ...comment,
+            ...update(posted[2]),
+          ])
+
+          // A limit that nothing fits: every update goes, also the two
+          // that are not read for such a limit, and the rest of the prompt
+          // is sent as it is.
+          const none = yield* claimWith(yield* retried(project), { chars: 1 })
+          assert.deepStrictEqual(notesOf(none), [
+            {
+              level: 'person',
+              text: '(3 older updates of this stage were left out)',
+            },
+            ...comment,
+          ])
+          const others = (attempt: { readonly spec: RunSpec }) =>
+            read(textOf(attempt)).parts.filter(
+              ({ heading }) => heading !== '# Decisions and notes',
+            )
+          assert.deepStrictEqual(others(none), others(whole))
+        }),
+      ),
+  )
+
+  // The results of `plan` and of `test`. The one of `test` is the longest,
+  // and `plan` stands before it in the definition. Each emoji is one
+  // character and two UTF-16 units. The keys of each result stand in the
+  // order in which the database gives them.
+  const longPlan = { plan: '😀'.repeat(3000) }
+  const longTest = { ok: true, log: 'y'.repeat(4000), exit_code: 0 }
+  const lintResult = { ok: true, warnings: 0, exit_code: 0 }
+
+  // A task at `review` whose first run of the stage posted an update and
+  // failed, and that an owner retried after a comment.
+  const reviewRetried = (project: string) =>
+    Effect.gen(function* () {
+      const { id: task } = yield* createTask(newTask(project))
+      yield* succeed(task, longPlan)
+      yield* approve(task, 'approval')
+      yield* succeed(task, longTest)
+      yield* succeed(task, lintResult)
+      const first = yield* claimOf(task)
+      yield* call(first, 'post_update', { text: posted[0] })
+      yield* report(first, { state: 'failed', reason: 'setup_failed' })
+      yield* commentTask({
+        task,
+        text: 'Keep the old route.',
+        writer: 'person',
+        actor: alice,
+      })
+      yield* TestClock.adjust(Duration.seconds(1))
+      yield* retryTask({ task, writer: 'person', actor: alice })
+      return task
+    })
+
+  const jsonOf = (result: unknown) => JSON.stringify(result, null, 2)
+  const resultsIn = (attempt: { readonly spec: RunSpec }) =>
+    paragraphsOf(read(textOf(attempt)), '# Earlier results')
+
+  // The paragraphs of results with the result of each of `stages`
+  // shortened: its first 2,000 characters, then the line that names its
+  // length.
+  const shortening = (
+    paragraphs: ReadonlyArray<Marked>,
+    stages: Readonly<Record<string, unknown>>,
+  ) =>
+    paragraphs.flatMap((paragraph) => {
+      const stage = Object.keys(stages).find(
+        (name) => jsonOf(stages[name]) === paragraph.text,
+      )
+      if (stage === undefined) return [paragraph]
+      const all = Array.from(paragraph.text)
+      return [
+        { level: paragraph.level, text: all.slice(0, 2000).join('') },
+        {
+          level: 'person',
+          text: `(the result of ${stage} has ${all.length} characters, and these are its first 2000; \`get_task\` returns it whole)`,
+        },
+      ]
+    })
+
+  it.effect(
+    'shortens the results of a prompt that is above its limit without its updates, the longest first, and cuts nothing else',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const whole = yield* claimWith(yield* reviewRetried(project), {})
+          const results = resultsIn(whole)
+          assert.includeDeepMembers(results, [
+            { level: 'agent', text: jsonOf(longPlan) },
+            { level: 'external', text: jsonOf(longTest) },
+            { level: 'external', text: jsonOf(lintResult) },
+          ])
+          assert.deepStrictEqual(notesOf(whole), [
+            ...update(posted[0]),
+            ...comment,
+          ])
+
+          // One character less than the prompt takes: the update goes, and
+          // no result is shortened.
+          const noUpdate = yield* claimWith(yield* reviewRetried(project), {
+            chars: chars(textOf(whole)) - 1,
+          })
+          assert.deepStrictEqual(resultsIn(noUpdate), results)
+          assert.deepStrictEqual(notesOf(noUpdate), [
+            {
+              level: 'person',
+              text: '(1 older update of this stage was left out)',
+            },
+            ...comment,
+          ])
+
+          // One character less than that: the longest result is shortened,
+          // and that is enough.
+          const task = yield* reviewRetried(project)
+          const one = yield* claimWith(task, {
+            chars: chars(textOf(noUpdate)) - 1,
+          })
+          assert.deepStrictEqual(
+            resultsIn(one),
+            shortening(results, { test: longTest }),
+          )
+          assert.deepStrictEqual(notesOf(one), notesOf(noUpdate))
+          // run.spec names the events of the shortened result.
+          const events = yield* threadOf(task)
+          const testRun = events.find(
+            (event) =>
+              event.type === 'run.queued' &&
+              (event.payload as { stage?: string }).stage === 'test',
+          )?.run
+          const listed =
+            (
+              events.find(
+                (event) => event.type === 'run.spec' && event.run === one.run,
+              )?.payload as { events?: ReadonlyArray<string> } | undefined
+            )?.events ?? []
+          assert.includeMembers(
+            [...listed],
+            events
+              .filter(
+                (event) =>
+                  event.run === testRun &&
+                  ['run.ended', 'result.submitted'].includes(event.type),
+              )
+              .map((event) => event.cursor),
+          )
+
+          // One character less than that: the next longest result is
+          // shortened as well. The short result of `lint` and the answer
+          // at the gate stay whole.
+          const both = shortening(results, { test: longTest, plan: longPlan })
+          const two = yield* claimWith(yield* reviewRetried(project), {
+            chars: chars(textOf(one)) - 1,
+          })
+          assert.deepStrictEqual(resultsIn(two), both)
+
+          // A limit that nothing fits: the prompt is sent as it is after
+          // both steps, with the comment of a person and every other part
+          // whole.
+          const none = yield* claimWith(yield* reviewRetried(project), {
+            chars: 1,
+          })
+          assert.strictEqual(plain(textOf(none)), plain(textOf(two)))
+          assert.deepStrictEqual(notesOf(none).slice(1), comment)
+        }),
+      ),
+  )
+
+  it.effect(
+    'leaves whole the payload that a person sent at a signal gate, and shortens the result of an agent next to it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    gate:
+      needs: plan
+      signal: {}
+    implement:
+      needs: gate
+      agent: builder
+      prompt: Implement the plan.
+`)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* succeed(task, longPlan)
+          // The payload is longer than the plan, so it would be the first
+          // result that the cut shortens.
+          const sent = { notes: 'n'.repeat(5000) }
+          yield* signal(task, 'gate', sent)
+          const implement = yield* claimWith(task, { chars: 1 })
+          assert.deepStrictEqual(
+            resultsIn(implement).filter(({ text }) => !text.startsWith('## ')),
+            [
+              ...shortening([{ level: 'agent', text: jsonOf(longPlan) }], {
+                plan: longPlan,
+              }),
+              // The result of a signal gate holds what was sent as its
+              // `payload`.
+              { level: 'person', text: jsonOf({ payload: sent }) },
+            ],
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'leaves a result whole that its shortened form would not make smaller',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          // The result has 2,015 characters: the line that names its
+          // length takes more than the 15 that the cut would save.
+          const { id: task } = yield* createTask(newTask(project))
+          const barely = { plan: 'p'.repeat(2000) }
+          yield* succeed(task, barely)
+          yield* approve(task, 'approval')
+          yield* succeed(task, lintResult)
+          yield* succeed(task, lintResult)
+          const review = yield* claimWith(task, { chars: 1 })
+          assert.deepInclude(resultsIn(review), {
+            level: 'agent',
+            text: jsonOf(barely),
+          })
+        }),
+      ),
+  )
+})
+
+describe('a prompt that the thread cannot record', () => {
+  const onlyPlan = `process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+`
+
+  const commented = (task: string, text: string, count: number) =>
+    Effect.forEach(
+      Array.from({ length: count }),
+      () => commentTask({ task, text, writer: 'person', actor: alice }),
+      { discard: true },
+    )
+
+  // Asserts that the claim took nothing, cancelled the queued run of `plan`
+  // and made the task need a decision with `prompt_too_large`.
+  const assertRefused = (task: string) =>
+    Effect.gen(function* () {
+      assert.isUndefined(yield* claim())
+      const thread = yield* threadOf(task)
+      const run = thread.find(({ type }) => type === 'run.queued')?.run
+      assert.deepStrictEqual(
+        thread.filter((event) => event.run === run).map(({ type }) => type),
+        ['run.queued', 'run.ended'],
+      )
+      const last = thread.at(-1)
+      assert.strictEqual(last?.type, 'task.needs_decision')
+      assert.deepStrictEqual(last?.payload, {
+        reason: 'prompt_too_large',
+        stage: 'plan',
+      })
+      // The second claim finds no run that waits.
+      assert.isUndefined(yield* claim())
+      assert.lengthOf(yield* threadOf(task), thread.length)
+    })
+
+  it.effect(
+    'makes the task need a decision when its prompt is longer than one content, which the cut cannot change for the text of a person',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(onlyPlan)
+          const { id: task } = yield* createTask(newTask(project))
+          // 257 comments of 64 KB are more than the 16 MB of one content.
+          const { textBytes } = defaults.comment
+          const count = Math.floor(defaults.content.bytes / textBytes) + 1
+          yield* commented(task, 'c'.repeat(textBytes), count)
+          yield* assertRefused(task)
+        }),
+      ),
+  )
+
+  it.effect(
+    'makes the task need a decision when the events of its prompt do not fit in run.spec',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          // A definition that gives a run almost as much as one event
+          // holds: the longest setup command that the check accepts, in
+          // steps of 1 KB. The command is a text of double quotes, each 1
+          // byte in the file and 2 bytes in an event, so the file stays
+          // below its own limit.
+          const files = withProcess(yield* fixtureFiles, onlyPlan)
+          const withSetup = (bytes: number) => ({
+            ...files,
+            'environments/docker-node.yaml': `sandbox: docker\nsetup:\n  - '${'"'.repeat(bytes / 2)}'\n`,
+          })
+          let bytes = defaults.thread.payload
+          while (
+            validateDefinition(withSetup(bytes)).problems.some(
+              ({ code }) => code === 'limit',
+            )
+          ) {
+            bytes -= 1024
+          }
+          const { project } = yield* applyFiles(withSetup(bytes))
+
+          // What one event has left next to the run.spec of a task
+          // without a comment.
+          const { id: plain } = yield* createTask(newTask(project))
+          const claimed = yield* claimOf(plain)
+          const spec = (yield* threadOf(plain)).find(
+            (event) => event.type === 'run.spec' && event.run === claimed.run,
+          )
+          const room =
+            defaults.thread.payload -
+            Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
+          assert.isAbove(room, 0)
+
+          // Each comment adds a cursor of at least 11 characters with its
+          // quotes and a comma.
+          const { id: task } = yield* createTask(newTask(project))
+          yield* commented(task, 'Keep it small.', Math.ceil(room / 14) + 1)
+          yield* assertRefused(task)
         }),
       ),
   )
