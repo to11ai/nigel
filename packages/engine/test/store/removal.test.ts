@@ -1306,7 +1306,7 @@ describe('a removal deletes stored content', () => {
 
 describe('a removal of follow_up.added', () => {
   it.effect(
-    'empties its key, leaves the key in no table, and a repeat of the key still gives the first reply',
+    'leaves its key in no table, also not as a digest, and frees the key',
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
@@ -1324,21 +1324,50 @@ describe('a removal of follow_up.added', () => {
           )
           yield* removePayload(task, added?.cursor ?? '', 'A secret.', alice)
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+          // The key is free: a call with it records a new follow-up.
           const before = (yield* readThread(yield* Database, task)).length
           assert.deepStrictEqual(
             yield* call(attempt, 'add_follow_up', followUp),
             reply,
           )
-          assert.strictEqual(
-            (yield* readThread(yield* Database, task)).length,
-            before,
-          )
+          const thread = yield* readThread(yield* Database, task)
+          assert.strictEqual(thread.length, before + 1)
+          assert.deepInclude(thread.at(-1), {
+            type: 'follow_up.added',
+            payload: { ...followUp, stage: 'plan' },
+          })
         }),
       ),
   )
 })
 
-// The tables of the database that hold a text in a row.
+describe('the check that no table holds a removed text', () => {
+  it.effect('names a table that holds the SHA-256 of the text', () =>
+    withStore(({ owner }) =>
+      Effect.gen(function* () {
+        const secret = '[REDACTED:sk-secret]'
+        const { task } = yield* createProjectAndTask
+        const run = yield* queuedRun(task)
+        assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        yield* steer(owner, {
+          task,
+          run,
+          number: 1,
+          kind: 'comment',
+          text: `digest ${sha256(secret)}`,
+        })
+        assert.deepStrictEqual(yield* tablesHolding(owner, secret), [
+          'steering',
+        ])
+      }),
+    ),
+  )
+})
+
+// The tables of the database that hold a text in a row, as it is or as its
+// SHA-256 without a salt. Why the digest: a text can be short, and a reader
+// of the database could hash guesses of it against a digest that stayed (see
+// "A hash that cannot be guessed" in docs/design/tasks-and-process.md).
 const tablesHolding = (owner: Statements, text: string) =>
   Effect.gen(function* () {
     const tables = yield* owner.query(
@@ -1349,8 +1378,8 @@ const tablesHolding = (owner: Statements, text: string) =>
     for (const { tablename } of tables) {
       const [row] = yield* owner.query(
         `select count(*)::int as n from "${String(tablename)}" t
-          where strpos(t::text, $1) > 0`,
-        [text],
+          where strpos(t::text, $1) > 0 or strpos(t::text, $2) > 0`,
+        [text, sha256(text)],
       )
       if (Number(row?.n) > 0) holding.push(String(tablename))
     }
@@ -1559,15 +1588,44 @@ describe('a removal reaches the prompts', () => {
           const removal = (yield* newestOf(task, 'payload.removed'))
             ?.payload as PayloadOf<'payload.removed'>
           assert.deepStrictEqual(removal.kept as unknown, structure)
-          assert.deepStrictEqual(removal.prompts, [
-            { run: review.run, attempt: review.attempt },
-          ])
+          assert.deepStrictEqual(
+            { prompts: removal.prompts, runs: removal.runs },
+            {
+              prompts: [{ run: review.run, attempt: review.attempt }],
+              runs: [review.run],
+            },
+          )
           const after = yield* promptOf(owner, task, review.run)
           assert.strictEqual(after.stored, 0)
           assert.notInclude(
             yield* tablesHolding(owner, 'Review the plan.'),
             'contents',
           )
+        }),
+      ),
+  )
+
+  it.effect(
+    'after its run.spec was removed names the run whose prompt held the event, from the list that the removal of the run.spec kept',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, review } = yield* atReview('Add GET /health.')
+          const spec = yield* newestOf(task, 'run.spec', review.run)
+          yield* remove(task, spec?.cursor ?? '')
+          // The removal of the run.spec is removed as well, so the list
+          // lies in the removal event of that removal.
+          const first = yield* newestOf(task, 'payload.removed')
+          yield* remove(task, first?.cursor ?? '')
+          const submitted = yield* newestOf(task, 'result.submitted')
+          yield* remove(task, submitted?.cursor ?? '')
+          const removal = (yield* newestOf(task, 'payload.removed'))
+            ?.payload as PayloadOf<'payload.removed'>
+          assert.deepStrictEqual(
+            { prompts: removal.prompts, runs: removal.runs },
+            { prompts: [], runs: [review.run] },
+          )
+          assert.strictEqual(yield* transcriptOf(owner, review), 'unwanted')
         }),
       ),
   )
