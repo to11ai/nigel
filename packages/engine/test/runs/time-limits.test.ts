@@ -276,6 +276,57 @@ describe('a stop at the limit of the task', () => {
   )
 })
 
+describe('a raise while a run works', () => {
+  it.effect(
+    'runs the entry again when the run stops at the limit that the task had before the raise',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyBudgets({
+            project: 'budget: { duration: 10m }',
+          })
+          const { id } = yield* createTask(newTask(project))
+          yield* moveTo(id, 'check')
+          const check = yield* claimOf(id)
+          assert.strictEqual(check.spec.timeLimitOf, 'task')
+          yield* raise(id, minutes(30))
+          const from = yield* countOf(id)
+          yield* report(
+            check,
+            { state: 'failed', reason: 'timeout' },
+            minutes(10),
+          )
+          // The raise already decided: 20 min are left, and a new run of the
+          // entry is queued with the same key.
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(from), [
+            {
+              type: 'run.ended',
+              payload: {
+                state: 'failed',
+                reason: 'timeout',
+                active_ms: minutes(10),
+                usage: { tokens: [] },
+              },
+            },
+            {
+              type: 'run.queued',
+              payload: { stage: 'check', entry: 1, kind: 'action' },
+            },
+          ])
+          const again = yield* claimOf(id)
+          assert.strictEqual(
+            (yield* runRowOf(again.run))?.key,
+            (yield* runRowOf(check.run))?.key,
+          )
+          assert.deepInclude(again.spec, {
+            timeLimitMs: minutes(20),
+            timeLimitOf: 'task',
+          })
+        }),
+      ),
+  )
+})
+
 describe('a stop at the limit of a run', () => {
   it.effect(
     'fails the run and needs run_failed:budget_time for an agent run and run_failed:timeout for an action',

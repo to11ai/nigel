@@ -48,13 +48,11 @@ export const walkTask = (task: string) => withTask(task, walk)
  * Takes the task of the change on, as far as it can go by itself. After a
  * move, `moved` is the stage that the move put the task at: its entry and
  * the entries of the loops around it are the decision of a person, and the
- * limit of entries does not refuse them. After a raise, `raised` is true: a
- * run that stopped at the limit of the task is run again.
+ * limit of entries does not refuse them.
  */
 export const walk = Effect.fnUntraced(function* (
   context: TaskContext,
   moved?: GraphStage,
-  raised = false,
 ) {
   const { tx, task, append, save } = context
   // A task that is finished, cancelled or needs a decision is left alone,
@@ -119,11 +117,12 @@ export const walk = Effect.fnUntraced(function* (
       }
       if (live.has(run.state)) return
       // A run that stopped at the limit of the task needs a decision with
-      // `budget_time`. After a raise a new run of the entry is queued, after
-      // the check of the budget. Why not the check alone: a runner can
-      // count a little less than the limit at which it stopped the run.
+      // `budget_time`. Once a raise came after its last claim, before or
+      // after the stop, a new run of the entry is queued, after the check of
+      // the budget. Why not the check alone: a runner can count a little
+      // less than the limit at which it stopped the run.
       if (stoppedAtTaskLimit(run)) {
-        if (!raised) {
+        if (!run.raisedSinceClaim) {
           return yield* needDecision(context, 'budget_time', at.name)
         }
         yield* queue(context, state, snapshot, at, kind, entered)
@@ -482,9 +481,18 @@ const latestRun = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const [row] = yield* tx.query(
-    `select state, reason, result, time_limit_of from runs
-      where task = $1 and stage = $2 and entry = $3
-      order by id desc limit 1`,
+    `select r.state, r.reason, r.result, r.time_limit_of,
+            exists (
+              select 1 from events raised
+               where raised.task = r.task and raised.type = 'budget.raised'
+                 and raised.position > (
+                   select max(started.position) from events started
+                    where started.task = r.task and started.run = r.id
+                      and started.type = 'run.started')
+            ) as raised_since_claim
+       from runs r
+      where r.task = $1 and r.stage = $2 and r.entry = $3
+      order by r.id desc limit 1`,
     [task, stage, entry],
   )
   if (row === undefined) return undefined
@@ -493,6 +501,8 @@ const latestRun = Effect.fnUntraced(function* (
     reason: row.reason === null ? undefined : String(row.reason),
     result: row.result as unknown,
     timeLimitOf: row.time_limit_of as TimeLimit['timeLimitOf'] | null,
+    /** Whether a raise came after the last claim of the run. */
+    raisedSinceClaim: row.raised_since_claim === true,
   }
 })
 

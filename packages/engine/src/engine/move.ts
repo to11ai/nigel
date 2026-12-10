@@ -201,7 +201,7 @@ export const raiseBudget = (input: TaskRaise) =>
       ])
       if (state.state === 'needs_decision' && row?.reason === 'budget_time') {
         yield* save({ state: 'open', reason: null })
-        yield* walk(context, undefined, true)
+        yield* walk(context)
       }
     }),
   )
