@@ -6,8 +6,10 @@ import { Effect } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
-import type { Trust } from '../store/event.ts'
+import type { Actor, Event, Trust } from '../store/event.ts'
+import { isObject, withStructure } from '../store/structure.ts'
 import type { Task } from '../store/task.ts'
+import { eventColumns, eventOf } from '../store/thread.ts'
 import { SpecRefusedError } from './errors.ts'
 import { byStage, isDecidable, type ProcessState } from './state.ts'
 import type { TextTrust } from './trust.ts'
@@ -174,10 +176,291 @@ const earlierAttempts = Effect.fnUntraced(function* (
   } satisfies PromptPart
 })
 
+/** An event of the thread with its position. */
+interface Placed {
+  readonly position: number
+  readonly event: Event
+}
+
+/**
+ * The events of a task that `condition` selects, oldest first, each one that
+ * a removal emptied with the structure that the removal kept and the member
+ * `removed`, and every removal event of the task. Why the removal events:
+ * they hold that structure. `condition` reads the event as `e`, the task as
+ * `$1` and `params` from `$2` on.
+ */
+const structured = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  condition: string,
+  params: ReadonlyArray<unknown>,
+) {
+  const rows = yield* tx.query(
+    `select ${eventColumns} from events e
+      where e.task = $1 and (e.type = 'payload.removed' or (${condition}))
+      order by e.position`,
+    [task, ...params],
+  )
+  // Why by index: `withStructure` gives each event in its place.
+  return withStructure(rows.map(eventOf)).map(
+    (event, index): Placed => ({
+      position: Number(rows[index]?.position),
+      event,
+    }),
+  )
+})
+
+// The members of the payload of an event, and none for another value.
+const membersOf = (event: Event): Readonly<Record<string, unknown>> =>
+  isObject(event.payload) ? event.payload : {}
+
+// Whether a removal emptied the payload of an event that `structured` read.
+const wasRemoved = (event: Event) => isObject(membersOf(event).removed)
+
+const nameOf = (actor: Actor) => actor.name ?? actor.id
+
+const placedEvent = ({ position, event }: Placed): PromptEvent => ({
+  position,
+  cursor: event.cursor,
+})
+
+/**
+ * The end of the output of the run that handed in the latest result of an
+ * action: the last `defaults.prompt.outputChars` characters of the output
+ * of the attempt that ended it, after a line that says whether that is the
+ * whole output. A block whose payload a removal emptied, and the mark of
+ * output that the runner left out, stand as a line in their place, and
+ * they count no character. A removed block stops no claim. Why: the output
+ * is no text that the task needs.
+ */
+const outputEnd = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  stage: string,
+) {
+  const [ended] = yield* tx.query(
+    `select e.run, e.attempt from events e join runs r on r.id = e.run
+      where e.task = $1 and e.type = 'run.ended' and r.state = 'succeeded'
+        and r.stage = $2
+      order by e.position desc
+      limit 1`,
+    [task, stage],
+  )
+  if (ended === undefined) return undefined
+  const { outputChars } = defaults.prompt
+  const ofAttempt = `e.run = $2 and e.attempt = $3 and e.type = 'action.output'`
+  // The blocks whose later blocks hold fewer characters than the end.
+  const read = yield* structured(
+    tx,
+    task,
+    `${ofAttempt} and e.position in (
+       select position from (
+         select position,
+                coalesce(sum(char_length(payload ->> 'text')) over (
+                  order by position desc
+                  rows between unbounded preceding and 1 preceding), 0)
+                  as later
+           from events
+          where task = $1 and run = $2 and attempt = $3
+            and type = 'action.output') as output
+        where later < $4)`,
+    [ended.run, ended.attempt, outputChars],
+  )
+  const blocks = read.filter(({ event }) => event.type === 'action.output')
+  if (blocks.length === 0) return undefined
+  const [counted] = yield* tx.query(
+    `select count(*) as blocks from events e where e.task = $1 and ${ofAttempt}`,
+    [task, ended.run, ended.attempt],
+  )
+  const texts: Array<PromptText> = []
+  let text = ''
+  const flush = () => {
+    if (text !== '') texts.push({ text, trust: 'external' })
+    text = ''
+  }
+  for (const { event } of blocks) {
+    const block = membersOf(event)
+    if (wasRemoved(event)) {
+      flush()
+      texts.push(person('(a part of the output was removed)'))
+    } else if (typeof block.text === 'string') {
+      text += block.text
+    } else {
+      flush()
+      texts.push(
+        person(`(the runner left out ${block.left_out} bytes of the output)`),
+      )
+    }
+  }
+  flush()
+  // Only the oldest block can reach beyond the end, and it lies in the
+  // first text: a removed block and a mark count no character.
+  const shown = texts.reduce(
+    (sum, { text, trust }) =>
+      trust === 'person' ? sum : sum + Array.from(text).length,
+    0,
+  )
+  const [first] = texts
+  if (shown > outputChars && first !== undefined) {
+    texts[0] = {
+      ...first,
+      text: Array.from(first.text)
+        .slice(shown - outputChars)
+        .join(''),
+    }
+  }
+  const cut = shown > outputChars || Number(counted?.blocks) > blocks.length
+  return {
+    texts: [
+      person(
+        cut
+          ? `The last ${outputChars} characters of the output of ${stage}:`
+          : `The output of ${stage}:`,
+      ),
+      ...texts,
+    ],
+    events: blocks
+      .filter(({ event }) => typeof membersOf(event).text === 'string')
+      .map(placedEvent),
+  }
+})
+
+const recordNone =
+  'The follow-ups above are recorded on this task. Record none of them again with `add_follow_up`.'
+
+/**
+ * The parts that retell the thread, each left out when it has no entry.
+ * `# Decisions and notes` holds, oldest first, each answer at an approval
+ * that has a note, every comment, and every update of a run of the stage of
+ * the run, in any entry of it. Why that stage alone: what another stage
+ * must know is in its result. `# Follow-ups` holds every follow-up of the
+ * task. A comment and a note have the level of their event, and an update
+ * and a follow-up the level `agent`. An entry whose payload a removal
+ * emptied stands as a line that says so, with the actor, the gate or the
+ * stage that the removal kept, and its event is not listed.
+ */
+const threadParts = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  run: string,
+) {
+  const read = yield* structured(
+    tx,
+    task,
+    `e.type in ('gate.answered', 'comment.added', 'follow_up.added')
+     or (e.type = 'update.posted' and e.run in (
+           select r.id from runs r join runs own on own.id = $2
+            where r.task = $1 and r.stage = own.stage))`,
+    [run],
+  )
+  const removals = new Map(
+    read
+      .filter(({ event }) => event.type === 'payload.removed')
+      .map(({ event }) => [event.cursor, membersOf(event)]),
+  )
+  // Whether the removal of an answer emptied its note. Why the copy of the
+  // answer in the gates: the removal empties it only for a note or a
+  // payload, and an approval holds no payload.
+  const noteRemoved = (event: Event) => {
+    const mark = membersOf(event).removed
+    const emptied = isObject(mark)
+      ? removals.get(String(mark.cursor))?.emptied
+      : undefined
+    return (
+      Array.isArray(emptied) &&
+      emptied.some((copy) => isObject(copy) && copy.what === 'gate_answer')
+    )
+  }
+  const notes = {
+    texts: [] as Array<PromptText>,
+    events: [] as Array<PromptEvent>,
+  }
+  const followUps = {
+    texts: [] as Array<PromptText>,
+    events: [] as Array<PromptEvent>,
+  }
+  for (const placed of read) {
+    const { event } = placed
+    const payload = membersOf(event)
+    const name = nameOf(event.actor)
+    const removed = wasRemoved(event)
+    const held = (to: typeof notes, line: string, text: PromptText) => {
+      to.texts.push(person(line), text)
+      to.events.push(placedEvent(placed))
+    }
+    switch (event.type) {
+      case 'gate.answered': {
+        if (payload.state !== 'approved' && payload.state !== 'rejected') break
+        const decided = `${name} ${payload.state} the gate ${String(payload.gate)}`
+        if (!removed && typeof payload.note === 'string') {
+          held(notes, `${decided} with a note:`, {
+            text: payload.note,
+            trust: event.trust,
+          })
+        } else if (removed && noteRemoved(event)) {
+          notes.texts.push(person(`${decided}. (The note was removed.)`))
+        }
+        break
+      }
+      case 'comment.added':
+        if (removed)
+          notes.texts.push(person(`(a comment from ${name} was removed)`))
+        else {
+          held(notes, `Comment from ${name}:`, {
+            text: String(payload.text),
+            trust: event.trust,
+          })
+        }
+        break
+      case 'update.posted':
+        if (removed)
+          notes.texts.push(person(`(an update from ${name} was removed)`))
+        else {
+          held(notes, `Update from ${name}:`, {
+            text: String(payload.text),
+            trust: 'agent',
+          })
+        }
+        break
+      case 'follow_up.added': {
+        const stage = String(payload.stage)
+        if (removed) {
+          followUps.texts.push(
+            person(`(a follow-up from ${stage} was removed)`),
+          )
+        } else {
+          held(followUps, `Follow-up from ${stage}:`, {
+            text: `${String(payload.key)}: ${String(payload.title)}`,
+            trust: 'agent',
+          })
+        }
+        break
+      }
+    }
+  }
+  return [
+    ...(notes.texts.length === 0
+      ? []
+      : [{ heading: 'Decisions and notes', ...notes }]),
+    ...(followUps.texts.length === 0
+      ? []
+      : [
+          {
+            heading: 'Follow-ups',
+            texts: [...followUps.texts, person(recordNone)],
+            events: followUps.events,
+          },
+        ]),
+  ] satisfies ReadonlyArray<PromptPart>
+})
+
 /**
  * The parts of the prompt of an agent run, in their order: the task, the
- * stage prompt, the earlier attempts of its entry when it has any, the latest result of each stage that has one in the order
- * of the definition, and how to finish with the result schema of the stage.
+ * stage prompt, the earlier attempts of its entry when it has any, the
+ * latest result of each stage that has one in the order of the definition,
+ * with the end of the output under the result of an action whose `ok` is
+ * false, the decisions and notes and the follow-ups when they have an
+ * entry, and how to finish with the result schema of the stage.
  * A title, a body or a result that a removal emptied and a move decided
  * stands as a line that says that it was removed, and its event is not
  * listed. One that no move has decided refuses the prompt with
@@ -219,7 +502,7 @@ export const promptParts = Effect.fnUntraced(function* (
   // The run.ended of the latest run of each shown stage that ended with a
   // result, each result.submitted of that run that holds the result that
   // the task keeps, and the latest gate.answered of each shown gate, which
-  // holds its result.
+  // holds its result, unless a removal emptied it.
   const ofResults = yield* tx.query(
     `with ended as (
        select distinct on (r.stage) r.stage, e.run, e.position, e.cursor
@@ -237,24 +520,36 @@ export const promptParts = Effect.fnUntraced(function* (
         and e.payload -> 'result' = t.results -> ended.stage
      union all
      select position, cursor
-       from (select distinct on (payload ->> 'gate') position, cursor
+       from (select distinct on (payload ->> 'gate') position, cursor, removed
                from events
               where task = $1 and type = 'gate.answered'
                 and payload ->> 'gate' = any($2)
-              order by payload ->> 'gate', position desc) as answered`,
+              order by payload ->> 'gate', position desc) as answered
+      where not removed`,
     [task.id, shown],
   )
-  const eventOf = (row: Record<string, unknown>): PromptEvent => ({
+  const rowEvent = (row: Record<string, unknown>): PromptEvent => ({
     position: Number(row.position),
     cursor: String(row.cursor),
   })
   const results: Array<PromptText> = []
+  const resultEvents = ofResults.map(rowEvent)
   for (const name of names) {
     if (Object.hasOwn(state.results, name)) {
+      const result = byStage(state.results, name)
       results.push(person(`## ${name}`), {
-        text: JSON.stringify(byStage(state.results, name), null, 2),
+        text: JSON.stringify(result, null, 2),
         trust: byStage(texts.results, name) ?? 'external',
       })
+      const failed =
+        graph.stage(name)?.stage.kind === 'run' &&
+        isObject(result) &&
+        result.ok === false
+      const output = failed ? yield* outputEnd(tx, task.id, name) : undefined
+      if (output !== undefined) {
+        results.push(...output.texts)
+        resultEvents.push(...output.events)
+      }
     } else if (removedResults.has(name)) {
       results.push(
         person(`## ${name}`),
@@ -279,7 +574,7 @@ export const promptParts = Effect.fnUntraced(function* (
       events:
         created === undefined || isRemoved('title') || isRemoved('body')
           ? []
-          : [eventOf(created)],
+          : [rowEvent(created)],
     },
     {
       heading: `Stage: ${stage.name}`,
@@ -290,8 +585,9 @@ export const promptParts = Effect.fnUntraced(function* (
     {
       heading: 'Earlier results',
       texts: results,
-      events: ofResults.map(eventOf),
+      events: resultEvents,
     },
+    ...(yield* threadParts(tx, task.id, run)),
     {
       heading: 'How to finish',
       texts: [

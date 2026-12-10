@@ -214,3 +214,13 @@ test('the open tool calls of a prompt are the ones of the table of default numbe
     ),
   ).toMatch(new RegExp(`^the newest ${openCalls};`))
 })
+
+test('the end of the output of a failed action in a prompt is the one of the table of default numbers', () => {
+  expect(
+    defaultOf('The end of the output of a failed action in a prompt'),
+  ).toMatch(
+    new RegExp(
+      `^the last ${defaults.prompt.outputChars.toLocaleString('en-US')} characters`,
+    ),
+  )
+})

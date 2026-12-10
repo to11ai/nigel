@@ -19,7 +19,14 @@ import {
   signal,
   succeed,
 } from '../helpers/engine.ts'
-import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
+import {
+  call,
+  claim,
+  claimed,
+  passing,
+  report,
+  submit,
+} from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // A plan, an approval by a person, two actions and a review. `lint` stands
@@ -106,6 +113,18 @@ const read = (prompt: string) => {
 const partOf = (prompt: ReturnType<typeof read>, heading: string) =>
   prompt.parts.find((part) => part.heading === heading)?.text ?? ''
 
+// The paragraphs of a part of a prompt, each with the level of its marks,
+// or `person` for one without marks.
+const paragraphsOf = (prompt: ReturnType<typeof read>, heading: string) =>
+  partOf(prompt, heading)
+    .split('\n\n')
+    .map((line): Marked => {
+      const at = /^«(\d+)»$/u.exec(line)?.[1]
+      return at === undefined
+        ? { level: 'person', text: line }
+        : (prompt.texts[Number(at)] ?? { level: 'missing', text: line })
+    })
+
 // The results of `# Earlier results`, each with the level of its marks, or
 // `person` for one without marks.
 const resultsOf = (prompt: ReturnType<typeof read>) =>
@@ -114,7 +133,9 @@ const resultsOf = (prompt: ReturnType<typeof read>) =>
     .filter((part) => part.trim() !== '')
     .map((part) => {
       const [heading = '', ...lines] = part.split('\n')
-      const body = lines.join('\n').trim()
+      // Why the first paragraph: the end of the output of a failed action
+      // stands below its result.
+      const body = lines.join('\n').trim().split('\n\n')[0] ?? ''
       const at = /^«(\d+)»$/u.exec(body)?.[1]
       const marked = at === undefined ? undefined : prompt.texts[Number(at)]
       return {
@@ -215,6 +236,9 @@ describe('the prompt of an agent run', () => {
               result: { ok: true, exit_code: 0, coverage: 90 },
             },
           ])
+          // A heading and a result for each stage, and no output under the
+          // result of an action whose `ok` is true.
+          assert.lengthOf(paragraphsOf(prompt, '# Earlier results'), 8)
           // Each result that a run wrote stands below the level person.
           assert.notInclude(
             resultsOf(prompt)
@@ -948,6 +972,324 @@ describe('the part for earlier attempts', () => {
             ...(yield* cursorsOf(task, 'task.created')),
             ...calls.slice(2),
           ])
+        }),
+      ),
+  )
+})
+
+describe('the parts that retell the thread', () => {
+  // A plan, an approval, and a loop in which `test` checks what `implement`
+  // built.
+  const looped = `process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    approval:
+      needs: plan
+      approval: { who: approver, timeout: 72h }
+    build:
+      needs: approval
+      loop:
+        stages:
+          implement:
+            agent: builder
+            prompt: Implement the plan.
+          test:
+            needs: implement
+            run: npm test
+            environment: docker-node
+`
+
+  const flaky = {
+    key: 'flaky-login-test',
+    title: 'The login test is flaky',
+    reason: 'It fails one run in ten.',
+  }
+  const router = {
+    key: 'old-router',
+    title: 'Drop the old router',
+    reason: 'Other routes still use it.',
+  }
+
+  // The output of `test`, block by block. It has 4,030 characters, two
+  // thousand of which take two UTF-16 units each.
+  const blocks = [
+    '> npm test\n',
+    'x'.repeat(2000),
+    '😀'.repeat(2000),
+    'FAIL health.test.ts',
+  ]
+
+  // Brings a task of `looped` to the second round of the loop: the plan
+  // posts an update and records a follow-up, a person approves with a note
+  // and comments twice, the first entry of `implement` posts an update and
+  // records a follow-up, and `test` fails with `blocks` as its output.
+  const atSecondRound = Effect.gen(function* () {
+    const { project } = yield* applyProcess(looped)
+    const { id: task } = yield* createTask(newTask(project))
+    const plan = yield* claimOf(task)
+    yield* call(plan, 'post_update', { text: 'Reading the code.' })
+    yield* call(plan, 'add_follow_up', flaky)
+    yield* submit(plan, { plan: 'Add GET /health.' })
+    yield* report(plan, { state: 'succeeded' })
+    yield* approve(task, 'approval', 'Keep it small.')
+    const comment = (writer: 'person' | 'unknown', text: string, ms: number) =>
+      raiseBudget({ task, durationMs: ms, comment: text, writer, actor: alice })
+    yield* comment('person', 'Use the new router.', 7_200_000)
+    yield* comment('unknown', injected, 7_300_000)
+    const implement = yield* claimOf(task)
+    yield* call(implement, 'post_update', { text: 'Wrote src/health.ts.' })
+    yield* call(implement, 'add_follow_up', router)
+    yield* submit(implement, {})
+    yield* report(implement, { state: 'succeeded' })
+    const test = yield* claimOf(task)
+    yield* appendEvents({
+      run: test.run,
+      attempt: test.attempt,
+      key: 'output',
+      events: blocks.map((text, index) => ({
+        type: 'action.output',
+        payload: {
+          command: 'npm test',
+          stream: index === 0 ? 'out' : 'error',
+          text,
+        },
+      })),
+    })
+    yield* report(test, {
+      state: 'succeeded',
+      result: { ok: false, exit_code: 1, file: {} },
+    })
+    return task
+  })
+
+  // The paragraphs of `# Earlier results` under the heading of a stage.
+  const underStage = (prompt: ReturnType<typeof read>, stage: string) => {
+    const all = paragraphsOf(prompt, '# Earlier results')
+    const from = all.findIndex(({ text }) => text === `## ${stage}`) + 1
+    const to = all.findIndex(
+      ({ level, text }, index) =>
+        index >= from && level === 'person' && text.startsWith('## '),
+    )
+    return all.slice(from, to === -1 ? undefined : to)
+  }
+
+  const recordNone = {
+    level: 'person',
+    text: 'The follow-ups above are recorded on this task. Record none of them again with `add_follow_up`.',
+  }
+
+  // The events of a thread whose text the prompt of the second entry of
+  // `implement` holds, in the order of the thread: the task, the results,
+  // the note, the comments, the follow-ups, the update of `implement` and
+  // the blocks of the output that its end holds.
+  const heldBy = (
+    events: ReadonlyArray<Event>,
+    blocksHeld: ReadonlyArray<number>,
+  ) => {
+    const runOf = (stage: string) =>
+      events.find(
+        (event) =>
+          event.type === 'run.queued' &&
+          (event.payload as { stage?: string }).stage === stage,
+      )?.run
+    const output = events.filter(({ type }) => type === 'action.output')
+    return events
+      .filter(
+        (event) =>
+          [
+            'task.created',
+            'result.submitted',
+            'gate.answered',
+            'comment.added',
+            'follow_up.added',
+          ].includes(event.type) ||
+          (event.type === 'run.ended' &&
+            ['plan', 'implement', 'test'].some(
+              (stage) => event.run === runOf(stage),
+            )) ||
+          (event.type === 'update.posted' &&
+            event.run === runOf('implement')) ||
+          blocksHeld.some((index) => output[index] === event),
+      )
+      .map(({ cursor }) => cursor)
+  }
+
+  it.effect(
+    'retells the notes, the comments, the updates of the stage, the follow-ups of the task and the end of the output of a failed action',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* atSecondRound
+          const second = yield* claimOf(task)
+          const prompt = read(
+            second.spec.kind === 'agent' ? second.spec.prompt : '',
+          )
+          assert.deepStrictEqual(
+            prompt.parts.map((part) => part.heading),
+            [
+              '# Task',
+              '# Stage: implement',
+              '# Earlier results',
+              '# Decisions and notes',
+              '# Follow-ups',
+              '# How to finish',
+            ],
+          )
+          // The end of the output counts characters and not UTF-16 units.
+          const tail = Array.from(blocks.join('')).slice(-4000).join('')
+          assert.deepStrictEqual(underStage(prompt, 'test'), [
+            {
+              level: 'external',
+              text: JSON.stringify({ ok: false, exit_code: 1 }, null, 2),
+            },
+            {
+              level: 'person',
+              text: 'The last 4000 characters of the output of test:',
+            },
+            { level: 'external', text: tail },
+          ])
+          // The update of the plan is left out.
+          assert.deepStrictEqual(
+            paragraphsOf(prompt, '# Decisions and notes'),
+            [
+              {
+                level: 'person',
+                text: 'alice approved the gate approval with a note:',
+              },
+              { level: 'person', text: 'Keep it small.' },
+              { level: 'person', text: 'Comment from alice:' },
+              { level: 'person', text: 'Use the new router.' },
+              { level: 'person', text: 'Comment from alice:' },
+              { level: 'external', text: injected },
+              { level: 'person', text: 'Update from builder:' },
+              { level: 'agent', text: 'Wrote src/health.ts.' },
+            ],
+          )
+          assert.deepStrictEqual(paragraphsOf(prompt, '# Follow-ups'), [
+            { level: 'person', text: 'Follow-up from plan:' },
+            {
+              level: 'agent',
+              text: 'flaky-login-test: The login test is flaky',
+            },
+            { level: 'person', text: 'Follow-up from implement:' },
+            { level: 'agent', text: 'old-router: Drop the old router' },
+            recordNone,
+          ])
+          // The comment that writes marks of its own cannot close them.
+          assert.strictEqual(prompt.tokens.size, 1)
+          const events = yield* threadOf(task)
+          const spec = events.findLast(
+            (event) => event.type === 'run.spec' && event.run === second.run,
+          )
+          // The first block of the output lies before its last 4,000
+          // characters.
+          assert.deepStrictEqual(
+            (spec?.payload as { events?: unknown } | undefined)?.events,
+            heldBy(events, [1, 2, 3]),
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'retells a removed note, comment, update, follow-up and block of output as removed, and the claim goes on',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* atSecondRound
+          const first = yield* claimOf(task)
+          const events = yield* threadOf(task)
+          const ofType = (type: string) =>
+            events.filter((event) => event.type === type)
+          const remove = (event: Event | undefined) =>
+            removePayload(task, String(event?.cursor), 'A secret.', alice)
+          // A removal of a comment deletes the prompts that held it: those
+          // of both entries of implement.
+          const removed = yield* remove(ofType('comment.added')[0])
+          assert.isTrue(removed.removed)
+          const removal = (yield* threadOf(task)).findLast(
+            (event) => event.type === 'payload.removed',
+          )
+          assert.deepStrictEqual(
+            (removal?.payload as { prompts?: unknown } | undefined)?.prompts,
+            ofType('run.queued')
+              .filter(
+                (event) =>
+                  (event.payload as { stage?: string }).stage === 'implement',
+              )
+              .map(({ run }) => ({ run, attempt: 1 })),
+          )
+          yield* remove(ofType('gate.answered')[0])
+          yield* remove(ofType('update.posted')[1])
+          yield* remove(ofType('follow_up.added')[0])
+          yield* remove(ofType('action.output')[2])
+          yield* passing('1 minute')
+          const second = yield* claimed
+          assert.deepInclude(second, { run: first.run, attempt: 2 })
+          const text = second.spec.kind === 'agent' ? second.spec.prompt : ''
+          for (const gone of [
+            'Keep it small.',
+            'Use the new router.',
+            'Wrote src/health.ts.',
+            'flaky-login-test',
+            '😀',
+          ]) {
+            assert.notInclude(text, gone)
+          }
+          const prompt = read(text)
+          assert.deepStrictEqual(underStage(prompt, 'test').slice(1), [
+            { level: 'person', text: 'The output of test:' },
+            { level: 'external', text: `${blocks[0]}${blocks[1]}` },
+            { level: 'person', text: '(a part of the output was removed)' },
+            { level: 'external', text: blocks[3] },
+          ])
+          assert.deepStrictEqual(
+            paragraphsOf(prompt, '# Decisions and notes'),
+            [
+              {
+                level: 'person',
+                text: 'alice approved the gate approval. (The note was removed.)',
+              },
+              { level: 'person', text: '(a comment from alice was removed)' },
+              { level: 'person', text: 'Comment from alice:' },
+              { level: 'external', text: injected },
+              { level: 'person', text: '(an update from builder was removed)' },
+            ],
+          )
+          assert.deepStrictEqual(paragraphsOf(prompt, '# Follow-ups'), [
+            { level: 'person', text: '(a follow-up from plan was removed)' },
+            { level: 'person', text: 'Follow-up from implement:' },
+            { level: 'agent', text: 'old-router: Drop the old router' },
+            recordNone,
+          ])
+          const thread = yield* threadOf(task)
+          const spec = thread.find(
+            (event) =>
+              event.type === 'run.spec' &&
+              event.run === second.run &&
+              event.attempt === 2,
+          )
+          const gone = new Set(
+            [
+              ofType('comment.added')[0],
+              ofType('gate.answered')[0],
+              ofType('update.posted')[1],
+              ofType('follow_up.added')[0],
+              ofType('action.output')[2],
+            ].map((event) => event?.cursor),
+          )
+          assert.deepStrictEqual(
+            (spec?.payload as { events?: unknown } | undefined)?.events,
+            heldBy(events, [0, 1, 3]).filter((cursor) => !gone.has(cursor)),
+          )
         }),
       ),
   )

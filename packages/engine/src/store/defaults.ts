@@ -94,8 +94,9 @@ export const defaults = {
   // event holds it in place.
   spec: { valueBytes: eventLimits.valueBytes },
   // The characters of the line of an open tool call in the part of a prompt
-  // for earlier attempts, and the newest open tool calls that it lists.
-  prompt: { callChars: 200, openCalls: 100 },
+  // for earlier attempts, the newest open tool calls that it lists, and the
+  // last characters of the output of a failed action that a prompt holds.
+  prompt: { callChars: 200, openCalls: 100, outputChars: 4000 },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },
 } as const
