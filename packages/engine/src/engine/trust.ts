@@ -33,8 +33,8 @@ export const lowest = (levels: Iterable<Trust>): Trust => {
 /**
  * The trust level of the title, the body, the labels and each result of a task,
  * read from its thread. A result has the level of the event that holds it:
- * the `run.ended` of the run that handed it in, or the `gate.answered` of a
- * decided approval.
+ * the `run.ended` of the run that handed it in, or the `gate.answered` of an
+ * answered gate.
  */
 export const textTrust = Effect.fnUntraced(function* (
   tx: Statements,
