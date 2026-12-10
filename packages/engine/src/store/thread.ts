@@ -6,7 +6,12 @@ import { Effect } from 'effect'
 import type { DefinitionFiles } from '../definition/parse.ts'
 import { canonical } from './canonical.ts'
 import { type CursorError, cursorOf, positionOf } from './cursor.ts'
-import type { DatabaseError, Row, Statements } from './database.ts'
+import type {
+  DatabaseError,
+  NoAnswerError,
+  Row,
+  Statements,
+} from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
 import { eventTypeOf } from './event-types.ts'
@@ -116,7 +121,10 @@ export interface Head {
 export const threadHead = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
-): Effect.fn.Return<Head | undefined, NotFoundError | DatabaseError> {
+): Effect.fn.Return<
+  Head | undefined,
+  NotFoundError | DatabaseError | NoAnswerError
+> {
   yield* taskExists(on, task)
   const [row] = yield* on.query(
     `select cursor, hash from events where task = $1 and class = 'process'
@@ -210,7 +218,10 @@ export const verifyThread = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
   head?: { readonly cursor: string; readonly hash: string },
-): Effect.fn.Return<Verdict, CursorError | NotFoundError | DatabaseError> {
+): Effect.fn.Return<
+  Verdict,
+  CursorError | NotFoundError | DatabaseError | NoAnswerError
+> {
   // Why more than one round: the check reads a thread in several statements
   // and takes no lock. A change that commits between two of them, such as a
   // removal, alters rows that the check has read, and a thread that fits
@@ -252,7 +263,7 @@ const verifyOnce = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
   head?: { readonly cursor: string; readonly hash: string },
-): Effect.fn.Return<Verdict, CursorError | DatabaseError> {
+): Effect.fn.Return<Verdict, CursorError | DatabaseError | NoAnswerError> {
   const headPosition =
     head === undefined ? undefined : yield* positionOf(task, head.cursor)
   // The place of the event of retention, when retention deleted output of

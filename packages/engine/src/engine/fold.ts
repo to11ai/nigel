@@ -48,6 +48,11 @@ export interface FoldedRun {
    * null before the first one started.
    */
   readonly timeLimitOf: TimeLimit['timeLimitOf'] | null
+  /**
+   * Whether an owner retried it after it failed: while it is the newest run
+   * of its entry, the walk queues a new run of the entry.
+   */
+  readonly retried: boolean
 }
 
 /**
@@ -221,6 +226,7 @@ export function foldEvents(
           giveBacks: 0,
           nextTry: null,
           timeLimitOf: null,
+          retried: false,
           hasResult: false,
         })
         break
@@ -301,6 +307,11 @@ export function foldEvents(
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
+        // A result by hand sets the task open, and the walk judges it.
+        if (payload.reason === 'by_hand') {
+          state = 'open'
+          reason = null
+        }
         if (run === undefined || event.run === undefined) break
         const hasResult = Object.hasOwn(payload, 'result')
         // A claimed run that a change cancelled, and an agent run that the
@@ -442,6 +453,16 @@ export function foldEvents(
       case 'task.finished':
         state = 'finished'
         break
+      case 'task.retried': {
+        // The walk queues a new run of the entry of the retried run.
+        state = 'open'
+        reason = null
+        const run = runs.get(String(payload.run))
+        if (run !== undefined) {
+          runs.set(String(payload.run), { ...run, retried: true })
+        }
+        break
+      }
       case 'background.armed':
         // Only a blocked task needs a decision for `engine_fault`.
         if (state === 'needs_decision' && reason === 'engine_fault') {

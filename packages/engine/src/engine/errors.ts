@@ -21,8 +21,15 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
       'note',
       'payload',
       'comment',
+      'result',
     ]),
     message: Schema.String,
+    /** For a result that does not fit: the errors of the check. */
+    errors: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({ path: Schema.String, message: Schema.String }),
+      ),
+    ),
   },
 ) {}
 

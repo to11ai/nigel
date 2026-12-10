@@ -8,6 +8,13 @@
     },
     "result": {
       "description": "The result: a JSON value or a reference."
+    },
+    "by_hand": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "True when an owner handed the result in by hand; left out for the result of an agent."
     }
   },
   "required": [

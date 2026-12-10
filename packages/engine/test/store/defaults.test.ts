@@ -119,6 +119,15 @@ test('the give-backs and the tries of a run that could not run are the ones of t
   )
 })
 
+test('the repeat of a call that got no answer is the one of the table of default numbers', () => {
+  const { firstPauseMs, longestPauseMs } = defaults.noAnswer
+  expect(
+    defaultOf('A runner repeats a call that the control plane did not answer'),
+  ).toBe(
+    `after ${firstPauseMs / 1000} s, then after twice the pause before, ${longestPauseMs / 1000} s at most`,
+  )
+})
+
 test('the time limit of an agent run that names none is the one of the table of default numbers', () => {
   expect(
     defaultOf('Time limit of an agent run whose agent names no budget'),
