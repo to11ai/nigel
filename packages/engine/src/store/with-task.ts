@@ -17,6 +17,7 @@ import { cursorOf } from './cursor.ts'
 import {
   Database,
   type DatabaseError,
+  type NoAnswerError,
   type Row,
   type Statements,
 } from './database.ts'
@@ -47,17 +48,18 @@ export interface NewEvent<T extends EventType = EventType> {
 }
 
 /**
- * A copy that a removal emptied, as the task keeps it. A removed result is
- * `decided` once a move decided how the task goes on without it. Why with
- * the task: the entry of `payload.removed` stays as it is, because its
- * schema refuses another member.
+ * A copy that a removal emptied, as the task keeps it. A removed title, body
+ * or result is `decided` once a move decided how the task goes on without
+ * it. Why with the task: the entry of `payload.removed` stays as it is,
+ * because its schema refuses another member.
  */
 export type KeptCopy =
-  | Exclude<Emptied, { readonly what: 'result' }>
-  | (Extract<Emptied, { readonly what: 'result' }> & {
+  | Exclude<Emptied, { readonly what: Decidable }>
+  | (Extract<Emptied, { readonly what: Decidable }> & {
       readonly decided?: true
     })
 type Emptied = PayloadOf<'payload.removed'>['emptied'][number]
+type Decidable = 'title' | 'body' | 'result'
 
 /** The fields of a task that a change can save. */
 export interface TaskPatch {
@@ -114,9 +116,11 @@ export interface TaskContext {
    */
   readonly append: <T extends EventType>(
     event: NewEvent<T>,
-  ) => Effect.Effect<Event, CanonicalError | DatabaseError>
+  ) => Effect.Effect<Event, CanonicalError | DatabaseError | NoAnswerError>
   /** Writes a patch of the task and the time of the last change. */
-  readonly save: (patch: TaskPatch) => Effect.Effect<void, DatabaseError>
+  readonly save: (
+    patch: TaskPatch,
+  ) => Effect.Effect<void, DatabaseError | NoAnswerError>
   /**
    * Gives the reference of a text, which a payload holds in its place. It
    * writes nothing: an event of this change that refers to the text writes
@@ -163,7 +167,7 @@ export function withTask<A, E>(
   body: (context: TaskContext) => Effect.Effect<A, E>,
 ): Effect.Effect<
   A,
-  E | NotFoundError | DatabaseError,
+  E | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   return Effect.gen(function* () {
@@ -232,7 +236,7 @@ export interface NewTaskContext {
    */
   readonly insert: (
     fields: NewTaskFields,
-  ) => Effect.Effect<TaskContext, DatabaseError>
+  ) => Effect.Effect<TaskContext, DatabaseError | NoAnswerError>
 }
 
 /**
@@ -253,7 +257,7 @@ export function withNewTask<A, E>(
   body: (context: NewTaskContext) => Effect.Effect<A, E>,
 ): Effect.Effect<
   A,
-  E | NotFoundError | DatabaseError,
+  E | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   return Effect.gen(function* () {

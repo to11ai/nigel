@@ -2,7 +2,7 @@
 // the claim starts an attempt with a lease (see Runs and leases in
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { Cause, DateTime, Effect, Exit } from 'effect'
+import { Cause, DateTime, Effect, Exit, Option } from 'effect'
 import type { RunSpec } from '../definition/run-spec.ts'
 import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
@@ -48,16 +48,17 @@ export interface Claimed {
  * try has come, and that its task wants, and writes nothing for the others.
  * It gives nothing when it finds none. The change that takes the run builds
  * its spec and appends `run.spec` after `run.started`. A spec that cannot be
- * built, because a value of `with` cannot be worked out, starts no run: the
- * change appends the `condition.evaluated` of the fault, the task needs a
- * decision, which cancels the queued run, and the claim goes on with the next
- * run.
+ * built starts no run: because the prompt would hold removed content, or
+ * because a value of `with` cannot be worked out, and then the change
+ * appends the `condition.evaluated` of the fault. The task needs a decision,
+ * which cancels the queued run, and the claim goes on with the next run.
  *
  * A run whose change fails is passed over: the change wrote nothing, so the
  * run stays queued, the log names the run, its task and the class of the
  * fault, and the claim goes on with the next run. Why: the oldest task comes
  * first in every claim, so a run that cannot be claimed would otherwise stop
- * every run behind it, of every project.
+ * every run behind it, of every project. A change that got no answer from
+ * the database fails the claim with its `NoAnswerError`.
  */
 export const claimRun = (claim: Claim) =>
   Effect.gen(function* () {
@@ -95,11 +96,13 @@ export const claimRun = (claim: Claim) =>
           ).pipe(
             Effect.catchTag('SpecRefusedError', (refused) =>
               Effect.gen(function* () {
-                yield* append({
-                  type: 'condition.evaluated',
-                  payload: refused.evaluated,
-                  actor: engine,
-                })
+                if (refused.evaluated !== undefined) {
+                  yield* append({
+                    type: 'condition.evaluated',
+                    payload: refused.evaluated,
+                    actor: engine,
+                  })
+                }
                 yield* needDecision(context, refused.reason, refused.stage)
                 return undefined
               }),
@@ -152,7 +155,15 @@ export const claimRun = (claim: Claim) =>
         if (exit.value !== undefined) return exit.value
         continue
       }
-      if (Cause.hasInterruptsOnly(exit.cause)) {
+      // Why a lost connection is no fault of the run: the change may have
+      // taken the run, and a claim that went on would answer as if it had
+      // not.
+      if (
+        Cause.hasInterruptsOnly(exit.cause) ||
+        Cause.findErrorOption(exit.cause).pipe(
+          Option.exists((error) => error._tag === 'NoAnswerError'),
+        )
+      ) {
         return yield* Effect.failCause(exit.cause)
       }
       yield* Effect.logError('a claim passed over a run whose change failed', {

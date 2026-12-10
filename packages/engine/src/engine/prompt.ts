@@ -7,7 +7,8 @@ import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
 import type { Trust } from '../store/event.ts'
 import type { Task } from '../store/task.ts'
-import { byStage, type ProcessState } from './state.ts'
+import { SpecRefusedError } from './errors.ts'
+import { byStage, isDecidable, type ProcessState } from './state.ts'
 import type { TextTrust } from './trust.ts'
 
 /** A text of a prompt with the trust level of its writer. */
@@ -53,6 +54,11 @@ The result fits this JSON Schema:`
  * The parts of the prompt of an agent run, in their order: the task, the
  * stage prompt, the latest result of each stage that has one in the order
  * of the definition, and how to finish with the result schema of the stage.
+ * A title, a body or a result that a removal emptied and a move decided
+ * stands as a line that says that it was removed, and its event is not
+ * listed. One that no move has decided refuses the prompt with
+ * `removed_content`. Why: an agent would work on a task that says nothing,
+ * so an owner decides once whether the task goes on without it.
  */
 export const promptParts = Effect.fnUntraced(function* (
   tx: Statements,
@@ -66,13 +72,20 @@ export const promptParts = Effect.fnUntraced(function* (
     readonly result: unknown
   },
 ) {
-  const shown = [
-    ...new Set(
-      graph.stages
-        .map(({ name }) => name)
-        .filter((name) => Object.hasOwn(state.results, name)),
-    ),
-  ]
+  const removed = state.emptied.filter(isDecidable)
+  if (removed.some((copy) => copy.decided !== true)) {
+    return yield* new SpecRefusedError({
+      reason: 'removed_content',
+      stage: stage.name,
+    })
+  }
+  const isRemoved = (what: 'title' | 'body') =>
+    removed.some((copy) => copy.what === what)
+  const removedResults = new Set(
+    removed.flatMap((copy) => (copy.what === 'result' ? [copy.stage] : [])),
+  )
+  const names = [...new Set(graph.stages.map(({ name }) => name))]
+  const shown = names.filter((name) => Object.hasOwn(state.results, name))
   const [created] = yield* tx.query(
     `select position, cursor from events
       where task = $1 and type = 'task.created'`,
@@ -111,20 +124,36 @@ export const promptParts = Effect.fnUntraced(function* (
     cursor: String(row.cursor),
   })
   const results: Array<PromptText> = []
-  for (const name of shown) {
-    results.push(person(`## ${name}`), {
-      text: JSON.stringify(byStage(state.results, name), null, 2),
-      trust: byStage(texts.results, name) ?? 'external',
-    })
+  for (const name of names) {
+    if (Object.hasOwn(state.results, name)) {
+      results.push(person(`## ${name}`), {
+        text: JSON.stringify(byStage(state.results, name), null, 2),
+        trust: byStage(texts.results, name) ?? 'external',
+      })
+    } else if (removedResults.has(name)) {
+      results.push(
+        person(`## ${name}`),
+        person(`(the result of ${name} was removed)`),
+      )
+    }
   }
   return [
     {
       heading: 'Task',
       texts: [
-        { text: task.title, trust: texts.title },
-        { text: task.inputs.body, trust: texts.body },
+        isRemoved('title')
+          ? person('(the title was removed)')
+          : { text: task.title, trust: texts.title },
+        isRemoved('body')
+          ? person('(the body was removed)')
+          : { text: task.inputs.body, trust: texts.body },
       ],
-      events: created === undefined ? [] : [eventOf(created)],
+      // Why both: a removal of task.created takes the title and the body
+      // together.
+      events:
+        created === undefined || isRemoved('title') || isRemoved('body')
+          ? []
+          : [eventOf(created)],
     },
     {
       heading: `Stage: ${stage.name}`,

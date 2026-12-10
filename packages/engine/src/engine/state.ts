@@ -15,6 +15,7 @@ export type DecisionReason =
   | 'stopped'
   | 'max_visits'
   | 'expression_error'
+  | 'removed_content'
   | 'gate_expired'
   | 'budget_time'
   | 'needed_task_cancelled'
@@ -91,6 +92,21 @@ export const timeLeft = (
 export const undecidedResults = (state: ProcessState): ReadonlyArray<string> =>
   state.emptied.flatMap((copy) =>
     copy.what === 'result' && copy.decided !== true ? [copy.stage] : [],
+  )
+
+/** Whether a move decides this copy: a removed title, body or result. */
+export const isDecidable = (
+  copy: KeptCopy,
+): copy is Extract<KeptCopy, { readonly what: 'title' | 'body' | 'result' }> =>
+  copy.what === 'title' || copy.what === 'body' || copy.what === 'result'
+
+/**
+ * The copies that removals emptied, with each removed title, body and
+ * result decided, as a move leaves them.
+ */
+export const decideAll = (emptied: ReadonlyArray<KeptCopy>) =>
+  emptied.map(
+    (copy): KeptCopy => (isDecidable(copy) ? { ...copy, decided: true } : copy),
   )
 
 /**

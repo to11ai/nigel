@@ -101,6 +101,8 @@ export const walk = Effect.fnUntraced(function* (
     // succeeded, an approval when it was approved, and a signal gate when
     // its payload came.
     let passed: boolean
+    // Why the run ended, or nothing for a gate.
+    let reason: string | undefined
     if (kind === undefined) {
       // A gate starts no run. A task that the walk left at a gate before
       // 0015_gates.sql entered it without opening it: it opens now.
@@ -139,13 +141,24 @@ export const walk = Effect.fnUntraced(function* (
         return
       }
       // A run that failed is no verdict on the work, also inside a loop.
+      // Once an owner retried it, a new run of the entry is queued, after
+      // the check of the budget.
       if (run.state === 'failed') {
-        return yield* needDecision(context, `run_failed:${run.reason}`, at.name)
+        if (!run.retried) {
+          return yield* needDecision(
+            context,
+            `run_failed:${run.reason}`,
+            at.name,
+          )
+        }
+        yield* queue(context, state, snapshot, at, kind, entered)
+        return
       }
       // A cancelled run ended with a change that set the task to need a
       // decision; the move after it makes a new entry.
       if (run.state !== 'succeeded') return
       result = run.result
+      reason = run.reason
       passed = kind === 'agent' || (isObject(result) && result.ok === true)
     }
     const entry = byStage(state.visits, at.name) ?? 1
@@ -159,8 +172,9 @@ export const walk = Effect.fnUntraced(function* (
     const variables = variablesOf(graph, task.labels, state, result)
     const removed = undecidedResults(state)
     // The artifacts come from the result before `stops` is read. A model
-    // wrote the result of an agent stage.
-    const trust = kind === 'agent' ? 'agent' : 'external'
+    // wrote the result of an agent stage, and an owner a result by hand.
+    const trust =
+      reason === 'by_hand' ? 'person' : kind === 'agent' ? 'agent' : 'external'
     if (!(yield* attachArtifacts(context, at, variables, trust, removed))) {
       return yield* needDecision(context, 'expression_error', at.name)
     }
@@ -486,7 +500,7 @@ const latestRun = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const [row] = yield* tx.query(
-    `select r.state, r.reason, r.result, r.time_limit_of,
+    `select r.state, r.reason, r.result, r.time_limit_of, r.retried,
             exists (
               select 1 from events raised
                where raised.task = r.task and raised.type = 'budget.raised'
@@ -508,6 +522,8 @@ const latestRun = Effect.fnUntraced(function* (
     timeLimitOf: row.time_limit_of as TimeLimit['timeLimitOf'] | null,
     /** Whether a raise came after the last claim of the run. */
     raisedSinceClaim: row.raised_since_claim === true,
+    /** An owner retried it: the walk queues a new run of its entry. */
+    retried: row.retried === true,
   }
 })
 
