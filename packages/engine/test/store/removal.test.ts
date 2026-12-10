@@ -1578,15 +1578,44 @@ describe('a removal reaches the prompts', () => {
           const removal = (yield* newestOf(task, 'payload.removed'))
             ?.payload as PayloadOf<'payload.removed'>
           assert.deepStrictEqual(removal.kept as unknown, structure)
-          assert.deepStrictEqual(removal.prompts, [
-            { run: review.run, attempt: review.attempt },
-          ])
+          assert.deepStrictEqual(
+            { prompts: removal.prompts, runs: removal.runs },
+            {
+              prompts: [{ run: review.run, attempt: review.attempt }],
+              runs: [review.run],
+            },
+          )
           const after = yield* promptOf(owner, task, review.run)
           assert.strictEqual(after.stored, 0)
           assert.notInclude(
             yield* tablesHolding(owner, 'Review the plan.'),
             'contents',
           )
+        }),
+      ),
+  )
+
+  it.effect(
+    'after its run.spec was removed names the run whose prompt held the event, from the list that the removal of the run.spec kept',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, review } = yield* atReview('Add GET /health.')
+          const spec = yield* newestOf(task, 'run.spec', review.run)
+          yield* remove(task, spec?.cursor ?? '')
+          // The removal of the run.spec is removed as well, so the list
+          // lies in the removal event of that removal.
+          const first = yield* newestOf(task, 'payload.removed')
+          yield* remove(task, first?.cursor ?? '')
+          const submitted = yield* newestOf(task, 'result.submitted')
+          yield* remove(task, submitted?.cursor ?? '')
+          const removal = (yield* newestOf(task, 'payload.removed'))
+            ?.payload as PayloadOf<'payload.removed'>
+          assert.deepStrictEqual(
+            { prompts: removal.prompts, runs: removal.runs },
+            { prompts: [], runs: [review.run] },
+          )
+          assert.strictEqual(yield* transcriptOf(owner, review), 'unwanted')
         }),
       ),
   )
