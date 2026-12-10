@@ -5,6 +5,7 @@ import {
   canonicalExceeds,
   unsafeNumberAt,
   withHalvesReplaced,
+  zeroCharacterAt,
 } from '../../src/store/canonical.ts'
 
 describe('the canonical form', () => {
@@ -193,6 +194,43 @@ describe('the canonical form', () => {
       for (let level = 0; level < levels; level++) value = [value]
       return value
     }
+  })
+
+  describe('the place of the first zero character', () => {
+    it('is the text alone, or the pointer of the text in a value', () => {
+      assert.deepStrictEqual(zeroCharacterAt('a\u0000b'), {
+        at: '',
+        name: false,
+      })
+      assert.deepStrictEqual(
+        zeroCharacterAt({ b: ['x', 'a\u0000'], a: 'fine' }),
+        { at: '/b/1', name: false },
+      )
+    })
+
+    it('is the pointer of the map whose name holds it, which holds none itself', () => {
+      assert.deepStrictEqual(zeroCharacterAt({ a: { 'k\u0000': 1 } }), {
+        at: '/a',
+        name: true,
+      })
+      assert.deepStrictEqual(zeroCharacterAt({ '\u0000': { x: '\u0000' } }), {
+        at: '',
+        name: true,
+      })
+    })
+
+    it('takes the members in the canonical order and escapes the names', () => {
+      assert.deepStrictEqual(
+        zeroCharacterAt({ b: '\u0000', 'a/~': ['x', '\u0000'] }),
+        { at: '/a~1~0/1', name: false },
+      )
+    })
+
+    it('is nothing for a value without one', () => {
+      for (const value of ['a b', 0, null, { a: ['x', { b: 'y' }], c: 1 }]) {
+        assert.isUndefined(zeroCharacterAt(value))
+      }
+    })
   })
 
   describe('the pointer of the first number that is not the same in every language', () => {

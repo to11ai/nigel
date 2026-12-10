@@ -3,10 +3,12 @@
 // gate under the lock of the task, and the walk takes the task on.
 
 import { DateTime, Effect } from 'effect'
+import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import {
   canonical,
   canonicalExceeds,
   unsafeNumberAt,
+  zeroCharacterAt,
 } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
@@ -27,6 +29,7 @@ import {
 } from './gates.ts'
 import { graphOf } from './graph.ts'
 import { byStage, gateKey, readState } from './state.ts'
+import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** What every answer of a person at a gate carries. */
@@ -71,8 +74,9 @@ type Answered =
 
 /**
  * Decides an approval in one change to its task. A name that is no gate of
- * the process, the name of a signal gate, an actor that is no user and a
- * note that is too long are refused as an input, and nothing is written.
+ * the process, the name of a signal gate, an actor that is no user, a note
+ * that is too long, and a digest, a note or an actor that holds a zero
+ * character are refused as an input, and nothing is written.
  * Then a gate without an open row at the entry at which the task stands
  * answers `not_open`, a gate whose subject a removal emptied
  * `subject_removed`, a missing or empty digest `digest_missing`, and any
@@ -90,19 +94,22 @@ export const decideGate = (input: GateDecision) =>
   answerGate(
     input,
     'approval',
-    Effect.suspend(() =>
-      input.note !== undefined &&
-      Buffer.byteLength(input.note, 'utf8') > defaults.gate.noteBytes
-        ? Effect.fail(
-            new TaskRefusedError({
-              input: 'note',
-              message: `the note of a decision has at most ${defaults.gate.noteBytes} bytes in UTF-8`,
-            }),
-          )
-        : Effect.succeed({
-            state: input.decision,
-            ...(input.note === undefined ? {} : { note: input.note }),
-          } satisfies Answered),
+    Effect.andThen(
+      refuseZero(input),
+      Effect.suspend(() =>
+        input.note !== undefined &&
+        Buffer.byteLength(input.note, 'utf8') > defaults.gate.noteBytes
+          ? Effect.fail(
+              new TaskRefusedError({
+                input: 'note',
+                message: `the note of a decision has at most ${defaults.gate.noteBytes} bytes in UTF-8`,
+              }),
+            )
+          : Effect.succeed({
+              state: input.decision,
+              ...(input.note === undefined ? {} : { note: input.note }),
+            } satisfies Answered),
+      ),
     ),
   )
 
@@ -111,10 +118,11 @@ export const decideGate = (input: GateDecision) =>
  * `decideGate` decides an approval, and with the same refusals in the same
  * order. A signal gate has no subject, so it never answers
  * `subject_removed`. A name that is no gate of the process, the name of an
- * approval, an actor that is no user, and a payload that is larger than one
- * result, that the canonical form refuses or that holds a number which is
- * not the same in every language, are refused as an input, and nothing is
- * written. A payload that is taken sets the row to `received` with it, and
+ * approval, an actor that is no user, a digest or an actor that holds a
+ * zero character, and a payload that is larger than one result, that the
+ * canonical form refuses, or that holds a zero character or a number which
+ * is not the same in every language, are refused as an input, and nothing
+ * is written. A payload that is taken sets the row to `received` with it, and
  * the walk reads `{ payload }` as the result of the gate.
  */
 export const signalGate = (input: GateSignal) =>
@@ -122,6 +130,7 @@ export const signalGate = (input: GateSignal) =>
     input,
     'signal',
     Effect.gen(function* () {
+      yield* refuseZero(input)
       const fault = yield* payloadFault(input.payload)
       if (fault !== undefined) {
         return yield* new TaskRefusedError({ input: 'payload', message: fault })
@@ -154,6 +163,10 @@ const payloadFault = Effect.fnUntraced(function* (payload: unknown) {
   }
   if (Buffer.byteLength(form.success, 'utf8') - wrapper.length > limit) {
     return tooLarge
+  }
+  const zero = zeroCharacterAt(payload)
+  if (zero !== undefined) {
+    return `${zeroHolder(zero)} at ${zero.at || '/'} ${zeroRefused}`
   }
   const unsafe = unsafeNumberAt(payload)
   if (unsafe !== undefined) {

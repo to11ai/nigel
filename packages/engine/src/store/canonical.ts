@@ -139,6 +139,53 @@ function unsafeAt(
   return undefined
 }
 
+/** Where a value holds a zero character. */
+export interface ZeroCharacter {
+  /** The JSON pointer of the text, or of the map when a name holds it. */
+  readonly at: string
+  /** Whether a name of a map holds it, and not a text. */
+  readonly name: boolean
+}
+
+/**
+ * The place of the first zero character of a value, in the canonical order:
+ * the JSON pointer of the text that holds it, or, when a name holds it, the
+ * pointer of the map of that name. Why the map: the pointer of the member
+ * would hold the zero character itself, and the database takes none. Nothing
+ * when the value has none. It does not look below the level at which the
+ * canonical form refuses the value.
+ */
+export function zeroCharacterAt(value: unknown): ZeroCharacter | undefined {
+  return zeroAt(value, '', 1)
+}
+
+function zeroAt(
+  value: unknown,
+  at: string,
+  level: number,
+): ZeroCharacter | undefined {
+  if (typeof value === 'string') {
+    return value.includes('\u0000') ? { at, name: false } : undefined
+  }
+  if (level > canonicalLimits.nesting) return undefined
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const found = zeroAt(item, `${at}/${index}`, level + 1)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (isPlainObject(value)) {
+    for (const name of Object.keys(value).sort(byCodeUnit)) {
+      if (name.includes('\u0000')) return { at, name: true }
+      const member = (value as Record<string, unknown>)[name]
+      const found = zeroAt(member, `${at}/${tokenOf(name)}`, level + 1)
+      if (found !== undefined) return found
+    }
+  }
+  return undefined
+}
+
 /**
  * Whether the canonical form of the value is surely longer than `limit`
  * bytes in UTF-8, worked out without the form. It counts what the form holds

@@ -2,6 +2,7 @@
 // docs/design/implementation.md).
 
 import { DateTime, Effect, Schema } from 'effect'
+import { holdsZero } from '../definition/words.ts'
 import type { Row, Statements } from './database.ts'
 import { Trust } from './event.ts'
 import { isId } from './ids.ts'
@@ -47,8 +48,8 @@ export const taskColumns =
 /**
  * The id of the task that a text names: the id of a task, or the short form
  * `<name of the project>#<number>`. Any other text, and a text that names no
- * task, is a `NotFoundError`. Nothing that leaves the engine uses the short
- * form.
+ * task, is a `NotFoundError`, a text with a zero character among them.
+ * Nothing that leaves the engine uses the short form.
  */
 export const findTask = Effect.fnUntraced(function* (
   on: Statements,
@@ -58,8 +59,11 @@ export const findTask = Effect.fnUntraced(function* (
   const rows = isId('tsk', text)
     ? yield* on.query('select id from tasks where id = $1', [text])
     : // Why the limit: the column of the number holds no higher one, and
-      // the database would answer a higher one with an error.
-      short === null || Number(short[2]) > highestNumber
+      // the database would answer a higher one with an error, as it would
+      // a name with a zero character.
+      short === null ||
+        Number(short[2]) > highestNumber ||
+        holdsZero(String(short[1]))
       ? []
       : yield* on.query(
           `select tasks.id from tasks join projects on projects.id = tasks.project

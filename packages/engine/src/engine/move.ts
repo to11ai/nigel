@@ -14,6 +14,7 @@ import { closeGate, standingGate } from './gates.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
 import { needsOf, wakeNeeding } from './needs.ts'
 import { decideAll, readState } from './state.ts'
+import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** A move of a task to a stage of its process, by the name of the stage. */
@@ -87,6 +88,7 @@ export const moveTask = (input: TaskMove) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
+      yield* refuseZero(input)
       yield* refuseEnded(context, 'moved')
       if (task.state === 'blocked') {
         return yield* new TaskRefusedError({
@@ -157,6 +159,7 @@ export const moveTask = (input: TaskMove) =>
 export const cancelTask = (input: TaskCancel) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
+      yield* refuseZero(input)
       yield* refuseEnded(context, 'cancelled')
       const open = yield* standingGate(
         context,
@@ -189,6 +192,7 @@ export const raiseBudget = (input: TaskRaise) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
+      yield* refuseZero(input)
       yield* refuseEnded(context, 'raised')
       const state = yield* readState(tx, task.id)
       if (

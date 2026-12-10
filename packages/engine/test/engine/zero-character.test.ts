@@ -1,0 +1,515 @@
+import { assert, describe, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { decideGate, signalGate } from '../../src/engine/answer.ts'
+import { armActions } from '../../src/engine/background.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { readGate } from '../../src/engine/gates.ts'
+import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
+import { handInResult, retryTask } from '../../src/engine/retry.ts'
+import { appendEvents } from '../../src/runs/append.ts'
+import { confirmOver } from '../../src/runs/confirm.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
+import { heartbeat } from '../../src/runs/heartbeat.ts'
+import { runnerGone } from '../../src/runs/leases.ts'
+import { readContent } from '../../src/store/content.ts'
+import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
+import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
+import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
+import type { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
+import { call, claim, claimed, report, submit } from '../helpers/runner.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+// A text that the database refuses: it holds a zero character.
+const zero = 'a\u0000b'
+
+// Two starts: an agent stage with a result schema, and an action without one.
+const process = `process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    triage:
+      run: npm run triage
+      environment: docker-node
+`
+
+const who = { writer: 'person', actor: alice } as const
+const nameless = { ...alice, name: zero }
+
+// What a refused result holds: its errors.
+interface Rejected {
+  readonly errors: ReadonlyArray<{ path: string; message: string }>
+}
+
+// What an effect fails with. A test that expects a refusal fails here when
+// the call went through.
+const refusalOf = (
+  effect: Effect.Effect<unknown, unknown, Database | TransactionClock>,
+) => Effect.map(Effect.flip(effect), (error) => error as object)
+
+// Why a query: a read of a thread gives one page.
+const countOf = (task: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* (yield* Database).query(
+      'select count(*)::int as events from events where task = $1',
+      [task],
+    )
+    return Number(row?.events)
+  })
+
+const tasks = Effect.gen(function* () {
+  const [row] = yield* (yield* Database).query(
+    'select count(*)::int as tasks from tasks',
+  )
+  return Number(row?.tasks)
+})
+
+describe('a zero character in text that enters the engine', () => {
+  it.effect(
+    'refuses a new task by the input that holds it, and creates nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const ways = [
+            ['title', { title: zero }],
+            ['body', { body: zero }],
+            ['labels', { labels: ['bug', zero] }],
+            ['actor', { actor: nameless }],
+            ['actor', { actor: { ...alice, id: zero } }],
+            ['needs', { needs: [`${zero}#1`] }],
+          ] as const
+          for (const [input, more] of ways) {
+            const refused = yield* refusalOf(createTask(newTask(project, more)))
+            assert.deepInclude(
+              refused,
+              { _tag: 'TaskRefusedError', input },
+              input,
+            )
+          }
+          assert.deepInclude(yield* refusalOf(createTask(newTask(zero))), {
+            _tag: 'NotFoundError',
+            what: 'project',
+          })
+          assert.strictEqual(yield* tasks, 0)
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a change of an owner by the input that holds it, and writes nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          const before = yield* countOf(task)
+          const answer = {
+            task,
+            gate: 'plan_approval',
+            digest: 'sha256:0',
+            ...who,
+            board: 'api',
+            shown: 'client',
+          } as const
+          const signal = { ...answer, gate: 'merged' } as const
+          const byHand = {
+            task,
+            stage: 'plan',
+            result: { plan: 'Add GET /health.' },
+            comment: 'Found in the CI log of the branch.',
+            actor: alice,
+          }
+          const ways = [
+            [
+              'move',
+              'comment',
+              moveTask({ task, stage: 'plan', comment: zero, ...who }),
+            ],
+            [
+              'move',
+              'actor',
+              moveTask({ task, stage: 'plan', ...who, actor: nameless }),
+            ],
+            ['cancel', 'comment', cancelTask({ task, comment: zero, ...who })],
+            ['cancel', 'actor', cancelTask({ task, ...who, actor: nameless })],
+            [
+              'raise',
+              'comment',
+              raiseBudget({
+                task,
+                durationMs: 99_000_000,
+                comment: zero,
+                ...who,
+              }),
+            ],
+            [
+              'raise',
+              'actor',
+              raiseBudget({
+                task,
+                durationMs: 99_000_000,
+                ...who,
+                actor: nameless,
+              }),
+            ],
+            ['arm', 'comment', armActions({ task, comment: zero, ...who })],
+            ['arm', 'actor', armActions({ task, ...who, actor: nameless })],
+            ['retry', 'comment', retryTask({ task, comment: zero, ...who })],
+            ['retry', 'actor', retryTask({ task, ...who, actor: nameless })],
+            ['by hand', 'comment', handInResult({ ...byHand, comment: zero })],
+            ['by hand', 'actor', handInResult({ ...byHand, actor: nameless })],
+            [
+              'decide',
+              'digest',
+              decideGate({ ...answer, digest: zero, decision: 'approved' }),
+            ],
+            [
+              'decide',
+              'note',
+              decideGate({ ...answer, decision: 'approved', note: zero }),
+            ],
+            [
+              'decide',
+              'actor',
+              decideGate({ ...answer, actor: nameless, decision: 'approved' }),
+            ],
+            [
+              'signal',
+              'digest',
+              signalGate({ ...signal, digest: zero, payload: {} }),
+            ],
+            [
+              'signal',
+              'payload',
+              signalGate({ ...signal, payload: { merged: true, by: [zero] } }),
+            ],
+            [
+              'signal',
+              'payload',
+              signalGate({ ...signal, payload: { merged: true, [zero]: 1 } }),
+            ],
+          ] as const
+          for (const [way, input, change] of ways) {
+            const refused = yield* refusalOf(change)
+            assert.deepInclude(
+              refused,
+              { _tag: 'TaskRefusedError', input },
+              `${way}: ${input}`,
+            )
+          }
+          const inValue = yield* refusalOf(
+            signalGate({ ...signal, payload: { merged: true, by: [zero] } }),
+          )
+          assert.match(
+            String((inValue as Error).message),
+            /the text at \/by\/0 holds a zero character/u,
+          )
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a result by hand with the path of the text that holds it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* report(yield* claimed, {
+            state: 'failed',
+            reason: 'setup_failed',
+          })
+          const before = yield* countOf(task)
+          const refused = yield* refusalOf(
+            handInResult({
+              task,
+              stage: 'plan',
+              result: { plan: zero },
+              comment: 'Found in the CI log of the branch.',
+              actor: alice,
+            }),
+          )
+          assert.deepInclude(refused, {
+            _tag: 'TaskRefusedError',
+            input: 'result',
+          })
+          const { errors } = refused as Rejected
+          assert.strictEqual(errors[0]?.path, '/plan')
+          assert.match(String(errors[0]?.message), /zero character/u)
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a removal and an apply by the input that holds it, and writes nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const [first] = yield* readThread(yield* Database, task)
+          const cursor = first?.cursor ?? ''
+          const before = yield* countOf(task)
+          assert.deepInclude(
+            yield* refusalOf(removePayload(task, cursor, zero, alice)),
+            { _tag: 'UnstorableTextError', input: 'reason' },
+          )
+          assert.deepInclude(
+            yield* refusalOf(
+              removePayload(task, cursor, 'It held a token.', nameless),
+            ),
+            { _tag: 'UnstorableTextError', input: 'actor' },
+          )
+          assert.strictEqual(yield* countOf(task), before)
+          const files = yield* fixtureFiles
+          assert.deepInclude(
+            yield* refusalOf(applyDefinition(files, nameless)),
+            { _tag: 'UnstorableTextError', input: 'actor' },
+          )
+          assert.deepInclude(
+            yield* refusalOf(applyDefinition(files, alice, { project: zero })),
+            { _tag: 'NotFoundError', what: 'project' },
+          )
+          const [projects] = yield* (yield* Database).query(
+            'select count(*)::int as n from projects',
+          )
+          assert.strictEqual(projects?.n, 1)
+        }),
+      ),
+  )
+
+  it.effect(
+    'names no task, no project and no run: each lookup answers that nothing is there',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const database = yield* Database
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          const [first] = yield* readThread(database, task)
+          const of = { run: zero, attempt: 1 }
+          const noTask = [
+            ['move', moveTask({ task: zero, stage: 'plan', ...who })],
+            ['cancel', cancelTask({ task: zero, ...who })],
+            ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+            ['remove', removePayload(zero, first?.cursor ?? '', 'r', alice)],
+            ['read', readThread(database, zero)],
+            ['head', threadHead(database, zero)],
+            ['verify', verifyThread(database, zero)],
+          ] as const
+          for (const [way, lookup] of noTask) {
+            assert.deepInclude(
+              yield* refusalOf(lookup),
+              { _tag: 'NotFoundError', what: 'task' },
+              way,
+            )
+          }
+          const noRun = [
+            ['append', appendEvents({ ...of, key: 'k', events: [] })],
+            ['heartbeat', heartbeat({ attempts: [{ ...of, activeMs: 1 }] })],
+            ['give back', giveBack({ ...of, activeMs: 1 })],
+            ['confirm', confirmOver({ ...of, activeMs: 1 })],
+            ['end', report(of, { state: 'succeeded' })],
+            ['tool', call(of, 'get_task', {})],
+          ] as const
+          for (const [way, lookup] of noRun) {
+            assert.deepInclude(
+              yield* refusalOf(lookup),
+              { _tag: 'NotFoundError', what: 'run' },
+              way,
+            )
+          }
+          const digest = `sha256:${'0'.repeat(64)}`
+          for (const lookup of [
+            readContent(database, zero, digest),
+            readContent(database, task, zero),
+          ]) {
+            assert.deepInclude(yield* refusalOf(lookup), {
+              _tag: 'NotFoundError',
+              what: 'content',
+            })
+          }
+          assert.isUndefined(yield* activeDefinition(database, zero))
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a claim, a batch and a tool call of a runner by the input that holds it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const queued = yield* countOf(task)
+          const claims = [
+            ['runner', { runner: zero }],
+            ['providers', { providers: ['docker', zero] }],
+            ['harnesses', { harnesses: { 'claude-code': ['1.0.0', zero] } }],
+            [
+              'harnesses',
+              { harnesses: { 'claude-code': ['1.0.0'], [zero]: [] } },
+            ],
+          ] as const
+          for (const [input, more] of claims) {
+            assert.deepInclude(
+              yield* refusalOf(claim(more)),
+              { _tag: 'RunnerInputError', input },
+              `claim: ${input}`,
+            )
+          }
+          // No claim took the run.
+          assert.strictEqual(yield* countOf(task), queued)
+
+          const of = yield* claimed
+          const before = yield* countOf(task)
+          const message = (text: string) => ({
+            type: 'agent.message',
+            payload: { text },
+          })
+          assert.deepInclude(
+            yield* refusalOf(
+              appendEvents({ ...of, key: zero, events: [message('one')] }),
+            ),
+            { _tag: 'RunnerInputError', input: 'key' },
+          )
+          const inBatch = yield* refusalOf(
+            appendEvents({
+              ...of,
+              key: 'batch-1',
+              events: [message('one'), message(zero)],
+            }),
+          )
+          assert.deepInclude(inBatch, {
+            _tag: 'RunnerInputError',
+            input: 'events',
+            event: 1,
+          })
+          assert.match(
+            String((inBatch as Error).message),
+            /the text at \/text holds a zero character/u,
+          )
+          assert.deepInclude(yield* refusalOf(call(of, 'get_task', {}, zero)), {
+            _tag: 'RunnerInputError',
+            input: 'id',
+          })
+          assert.strictEqual(yield* countOf(task), before)
+
+          // A runner of that name holds nothing, so nothing ends.
+          yield* runnerGone(zero)
+          const [alive] = yield* heartbeat({
+            attempts: [{ ...of, activeMs: 1 }],
+          })
+          assert.isTrue(alive?.alive)
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect(
+    'answers a tool call with the fault arguments, names the argument and keeps no reply',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const of = yield* claimed
+          const before = yield* countOf(task)
+          const url = 'https://github.com/acme/api/pull/7'
+          const followUp = {
+            key: 'flaky-login-test',
+            title: 'The login test is flaky',
+            reason: 'It fails one run in ten.',
+          }
+          const calls = [
+            ['post_update', 'text', { text: zero }],
+            ['add_artifact', 'title', { url, title: zero }],
+            ['add_follow_up', 'key', { ...followUp, key: zero }],
+            ['add_follow_up', 'title', { ...followUp, title: zero }],
+            ['add_follow_up', 'reason', { ...followUp, reason: zero }],
+          ] as const
+          for (const [tool, argument, args] of calls) {
+            const reply = yield* call(of, tool, args, `call-${argument}`)
+            assert.deepInclude(
+              reply,
+              { ok: false, fault: 'arguments' },
+              `${tool}: ${argument}`,
+            )
+            assert.match(
+              'message' in reply ? reply.message : '',
+              new RegExp(`${argument}\\b.* zero character`, 'u'),
+            )
+          }
+          assert.strictEqual(yield* countOf(task), before)
+          // The id of a refused call is free: the same call with a text
+          // that can be stored goes through.
+          assert.deepInclude(
+            yield* call(of, 'post_update', { text: 'Half done.' }, 'call-text'),
+            { ok: true },
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'rejects a result that holds it with a path that can be stored',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const of = yield* claimed
+          const inValue = yield* submit(of, { plan: zero })
+          const inName = yield* submit(of, { plan: 'p', [zero]: 1 })
+          assert.deepInclude(inValue, { ok: false, fault: 'result_invalid' })
+          assert.deepInclude(inName, { ok: false, fault: 'result_invalid' })
+          const rejected = (yield* eventsOf(task))
+            .filter(({ type }) => type === 'result.rejected')
+            .map(({ payload }) => (payload as Rejected).errors[0])
+          assert.deepStrictEqual(
+            rejected.map((error) => error?.path),
+            ['/plan', '/'],
+          )
+          assert.match(String(rejected[0]?.message), /zero character/u)
+          assert.match(String(rejected[1]?.message), /name.* zero character/u)
+        }),
+      ),
+  )
+
+  it.effect(
+    'rejects the result of an action that holds it, and the run fails with result_invalid',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(
+            newTask(project, { start: 'triage' }),
+          )
+          yield* report(yield* claimed, {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0, file: { note: zero } },
+          })
+          const events = yield* eventsOf(task)
+          const rejected = events.find(({ type }) => type === 'result.rejected')
+            ?.payload as Rejected | undefined
+          assert.strictEqual(rejected?.errors[0]?.path, '/note')
+          assert.deepInclude(
+            events.find(({ type }) => type === 'run.ended')?.payload,
+            { state: 'failed', reason: 'result_invalid' },
+          )
+        }),
+      ),
+  )
+})

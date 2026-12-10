@@ -4,6 +4,7 @@
 
 import { Cause, DateTime, Effect, Exit, Option } from 'effect'
 import type { RunSpec } from '../definition/run-spec.ts'
+import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
@@ -58,7 +59,10 @@ export interface Claimed {
  * fault, and the claim goes on with the next run. Why: the oldest task comes
  * first in every claim, so a run that cannot be claimed would otherwise stop
  * every run behind it, of every project. A change that got no answer from
- * the database fails the claim with its `NoAnswerError`.
+ * the database fails the claim with its `NoAnswerError`. An id of the
+ * runner that is empty, and an id, a provider, or a type or a version of a
+ * harness that holds a zero character, are a `RunnerInputError`, and
+ * nothing is claimed.
  */
 export const claimRun = (claim: Claim) =>
   Effect.gen(function* () {
@@ -66,6 +70,23 @@ export const claimRun = (claim: Claim) =>
       return yield* new RunnerInputError({
         input: 'runner',
         message: 'a runner claims with its id, which is not empty',
+      })
+    }
+    // Why all three: the claim writes the runner, compares the providers in
+    // the database, and the spec of the run names a version of a harness.
+    const held = holdsZero(claim.runner)
+      ? (['runner', 'the id of the runner'] as const)
+      : claim.providers.some(holdsZero)
+        ? (['providers', 'a provider'] as const)
+        : Object.entries(claim.harnesses).some(
+              ([type, versions]) => holdsZero(type) || versions.some(holdsZero),
+            )
+          ? (['harnesses', 'a type or a version of a harness'] as const)
+          : undefined
+    if (held !== undefined) {
+      return yield* new RunnerInputError({
+        input: held[0],
+        message: `${held[1]} ${zeroRefused}`,
       })
     }
     const candidates = yield* (yield* Database).query(

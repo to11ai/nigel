@@ -10,6 +10,7 @@
 
 import { createHash } from 'node:crypto'
 import { Effect, Schema } from 'effect'
+import { holdsZero } from '../definition/words.ts'
 import type { DatabaseError, NoAnswerError, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
 import { newSalt } from './hash.ts'
@@ -162,13 +163,18 @@ export const readContent = Effect.fnUntraced(function* (
   task: string,
   digest: string,
 ): Effect.fn.Return<string, NotFoundError | DatabaseError | NoAnswerError> {
-  const [row] = yield* on.query(
-    `select text from contents
-      where task = $1 and digest = $2
-        and exists (select 1 from event_contents
-                     where task = $1 and digest = $2)`,
-    [task, digest],
-  )
+  // Why no query for a text with a zero character: the database refuses
+  // it, and it names no task and no content.
+  const [row] =
+    holdsZero(task) || holdsZero(digest)
+      ? []
+      : yield* on.query(
+          `select text from contents
+            where task = $1 and digest = $2
+              and exists (select 1 from event_contents
+                           where task = $1 and digest = $2)`,
+          [task, digest],
+        )
   if (row === undefined) {
     return yield* new NotFoundError({
       what: 'content',

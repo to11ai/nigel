@@ -4,6 +4,7 @@
 // every change appends an event, and the time is read once after the lock.
 
 import { DateTime, Effect, Exit, Schema } from 'effect'
+import { holdsZero } from '../definition/words.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
 import {
   type ContentReference,
@@ -175,11 +176,15 @@ export function withTask<A, E>(
     const clock = yield* TransactionClock
     return yield* database.transaction((tx) =>
       Effect.gen(function* () {
-        const [row] = yield* tx.query(
-          `select ${taskColumns}, next_position, process_hash
-             from tasks where id = $1 for update`,
-          [task],
-        )
+        // Why no query for a text with a zero character: the database
+        // refuses it, and it names no task.
+        const [row] = holdsZero(task)
+          ? []
+          : yield* tx.query(
+              `select ${taskColumns}, next_position, process_hash
+                 from tasks where id = $1 for update`,
+              [task],
+            )
         if (row === undefined) {
           return yield* new NotFoundError({
             what: 'task',
@@ -265,11 +270,15 @@ export function withNewTask<A, E>(
     const clock = yield* TransactionClock
     return yield* database.transaction((tx) =>
       Effect.gen(function* () {
-        const [locked] = yield* tx.query(
-          `select id, name, active_version, last_number from projects
-            where id = $1 or name = $1 for update`,
-          [project],
-        )
+        // Why no query for a text with a zero character: the database
+        // refuses it, and it names no project.
+        const [locked] = holdsZero(project)
+          ? []
+          : yield* tx.query(
+              `select id, name, active_version, last_number from projects
+                where id = $1 or name = $1 for update`,
+              [project],
+            )
         if (locked === undefined) {
           return yield* new NotFoundError({
             what: 'project',

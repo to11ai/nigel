@@ -10,6 +10,7 @@ import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf, startNamed } from './graph.ts'
 import { lockNeeds } from './needs.ts'
+import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /**
@@ -55,13 +56,15 @@ export interface CreatedTask {
  * the next number of the project, keeps the active definition snapshot,
  * appends `task.created` and enters the start. A task with a need that is not
  * finished is blocked instead: it appends `task.blocked` and enters no stage.
- * A project without a snapshot, a start that is no start, and a need that
- * names no task of the project or a cancelled one are refused, and nothing
- * is written.
+ * A project without a snapshot, a title, a body, a label or an actor that
+ * holds a zero character, a start that is no start, and a need that names
+ * no task of the project or a cancelled one are refused, and nothing is
+ * written.
  */
 export const createTask = (input: NewTask) =>
   withNewTask(input.project, ({ tx, project, insert }) =>
     Effect.gen(function* () {
+      yield* refuseZero(input)
       if (project.activeVersion === undefined) {
         return yield* new TaskRefusedError({
           input: 'project',

@@ -11,6 +11,9 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
   {
     input: Schema.Literals([
       'project',
+      'title',
+      'body',
+      'labels',
       'start',
       'needs',
       'stage',
@@ -18,6 +21,7 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
       'duration',
       'gate',
       'actor',
+      'digest',
       'note',
       'payload',
       'comment',

@@ -4,6 +4,7 @@
 // in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { DateTime, Effect } from 'effect'
+import { holdsZero } from '../definition/words.ts'
 import { endAtTaskLimit, recordEnd, taskTimeUsedUp } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { graphOf } from '../engine/graph.ts'
@@ -80,10 +81,12 @@ export const checkLeases = (check: LeaseCheck = {}) =>
  * deadline and without a grace, with the outcomes of a lost attempt, and
  * makes every attempt of it that a change ended over. It calls nothing by
  * itself: each start of the control plane calls it for the runner of the
- * process before.
+ * process before. A text with a zero character is the id of no runner, so
+ * nothing ends.
  */
 export const runnerGone = (runner: string) =>
   Effect.gen(function* () {
+    if (holdsZero(runner)) return
     const held = yield* (yield* Database).query(
       `select id, task, attempt from runs
         where holder = $1

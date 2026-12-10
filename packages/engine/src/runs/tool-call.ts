@@ -3,6 +3,7 @@
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect } from 'effect'
+import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { type EngineToolReply, engineTools } from '../engine/tools.ts'
@@ -54,7 +55,8 @@ export const noFields = { type: 'object', additionalProperties: false }
  * writes nothing, also after its attempt ended. A call that appends an event keeps its reply under its
  * run and its id in the same change; one that appends nothing keeps
  * nothing. An unknown tool and arguments that do not fit are a reply that
- * names the fault. A call without an id is a `RunnerInputError`.
+ * names the fault. A call without an id, or with an id that holds a zero
+ * character, is a `RunnerInputError`.
  */
 export const callTool = (call: ToolCall) =>
   Effect.gen(function* () {
@@ -62,6 +64,12 @@ export const callTool = (call: ToolCall) =>
       return yield* new RunnerInputError({
         input: 'id',
         message: 'a tool call has an id, which is not empty',
+      })
+    }
+    if (holdsZero(call.id)) {
+      return yield* new RunnerInputError({
+        input: 'id',
+        message: `the id of a tool call ${zeroRefused}`,
       })
     }
     const task = yield* taskOfRun(call.run)

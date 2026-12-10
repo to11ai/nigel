@@ -3,6 +3,7 @@
 // agent can do in docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect } from 'effect'
+import { holdsZero, zeroRefused } from '../definition/words.ts'
 import {
   type CanonicalError,
   canonical,
@@ -115,6 +116,20 @@ const mended = (args: Readonly<Record<string, string>>) =>
     Object.entries(args).map(([name, text]) => [name, text.toWellFormed()]),
   )
 
+// The refusal of arguments one of which holds a zero character, or nothing.
+// Why a refusal and no replacement: a key names something, and a changed
+// key names something else. The reply names the argument, so the agent
+// sends the call again without the character.
+const withZero = (args: Readonly<Record<string, string>>) => {
+  const held = Object.keys(args).find((name) => holdsZero(args[name] ?? ''))
+  return held === undefined
+    ? undefined
+    : refused(
+        'arguments',
+        `The argument ${held} ${zeroRefused}. Send the call again without that character.`,
+      )
+}
+
 // Counts the events of a type that a run appended over all its attempts.
 const countOfRun = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -184,6 +199,8 @@ const postUpdate: Tool = Effect.fnUntraced(function* (context, run, args) {
       'post_update takes one argument, text, which holds the update',
     )
   }
+  const zero = withZero(args)
+  if (zero !== undefined) return zero
   const { text } = mended(args)
   const { updates, updateBytes } = defaults.tools
   if (bytes(text ?? '') > updateBytes) {
@@ -221,6 +238,8 @@ const addArtifact: Tool = Effect.fnUntraced(function* (context, run, args) {
       'add_artifact takes url, which holds the link, and an optional title',
     )
   }
+  const zero = withZero(args)
+  if (zero !== undefined) return zero
   const { url = '', title } = mended(args)
   if (!linkPattern.test(url)) {
     return refused(
@@ -261,6 +280,8 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
       'add_follow_up takes key, title and reason, each a text, and the key is not empty',
     )
   }
+  const zero = withZero(args)
+  if (zero !== undefined) return zero
   const { key = '', title = '', reason = '' } = mended(args)
   const { followUps, keyBytes } = defaults.tools
   if (bytes(key) > keyBytes) {

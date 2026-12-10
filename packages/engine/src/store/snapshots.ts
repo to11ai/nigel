@@ -13,6 +13,7 @@ import {
 import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
 import { validateDefinition } from '../definition/validate.ts'
+import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
 import {
   Database,
@@ -27,6 +28,7 @@ import { isId, newId } from './ids.ts'
 import { NotFoundError } from './not-found.ts'
 import { recentlyUsed } from './recent.ts'
 import { TransactionClock } from './transaction-clock.ts'
+import { actorHoldsZero, UnstorableTextError } from './unstorable.ts'
 
 /** The version of the engine that a snapshot records. */
 export const engineVersion = '0.1.0'
@@ -113,7 +115,9 @@ export interface Applied {
 /**
  * Checks the files and, when they have no error, stores them as the next
  * version of the snapshot of their project and makes it active, in one
- * transaction under the lock of the project.
+ * transaction under the lock of the project. An actor whose id or name
+ * holds a zero character is refused before the files are checked, and a
+ * project that a text with one names is not there.
  */
 export const applyDefinition = Effect.fnUntraced(function* (
   files: DefinitionFiles,
@@ -121,9 +125,19 @@ export const applyDefinition = Effect.fnUntraced(function* (
   options: ApplyOptions = {},
 ): Effect.fn.Return<
   ApplyReply,
-  CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
+  | UnstorableTextError
+  | CanonicalError
+  | NotFoundError
+  | DatabaseError
+  | NoAnswerError,
   Database | TransactionClock
 > {
+  if (actorHoldsZero(actor)) {
+    return yield* new UnstorableTextError({
+      input: 'actor',
+      message: `the id or the name of the actor ${zeroRefused}`,
+    })
+  }
   // The whole check: every file, and how the files fit together.
   const { definition, problems } = validateDefinition(files)
   if (definition === undefined) return { applied: false, problems }
@@ -311,10 +325,14 @@ const lockProject = Effect.fnUntraced(function* (
   by: 'id' | 'name',
   text: string,
 ) {
-  const [row] = yield* tx.query(
-    `select id, name, active_version from projects where ${by} = $1 for update`,
-    [text],
-  )
+  // Why no query for a text with a zero character: the database refuses
+  // it, and it names no project.
+  const [row] = holdsZero(text)
+    ? []
+    : yield* tx.query(
+        `select id, name, active_version from projects where ${by} = $1 for update`,
+        [text],
+      )
   if (row === undefined) return undefined
   return {
     id: String(row.id),
@@ -423,10 +441,14 @@ export const activeDefinition = Effect.fnUntraced(function* (
   on: Statements,
   project: string,
 ) {
-  const [row] = yield* on.query(
-    `select id, active_version from projects where id = $1 or name = $1`,
-    [project],
-  )
+  // Why no query for a text with a zero character: the database refuses
+  // it, and it names no project.
+  const [row] = holdsZero(project)
+    ? []
+    : yield* on.query(
+        `select id, active_version from projects where id = $1 or name = $1`,
+        [project],
+      )
   if (row === undefined || row.active_version === null) return undefined
   return yield* loadDefinition(on, String(row.id), Number(row.active_version))
 })
