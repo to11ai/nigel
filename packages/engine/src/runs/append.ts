@@ -2,8 +2,13 @@
 // in docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect, Exit, Schema } from 'effect'
+import { holdsZero, zeroHolder, zeroRefused } from '../definition/words.ts'
 import { graphOf } from '../engine/graph.ts'
-import { canonical, canonicalExceeds } from '../store/canonical.ts'
+import {
+  canonical,
+  canonicalExceeds,
+  zeroCharacterAt,
+} from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import {
@@ -65,9 +70,10 @@ const counted: ReadonlySet<string> = new Set<EventType>([
  * each event from its type and the attempt, and fills the runner and the
  * attempt of `run.tools` and the attempt of `session.compacted`. An event
  * whose type a runner does not append, whose payload does not fit, or that
- * is above its limit refuses the whole batch with a `RunnerInputError` that
- * names its place, and nothing is written. So does a batch with more events
- * than one batch holds, and a key that is empty or too long. The agent
+ * is above its limit, or whose payload holds a zero character, refuses the
+ * whole batch with a `RunnerInputError` that names its place, and nothing is
+ * written. So does a batch with more events than one batch holds, and a key
+ * that is empty, too long or holds a zero character. The agent
  * messages and tool calls above the limit of an attempt are left out. A
  * `usage` event adds to the usage of the run. It answers whether this call
  * stored the batch: a key that was stored before for the run, and a batch
@@ -86,6 +92,12 @@ export const appendEvents = (batch: Batch) =>
       return yield* new RunnerInputError({
         input: 'key',
         message: `the key of a batch has at most ${keyBytes} bytes`,
+      })
+    }
+    if (holdsZero(batch.key)) {
+      return yield* new RunnerInputError({
+        input: 'key',
+        message: `the key of a batch ${zeroRefused}`,
       })
     }
     // Why before the fence: a batch is read, checked and written in one
@@ -241,6 +253,14 @@ const checked = Effect.fnUntraced(function* (
       (limit) => bytes(form.success) > limit,
     )
     if (over !== undefined) return yield* refuse(index, `${named} ${over}`)
+    // Why after the limit: the walk then reads a payload of a bounded size.
+    const zero = zeroCharacterAt(payload)
+    if (zero !== undefined) {
+      return yield* refuse(
+        index,
+        `in the payload of ${named}, ${zeroHolder(zero)} at ${zero.at || '/'} ${zeroRefused}`,
+      )
+    }
     events.push({
       index,
       type: event.type,

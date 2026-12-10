@@ -3,6 +3,7 @@
 
 import { DateTime, Effect } from 'effect'
 import { checkValue, compileSchema } from '../definition/declared-schema.ts'
+import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import {
   endAtTaskLimit,
   type RunOutcome,
@@ -11,7 +12,11 @@ import {
 } from '../engine/end-run.ts'
 import { graphOf } from '../engine/graph.ts'
 import { readState } from '../engine/state.ts'
-import { canonical, unsafeNumberAt } from '../store/canonical.ts'
+import {
+  canonical,
+  unsafeNumberAt,
+  zeroCharacterAt,
+} from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
@@ -237,9 +242,13 @@ export interface ResultError {
 
 /**
  * What does not fit in the form of a result, in the order of the checks:
- * the canonical form takes it, it is at most the bytes of one result, and
- * it holds only numbers that every language reads alike. It gives the first
- * fault alone. `pushes` says who pushes a file that holds a long text, such
+ * the canonical form takes it, it is at most the bytes of one result, it
+ * holds no zero character, and it holds only numbers that every language
+ * reads alike. It gives the first fault alone. The path of a name with a
+ * zero character is the path of its map, and the path of another fault
+ * holds U+FFFD in the place of such a character, so every path can be
+ * stored.
+ * `pushes` says who pushes a file that holds a long text, such
  * as `the command pushes`.
  */
 export const formErrors = Effect.fnUntraced(function* (
@@ -264,6 +273,15 @@ export const formErrors = Effect.fnUntraced(function* (
       {
         path: '/',
         message: `the result is larger than ${limit / 1024} KB; put a long text into a file that ${pushes}`,
+      },
+    ]
+  }
+  const zero = zeroCharacterAt(result)
+  if (zero !== undefined) {
+    return [
+      {
+        path: zero.at || '/',
+        message: `${zeroHolder(zero)} ${zeroRefused}`,
       },
     ]
   }

@@ -20,6 +20,7 @@ import { TaskRefusedError } from './errors.ts'
 import { expireGate } from './gates.ts'
 import { addComment, refuseEnded } from './move.ts'
 import { needsOf } from './needs.ts'
+import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** An action in the background, as its row names it. */
@@ -135,7 +136,9 @@ export const workStep = Effect.gen(function* () {
  * finished or cancelled task, are refused, and nothing is written.
  */
 export const armActions = (input: TaskArm) =>
-  withTask(input.task, (context) => armFailed(context, input))
+  withTask(input.task, (context) =>
+    Effect.andThen(refuseZero(input), armFailed(context, input)),
+  )
 
 /** Arms the actions of the task as `armActions` does, in the change. */
 export const armFailed = (context: TaskContext, input: TaskArm) =>

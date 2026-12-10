@@ -18,7 +18,7 @@ export const canonicalLimits = {
  * `bigint`, a string or a name with half of a character pair, a value that
  * JSON does not have, or maps and lists more than `canonicalLimits.nesting`
  * deep. `at` is the JSON pointer of that value, with U+FFFD in the place of
- * each half of a character pair.
+ * each half of a character pair and of each zero character of a name.
  */
 export class CanonicalError extends Schema.TaggedError<CanonicalError>()(
   'CanonicalError',
@@ -133,6 +133,54 @@ function unsafeAt(
     for (const name of Object.keys(value).sort(byCodeUnit)) {
       const member = (value as Record<string, unknown>)[name]
       const found = unsafeAt(member, `${at}/${tokenOf(name)}`, level + 1)
+      if (found !== undefined) return found
+    }
+  }
+  return undefined
+}
+
+/** Where a value holds a zero character. */
+export interface ZeroCharacter {
+  /** The JSON pointer of the text, or of the map when a name holds it. */
+  readonly at: string
+  /** Whether a name of a map holds it, and not a text. */
+  readonly name: boolean
+}
+
+/**
+ * The place of the first zero character of a value, in the canonical order:
+ * the JSON pointer of the text that holds it, or, when a name holds it, the
+ * pointer of the map of that name. Why the map: a pointer cannot hold the
+ * name as it is, because the database takes no zero character, and the
+ * pointer of the map names a place that is there. Nothing when the value
+ * has none. It does not look below the level at which the canonical form
+ * refuses the value.
+ */
+export function zeroCharacterAt(value: unknown): ZeroCharacter | undefined {
+  return zeroAt(value, '', 1)
+}
+
+function zeroAt(
+  value: unknown,
+  at: string,
+  level: number,
+): ZeroCharacter | undefined {
+  if (typeof value === 'string') {
+    return value.includes('\u0000') ? { at, name: false } : undefined
+  }
+  if (level > canonicalLimits.nesting) return undefined
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const found = zeroAt(item, `${at}/${index}`, level + 1)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (isPlainObject(value)) {
+    for (const name of Object.keys(value).sort(byCodeUnit)) {
+      if (name.includes('\u0000')) return { at, name: true }
+      const member = (value as Record<string, unknown>)[name]
+      const found = zeroAt(member, `${at}/${tokenOf(name)}`, level + 1)
       if (found !== undefined) return found
     }
   }
@@ -301,7 +349,14 @@ function written(value: unknown, at: string, level: number): string | Refusal {
   }
 }
 
-// A name as one token of a JSON pointer (RFC 6901).
+// A name as one token of a JSON pointer (RFC 6901), with U+FFFD in the
+// place of each half of a character pair and of each zero character. Why:
+// a pointer is written as JSON and stored with the fault that it names,
+// and the database holds no zero character.
 function tokenOf(name: string): string {
-  return name.toWellFormed().replaceAll('~', '~0').replaceAll('/', '~1')
+  return name
+    .toWellFormed()
+    .replaceAll('\u0000', '\ufffd')
+    .replaceAll('~', '~0')
+    .replaceAll('/', '~1')
 }

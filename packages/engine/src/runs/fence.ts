@@ -3,6 +3,7 @@
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { Effect } from 'effect'
+import { holdsZero } from '../definition/words.ts'
 import { byStage, readState } from '../engine/state.ts'
 import { Database, type Statements } from '../store/database.ts'
 import { NotFoundError } from '../store/not-found.ts'
@@ -124,10 +125,13 @@ export const checkAttempt = Effect.fnUntraced(function* (
 
 /** The task of a run, read without a lock. A run that is not there fails. */
 export const taskOfRun = Effect.fnUntraced(function* (run: string) {
-  const [found] = yield* (yield* Database).query(
-    'select task from runs where id = $1',
-    [run],
-  )
+  // Why no query for a text with a zero character: the database refuses
+  // it, and it names no run.
+  const [found] = holdsZero(run)
+    ? []
+    : yield* (yield* Database).query('select task from runs where id = $1', [
+        run,
+      ])
   if (found === undefined) {
     return yield* new NotFoundError({
       what: 'run',

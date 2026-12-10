@@ -5,6 +5,7 @@ import {
   canonicalExceeds,
   unsafeNumberAt,
   withHalvesReplaced,
+  zeroCharacterAt,
 } from '../../src/store/canonical.ts'
 
 describe('the canonical form', () => {
@@ -61,6 +62,13 @@ describe('the canonical form', () => {
     // The pointer itself holds U+FFFD for the half, so the error can be
     // written as JSON.
     ['a half in a name', { 'x\ud83d': 1 }, '/x\ufffd'],
+    // The pointer holds U+FFFD for a zero character too, so the error can
+    // be stored.
+    [
+      'a half below a name with a zero character',
+      { 'x\u0000': ['\ud83d'] },
+      '/x\ufffd/0',
+    ],
     ['a half inside a list', { list: ['ok', ['\ude00\ud83d']] }, '/list/1/0'],
     ['a name with ~ and / escaped in the pointer', { 'a/b~c': 1n }, '/a~1b~0c'],
     ['undefined in a list', [1, undefined], '/1'],
@@ -195,6 +203,43 @@ describe('the canonical form', () => {
     }
   })
 
+  describe('the place of the first zero character', () => {
+    it('is the text alone, or the pointer of the text in a value', () => {
+      assert.deepStrictEqual(zeroCharacterAt('a\u0000b'), {
+        at: '',
+        name: false,
+      })
+      assert.deepStrictEqual(
+        zeroCharacterAt({ b: ['x', 'a\u0000'], a: 'fine' }),
+        { at: '/b/1', name: false },
+      )
+    })
+
+    it('is the pointer of the map whose name holds it, which holds none itself', () => {
+      assert.deepStrictEqual(zeroCharacterAt({ a: { 'k\u0000': 1 } }), {
+        at: '/a',
+        name: true,
+      })
+      assert.deepStrictEqual(zeroCharacterAt({ '\u0000': { x: '\u0000' } }), {
+        at: '',
+        name: true,
+      })
+    })
+
+    it('takes the members in the canonical order and escapes the names', () => {
+      assert.deepStrictEqual(
+        zeroCharacterAt({ b: '\u0000', 'a/~': ['x', '\u0000'] }),
+        { at: '/a~1~0/1', name: false },
+      )
+    })
+
+    it('is nothing for a value without one', () => {
+      for (const value of ['a b', 0, null, { a: ['x', { b: 'y' }], c: 1 }]) {
+        assert.isUndefined(zeroCharacterAt(value))
+      }
+    })
+  })
+
   describe('the pointer of the first number that is not the same in every language', () => {
     it('is the place of 2^53', () => {
       assert.strictEqual(unsafeNumberAt({ a: 1, b: [2 ** 53] }), '/b/0')
@@ -207,6 +252,10 @@ describe('the canonical form', () => {
 
     it('is the place of 1e30', () => {
       assert.strictEqual(unsafeNumberAt([{ x: -1.5 }, { y: 1e30 }]), '/1/y')
+    })
+
+    it('writes U+FFFD for a zero character of a name in the pointer', () => {
+      assert.strictEqual(unsafeNumberAt({ 'a\u0000': [1e30] }), '/a\ufffd/0')
     })
 
     it('is nothing for a value with only safe numbers', () => {

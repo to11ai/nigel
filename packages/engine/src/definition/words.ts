@@ -20,13 +20,26 @@ export function megabytes(bytes: number): string {
   return `${bytes / (1024 * 1024)} MB`
 }
 
+// Whether a text holds a zero character, which the database refuses.
+export function holdsZero(text: string): boolean {
+  return text.includes('\u0000')
+}
+
+// What a message says of a text that is refused for its zero character.
+export const zeroRefused = 'holds a zero character, which nigel cannot store'
+
+// What holds the zero character of a JSON value, as a message names it.
+export function zeroHolder(found: { readonly name: boolean }): string {
+  return found.name ? 'a name of the map' : 'the text'
+}
+
 // What a text holds that nigel cannot store, or nothing: a zero character,
 // which the database refuses, or half of a character pair, which the
 // canonical form of an event refuses.
 export function unstorable(
   text: string,
 ): 'a zero character' | 'half of a character pair' | undefined {
-  if (text.includes('\u0000')) return 'a zero character'
+  if (holdsZero(text)) return 'a zero character'
   return text.isWellFormed() ? undefined : 'half of a character pair'
 }
 

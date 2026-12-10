@@ -4,6 +4,7 @@
 // emptied (see What the thread proves in docs/design/tasks-and-process.md).
 
 import { DateTime, Effect } from 'effect'
+import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
@@ -30,6 +31,7 @@ import {
 } from './structure.ts'
 import { eventColumns, eventOf } from './thread.ts'
 import type { TransactionClock } from './transaction-clock.ts'
+import { actorHoldsZero, UnstorableTextError } from './unstorable.ts'
 import { withTask } from './with-task.ts'
 
 type Removed = PayloadOf<'payload.removed'>
@@ -71,7 +73,8 @@ type Members = Readonly<Record<string, unknown>>
  * references to the prompts away. It replies with what it emptied and
  * deleted, and with every other event of the task that holds the same
  * content. An unknown cursor and a payload that was removed before change
- * nothing.
+ * nothing. A reason with a zero character, and an actor whose id or name
+ * holds one, are refused first, and nothing is written.
  */
 export function removePayload(
   task: string,
@@ -80,11 +83,26 @@ export function removePayload(
   actor: Actor,
 ): Effect.Effect<
   RemovalReply,
-  CursorError | NotFoundError | DatabaseError | NoAnswerError,
+  | UnstorableTextError
+  | CursorError
+  | NotFoundError
+  | DatabaseError
+  | NoAnswerError,
   Database | TransactionClock
 > {
   return withTask(task, ({ tx, at, append }) =>
     Effect.gen(function* () {
+      const held = holdsZero(reason)
+        ? (['reason', 'the reason of the removal'] as const)
+        : actorHoldsZero(actor)
+          ? (['actor', 'the id or the name of the actor'] as const)
+          : undefined
+      if (held !== undefined) {
+        return yield* new UnstorableTextError({
+          input: held[0],
+          message: `${held[1]} ${zeroRefused}`,
+        })
+      }
       // 1. The event of the cursor.
       const position = yield* positionOf(task, cursor)
       const [row] = yield* tx.query(

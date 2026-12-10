@@ -4,7 +4,7 @@
 
 import { DateTime, Effect } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
-import { quoted } from '../definition/words.ts'
+import { holdsZero, quoted } from '../definition/words.ts'
 import { canonical } from '../store/canonical.ts'
 import { Database, type Row, type Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
@@ -558,10 +558,14 @@ export const readGate = (input: GateRead) =>
     const database = yield* Database
     return yield* database.transaction((tx) =>
       Effect.gen(function* () {
-        const [task] = yield* tx.query(
-          'select project, definition_version, state, stage, visits from tasks where id = $1',
-          [input.task],
-        )
+        // Why no query for a text with a zero character: the database
+        // refuses it, and it names no task.
+        const [task] = holdsZero(input.task)
+          ? []
+          : yield* tx.query(
+              'select project, definition_version, state, stage, visits from tasks where id = $1',
+              [input.task],
+            )
         if (task === undefined) {
           return yield* new NotFoundError({
             what: 'task',
