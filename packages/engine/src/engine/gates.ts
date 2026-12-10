@@ -408,11 +408,13 @@ export const endRefusals = Effect.fnUntraced(function* (
  * Expires the gate that a timer names by its key, `<gate>:<entry>`, in the
  * change of the worker that claimed the timer. When the task still waits at
  * that gate and entry and its row is open, the row becomes `expired`, the
- * change appends `gate.expired` with the reason `timeout` and the refusals of the gate
+ * change appends `gate.expired` with its reason and the refusals of the gate
  * and its entry and ends their rows, and sets the task open. It gives
  * whether it expired the gate, and the caller then takes the task on with
  * the walk, which makes it need a decision (`gate_expired`). Otherwise it
- * does nothing, so a timer can run twice without harm.
+ * does nothing, so a timer can run twice without harm. The reason is
+ * `subject_removed` when a removal emptied the subject of the gate, which
+ * makes its timer due at once, and `timeout` otherwise.
  */
 export const expireGate = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -441,7 +443,7 @@ export const expireGate = Effect.fnUntraced(function* (
     payload: {
       gate,
       entry,
-      reason: 'timeout',
+      reason: subjectRemoved(open.row) ? 'subject_removed' : 'timeout',
       ...(yield* endRefusals(tx, task.id, gate, entry)),
     },
     actor: engine,

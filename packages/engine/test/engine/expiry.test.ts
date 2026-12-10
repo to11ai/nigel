@@ -7,6 +7,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { Database } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
@@ -293,6 +294,38 @@ describe('the timer of a gate', () => {
           assert.deepStrictEqual(yield* timersOf(id), [])
           assert.deepStrictEqual(yield* gatesOf(id), [
             { gate: 'plan_approval', entry: 1, state: 'approved' },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'that a removal made due expires the gate before its deadline with the reason subject_removed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const id = yield* waitingTask
+          const ended = (yield* readThread(yield* Database, id)).find(
+            ({ type }) => type === 'run.ended',
+          )
+          yield* removePayload(id, ended?.cursor ?? '', 'A secret leaked.', {
+            kind: 'user',
+            id: 'bob',
+          })
+          assert.isTrue(yield* workStep)
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(-2), [
+            {
+              type: 'gate.expired',
+              payload: {
+                gate: 'plan_approval',
+                entry: 1,
+                reason: 'subject_removed',
+              },
+            },
+            {
+              type: 'task.needs_decision',
+              payload: { reason: 'gate_expired', stage: 'plan_approval' },
+            },
           ])
         }),
       ),
