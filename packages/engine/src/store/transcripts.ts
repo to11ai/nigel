@@ -6,6 +6,7 @@
 
 import { Effect } from 'effect'
 import { Database } from './database.ts'
+import { withTask } from './with-task.ts'
 
 /** The attempt of a raw transcript. */
 export interface TranscriptAttempt {
@@ -44,17 +45,29 @@ export const unwantedTranscripts = Effect.fnUntraced(function* () {
 
 /**
  * Sets the row of the raw transcript of an attempt from unwanted to
- * deleted, after its object was deleted, and appends no event. A row in
- * another state stays as it is, so a repeat changes nothing.
+ * deleted, after its object was deleted, in a change to its task that
+ * appends no event. A row in another state stays as it is, so a repeat
+ * changes nothing, and so does an attempt that has no row.
  */
 export const transcriptDeleted = Effect.fnUntraced(function* (
   run: string,
   attempt: number,
 ) {
-  yield* (yield* Database).query(
-    `update transcripts set state = 'deleted'
-      where run = $1 and attempt = $2 and state = 'unwanted'`,
+  // The task of the row, read without a lock. A row never changes its task.
+  const [row] = yield* (yield* Database).query(
+    'select task from transcripts where run = $1 and attempt = $2',
     [run, attempt],
+  )
+  if (row === undefined) return
+  yield* withTask(String(row.task), ({ tx }) =>
+    tx.query(
+      `update transcripts set state = 'deleted'
+        where run = $1 and attempt = $2 and state = 'unwanted'`,
+      [run, attempt],
+    ),
+  ).pipe(
+    // Why a defect: the row refers to its task, so the task is there.
+    Effect.catchTag('NotFoundError', (error) => Effect.die(error)),
   )
 })
 

@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
@@ -11,6 +11,7 @@ import {
   transcriptDeleted,
   unwantedTranscripts,
 } from '../../src/store/transcripts.ts'
+import { withTask } from '../../src/store/with-task.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
 import { claim, claimed } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -37,8 +38,17 @@ const givenUp = Effect.gen(function* () {
     ({ type }) => type === 'agent.message',
   )
   yield* removePayload(task, message?.cursor ?? '', 'A secret.', alice)
-  return { run: first.run, other: other.run }
+  return { task, run: first.run, other: other.run }
 })
+
+// The number of sessions of this database that wait for a lock.
+const waitingForLock = (owner: Database['Service']) =>
+  owner
+    .query(
+      `select count(*)::int as n from pg_locks l join pg_stat_activity a using (pid)
+        where not l.granted and a.datname = current_database()`,
+    )
+    .pipe(Effect.map(([row]) => Number(row?.n)))
 
 const statesOf = Effect.gen(function* () {
   return yield* (yield* Database).query(
@@ -92,6 +102,65 @@ describe('the raw transcripts that are not wanted', () => {
             [{ run, attempt: 1 }],
           )
           assert.deepStrictEqual(yield* deletedTranscripts([]), [])
+        }),
+      ),
+  )
+
+  it.effect(
+    'are set to deleted under the lock of their task, without an event',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, run } = yield* givenUp
+          const events = (yield* readThread(yield* Database, task)).length
+          const locked = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const holder = yield* Effect.forkChild(
+            withTask(task, () =>
+              Effect.andThen(
+                Deferred.succeed(locked, undefined),
+                Deferred.await(release),
+              ),
+            ),
+          )
+          yield* Deferred.await(locked)
+          const marked = yield* Deferred.make<void>()
+          const mark = yield* Effect.forkChild(
+            Effect.andThen(
+              transcriptDeleted(run, 1),
+              Deferred.succeed(marked, undefined),
+            ),
+          )
+          // The mark waits for the change that holds the task. Why the
+          // asserts come after the release: a test that fails while a change
+          // holds the task would keep the database from being dropped.
+          let waited = false
+          while (!waited && !(yield* Deferred.isDone(marked))) {
+            waited = (yield* waitingForLock(owner)) > 0
+            yield* Effect.yieldNow
+          }
+          const meanwhile = yield* unwantedTranscripts()
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(holder)
+          yield* Fiber.join(mark)
+          assert.isTrue(waited, 'the mark waits for the lock of the task')
+          assert.deepStrictEqual(meanwhile, [
+            { run, attempt: 1, runner: null },
+            { run, attempt: 2, runner: 'runner-2' },
+          ])
+          assert.deepStrictEqual(yield* unwantedTranscripts(), [
+            { run, attempt: 2, runner: 'runner-2' },
+          ])
+          assert.strictEqual(
+            (yield* readThread(yield* Database, task)).length,
+            events,
+          )
+          // An attempt that has no row changes nothing.
+          yield* transcriptDeleted(run, 3)
+          yield* transcriptDeleted('run_00000000000000000000000000', 1)
+          assert.deepStrictEqual(yield* unwantedTranscripts(), [
+            { run, attempt: 2, runner: 'runner-2' },
+          ])
         }),
       ),
   )
