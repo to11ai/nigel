@@ -6,10 +6,11 @@ import { Context, Effect, Exit, Layer, Schema } from 'effect'
 import { Client, DatabaseError as DriverError, Pool, type PoolClient } from 'pg'
 
 /**
- * A statement failed, or the database could not be reached. `code` is the
- * SQLSTATE of the database, such as `42501` for a missing privilege or `55P03`
- * for a lock that was not granted. It is missing when the database did not
- * answer.
+ * A statement failed, and the fault is an answer: the database or the driver
+ * refused it, and it wrote nothing. `code` is the SQLSTATE of the database,
+ * such as `42501` for a missing privilege or `55P03` for a lock that was not
+ * granted. It is missing for a fault of the driver. A lost connection is a
+ * `NoAnswerError`.
  */
 export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
   'DatabaseError',
@@ -22,6 +23,63 @@ export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
   },
 ) {}
 
+/**
+ * The connection to the database was lost or could not be opened, so the
+ * database gave no answer: what the statement or the transaction would have
+ * written was written or not, and the caller cannot tell. `code` is the
+ * SQLSTATE of the server or the code of the system when there is one (see
+ * `lostConnection`). Every other fault is a `DatabaseError`, an answer.
+ */
+export class NoAnswerError extends Schema.TaggedError<NoAnswerError>()(
+  'NoAnswerError',
+  {
+    code: Schema.optional(Schema.String),
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+/**
+ * What tells a lost connection from a fault that the database answered, read
+ * from the installed driver, `pg` with `pg-pool`.
+ *
+ * - `states`: SQLSTATEs of the server that end the session. Class `08` is a
+ *   connection exception, `57P01` an administrator, `57P02` a crash and
+ *   `57P03` a server that does not take a connection yet.
+ * - `system`: codes of the system that the driver passes on from its socket.
+ * - `messages`: the faults that the driver makes itself when its connection
+ *   ends or could not be opened in time. Why the text: the driver gives them
+ *   no code. A test checks that each is still in the installed driver. A
+ *   wait for a free connection of the pool, a statement that timed out on an
+ *   open connection and a client that the engine closed are answers: they
+ *   lost no connection.
+ */
+export const lostConnection = {
+  states: ['57P01', '57P02', '57P03'],
+  stateClasses: ['08'],
+  system: [
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'ECONNABORTED',
+    'EPIPE',
+    'ETIMEDOUT',
+    'EHOSTUNREACH',
+    'ENETUNREACH',
+    'ENETDOWN',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+  ],
+  messages: {
+    'pg/lib/client.js': [
+      'Connection terminated unexpectedly',
+      'Connection terminated',
+      'Client has encountered a connection error and is not queryable',
+      'timeout expired',
+    ],
+    'pg-pool/index.js': ['Connection terminated due to connection timeout'],
+  },
+} as const
+
 export type Row = Readonly<Record<string, unknown>>
 
 export interface Statements {
@@ -29,7 +87,7 @@ export interface Statements {
   query(
     text: string,
     parameters?: ReadonlyArray<unknown>,
-  ): Effect.Effect<ReadonlyArray<Row>, DatabaseError>
+  ): Effect.Effect<ReadonlyArray<Row>, DatabaseError | NoAnswerError>
 }
 
 export class Database extends Context.Service<
@@ -42,7 +100,7 @@ export class Database extends Context.Service<
      */
     transaction<A, E, R>(
       body: (tx: Statements) => Effect.Effect<A, E, R>,
-    ): Effect.Effect<A, E | DatabaseError, R>
+    ): Effect.Effect<A, E | DatabaseError | NoAnswerError, R>
   }
 >()('@nigel/engine/store/Database') {
   static readonly connect = Effect.fnUntraced(function* (address: string) {
@@ -168,12 +226,34 @@ const checkOut = (pool: Pool) =>
     catch: toDatabaseError,
   }).pipe(Effect.interruptible)
 
-const toDatabaseError = (cause: unknown) =>
-  cause instanceof DriverError
-    ? new DatabaseError({
-        code: cause.code,
-        constraint: cause.constraint,
-        message: cause.message,
-        cause,
-      })
-    : new DatabaseError({ message: String(cause), cause })
+const driverMessages: ReadonlySet<string> = new Set(
+  Object.values(lostConnection.messages).flat(),
+)
+const lostStates: ReadonlySet<string> = new Set(lostConnection.states)
+const systemCodes: ReadonlySet<string> = new Set(lostConnection.system)
+
+const toDatabaseError = (cause: unknown): DatabaseError | NoAnswerError => {
+  if (cause instanceof DriverError) {
+    const code = cause.code
+    return code !== undefined &&
+      (lostStates.has(code) ||
+        lostConnection.stateClasses.some((c) => code.startsWith(c)))
+      ? new NoAnswerError({ code, message: cause.message, cause })
+      : new DatabaseError({
+          code,
+          constraint: cause.constraint,
+          message: cause.message,
+          cause,
+        })
+  }
+  if (cause instanceof Error) {
+    const code = (cause as { readonly code?: unknown }).code
+    if (typeof code === 'string' && systemCodes.has(code)) {
+      return new NoAnswerError({ code, message: cause.message, cause })
+    }
+    if (code === undefined && driverMessages.has(cause.message)) {
+      return new NoAnswerError({ message: cause.message, cause })
+    }
+  }
+  return new DatabaseError({ message: String(cause), cause })
+}

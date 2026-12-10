@@ -1,9 +1,22 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
+import { dirname, join } from 'node:path'
 import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
 import { Cause, Deferred, Effect, Exit, Fiber, Option } from 'effect'
 import { inject } from 'vitest'
-import { Database, DatabaseError } from '../../src/store/database.ts'
-import { onServer, TestDatabase, testDatabase } from '../helpers/database.ts'
+import {
+  Database,
+  DatabaseError,
+  lostConnection,
+  NoAnswerError,
+} from '../../src/store/database.ts'
+import {
+  endingProxy,
+  onServer,
+  TestDatabase,
+  testDatabase,
+} from '../helpers/database.ts'
 
 // Asks the server, and not the helper.
 const databaseExists = (name: string) =>
@@ -115,11 +128,13 @@ describe('a test database', () => {
       const error = yield* Effect.flip(
         owner.query('insert into pair values (1)'),
       )
+      assert.instanceOf(error, DatabaseError)
       // 23505 is unique_violation.
       assert.strictEqual(error.code, '23505')
       assert.strictEqual(error.constraint, 'pair_pkey')
       // A fault without a constraint names none.
       const other = yield* Effect.flip(owner.query('select 1 / 0'))
+      assert.instanceOf(other, DatabaseError)
       assert.strictEqual(other.constraint, undefined)
     }),
   )
@@ -174,6 +189,93 @@ describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))(
     )
   },
 )
+
+describe('a statement that got no answer', () => {
+  it.effect(
+    'fails with NoAnswerError when the connection could not be opened',
+    () =>
+      Effect.gen(function* () {
+        // A port on which nothing listens: the one of a server that closed.
+        const port = yield* Effect.promise(async () => {
+          const server = createServer()
+          await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+          const { port } = server.address() as AddressInfo
+          await new Promise((done) => server.close(done))
+          return port
+        })
+        const address = new URL(inject('databaseAppAddress'))
+        address.hostname = '127.0.0.1'
+        address.port = String(port)
+        const error = yield* Database.connect(address.href).pipe(
+          Effect.flatMap((database) => database.query('select 1')),
+          Effect.flip,
+          Effect.scoped,
+        )
+        assert.instanceOf(error, NoAnswerError)
+        assert.strictEqual(error.code, 'ECONNREFUSED')
+      }),
+  )
+
+  it.effect(
+    'fails with NoAnswerError when the connection ended and cannot be opened again',
+    () =>
+      Effect.gen(function* () {
+        const { name } = yield* testDatabase
+        const proxy = yield* endingProxy(name)
+        const database = yield* Database.connect(proxy.address)
+        yield* database.query('select 1')
+        yield* proxy.end
+        const error = yield* Effect.flip(database.query('select 1'))
+        assert.instanceOf(error, NoAnswerError)
+      }),
+  )
+
+  it.effect(
+    'fails with NoAnswerError when the server ends the connection in a transaction, which then wrote nothing',
+    () =>
+      Effect.gen(function* () {
+        const { owner } = yield* testDatabase
+        yield* owner.query('create table kept (x int)')
+        const error = yield* Effect.flip(
+          owner.transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.query('insert into kept values (1)')
+              yield* tx.query('select pg_terminate_backend(pg_backend_pid())')
+            }),
+          ),
+        )
+        assert.instanceOf(error, NoAnswerError)
+        // 57P01 is admin_shutdown: the server ended the session.
+        assert.strictEqual(error.code, '57P01')
+        assert.deepStrictEqual(
+          yield* owner.query('select count(*)::int as rows from kept'),
+          [{ rows: 0 }],
+        )
+      }),
+  )
+
+  it('is told by texts that the installed driver still makes', () => {
+    const pg = createRequire(import.meta.url).resolve('pg')
+    const files: Record<string, string> = {
+      'pg/lib/client.js': join(dirname(pg), 'client.js'),
+      'pg-pool/index.js': createRequire(pg).resolve('pg-pool'),
+    }
+    for (const [file, messages] of Object.entries(lostConnection.messages)) {
+      const source = readFileSync(files[file] ?? '', 'utf8')
+      for (const message of messages) {
+        assert.include(source, `new Error('${message}'`, file)
+      }
+    }
+  })
+
+  it.effect('is not a fault that the server answers', () =>
+    Effect.gen(function* () {
+      const { app } = yield* testDatabase
+      const error = yield* Effect.flip(app.query('select 1 / 0'))
+      assert.instanceOf(error, DatabaseError)
+    }),
+  )
+})
 
 // The two tests belong together: the second asks the server about the
 // database that the first took.
