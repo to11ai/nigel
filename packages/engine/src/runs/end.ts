@@ -199,7 +199,7 @@ const outcomeOf = Effect.fnUntraced(function* (
         'an action that succeeded hands in ok as true or false and exit_code as a whole number',
     })
   }
-  const errors = yield* actionErrors(context, run, handed)
+  const errors = yield* actionErrors(context, run.stage, handed)
   if (errors.length > 0) {
     yield* context.append({
       type: 'result.rejected',
@@ -216,9 +216,11 @@ const outcomeOf = Effect.fnUntraced(function* (
   } satisfies RunOutcome
 })
 
-// The result of an action: what the command wrote, with `ok` and
-// `exit_code`. A file that holds no object adds nothing.
-const actionResult = (handed: ActionResult) => ({
+/**
+ * The result of an action: what the command wrote, with `ok` and
+ * `exit_code`. A file that holds no object adds nothing.
+ */
+export const actionResult = (handed: ActionResult) => ({
   ...(isObject(handed.file) ? handed.file : {}),
   ok: handed.ok,
   exit_code: handed.exit_code,
@@ -317,12 +319,14 @@ export const schemaErrors = Effect.fnUntraced(function* (
   return mismatch === undefined ? [] : [mismatch]
 })
 
-// What does not fit in the result of an action: its form always, and its
-// schema without `ok` and `exit_code` when `ok` is true. The file of a
-// failed command is not checked.
-const actionErrors = Effect.fnUntraced(function* (
+/**
+ * What does not fit in the result of an action of the stage: its form
+ * always, and its schema without `ok` and `exit_code` when `ok` is true. The
+ * file of a failed command is not checked.
+ */
+export const actionErrors = Effect.fnUntraced(function* (
   context: TaskContext,
-  run: LockedRun,
+  stage: string,
   handed: ActionResult,
 ) {
   const form = yield* formErrors(actionResult(handed), 'the command pushes')
@@ -331,7 +335,7 @@ const actionErrors = Effect.fnUntraced(function* (
   if (handed.file !== undefined && !isObject(handed.file)) {
     return [{ path: '/', message: 'the result file holds no JSON object' }]
   }
-  const declared = yield* declaredStage(context, run.stage)
+  const declared = yield* declaredStage(context, stage)
   if (declared?.result === undefined) return []
-  return yield* schemaErrors(run.stage, declared.result, handed.file ?? {})
+  return yield* schemaErrors(stage, declared.result, handed.file ?? {})
 })

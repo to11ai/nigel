@@ -738,6 +738,12 @@ export const eventTypes = {
       result: Schema.Json.annotate({
         description: 'The result: a JSON value or a reference.',
       }),
+      by_hand: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'True when an owner handed the result in by hand; left out for the result of an agent.',
+        }),
+      ),
     }),
     content: ['result'],
     endsAttempt: false,
@@ -779,7 +785,8 @@ export const eventTypes = {
       ),
       reason: Schema.optionalKey(
         runReason.annotate({
-          description: 'Why a run that failed or was cancelled ended.',
+          description:
+            'Why a run that failed or was cancelled ended, or by_hand for a run whose result an owner handed in.',
         }),
       ),
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -1215,6 +1222,18 @@ export const eventTypes = {
             'The subject of an approval that is not there when the gate would open, with expression_error: its stage, the field when the subject names one, and whether it is missing, null or a removed result.',
         }),
       ),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'task.retried': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      run: runId.annotate({
+        description:
+          'The failed run that an owner runs again; the run.queued after it names the new run.',
+      }),
     }),
     content: [],
     endsAttempt: false,
