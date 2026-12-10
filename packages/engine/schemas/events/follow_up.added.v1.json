@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The key that the agent gave the follow-up, unique within the task."
+    },
+    "title": {
+      "type": "string",
+      "description": "The title of the work that the agent will not do."
+    },
+    "reason": {
+      "type": "string",
+      "description": "Why the work is left out of this task."
+    },
+    "stage": {
+      "type": "string",
+      "description": "The stage of the run that recorded it."
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "reason",
+    "stage"
+  ],
+  "additionalProperties": false
+}

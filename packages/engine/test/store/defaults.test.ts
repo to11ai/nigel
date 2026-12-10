@@ -169,3 +169,19 @@ test('the longest cursor is the one of the table of default numbers, and the cur
     defaults.thread.cursorChars,
   )
 })
+
+test('what the engine tools take is limited as the table of default numbers says', () => {
+  const { updates, updateBytes, artifacts, followUps, keyBytes } =
+    defaults.tools
+  expect(defaultOf('Updates of one run')).toBe(`${updates}`)
+  expect(
+    defaultOf(
+      'One update, one question, one agent message or one summary of a compaction',
+    ),
+  ).toBe(`${updateBytes / 1024} KB`)
+  expect(defaultOf('Artifacts of one run')).toBe(`${artifacts}`)
+  expect(defaultOf('Follow-ups of one task')).toBe(`${followUps}`)
+  expect(defaultOf('The key of one follow-up')).toBe(
+    `${keyBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
+})

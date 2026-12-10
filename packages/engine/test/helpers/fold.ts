@@ -107,7 +107,7 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
   // Why not the subject: the thread holds only its reference and its size.
   const gates = yield* on.query(
     `select gate, entry, state, digest, role, deadline, answered_by, board,
-            shown, note
+            shown, note, payload, payload is not null as has_payload
        from gates where task = $1`,
     [task],
   )
@@ -161,6 +161,8 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
           ...(gate.board === null ? {} : { board: gate.board }),
           ...(gate.shown === null ? {} : { shown: gate.shown }),
           ...(gate.note === null ? {} : { note: gate.note }),
+          // Why the second column: a payload of JSON null reads as null.
+          ...(gate.has_payload === true ? { payload: gate.payload } : {}),
         },
       ]),
     ),
