@@ -186,6 +186,26 @@ describe('what the stages of a process give their runs', () => {
   }, 60_000)
 })
 
+describe('the events of a prompt', () => {
+  test('1,000 agent stages each count the events of the earlier results of 1,000 stages, and each is refused', async () => {
+    const event = 2 * 1024 * 1024
+    // The environment leaves 400 KB of one event, and the events of a
+    // prompt of 1,000 stages take about 492 KB.
+    const setup = `"${'\\a'.repeat((event - 400 * 1024) / 6)}"`
+    const stages = Array.from(
+      { length: limit },
+      (_, index) =>
+        `    s${index}:\n      agent: planner\n      prompt: x\n${index > 0 ? `      needs: s${index - 1}\n` : ''}`,
+    ).join('')
+    const { problems, took } = await validated('s0', stages, {
+      'environments/docker-node.yaml': `sandbox: docker\nsetup:\n  - ${setup}\n`,
+    })
+    const refused = problems.filter(({ code }) => code === 'limit')
+    expect(refused).toHaveLength(limit)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
 describe('the whole of task.results', () => {
   test('read by 1,000 stages', async () => {
     const count = limit

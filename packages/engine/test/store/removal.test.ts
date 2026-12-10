@@ -30,7 +30,7 @@ import {
   succeed,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { claimed, steer } from '../helpers/runner.ts'
+import { call, claimed, steer } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
 
@@ -602,10 +602,10 @@ describe('a removal empties the copies of the state', () => {
           const secret = '[REDACTED:sk-secret] is the plan'
           const { project } = yield* applyFiles(yield* fixtureFiles)
           const { id: task } = yield* createTask(newTask(project))
-          const first = yield* queuedRun(task)
-          yield* succeed(task, { plan: secret })
-          // A move leaves the first opening of the gate as it is, and the
-          // next plan opens it at the next entry with another subject.
+          // The first plan opens the gate, and the move closes it. The next
+          // plan opens it at the next entry with another subject.
+          const earlier = { plan: 'Add GET /health.' }
+          yield* succeed(task, earlier)
           yield* moveTask({
             task,
             stage: 'plan',
@@ -613,17 +613,18 @@ describe('a removal empties the copies of the state', () => {
             writer: 'person',
             actor: alice,
           })
-          const later = { plan: 'Add GET /health.' }
-          yield* succeed(task, later)
+          const second = yield* queuedRun(task)
+          yield* succeed(task, { plan: secret })
           const before = yield* gateRows(owner, task)
           yield* TestClock.adjust('1 hour')
           const end = (yield* thread(task)).find(
-            ({ type, run }) => type === 'run.ended' && run === first,
+            ({ type, run }) => type === 'run.ended' && run === second,
           )
           const reply = yield* remove(task, end?.cursor ?? '')
           const emptied = [
-            { what: 'run_result', run: first },
-            { what: 'gate_subject', gate: 'plan_approval', entry: 1 },
+            { what: 'result', stage: 'plan' },
+            { what: 'run_result', run: second },
+            { what: 'gate_subject', gate: 'plan_approval', entry: 2 },
           ] as const
           assert.deepStrictEqual(reply.removed && reply.emptied, emptied)
           assert.deepStrictEqual((yield* copies(owner, task)).task?.emptied, [
@@ -636,28 +637,28 @@ describe('a removal empties the copies of the state', () => {
           assert.deepStrictEqual(structure(after), structure(before))
           assert.deepStrictEqual(
             after.map(({ subject }) => subject),
-            [null, later],
+            [earlier, null],
           )
           // The salt goes with the subject, so nothing is left that a guess
-          // of the subject can be hashed with. The later gate keeps its own.
-          const [emptiedSalt, keptSalt] = before.map(({ salt }) => String(salt))
+          // of the subject can be hashed with. The closed gate keeps its own.
+          const [keptSalt, emptiedSalt] = before.map(({ salt }) => String(salt))
           assert.match(emptiedSalt ?? '', /^[0-9a-f]{32}$/u)
           assert.deepStrictEqual(
             after.map(({ salt }) => salt),
-            [null, keptSalt],
+            [keptSalt, null],
           )
           assert.deepStrictEqual(
             yield* tablesHolding(owner, emptiedSalt ?? ''),
             [],
           )
+          // The move deleted the timer of the closed gate.
           assert.deepStrictEqual(yield* timers(owner, task), [
-            { key: 'plan_approval:1', at: '1970-01-01T01:00:00.000Z' },
-            { key: 'plan_approval:2', at: '1970-01-04T00:00:00.000Z' },
+            { key: 'plan_approval:2', at: '1970-01-01T01:00:00.000Z' },
           ])
           // The agent handed the result in with result.submitted, which
           // holds the same text.
           const submitted = (yield* thread(task)).find(
-            ({ type, run }) => type === 'result.submitted' && run === first,
+            ({ type, run }) => type === 'result.submitted' && run === second,
           )
           yield* remove(task, submitted?.cursor ?? '')
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
@@ -1080,6 +1081,40 @@ describe('a removal deletes stored content', () => {
             [held, document, end, submitted].map((e) => e.cursor).sort(),
           )
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        }),
+      ),
+  )
+})
+
+describe('a removal of follow_up.added', () => {
+  it.effect(
+    'empties its key, leaves the key in no table, and a repeat of the key still gives the first reply',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = 'key-[REDACTED:sk-secret]'
+          const { task } = yield* createProjectAndTask
+          const attempt = yield* claimed
+          const followUp = {
+            key: secret,
+            title: 'Rotate it',
+            reason: 'Leaked.',
+          }
+          const reply = yield* call(attempt, 'add_follow_up', followUp)
+          const added = (yield* readThread(yield* Database, task)).find(
+            ({ type }) => type === 'follow_up.added',
+          )
+          yield* removePayload(task, added?.cursor ?? '', 'A secret.', alice)
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+          const before = (yield* readThread(yield* Database, task)).length
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', followUp),
+            reply,
+          )
+          assert.strictEqual(
+            (yield* readThread(yield* Database, task)).length,
+            before,
+          )
         }),
       ),
   )

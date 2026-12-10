@@ -16,13 +16,17 @@
       "type": "string",
       "enum": [
         "approved",
-        "rejected"
+        "rejected",
+        "received"
       ],
-      "description": "The answer: an approval or a rejection."
+      "description": "The answer: an approval or a rejection at an approval, and received for the payload of a signal gate."
     },
     "note": {
       "type": "string",
       "description": "The note of the person who decided."
+    },
+    "payload": {
+      "description": "The payload of a signal gate: the JSON value that the person sent."
     },
     "digest": {
       "type": "string",

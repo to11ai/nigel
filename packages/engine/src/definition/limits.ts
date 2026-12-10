@@ -76,6 +76,11 @@ export const eventLimits = {
   // by a reference to stored content. Why here: the check of a definition
   // counts each value of `with` at this size, because the claim works it out.
   valueBytes: 16 * 1024,
+  // The characters of the longest cursor that the check of a definition
+  // counts: `e`, a position in base 36, `.` and 8 hex characters. Why 21:
+  // the engine holds a position as a number of JavaScript, which is exact up
+  // to 2^53 - 1, 11 characters in base 36, so it writes no larger one.
+  cursorChars: 21,
 } as const
 
 // Numbers of the code that are no default numbers of the design: nobody

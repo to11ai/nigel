@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "gate": {
+      "type": "string",
+      "description": "The name of the gate."
+    },
+    "entry": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The number of the entry of the stage, counted from 1."
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "moved",
+        "cancelled"
+      ],
+      "description": "Why the gate closed without an answer: a move or a cancel of the task."
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "service",
+                  "agent",
+                  "engine",
+                  "runner",
+                  "outside"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "actor",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "description": "How often each person was refused at the gate and its entry, in the order of the ids of the actors. Left out when nobody was refused."
+    }
+  },
+  "required": [
+    "gate",
+    "entry",
+    "reason"
+  ],
+  "additionalProperties": false
+}

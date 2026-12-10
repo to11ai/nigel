@@ -1,7 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Effect } from 'effect'
-import { TestClock } from 'effect/testing'
-import { workStep } from '../../src/engine/background.ts'
+import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { TaskRefusedError } from '../../src/engine/errors.ts'
 import { foldTask } from '../../src/engine/fold.ts'
@@ -18,6 +17,7 @@ import {
   eventsOf,
   newTask,
   readOpenGate,
+  reject,
   succeed,
 } from '../helpers/engine.ts'
 import { claimed } from '../helpers/runner.ts'
@@ -212,28 +212,23 @@ describe('a gate', () => {
       ),
   )
 
-  it.effect(
-    'writes its timer, due at the deadline, which no step of a worker takes yet',
-    () =>
-      withStore(() =>
-        Effect.gen(function* () {
-          const { project } = yield* applyFiles(yield* fixtureFiles)
-          const { id } = yield* createTask(newTask(project))
-          yield* succeed(id, plan)
-          const timers = yield* backgroundOf(id)
-          assert.deepStrictEqual(
-            timers.map(({ kind, key, at }) => ({
-              kind,
-              key,
-              at: (at as Date).toISOString(),
-            })),
-            [{ kind: 'expire', key: 'plan_approval:1', at: after72h }],
-          )
-          yield* TestClock.adjust('73 hours')
-          assert.isFalse(yield* workStep)
-          assert.strictEqual((yield* backgroundOf(id)).length, 1)
-        }),
-      ),
+  it.effect('writes its timer, due at the deadline', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles(yield* fixtureFiles)
+        const { id } = yield* createTask(newTask(project))
+        yield* succeed(id, plan)
+        const timers = yield* backgroundOf(id)
+        assert.deepStrictEqual(
+          timers.map(({ kind, key, at }) => ({
+            kind,
+            key,
+            at: (at as Date).toISOString(),
+          })),
+          [{ kind: 'expire', key: 'plan_approval:1', at: after72h }],
+        )
+      }),
+    ),
   )
 
   it.effect('binds the one field that its subject names', () =>
@@ -646,4 +641,301 @@ describe('reading a gate', () => {
 const readEvents = (task: string) =>
   Effect.gen(function* () {
     return yield* readThread(yield* Database, task)
+  })
+
+describe('a move and a cancel at an open gate', () => {
+  // The rows of the timers and the refusals of a task.
+  const timersAndRefusalsOf = (task: string) =>
+    Effect.gen(function* () {
+      const database = yield* Database
+      return {
+        timers: yield* backgroundOf(task),
+        refusals: yield* database.query(
+          'select gate, entry, count from refusals where task = $1',
+          [task],
+        ),
+      }
+    })
+
+  // A decision at plan_approval with a wrong digest, which is refused.
+  const bob = { kind: 'user', id: 'bob', name: 'bob' } as const
+  const refusedBy = (task: string, actor: typeof bob | typeof alice) =>
+    decideGate({
+      task,
+      gate: 'plan_approval',
+      decision: 'approved',
+      digest: 'b'.repeat(64),
+      writer: 'person',
+      actor,
+      board: 'api',
+      shown: 'client',
+    })
+
+  it.effect(
+    'refuses a move without a comment or with white space only, and writes nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          const events = (yield* eventsOf(id)).length
+          const before = yield* gateRow(id, 'plan_approval')
+          for (const comment of [undefined, '', ' \n\t ']) {
+            const error = yield* Effect.flip(
+              moveTask({
+                task: id,
+                stage: 'plan',
+                comment,
+                writer: 'person',
+                actor: alice,
+              }),
+            )
+            assert.instanceOf(error, TaskRefusedError)
+            assert.strictEqual(
+              error instanceof TaskRefusedError ? error.input : undefined,
+              'comment',
+            )
+          }
+          assert.strictEqual((yield* eventsOf(id)).length, events)
+          assert.deepStrictEqual(yield* gateRow(id, 'plan_approval'), before)
+          assert.deepStrictEqual(yield* stateOf(id), {
+            state: 'waiting',
+            stage: 'plan_approval',
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'closes the gate with the reason moved before task.moved, which names it, and carries the refusals',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          yield* refusedBy(id, bob)
+          yield* refusedBy(id, alice)
+          yield* refusedBy(id, bob)
+          const from = (yield* eventsOf(id)).length
+          yield* moveTask({
+            task: id,
+            stage: 'plan',
+            comment: 'The plan misses the tests.',
+            writer: 'person',
+            actor: alice,
+          })
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(from, from + 3), [
+            {
+              type: 'gate.closed',
+              payload: {
+                gate: 'plan_approval',
+                entry: 1,
+                reason: 'moved',
+                refusals: [
+                  { actor: alice, count: 1 },
+                  { actor: bob, count: 2 },
+                ],
+              },
+            },
+            {
+              type: 'task.moved',
+              payload: {
+                from: 'plan_approval',
+                to: 'plan',
+                gates: ['plan_approval'],
+              },
+            },
+            {
+              type: 'comment.added',
+              payload: { text: 'The plan misses the tests.' },
+            },
+          ])
+          const [closed] = (yield* readEvents(id)).filter(
+            ({ type }) => type === 'gate.closed',
+          )
+          assert.strictEqual(closed?.trust, 'external')
+          assert.strictEqual(
+            (yield* gateRow(id, 'plan_approval'))?.state,
+            'closed',
+          )
+          // The timer of the gate and the rows of its refusals are gone; the
+          // run of plan has none.
+          assert.deepStrictEqual(yield* timersAndRefusalsOf(id), {
+            timers: [],
+            refusals: [],
+          })
+          // The fold gives the closed gate.
+          const { gates } = yield* foldTask(yield* Database, id)
+          assert.strictEqual(gates['plan_approval:1']?.state, 'closed')
+        }),
+      ),
+  )
+
+  it.effect(
+    'closes the gate with the reason cancelled without a comment, and task.cancelled names it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          const from = (yield* eventsOf(id)).length
+          yield* cancelTask({ task: id, writer: 'person', actor: alice })
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(from), [
+            {
+              type: 'gate.closed',
+              payload: { gate: 'plan_approval', entry: 1, reason: 'cancelled' },
+            },
+            { type: 'task.cancelled', payload: { gates: ['plan_approval'] } },
+          ])
+          assert.deepStrictEqual(yield* timersAndRefusalsOf(id), {
+            timers: [],
+            refusals: [],
+          })
+          const folded = yield* foldTask(yield* Database, id)
+          assert.strictEqual(folded.state, 'cancelled')
+          assert.strictEqual(folded.gates['plan_approval:1']?.state, 'closed')
+          // A decision that arrives afterwards is refused and recorded.
+          const before = (yield* eventsOf(id)).length
+          assert.deepStrictEqual(yield* approveLate(id), {
+            refused: 'not_open',
+          })
+          assert.deepStrictEqual((yield* eventsOf(id)).slice(before), [
+            {
+              type: 'gate.refused',
+              payload: {
+                gate: 'plan_approval',
+                reason: 'not_open',
+                digest: firstDigestOf(folded),
+              },
+            },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'names no gate in task.moved and task.cancelled when the task waits at none',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* moveTask({
+            task: id,
+            stage: 'plan',
+            writer: 'person',
+            actor: alice,
+          })
+          yield* cancelTask({ task: id, writer: 'person', actor: alice })
+          const events = yield* eventsOf(id)
+          assert.notInclude(
+            events.map(({ type }) => type),
+            'gate.closed',
+          )
+          assert.deepStrictEqual(
+            events.filter(({ type }) => type.startsWith('task.')).slice(1),
+            [
+              { type: 'task.moved', payload: { from: 'plan', to: 'plan' } },
+              { type: 'task.cancelled', payload: {} },
+            ],
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a decision after a move with not_open, and records it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          const { digest } = yield* readOpenGate(id, 'plan_approval')
+          yield* moveTask({
+            task: id,
+            stage: 'plan',
+            comment: 'Again.',
+            writer: 'person',
+            actor: alice,
+          })
+          const before = (yield* eventsOf(id)).length
+          assert.deepStrictEqual(yield* approveLate(id, digest), {
+            refused: 'not_open',
+          })
+          assert.deepStrictEqual(
+            (yield* eventsOf(id)).slice(before).map(({ type }) => type),
+            ['gate.refused'],
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'from an open gate to the same gate closes the entry and opens the next, and the result of the gate stays what the earlier entry left',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          yield* reject(id, 'plan_approval', 'Too broad.')
+          yield* succeed(id, plan)
+          const second = yield* readOpenGate(id, 'plan_approval')
+          yield* moveTask({
+            task: id,
+            stage: 'plan_approval',
+            comment: 'Ask again.',
+            writer: 'person',
+            actor: alice,
+          })
+          const third = yield* readOpenGate(id, 'plan_approval')
+          assert.strictEqual(third.entry, 3)
+          assert.deepStrictEqual(third.subject, second.subject)
+          assert.notStrictEqual(third.digest, second.digest)
+          assert.strictEqual(
+            (yield* gateRow(id, 'plan_approval', 2))?.state,
+            'closed',
+          )
+          const [row] = yield* (yield* Database).query(
+            'select results from tasks where id = $1',
+            [id],
+          )
+          assert.deepStrictEqual(
+            (row?.results as Record<string, unknown> | undefined)
+              ?.plan_approval,
+            { approved: false, rejected: true },
+          )
+          // Only the timer of the new entry is left.
+          assert.deepStrictEqual(
+            (yield* backgroundOf(id)).map(({ kind, key }) => ({ kind, key })),
+            [{ kind: 'expire', key: 'plan_approval:3' }],
+          )
+        }),
+      ),
+  )
+})
+
+// The digest of the first entry of plan_approval, as the fold gives it.
+const firstDigestOf = (folded: { gates: Record<string, { digest: string }> }) =>
+  folded.gates['plan_approval:1']?.digest
+
+// An approval of plan_approval as alice with a digest, or with the digest
+// of its first entry, after the gate closed.
+const approveLate = (task: string, digest?: string) =>
+  Effect.gen(function* () {
+    const folded = yield* foldTask(yield* Database, task)
+    return yield* decideGate({
+      task,
+      gate: 'plan_approval',
+      decision: 'approved',
+      digest: digest ?? firstDigestOf(folded),
+      writer: 'person',
+      actor: alice,
+      board: 'api',
+      shown: 'client',
+    })
   })
