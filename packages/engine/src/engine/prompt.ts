@@ -334,8 +334,9 @@ const recordNone =
  * that has a note, every comment, and every update of a run of the stage of
  * the run, in any entry of it. Why that stage alone: what another stage
  * must know is in its result. `# Follow-ups` holds every follow-up of the
- * task. A comment and a note have the level of their event, and an update
- * and a follow-up the level `agent`. An entry whose payload a removal
+ * task. A comment and a note have the level of their event, and so has the
+ * line that names who wrote them; an update and a follow-up have the level
+ * `agent`. An entry whose payload a removal
  * emptied stands as a line that says so, with the actor, the gate or the
  * stage that the removal kept, and its event is not listed.
  */
@@ -384,42 +385,44 @@ const threadParts = Effect.fnUntraced(function* (
     const payload = membersOf(event)
     const name = nameOf(event.actor)
     const removed = wasRemoved(event)
-    const held = (to: typeof notes, line: string, text: PromptText) => {
-      to.texts.push(person(line), text)
+    const held = (to: typeof notes, texts: ReadonlyArray<PromptText>) => {
+      to.texts.push(...texts)
       to.events.push(placedEvent(placed))
     }
+    // A line that names the actor of an event of a person. Why the level of
+    // the event: its writer can choose the name.
+    const named = (text: string): PromptText => ({ text, trust: event.trust })
     switch (event.type) {
       case 'gate.answered': {
         if (payload.state !== 'approved' && payload.state !== 'rejected') break
         const decided = `${name} ${payload.state} the gate ${String(payload.gate)}`
         if (!removed && typeof payload.note === 'string') {
-          held(notes, `${decided} with a note:`, {
-            text: payload.note,
-            trust: event.trust,
-          })
+          held(notes, [
+            named(`${decided} with a note:`),
+            { text: payload.note, trust: event.trust },
+          ])
         } else if (removed && noteRemoved(event)) {
-          notes.texts.push(person(`${decided}. (The note was removed.)`))
+          notes.texts.push(named(`${decided}. (The note was removed.)`))
         }
         break
       }
       case 'comment.added':
         if (removed)
-          notes.texts.push(person(`(a comment from ${name} was removed)`))
+          notes.texts.push(named(`(a comment from ${name} was removed)`))
         else {
-          held(notes, `Comment from ${name}:`, {
-            text: String(payload.text),
-            trust: event.trust,
-          })
+          held(notes, retoldComment(name, String(payload.text), event.trust))
         }
         break
+      // Why the level `person` for its line: the control plane takes the
+      // name of the agent from the definition.
       case 'update.posted':
         if (removed)
           notes.texts.push(person(`(an update from ${name} was removed)`))
         else {
-          held(notes, `Update from ${name}:`, {
-            text: String(payload.text),
-            trust: 'agent',
-          })
+          held(notes, [
+            person(`Update from ${name}:`),
+            { text: String(payload.text), trust: 'agent' },
+          ])
         }
         break
       case 'follow_up.added': {
@@ -429,10 +432,13 @@ const threadParts = Effect.fnUntraced(function* (
             person(`(a follow-up from ${stage} was removed)`),
           )
         } else {
-          held(followUps, `Follow-up from ${stage}:`, {
-            text: `${String(payload.key)}: ${String(payload.title)}`,
-            trust: 'agent',
-          })
+          held(followUps, [
+            person(`Follow-up from ${stage}:`),
+            {
+              text: `${String(payload.key)}: ${String(payload.title)}`,
+              trust: 'agent',
+            },
+          ])
         }
         break
       }

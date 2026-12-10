@@ -1167,7 +1167,9 @@ describe('the parts that retell the thread', () => {
               { level: 'person', text: 'Keep it small.' },
               { level: 'person', text: 'Comment from alice:' },
               { level: 'person', text: 'Use the new router.' },
-              { level: 'person', text: 'Comment from alice:' },
+              // The writer from outside can choose the name, so the line
+              // that names it has the level of the comment.
+              { level: 'external', text: 'Comment from alice:' },
               { level: 'external', text: injected },
               { level: 'person', text: 'Update from builder:' },
               { level: 'agent', text: 'Wrote src/health.ts.' },
@@ -1259,7 +1261,7 @@ describe('the parts that retell the thread', () => {
                 text: 'alice approved the gate approval. (The note was removed.)',
               },
               { level: 'person', text: '(a comment from alice was removed)' },
-              { level: 'person', text: 'Comment from alice:' },
+              { level: 'external', text: 'Comment from alice:' },
               { level: 'external', text: injected },
               { level: 'person', text: '(an update from builder was removed)' },
             ],
