@@ -14,13 +14,14 @@ import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
+  claimOf,
   eventsOf,
   newTask,
   readOpenGate,
   reject,
   succeed,
 } from '../helpers/engine.ts'
-import { claimed } from '../helpers/runner.ts'
+import { claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -482,11 +483,15 @@ describe('a gate whose subject is not there', () => {
 `)
           const { id } = yield* createTask(newTask(project))
           yield* succeed(id, plan)
+          // Why claimed first: a prompt that would hold the removed plan
+          // starts no run until a move decides.
+          const implement = yield* claimOf(id)
           const thread = yield* readEvents(id)
           const ended = thread.find(({ type }) => type === 'run.ended')
           assert.isDefined(ended)
           yield* removePayload(id, ended.cursor, 'A secret.', alice)
-          yield* succeed(id, {})
+          yield* submit(implement, {})
+          yield* report(implement, { state: 'succeeded' })
           yield* notOpened(id, { stage: 'plan', absent: 'removed' })
           yield* moveTask({
             task: id,

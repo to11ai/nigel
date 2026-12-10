@@ -48,10 +48,10 @@ export interface Claimed {
  * try has come, and that its task wants, and writes nothing for the others.
  * It gives nothing when it finds none. The change that takes the run builds
  * its spec and appends `run.spec` after `run.started`. A spec that cannot be
- * built, because a value of `with` cannot be worked out, starts no run: the
- * change appends the `condition.evaluated` of the fault, the task needs a
- * decision, which cancels the queued run, and the claim goes on with the next
- * run.
+ * built starts no run: because the prompt would hold removed content, or
+ * because a value of `with` cannot be worked out, and then the change
+ * appends the `condition.evaluated` of the fault. The task needs a decision,
+ * which cancels the queued run, and the claim goes on with the next run.
  *
  * A run whose change fails is passed over: the change wrote nothing, so the
  * run stays queued, the log names the run, its task and the class of the
@@ -95,11 +95,13 @@ export const claimRun = (claim: Claim) =>
           ).pipe(
             Effect.catchTag('SpecRefusedError', (refused) =>
               Effect.gen(function* () {
-                yield* append({
-                  type: 'condition.evaluated',
-                  payload: refused.evaluated,
-                  actor: engine,
-                })
+                if (refused.evaluated !== undefined) {
+                  yield* append({
+                    type: 'condition.evaluated',
+                    payload: refused.evaluated,
+                    actor: engine,
+                  })
+                }
                 yield* needDecision(context, refused.reason, refused.stage)
                 return undefined
               }),

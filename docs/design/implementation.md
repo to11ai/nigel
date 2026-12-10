@@ -234,6 +234,7 @@ type DecisionReason =
   | 'stopped'                // `stops` was true
   | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'   // expression_error: also a value of `with` that a claim cannot work out
   | 'engine_fault'           // a background action failed every time
+  | 'removed_content'        // the prompt of a run would hold a title, a body or a result that a removal emptied and no move has decided
   | 'budget_tokens' | 'budget_money' | 'publish_failed' | 'no_runner'   // from 0.2
   | 'question_expired'       // from 0.3
   | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, interrupt_timeout, harness_version, tool_server,

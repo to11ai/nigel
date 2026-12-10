@@ -27,17 +27,19 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
 ) {}
 
 /**
- * The spec of a run that cannot be built, so the run does not start: a value
- * of `with` of its stage cannot be worked out. `reason` is the reason of the
- * decision that the task then needs, and `evaluated` the payload of the
- * `condition.evaluated` that records the fault. Nothing was written.
+ * The spec of a run that cannot be built, so the run does not start. `reason`
+ * is the reason of the decision that the task then needs:
+ * `removed_content` when the prompt would hold a title, a body or a result
+ * that a removal emptied and no move has decided, `expression_error` when a
+ * value of `with` of the stage cannot be worked out. `evaluated` is then the
+ * payload of the `condition.evaluated` that records the fault. Nothing was
+ * written.
  */
 export class SpecRefusedError extends Schema.TaggedError<SpecRefusedError>()(
   'SpecRefusedError',
   {
-    reason: Schema.Literals(['expression_error']),
+    reason: Schema.Literals(['removed_content', 'expression_error']),
     stage: Schema.String,
-    variable: Schema.String,
-    evaluated: eventTypes['condition.evaluated'].payload,
+    evaluated: Schema.optionalKey(eventTypes['condition.evaluated'].payload),
   },
 ) {}

@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Duration, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import type { Event } from '../../src/store/event.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
@@ -12,8 +15,8 @@ import {
   newTask,
   succeed,
 } from '../helpers/engine.ts'
-import { report, submit } from '../helpers/runner.ts'
-import { withStore } from '../helpers/store.ts'
+import { claim, report, submit } from '../helpers/runner.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 // A plan, an approval by a person, two actions and a review. `lint` stands
 // before `test` in the definition and runs after it.
@@ -119,9 +122,12 @@ const resultsOf = (prompt: ReturnType<typeof read>) =>
 
 // Brings a task of the process to `review`: a plan whose agent hands in two
 // results, the approval, then `test` and `lint`.
-const atReview = (more: Parameters<typeof newTask>[1] = {}) =>
+const atReview = (
+  more: Parameters<typeof newTask>[1] = {},
+  definition = process,
+) =>
   Effect.gen(function* () {
-    const { project } = yield* applyProcess(process)
+    const { project } = yield* applyProcess(definition)
     const { id: task } = yield* createTask(newTask(project, more))
     const plan = yield* claimOf(task)
     yield* submit(plan, { plan: 'A first plan.' })
@@ -375,6 +381,202 @@ describe('run.spec of an agent run', () => {
               endOf('lint'),
             ],
           )
+        }),
+      ),
+  )
+})
+
+describe('removed content in a prompt', () => {
+  // The id of the run of a stage, from its run.queued.
+  const runOf = (events: ReadonlyArray<Event>, stage: string) =>
+    events.findLast(
+      (event) =>
+        event.type === 'run.queued' &&
+        (event.payload as { stage?: string }).stage === stage,
+    )?.run
+
+  // Removes the payload of the first event of that type in the thread.
+  const removeFirst = (task: string, type: string) =>
+    Effect.gen(function* () {
+      const event = (yield* threadOf(task)).find((each) => each.type === type)
+      return yield* removePayload(task, event?.cursor ?? '', 'A secret.', alice)
+    })
+
+  // Asserts that the claim did not start the run of `stage`, cancelled it
+  // and made the task need a decision with `removed_content` at the stage.
+  const assertStopped = (task: string, stage: string) =>
+    Effect.gen(function* () {
+      const thread = yield* threadOf(task)
+      const run = runOf(thread, stage)
+      const ofRun = thread.filter((event) => event.run === run)
+      assert.deepStrictEqual(
+        ofRun.map(({ type }) => type),
+        ['run.queued', 'run.ended'],
+      )
+      assert.deepInclude(ofRun[1]?.payload as object, {
+        state: 'cancelled',
+        reason: 'needs_decision',
+      })
+      assert.notInclude(
+        thread.map(({ type }) => type),
+        'condition.evaluated',
+      )
+      const last = thread.at(-1)
+      assert.strictEqual(last?.type, 'task.needs_decision')
+      assert.deepStrictEqual(last?.payload, {
+        reason: 'removed_content',
+        stage,
+      })
+    })
+
+  const moveTo = (task: string, stage: string) =>
+    moveTask({ task, stage, writer: 'person', actor: alice })
+
+  // The events that the run.spec of a run lists.
+  const listed = (task: string, run: string) =>
+    Effect.map(
+      threadOf(task),
+      (events) =>
+        (
+          events.find((event) => event.type === 'run.spec' && event.run === run)
+            ?.payload as { events?: ReadonlyArray<string> } | undefined
+        )?.events ?? [],
+    )
+
+  it.effect(
+    'stops the claim of an agent run for a removed title and body until a move decides, and the claim goes on with the next run',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const plan = yield* claimOf(task)
+          yield* removeFirst(task, 'task.created')
+          // The run that was claimed before the removal goes on.
+          yield* submit(plan, { plan: 'Add GET /health.' })
+          yield* report(plan, { state: 'succeeded' })
+          const ended = (yield* threadOf(task)).find(
+            (event) => event.type === 'run.ended' && event.run === plan.run,
+          )
+          assert.deepInclude(ended?.payload as object, { state: 'succeeded' })
+          yield* approve(task, 'approval')
+          // An action has no prompt, so its claim starts it.
+          yield* succeed(task, { ok: true, exit_code: 0 })
+          yield* succeed(task, { ok: true, exit_code: 0 })
+          yield* TestClock.adjust(Duration.seconds(1))
+          const { id: other } = yield* createTask(newTask(project))
+          const reply = yield* claim()
+          assert.strictEqual(reply?.task, other)
+          yield* assertStopped(task, 'review')
+          yield* moveTo(task, 'review')
+          const review = yield* claimOf(task)
+          const prompt = read(
+            review.spec.kind === 'agent' ? review.spec.prompt : '',
+          )
+          assert.strictEqual(
+            partOf(prompt, '# Task'),
+            '(the title was removed)\n\n(the body was removed)',
+          )
+          const [created] = (yield* threadOf(task)).filter(
+            (event) => event.type === 'task.created',
+          )
+          assert.notInclude(
+            yield* listed(task, review.run),
+            String(created?.cursor),
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'stops the claim for a removed result, and after the move the prompt says that it was removed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* atReview()
+          yield* removeFirst(task, 'run.ended')
+          assert.strictEqual(yield* claim(), undefined)
+          yield* assertStopped(task, 'review')
+          yield* moveTo(task, 'review')
+          const review = yield* claimOf(task)
+          const prompt = read(
+            review.spec.kind === 'agent' ? review.spec.prompt : '',
+          )
+          assert.match(
+            partOf(prompt, '# Earlier results'),
+            /^## plan\n\n\(the result of plan was removed\)\n\n## approval\n/u,
+          )
+          // Neither the run.ended of the plan nor its result.submitted,
+          // which still holds the result, is listed.
+          const events = yield* threadOf(task)
+          const ofType = (type: string) =>
+            events.filter((event) => event.type === type)
+          const endOf = (stage: string) =>
+            ofType('run.ended').find(
+              (event) => event.run === runOf(events, stage),
+            )?.cursor
+          assert.deepStrictEqual(yield* listed(task, review.run), [
+            String(ofType('task.created')[0]?.cursor),
+            String(ofType('gate.answered')[0]?.cursor),
+            String(endOf('test')),
+            String(endOf('lint')),
+          ])
+        }),
+      ),
+  )
+
+  it.effect('holds the new result of a stage whose result was removed', () =>
+    withStore((database) =>
+      Effect.gen(function* () {
+        const task = yield* atReview()
+        yield* removeFirst(task, 'run.ended')
+        yield* moveTo(task, 'plan')
+        const plan = yield* claimOf(task)
+        assert.include(
+          plan.spec.kind === 'agent' ? plan.spec.prompt : '',
+          '(the result of plan was removed)',
+        )
+        yield* submit(plan, { plan: 'Add GET /ready.' })
+        yield* report(plan, { state: 'succeeded' })
+        const [row] = yield* database.app.query(
+          'select emptied from tasks where id = $1',
+          [task],
+        )
+        assert.deepStrictEqual(
+          (row?.emptied as ReadonlyArray<{ what: string }> | undefined)?.filter(
+            ({ what }) => what === 'result',
+          ),
+          [],
+        )
+        yield* approve(task, 'approval')
+        yield* succeed(task, { ok: true, exit_code: 0 })
+        yield* succeed(task, { ok: true, exit_code: 0 })
+        const review = yield* claimOf(task)
+        const prompt = read(
+          review.spec.kind === 'agent' ? review.spec.prompt : '',
+        )
+        assert.deepStrictEqual(resultsOf(prompt)[0]?.result, {
+          plan: 'Add GET /ready.',
+        })
+      }),
+    ),
+  )
+
+  it.effect(
+    'stops the claim for removed content before a value of with that reads it',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* atReview(
+            {},
+            process.replace(
+              'prompt: Review the change.',
+              'prompt: Review the change.\n      with:\n        PLAN: task.results.plan.plan',
+            ),
+          )
+          yield* removeFirst(task, 'run.ended')
+          assert.strictEqual(yield* claim(), undefined)
+          yield* assertStopped(task, 'review')
         }),
       ),
   )

@@ -52,7 +52,9 @@ export interface BuiltSpec {
  * definition snapshot of the task and the rows of the database alone. It
  * works out the values of `with` of the stage and adds the six variables of
  * nigel to what the definition gives the run. It fails with
- * `SpecRefusedError` when a value of `with` cannot be worked out. An agent
+ * `SpecRefusedError` when the prompt would hold removed content or a value
+ * of `with` cannot be worked out. Why the prompt first: one move decides
+ * both, and the reason then names the removal. An agent
  * run gets the prompt that the engine builds, the versions that the runner
  * named for the type of its harness in `harnesses`, and the instructions and
  * the skills whole from the snapshot.
@@ -253,7 +255,6 @@ const worked = Effect.fnUntraced(function* (
       return yield* new SpecRefusedError({
         reason: 'expression_error',
         stage: stage.name,
-        variable: name,
         evaluated: done.failure,
       })
     }
