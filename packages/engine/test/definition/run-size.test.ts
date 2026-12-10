@@ -122,6 +122,13 @@ describe('what a stage gives its run', () => {
                   env: { A: 'x'.repeat(bytes) },
                 },
               ),
+              // A prompt of the size of one stored content of 16 MB, which
+              // holds the text of task.created, under a cursor of 21
+              // characters.
+              {
+                reference: { digest: '0'.repeat(64), size: 16 * KB * KB },
+                events: [`e${'0'.repeat(11)}.00000000`],
+              },
             ),
           ),
           'utf8',
@@ -200,6 +207,31 @@ describe('what a stage gives its run', () => {
       ),
     ).toEqual([expect.objectContaining({ path: '/process/stages/check' })])
     expect(await limits(stage(''), more)).toEqual([])
+  })
+
+  test('counts the events of the earlier results of every stage of the process for an agent stage', async () => {
+    // The environment leaves 48 KB of one event. A prompt can list 21
+    // events for each stage, each a cursor of up to 24 bytes in the event:
+    // 504 bytes for each stage, so 100 stages pass the limit and 10 do not.
+    const files = await fixture('issue-to-pr')
+    const planner = (files['agents/planner.md'] ?? '').replace(
+      'environment: docker-node',
+      'environment: big-env',
+    )
+    const process = (count: number) =>
+      `process:\n  start: plan\n  stages:\n    plan:\n      agent: planner\n      prompt: Write a short plan.\n${Array.from(
+        { length: count },
+        (_, index) =>
+          `    a${index}:\n      needs: ${index === 0 ? 'plan' : `a${index - 1}`}\n      run: npm test\n      environment: docker-node\n`,
+      ).join('')}`
+    const more = {
+      'agents/planner.md': planner,
+      'environments/big-env.yaml': environment(quotes(2000 * KB)),
+    }
+    expect(await limits(process(99), more)).toEqual([
+      expect.objectContaining({ path: '/process/stages/plan' }),
+    ])
+    expect(await limits(process(9), more)).toEqual([])
   })
 
   test('says nothing about the example', async () => {

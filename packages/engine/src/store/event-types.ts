@@ -884,6 +884,16 @@ export const eventTypes = {
             }),
           ),
         }).annotate({ description: 'The harness of the agent.' }),
+        prompt: ContentReference.annotate({
+          description:
+            'The prompt that the engine built, as a reference to stored content with a salt of its own.',
+        }),
+        events: Schema.Array(
+          Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
+        ).annotate({
+          description:
+            'The cursors of the events whose text the prompt holds, in the order of the thread.',
+        }),
         // The text of the instructions and of the skills stays in the
         // definition snapshot of the task, so the digests are structure.
         instructions: hash.annotate({

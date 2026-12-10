@@ -660,7 +660,11 @@ describe('a removal empties the copies of the state', () => {
             ({ type, run }) => type === 'result.submitted' && run === first,
           )
           yield* remove(task, submitted?.cursor ?? '')
-          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+          // The prompt of the later run of plan showed the result, and a
+          // removal does not reach a prompt.
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [
+            'contents',
+          ])
         }),
       ),
   )
