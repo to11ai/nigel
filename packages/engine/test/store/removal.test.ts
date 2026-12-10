@@ -32,7 +32,7 @@ import {
   signal,
   succeed,
 } from '../helpers/engine.ts'
-import { byHand } from '../helpers/fold.ts'
+import { byHand, driftOfTask } from '../helpers/fold.ts'
 import { call, claimed, report, steer, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
@@ -785,11 +785,21 @@ describe('a removal empties the copies of the state', () => {
           assert.deepStrictEqual(one.removed && one.deleted.transcripts, [
             { run: first.run, attempt: 1 },
           ])
+          // The run that was handed the message read it.
+          assert.deepStrictEqual((yield* newestPayload(handed.id)).runs, [
+            first.run,
+          ])
           const two = yield* remove(waiting.id, cursors.get(waiting.id) ?? '')
           assert.deepStrictEqual(two.removed && two.emptied, [
             { what: 'message', run: second.run, number: 1 },
           ])
           assert.deepStrictEqual(two.removed && two.deleted.transcripts, [])
+          assert.deepStrictEqual((yield* newestPayload(waiting.id)).runs, [])
+          // Why each task by name: `steer` leaves both out of the check of
+          // the fold when the database is dropped.
+          for (const { id } of [handed, waiting]) {
+            assert.deepStrictEqual(yield* driftOfTask(owner, id), [])
+          }
           for (const run of [first.run, second.run]) {
             assert.deepStrictEqual(
               yield* owner.query(
