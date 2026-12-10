@@ -499,6 +499,52 @@ describe('a zero character in text that enters the engine', () => {
   )
 
   it.effect(
+    'rejects a result with a second fault below a name that holds it, with a path that can be stored',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          // The canonical form refuses each before the zero character is
+          // looked for: half of a character pair, and a value that nests
+          // too deep.
+          const deep = Array.from({ length: 70 }).reduce<unknown>(
+            (inner) => [inner],
+            'x',
+          )
+          const of = yield* claimed
+          for (const result of [{ [zero]: '\ud800' }, { [zero]: deep }]) {
+            assert.deepInclude(yield* submit(of, result), {
+              ok: false,
+              fault: 'result_invalid',
+            })
+          }
+          const paths = (yield* eventsOf(task))
+            .filter(({ type }) => type === 'result.rejected')
+            .map(({ payload }) => (payload as Rejected).errors[0]?.path)
+          assert.strictEqual(paths.length, 2)
+          for (const path of paths) {
+            assert.isTrue(path?.startsWith('/a\ufffdb'), path)
+          }
+
+          const other = yield* createTask(newTask(project, { start: 'triage' }))
+          yield* report(yield* claimed, {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0, file: { [zero]: '\ud800' } },
+          })
+          const events = yield* eventsOf(other.id)
+          const rejected = events.find(({ type }) => type === 'result.rejected')
+            ?.payload as Rejected | undefined
+          assert.strictEqual(rejected?.errors[0]?.path, '/a\ufffdb')
+          assert.deepInclude(
+            events.find(({ type }) => type === 'run.ended')?.payload,
+            { state: 'failed', reason: 'result_invalid' },
+          )
+        }),
+      ),
+  )
+
+  it.effect(
     'rejects the result of an action that holds it, and the run fails with result_invalid',
     () =>
       withStore(() =>

@@ -62,6 +62,13 @@ describe('the canonical form', () => {
     // The pointer itself holds U+FFFD for the half, so the error can be
     // written as JSON.
     ['a half in a name', { 'x\ud83d': 1 }, '/x\ufffd'],
+    // The pointer holds U+FFFD for a zero character too, so the error can
+    // be stored.
+    [
+      'a half below a name with a zero character',
+      { 'x\u0000': ['\ud83d'] },
+      '/x\ufffd/0',
+    ],
     ['a half inside a list', { list: ['ok', ['\ude00\ud83d']] }, '/list/1/0'],
     ['a name with ~ and / escaped in the pointer', { 'a/b~c': 1n }, '/a~1b~0c'],
     ['undefined in a list', [1, undefined], '/1'],
@@ -245,6 +252,10 @@ describe('the canonical form', () => {
 
     it('is the place of 1e30', () => {
       assert.strictEqual(unsafeNumberAt([{ x: -1.5 }, { y: 1e30 }]), '/1/y')
+    })
+
+    it('writes U+FFFD for a zero character of a name in the pointer', () => {
+      assert.strictEqual(unsafeNumberAt({ 'a\u0000': [1e30] }), '/a\ufffd/0')
     })
 
     it('is nothing for a value with only safe numbers', () => {

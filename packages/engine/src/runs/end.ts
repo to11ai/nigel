@@ -245,7 +245,9 @@ export interface ResultError {
  * the canonical form takes it, it is at most the bytes of one result, it
  * holds no zero character, and it holds only numbers that every language
  * reads alike. It gives the first fault alone. The path of a name with a
- * zero character is the path of its map, so every path can be stored.
+ * zero character is the path of its map, and the path of another fault
+ * holds U+FFFD in the place of such a character, so every path can be
+ * stored.
  * `pushes` says who pushes a file that holds a long text, such
  * as `the command pushes`.
  */

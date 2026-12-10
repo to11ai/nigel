@@ -18,7 +18,7 @@ export const canonicalLimits = {
  * `bigint`, a string or a name with half of a character pair, a value that
  * JSON does not have, or maps and lists more than `canonicalLimits.nesting`
  * deep. `at` is the JSON pointer of that value, with U+FFFD in the place of
- * each half of a character pair.
+ * each half of a character pair and of each zero character of a name.
  */
 export class CanonicalError extends Schema.TaggedError<CanonicalError>()(
   'CanonicalError',
@@ -150,10 +150,11 @@ export interface ZeroCharacter {
 /**
  * The place of the first zero character of a value, in the canonical order:
  * the JSON pointer of the text that holds it, or, when a name holds it, the
- * pointer of the map of that name. Why the map: the pointer of the member
- * would hold the zero character itself, and the database takes none. Nothing
- * when the value has none. It does not look below the level at which the
- * canonical form refuses the value.
+ * pointer of the map of that name. Why the map: a pointer cannot hold the
+ * name as it is, because the database takes no zero character, and the
+ * pointer of the map names a place that is there. Nothing when the value
+ * has none. It does not look below the level at which the canonical form
+ * refuses the value.
  */
 export function zeroCharacterAt(value: unknown): ZeroCharacter | undefined {
   return zeroAt(value, '', 1)
@@ -348,7 +349,14 @@ function written(value: unknown, at: string, level: number): string | Refusal {
   }
 }
 
-// A name as one token of a JSON pointer (RFC 6901).
+// A name as one token of a JSON pointer (RFC 6901), with U+FFFD in the
+// place of each half of a character pair and of each zero character. Why:
+// a pointer is written as JSON and stored with the fault that it names,
+// and the database holds no zero character.
 function tokenOf(name: string): string {
-  return name.toWellFormed().replaceAll('~', '~0').replaceAll('/', '~1')
+  return name
+    .toWellFormed()
+    .replaceAll('\u0000', '\ufffd')
+    .replaceAll('~', '~0')
+    .replaceAll('/', '~1')
 }
