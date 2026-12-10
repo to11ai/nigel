@@ -9,6 +9,7 @@ import { cancelTask, raiseBudget } from '../../src/engine/move.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, claimOf, newTask, succeed } from '../helpers/engine.ts'
 import { claim, claimed, report, submit } from '../helpers/runner.ts'
@@ -366,6 +367,26 @@ describe('a retry by an owner', () => {
           })
           assert.strictEqual(
             (yield* refusal(count.id, retry(count.id))).input,
+            'state',
+          )
+          // A claim that stopped for removed content: no run started, and
+          // the decision is a move.
+          const removed = yield* createTask(newTask(project))
+          const created = (yield* readThread(yield* Database, removed.id)).find(
+            ({ type }) => type === 'task.created',
+          )
+          yield* removePayload(
+            removed.id,
+            created?.cursor ?? '',
+            'A secret.',
+            alice,
+          )
+          assert.isUndefined(yield* claim())
+          assert.deepInclude(yield* taskOf(removed.id), {
+            reason: 'removed_content',
+          })
+          assert.strictEqual(
+            (yield* refusal(removed.id, retry(removed.id))).input,
             'state',
           )
           // An open task, with a queued run, and a cancelled one.
