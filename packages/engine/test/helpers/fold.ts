@@ -54,9 +54,9 @@ export const driftOf = (on: Statements) =>
   })
 
 /**
- * One text for each column of a task and of its runs and gates whose row
- * differs from what the fold of its thread gives, also for a task that a
- * test said it changed by hand.
+ * One text for each column of a task and of its runs, gates and questions
+ * whose row differs from what the fold of its thread gives, also for a task
+ * that a test said it changed by hand.
  */
 export const driftOfTask = (on: Statements, task: string) =>
   Effect.gen(function* () {
@@ -94,6 +94,19 @@ export const driftOfTask = (on: Statements, task: string) =>
     for (const gate of gates) {
       compare(`the gate ${gate}`, rows.gates[gate], folded.gates[gate])
     }
+    const questions = [
+      ...new Set([
+        ...Object.keys(rows.questions),
+        ...Object.keys(folded.questions),
+      ]),
+    ].sort()
+    for (const number of questions) {
+      compare(
+        `the question ${number}`,
+        rows.questions[number],
+        folded.questions[number],
+      )
+    }
     return differences
   })
 
@@ -121,6 +134,11 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
     `select gate, entry, state, digest, role, deadline, answered_by, board,
             shown, note, payload, payload is not null as has_payload
        from gates where task = $1`,
+    [task],
+  )
+  // Why not the text: the fold reads a removed event by its structure.
+  const questions = yield* on.query(
+    'select number, run, state from questions where task = $1',
     [task],
   )
   return {
@@ -178,6 +196,12 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
           // Why the second column: a payload of JSON null reads as null.
           ...(gate.has_payload === true ? { payload: gate.payload } : {}),
         },
+      ]),
+    ),
+    questions: Object.fromEntries(
+      questions.map((question) => [
+        String(question.number),
+        { run: question.run, state: question.state },
       ]),
     ),
   }

@@ -1341,6 +1341,57 @@ describe('a removal of follow_up.added', () => {
   )
 })
 
+describe('a removal of question.asked', () => {
+  it.effect(
+    'empties the text of the question in the table of questions, lists the copy, and keeps the number, the run and the state',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = 'Is [REDACTED:sk-secret] the key?'
+          const { task } = yield* createProjectAndTask
+          const attempt = yield* claimed
+          yield* call(attempt, 'ask', {
+            questions: [{ text: 'Which port?' }, { text: secret }],
+          })
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [
+            'events',
+            'questions',
+          ])
+          const asked = (yield* readThread(yield* Database, task)).findLast(
+            ({ type }) => type === 'question.asked',
+          )
+          const reply = yield* removePayload(
+            task,
+            asked?.cursor ?? '',
+            'A secret.',
+            alice,
+          )
+          assert.deepInclude(reply, {
+            removed: true,
+            emptied: [{ what: 'question', number: 2 }],
+          })
+          assert.deepStrictEqual(
+            yield* owner.query(
+              `select number, run, text, state from questions
+                where task = $1 order by number`,
+              [task],
+            ),
+            [
+              {
+                number: 1,
+                run: attempt.run,
+                text: 'Which port?',
+                state: 'open',
+              },
+              { number: 2, run: attempt.run, text: '', state: 'open' },
+            ],
+          )
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        }),
+      ),
+  )
+})
+
 describe('the check that no table holds a removed text', () => {
   it.effect('names a table that holds the SHA-256 of the text', () =>
     withStore(({ owner }) =>

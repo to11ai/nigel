@@ -445,6 +445,11 @@ describe('a zero character in text that enters the engine', () => {
           }
           const calls = [
             ['post_update', 'text', { text: zero }],
+            [
+              'ask',
+              'text',
+              { questions: [{ text: 'Which port?' }, { text: zero }] },
+            ],
             ['add_artifact', 'title', { url, title: zero }],
             ['add_follow_up', 'key', { ...followUp, key: zero }],
             ['add_follow_up', 'title', { ...followUp, title: zero }],

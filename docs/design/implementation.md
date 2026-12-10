@@ -306,7 +306,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | A run that could not run is tried again | after 10 s, then after twice the pause before, 5 min at most, for 30 min |
 | A queued run that no runner can execute: the thread says why after (from 0.2) | 1 min |
 | A queued run that no runner can execute: the task needs a decision after (from 0.2) | 30 min |
-| Questions of one `ask` call | 10 |
+| Open questions of one run | 30 |
 | Artifacts of one run | 20 |
 | One file that an agent attaches | 10 MB |
 | Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |

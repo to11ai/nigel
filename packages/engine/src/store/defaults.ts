@@ -70,14 +70,17 @@ export const defaults = {
   },
   // What the engine tools take: the updates of one run, the bytes of the
   // text of one update in UTF-8, the artifacts that the tool attaches for
-  // one run, the follow-ups of one task, and the bytes of the key of one
-  // follow-up in UTF-8.
+  // one run, the follow-ups of one task, the bytes of the key of one
+  // follow-up in UTF-8, the questions that one run has open, and the bytes
+  // of the text of one question in UTF-8.
   tools: {
     updates: 200,
     updateBytes: 64 * 1024,
     artifacts: 20,
     followUps: 50,
     keyBytes: 200,
+    openQuestions: 30,
+    questionBytes: 64 * 1024,
   },
   // The pause before the next try of a run that could not run: it starts at
   // the first pause and doubles, up to the longest. The run fails once the
