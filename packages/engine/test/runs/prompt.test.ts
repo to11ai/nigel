@@ -4,7 +4,7 @@ import { Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { RunSpec } from '../../src/definition/run-spec.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { moveTask } from '../../src/engine/move.ts'
+import { moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { retryTask } from '../../src/engine/retry.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { Database } from '../../src/store/database.ts'
@@ -789,6 +789,39 @@ describe('the part for earlier attempts', () => {
             assert.strictEqual(retried.attempt, 1)
             assertEarlier(promptOf(retried), lines)
             assert.deepStrictEqual(yield* listedBy(task, retried.run, 1), [
+              ...(yield* cursorsOf(task, 'task.created')),
+              ...(yield* cursorsOf(task, 'tool.call', open)),
+            ])
+          }),
+        ),
+    )
+
+    it.effect(
+      `is in the first attempt of a new run after a raise of the budget, with ${named}`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { project } = yield* applyProcess(process)
+            const { id: task } = yield* createTask(newTask(project))
+            const raise = (durationMs: number) =>
+              raiseBudget({ task, durationMs, writer: 'person', actor: alice })
+            yield* raise(1000)
+            const first = yield* claimOf(task)
+            yield* append(first, calls)
+            // The run stops at the limit of the task, and the task needs a
+            // decision with budget_time.
+            yield* report(
+              first,
+              { state: 'failed', reason: 'budget_time' },
+              1000,
+            )
+            yield* TestClock.adjust(Duration.seconds(1))
+            yield* raise(60_000)
+            const raised = yield* claimOf(task)
+            assert.notStrictEqual(raised.run, first.run)
+            assert.strictEqual(raised.attempt, 1)
+            assertEarlier(promptOf(raised), lines)
+            assert.deepStrictEqual(yield* listedBy(task, raised.run, 1), [
               ...(yield* cursorsOf(task, 'task.created')),
               ...(yield* cursorsOf(task, 'tool.call', open)),
             ])
