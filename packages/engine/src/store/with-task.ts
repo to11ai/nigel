@@ -17,6 +17,7 @@ import { cursorOf } from './cursor.ts'
 import {
   Database,
   type DatabaseError,
+  type NoAnswerError,
   type Row,
   type Statements,
 } from './database.ts'
@@ -114,9 +115,11 @@ export interface TaskContext {
    */
   readonly append: <T extends EventType>(
     event: NewEvent<T>,
-  ) => Effect.Effect<Event, CanonicalError | DatabaseError>
+  ) => Effect.Effect<Event, CanonicalError | DatabaseError | NoAnswerError>
   /** Writes a patch of the task and the time of the last change. */
-  readonly save: (patch: TaskPatch) => Effect.Effect<void, DatabaseError>
+  readonly save: (
+    patch: TaskPatch,
+  ) => Effect.Effect<void, DatabaseError | NoAnswerError>
   /**
    * Gives the reference of a text, which a payload holds in its place. It
    * writes nothing: an event of this change that refers to the text writes
@@ -163,7 +166,7 @@ export function withTask<A, E>(
   body: (context: TaskContext) => Effect.Effect<A, E>,
 ): Effect.Effect<
   A,
-  E | NotFoundError | DatabaseError,
+  E | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   return Effect.gen(function* () {
@@ -232,7 +235,7 @@ export interface NewTaskContext {
    */
   readonly insert: (
     fields: NewTaskFields,
-  ) => Effect.Effect<TaskContext, DatabaseError>
+  ) => Effect.Effect<TaskContext, DatabaseError | NoAnswerError>
 }
 
 /**
@@ -253,7 +256,7 @@ export function withNewTask<A, E>(
   body: (context: NewTaskContext) => Effect.Effect<A, E>,
 ): Effect.Effect<
   A,
-  E | NotFoundError | DatabaseError,
+  E | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   return Effect.gen(function* () {

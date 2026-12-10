@@ -5,13 +5,15 @@
 // Effect" in docs/design/implementation.md says how the time reaches the code.
 
 import { Context, DateTime, Effect, Layer } from 'effect'
-import type { DatabaseError, Statements } from './database.ts'
+import type { DatabaseError, NoAnswerError, Statements } from './database.ts'
 
 export class TransactionClock extends Context.Service<
   TransactionClock,
   {
     /** The point in time at the moment of the call, on `tx`. */
-    time(tx: Statements): Effect.Effect<DateTime.Utc, DatabaseError>
+    time(
+      tx: Statements,
+    ): Effect.Effect<DateTime.Utc, DatabaseError | NoAnswerError>
   }
 >()('@nigel/engine/store/TransactionClock') {
   /**

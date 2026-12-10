@@ -7,7 +7,13 @@ import { DateTime, Effect } from 'effect'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
-import type { Database, DatabaseError, Row, Statements } from './database.ts'
+import type {
+  Database,
+  DatabaseError,
+  NoAnswerError,
+  Row,
+  Statements,
+} from './database.ts'
 import type { Actor } from './event.ts'
 import {
   type EventTypeEntry,
@@ -65,7 +71,7 @@ export function removePayload(
   actor: Actor,
 ): Effect.Effect<
   RemovalReply,
-  CursorError | NotFoundError | DatabaseError,
+  CursorError | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   return withTask(task, ({ tx, at, append }) =>
