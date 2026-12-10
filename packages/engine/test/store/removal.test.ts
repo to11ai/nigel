@@ -1296,7 +1296,7 @@ describe('a removal deletes stored content', () => {
 
 describe('a removal of follow_up.added', () => {
   it.effect(
-    'leaves its key and the digest of its key in no table, and frees the key',
+    'leaves its key in no table, also not as a digest, and frees the key',
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
@@ -1313,11 +1313,7 @@ describe('a removal of follow_up.added', () => {
             ({ type }) => type === 'follow_up.added',
           )
           yield* removePayload(task, added?.cursor ?? '', 'A secret.', alice)
-          // Why the digest too: a key can be short, and a reader of the
-          // database could hash guesses of it against a digest that stayed.
-          for (const text of [secret, sha256(secret)]) {
-            assert.deepStrictEqual(yield* tablesHolding(owner, text), [])
-          }
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
           // The key is free: a call with it records a new follow-up.
           const before = (yield* readThread(yield* Database, task)).length
           assert.deepStrictEqual(
@@ -1335,7 +1331,33 @@ describe('a removal of follow_up.added', () => {
   )
 })
 
-// The tables of the database that hold a text in a row.
+describe('the check that no table holds a removed text', () => {
+  it.effect('names a table that holds the SHA-256 of the text', () =>
+    withStore(({ owner }) =>
+      Effect.gen(function* () {
+        const secret = '[REDACTED:sk-secret]'
+        const { task } = yield* createProjectAndTask
+        const run = yield* queuedRun(task)
+        assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        yield* steer(owner, {
+          task,
+          run,
+          number: 1,
+          kind: 'comment',
+          text: `digest ${sha256(secret)}`,
+        })
+        assert.deepStrictEqual(yield* tablesHolding(owner, secret), [
+          'steering',
+        ])
+      }),
+    ),
+  )
+})
+
+// The tables of the database that hold a text in a row, as it is or as its
+// SHA-256 without a salt. Why the digest: a text can be short, and a reader
+// of the database could hash guesses of it against a digest that stayed (see
+// "A hash that cannot be guessed" in docs/design/tasks-and-process.md).
 const tablesHolding = (owner: Statements, text: string) =>
   Effect.gen(function* () {
     const tables = yield* owner.query(
@@ -1346,8 +1368,8 @@ const tablesHolding = (owner: Statements, text: string) =>
     for (const { tablename } of tables) {
       const [row] = yield* owner.query(
         `select count(*)::int as n from "${String(tablename)}" t
-          where strpos(t::text, $1) > 0`,
-        [text],
+          where strpos(t::text, $1) > 0 or strpos(t::text, $2) > 0`,
+        [text, sha256(text)],
       )
       if (Number(row?.n) > 0) holding.push(String(tablename))
     }
