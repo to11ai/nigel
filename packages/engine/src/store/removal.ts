@@ -369,14 +369,27 @@ const emptyCopies = Effect.fnUntraced(function* (
     if (body.length > 0) emptied.push({ what: 'body' })
     return emptied
   }
-  // The note of a decision. The state, the person, the role and the digest
-  // of the answer stay: they are structure.
+  // The note of a decision, or the payload of a signal gate and its copy in
+  // the results of the task, which is the result of the gate. The state, the
+  // person, the role and the digest of the answer stay: they are structure.
   if (type === 'gate.answered') {
     const gate = String(payload.gate)
     const entry = Number(payload.entry)
+    // Why `{ payload }`: it is the result of a signal gate, as the walk keeps
+    // it, and the store reads no code of the engine.
+    if (Object.hasOwn(payload, 'payload')) {
+      const ofTask = yield* tx.query(
+        `update tasks set results = results - $2
+          where id = $1 and results -> $2 = jsonb_build_object('payload', $3::jsonb)
+         returning id`,
+        [task, gate, JSON.stringify(payload.payload)],
+      )
+      if (ofTask.length > 0) emptied.push({ what: 'result', stage: gate })
+    }
     const ofGate = yield* tx.query(
-      `update gates set note = null
-        where task = $1 and gate = $2 and entry = $3 and note is not null
+      `update gates set note = null, payload = null
+        where task = $1 and gate = $2 and entry = $3
+          and (note is not null or payload is not null)
        returning gate`,
       [task, gate, entry],
     )

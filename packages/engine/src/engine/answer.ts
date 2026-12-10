@@ -18,6 +18,7 @@ import { trustOf, type Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
 import {
   endGate,
+  expireGate,
   type GateRefusal,
   gateStage,
   openRow,
@@ -25,7 +26,7 @@ import {
   subjectRemoved,
 } from './gates.ts'
 import { graphOf } from './graph.ts'
-import { byStage, readState } from './state.ts'
+import { byStage, gateKey, readState } from './state.ts'
 import { walk } from './walk.ts'
 
 /** What every answer of a person at a gate carries. */
@@ -76,8 +77,10 @@ type Answered =
  * answers `not_open`, a gate whose subject a removal emptied
  * `subject_removed`, a missing or empty digest `digest_missing`, and any
  * other digest than the stored one `digest_mismatch`: such a refusal is a
- * reply, the gate and the task stay as they were, and the change records it
- * (`refuseAnswer`). The deadline refuses nothing. Otherwise the row of the
+ * reply, and the change records it (`refuseAnswer`). The gate and the task
+ * stay as they were, except at `subject_removed`: that change also expires
+ * the gate (`expireGate`) and takes the task on with the walk, which makes it
+ * need a decision. The deadline refuses nothing. Otherwise the row of the
  * gate keeps the answer, the change appends `gate.answered` with the
  * refusals of the gate and its entry and ends their rows, deletes the timer
  * of the gate, sets the task open and takes it on with the walk, and the
@@ -200,7 +203,15 @@ const answerGate = (
         stage.name,
       )
       if (open === undefined) return yield* refuse('not_open')
-      if (subjectRemoved(open.row)) return yield* refuse('subject_removed')
+      // Why the expiry here: a person cannot approve what can no longer be
+      // shown, and the worker then finds no timer. The refusal is counted
+      // first, so that `gate.expired` names it.
+      if (subjectRemoved(open.row)) {
+        const refusal = yield* refuse('subject_removed')
+        yield* expireGate(context, gateKey(stage.name, open.entry))
+        yield* walk(context)
+        return refusal
+      }
       if (input.digest === undefined || input.digest === '') {
         return yield* refuse('digest_missing')
       }
