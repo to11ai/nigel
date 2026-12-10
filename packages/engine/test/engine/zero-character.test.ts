@@ -17,6 +17,10 @@ import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
+import {
+  deletedTranscripts,
+  transcriptDeleted,
+} from '../../src/store/transcripts.ts'
 import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
 import { call, claim, claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
@@ -342,6 +346,12 @@ describe('a zero character in text that enters the engine', () => {
             })
           }
           assert.isUndefined(yield* activeDefinition(database, zero))
+          // It names the raw transcript of no attempt either.
+          yield* transcriptDeleted(zero, 1)
+          assert.deepStrictEqual(
+            yield* deletedTranscripts([{ run: zero, attempt: 1 }]),
+            [],
+          )
         }),
       ),
   )

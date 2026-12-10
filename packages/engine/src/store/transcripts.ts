@@ -5,6 +5,7 @@
 // functions is called by the store itself.
 
 import { Effect } from 'effect'
+import { holdsZero } from '../definition/words.ts'
 import { Database } from './database.ts'
 import { withTask } from './with-task.ts'
 
@@ -47,17 +48,22 @@ export const unwantedTranscripts = Effect.fnUntraced(function* () {
  * Sets the row of the raw transcript of an attempt from unwanted to
  * deleted, after its object was deleted, in a change to its task that
  * appends no event. A row in another state stays as it is, so a repeat
- * changes nothing, and so does an attempt that has no row.
+ * changes nothing, and so does an attempt that has no row. A text with a
+ * zero character names no run, so its attempt has no row.
  */
 export const transcriptDeleted = Effect.fnUntraced(function* (
   run: string,
   attempt: number,
 ) {
   // The task of the row, read without a lock. A row never changes its task.
-  const [row] = yield* (yield* Database).query(
-    'select task from transcripts where run = $1 and attempt = $2',
-    [run, attempt],
-  )
+  // Why no query for a text with a zero character: the database refuses
+  // it, and it names no run.
+  const [row] = holdsZero(run)
+    ? []
+    : yield* (yield* Database).query(
+        'select task from transcripts where run = $1 and attempt = $2',
+        [run, attempt],
+      )
   if (row === undefined) return
   yield* withTask(String(row.task), ({ tx }) =>
     tx.query(
@@ -78,12 +84,15 @@ export const transcriptDeleted = Effect.fnUntraced(function* (
 export const deletedTranscripts = Effect.fnUntraced(function* (
   attempts: ReadonlyArray<TranscriptAttempt>,
 ) {
+  // Why without a text with a zero character: the database refuses it, and
+  // it names no run.
+  const named = attempts.filter(({ run }) => !holdsZero(run))
   const rows = yield* (yield* Database).query(
     `select run, attempt from transcripts
       where state = 'deleted'
         and (run, attempt) in (select * from unnest($1::text[], $2::int[]))
       order by run, attempt`,
-    [attempts.map(({ run }) => run), attempts.map(({ attempt }) => attempt)],
+    [named.map(({ run }) => run), named.map(({ attempt }) => attempt)],
   )
   return rows.map(
     (row): TranscriptAttempt => ({
