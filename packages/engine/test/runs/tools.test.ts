@@ -941,11 +941,18 @@ describe('add_follow_up', () => {
               message: 'A task holds at most 50 follow-ups.',
             },
           )
-          // A repeat of a key that was recorded still gets its reply.
-          assert.deepInclude(
-            yield* call(attempt, 'add_follow_up', { ...followUp, key: 'k1' }),
-            { ok: true },
-          )
+          // A repeat of a key that was recorded still gets its reply, also
+          // with a title that is worded anew and above its limit.
+          for (const worded of [followUp.title, title]) {
+            assert.deepStrictEqual(
+              yield* call(attempt, 'add_follow_up', {
+                ...followUp,
+                key: 'k1',
+                title: worded,
+              }),
+              { ok: true, message: 'The follow-up is recorded.' },
+            )
+          }
           assert.strictEqual(yield* countOf(task), full)
         }),
       ),

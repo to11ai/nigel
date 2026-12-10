@@ -290,14 +290,6 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
       `The key of a follow-up holds at most ${keyBytes} bytes.`,
     )
   }
-  // Why a limit of its own: the prompt of every later agent run holds the
-  // title of every follow-up of the task, and it never cuts one.
-  if (bytes(title) > titleBytes) {
-    return refused(
-      'limit',
-      `The title of a follow-up holds at most ${titleBytes} bytes. Put the rest into the reason.`,
-    )
-  }
   const { tx, task } = context
   const reply = { ok: true, message: 'The follow-up is recorded.' } as const
   // Why the thread and no table of keys: an agent wrote the key, and a
@@ -311,6 +303,15 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
     [task.id, key],
   )
   if (kept !== undefined) return { reply, appended: false }
+  // Why a limit of its own: the prompt of every later agent run holds the
+  // title of every follow-up of the task, and it never cuts one. Why after
+  // the key: a repeat of a taken key keeps nothing of its title.
+  if (bytes(title) > titleBytes) {
+    return refused(
+      'limit',
+      `The title of a follow-up holds at most ${titleBytes} bytes. Put the rest into the reason.`,
+    )
+  }
   const [counted] = yield* tx.query(
     `select count(*)::int as n from events
       where task = $1 and type = 'follow_up.added'`,
