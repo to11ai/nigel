@@ -15,7 +15,7 @@ import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
-import { decisionResult, gateKey, type Verdict } from './state.ts'
+import { gateKey, gateResult, type Verdict } from './state.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -66,6 +66,8 @@ export interface FoldedGate {
   readonly shown?: PayloadOf<'gate.answered'>['shown']
   /** The note of a decision, unless it was removed. */
   readonly note?: string
+  /** The payload of a signal gate, a JSON value, unless it was removed. */
+  readonly payload?: unknown
 }
 
 /** A task, as the fold gives it. */
@@ -303,11 +305,10 @@ export function foldEvents(
         const hasResult = Object.hasOwn(payload, 'result')
         // A claimed run that a change cancelled, and an agent run that the
         // last refused result failed, are not yet known to be over: the
-        // runner confirms that, or its lease runs out. Until then the runner
-        // holds its attempt. A run that was queued again after an attempt
-        // has no runner, and a cancel makes it over at once. Why the engine
-        // as the actor: a runner can also report `result_invalid`, and its
-        // own report ends the attempt.
+        // runner still holds its attempt until run.over. A run that was
+        // queued again after an attempt has no runner, and a cancel makes it
+        // over at once. Why the engine as the actor: a runner can also
+        // report `result_invalid`, and its own report ends the attempt.
         const over = !(
           (payload.state === 'cancelled' && run.state !== 'queued') ||
           (run.kind === 'agent' &&
@@ -351,6 +352,21 @@ export function foldEvents(
         }
         break
       }
+      case 'run.over': {
+        // An attempt that a change ended is over, and the time above what
+        // run.ended counted counts for the task.
+        const run = event.run === undefined ? undefined : runs.get(event.run)
+        const spent = Number(payload.active_ms ?? 0)
+        activeMs += spent
+        if (run === undefined || event.run === undefined) break
+        runs.set(event.run, {
+          ...run,
+          holder: null,
+          over: true,
+          activeMs: run.activeMs + spent,
+        })
+        break
+      }
       case 'stage.skipped':
         verdicts[String(payload.stage)] = 'skipped'
         happened(String(payload.stage))
@@ -382,18 +398,41 @@ export function foldEvents(
           board: payload.board as NonNullable<FoldedGate['board']>,
           shown: payload.shown as NonNullable<FoldedGate['shown']>,
           ...(typeof payload.note === 'string' ? { note: payload.note } : {}),
+          ...(Object.hasOwn(payload, 'payload')
+            ? { payload: payload.payload }
+            : {}),
         }
         // The answer is the result of the gate, which the walk keeps before
         // it reads anything of it, as after a run that succeeded.
         state = 'open'
         answers.set(
           key,
-          decisionResult(payload.state as 'approved' | 'rejected'),
+          gateResult(
+            payload.state as PayloadOf<'gate.answered'>['state'],
+            payload.payload,
+          ),
         )
         keepResult(name, payload.entry)
         emptied = emptied.filter(
           (copy) => copy.what !== 'result' || copy.stage !== name,
         )
+        break
+      }
+      case 'gate.closed': {
+        // A closed gate has no verdict and no result.
+        const key = gateKey(String(payload.gate), Number(payload.entry))
+        const opened = gates[key]
+        if (opened !== undefined) gates[key] = { ...opened, state: 'closed' }
+        break
+      }
+      case 'gate.expired': {
+        const key = gateKey(String(payload.gate), Number(payload.entry))
+        const opened = gates[key]
+        if (opened === undefined) break
+        // An expired gate has no result, so the results keep what an
+        // earlier entry left.
+        gates[key] = { ...opened, state: 'expired' }
+        state = 'open'
         break
       }
       case 'task.needs_decision':

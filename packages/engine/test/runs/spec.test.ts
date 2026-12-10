@@ -214,10 +214,13 @@ describe('the spec of a run', () => {
           const key = yield* keyOf(task, 'plan', 1)
           const reply = yield* claimed
           assert.strictEqual(reply.run, run)
+          // The tests of the prompt read what it holds.
+          const prompt = reply.spec.kind === 'agent' ? reply.spec.prompt : ''
+          assert.include(prompt, '\n# Stage: plan\n\nWrite a short plan.\n')
           assert.deepStrictEqual(reply.spec, {
             kind: 'agent',
             agent: 'planner',
-            prompt: 'Write a short plan.',
+            prompt,
             instructions: 'You plan changes for the acme/api repository.\n',
             harness: {
               type: 'claude-code',
@@ -274,7 +277,7 @@ describe('the spec of a run', () => {
 
 describe('a definition that passes its check', () => {
   it.effect.each(['action', 'agent'] as const)(
-    'of an %s stage gets its run claimed when its run.spec is 17 bytes below one event',
+    'of an %s stage gets its run claimed when its run.spec is 17 bytes below one event, and an agent stage the room of its prompt below that',
     (kind) =>
       withStore(() =>
         Effect.gen(function* () {
@@ -328,13 +331,19 @@ describe('a definition that passes its check', () => {
           // counts the number of an attempt with 10 digits, 9 more than the
           // first attempt has, and the time limit as one of the task, whose
           // name is 1 byte longer than the one of the run.
+          // The check counts the prompt of an agent run with the events of
+          // the earlier results of each stage, 21 cursors of up to 21
+          // characters with their quotes and a comma, and the cursor of
+          // task.created at 21 characters. The first claim of this process
+          // of one stage lists task.created alone, under a cursor of 11.
+          const prompt = kind === 'agent' ? 21 - 11 + 1 * 21 * (21 + 3) : 0
           const none = yield* recorded('none', 0, 2)
           const each = (yield* recorded('one', 1, 2)) - none
-          const gap = limit - 17 - none
+          const gap = limit - 17 - prompt - none
           const count = Math.floor(gap / each)
           assert.strictEqual(
             yield* recorded('full', count, 2 + gap - count * each),
-            limit - 17,
+            limit - 17 - prompt,
           )
         }),
       ),
@@ -477,6 +486,8 @@ describe('run.spec', () => {
             environment: _,
             variables,
             values,
+            prompt: __,
+            events: ___,
             ...given
           } = (spec?.payload ?? {}) as Record<string, unknown>
           assert.deepStrictEqual(given, {

@@ -50,7 +50,7 @@ export interface HarnessSpec {
 /** What an agent run is given besides its environment and its variables. */
 export interface AgentGiven {
   readonly agent: string
-  /** The prompt of the stage. */
+  /** The prompt that the engine built for the run. */
   readonly prompt: string
   /** The body of the agent file. */
   readonly instructions: string
@@ -261,14 +261,23 @@ export const skillRecordOf = (skill: Skill) => ({
   ),
 })
 
+/** How `run.spec` holds the prompt of an agent run. */
+export interface PromptRecord {
+  /** The reference of the prompt, stored as salted content. */
+  readonly reference: { readonly digest: string; readonly size: number }
+  /** The cursors of the events whose text the prompt holds. */
+  readonly events: ReadonlyArray<string>
+}
+
 /**
  * The payload of `run.spec` for a spec: the names and the trust levels of
  * the variables are structure, and their values by name are content. The
- * instructions and the skills are recorded by digest alone, and the prompt
- * of the stage, its result schema and the permission rules not at all: the
- * definition snapshot of the task holds them.
+ * prompt of an agent run is recorded by its reference and the events whose
+ * text it holds, the instructions and the skills by digest alone, and the
+ * result schema and the permission rules not at all: the definition
+ * snapshot of the task holds them.
  */
-export function recordOf(spec: RunSpec) {
+export function recordOf(spec: RunSpec, prompt: PromptRecord) {
   const { environment: env } = spec
   const environment = {
     name: env.name,
@@ -292,6 +301,8 @@ export function recordOf(spec: RunSpec) {
       kind: 'agent' as const,
       agent: spec.agent,
       harness: spec.harness,
+      prompt: prompt.reference,
+      events: prompt.events,
       instructions: sha256(spec.instructions),
       skills: spec.skills.map(skillRecordOf),
       secrets: spec.secrets,

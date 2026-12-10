@@ -28,12 +28,12 @@ describe('the registry of event types', () => {
     })
   })
 
-  test('holds gate.answered, a process event whose note is content', () => {
+  test('holds gate.answered, a process event whose note and payload are content', () => {
     const { payload, ...entry } = eventTypes['gate.answered']
     expect(entry).toEqual({
       class: 'process',
       v: 1,
-      content: ['note'],
+      content: ['note', 'payload'],
       endsAttempt: false,
     })
     const fits = Schema.is(payload)
@@ -48,6 +48,10 @@ describe('the registry of event types', () => {
     }
     expect(fits(answer)).toBe(true)
     expect(fits({ ...answer, note: 'Too broad.' })).toBe(true)
+    expect(
+      fits({ ...answer, state: 'received', payload: { merged: true } }),
+    ).toBe(true)
+    expect(fits({ ...answer, state: 'received', payload: null })).toBe(true)
     // The board, how the subject was shown and the digest take only the
     // forms of 0.1.
     expect(fits({ ...answer, board: 'slack' })).toBe(false)
@@ -89,6 +93,34 @@ describe('the registry of event types', () => {
     expect(fits({ ...refused, digest: 'not a digest' })).toBe(true)
     expect(fits({ ...refused, digest: '😀'.repeat(64) })).toBe(true)
     expect(fits({ ...refused, digest: 'a'.repeat(65) })).toBe(false)
+  })
+
+  test('holds gate.expired, a process event of structure with the refusals of its gate', () => {
+    const { payload, ...entry } = eventTypes['gate.expired']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: [],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    const expired = { gate: 'plan_approval', entry: 1, reason: 'timeout' }
+    expect(fits(expired)).toBe(true)
+    expect(fits({ ...expired, reason: 'subject_removed' })).toBe(true)
+    expect(fits({ ...expired, reason: 'moved' })).toBe(false)
+    expect(fits({ ...expired, entry: 0 })).toBe(false)
+    const refusals = [{ actor: { kind: 'user', id: 'alice' }, count: 1 }]
+    expect(fits({ ...expired, refusals })).toBe(true)
+    expect(fits({ ...expired, refusals: [] })).toBe(false)
+  })
+
+  test('holds gate_expired as a reason of task.needs_decision, and expire as a kind of background.failed', () => {
+    const needs = Schema.is(eventTypes['task.needs_decision'].payload)
+    expect(needs({ reason: 'gate_expired', stage: 'plan_approval' })).toBe(true)
+    const failed = Schema.is(eventTypes['background.failed'].payload)
+    expect(
+      failed({ kind: 'expire', attempts: 8, fault: 'DatabaseError' }),
+    ).toBe(true)
   })
 
   test('holds artifact.added: a link that can have a title, or a document that has one', () => {
@@ -226,6 +258,44 @@ describe('the registry of event types', () => {
     )
   })
 
+  test('holds update.posted, a process event whose text is content', () => {
+    const { payload, ...entry } = eventTypes['update.posted']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    expect(Exit.isSuccess(decode({ text: 'Tests pass now.' }))).toBe(true)
+    expect(Exit.isSuccess(decode({ text: 'x', run: 'y' }))).toBe(false)
+  })
+
+  test('holds follow_up.added, a process event whose key, title and reason are content', () => {
+    const { payload, ...entry } = eventTypes['follow_up.added']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['key', 'title', 'reason'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    const added = {
+      key: 'flaky-login-test',
+      title: 'The login test is flaky',
+      reason: 'It fails one run in ten.',
+      stage: 'implement',
+    }
+    expect(Exit.isSuccess(decode(added))).toBe(true)
+    expect(Exit.isSuccess(decode({ ...added, key: '' }))).toBe(false)
+    const { stage: _, ...withoutStage } = added
+    expect(Exit.isSuccess(decode(withoutStage))).toBe(false)
+  })
+
   test('holds result.rejected, whose errors are content', () => {
     const { payload, ...entry } = eventTypes['result.rejected']
     expect(entry).toEqual({
@@ -259,6 +329,12 @@ describe('the registry of event types', () => {
       class: 'process',
       content: [],
       endsAttempt: true,
+    },
+    {
+      type: 'run.over',
+      class: 'process',
+      content: [],
+      endsAttempt: false,
     },
     {
       type: 'run.released',

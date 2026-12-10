@@ -25,9 +25,10 @@ import { TaskRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
 import {
   byStage,
-  decisionResult,
   gateKey,
+  gateResult,
   type ProcessState,
+  readState,
   undecidedResults,
 } from './state.ts'
 
@@ -194,8 +195,9 @@ export const openGate = Effect.fnUntraced(function* (
 
 /**
  * The row of a gate at an entry, as the walk reads it: nothing when the gate
- * has no row yet, and the result of the gate once a person decided it, which
- * holds `approved` and `rejected`. An open gate has no result.
+ * has no row yet, and the result of the gate once a person answered it. The
+ * result of an approval holds `approved` and `rejected`, and the result of a
+ * signal gate holds `payload`. An open gate has no result.
  */
 export const gateAnswer = Effect.fnUntraced(function* (
   tx: Statements,
@@ -204,13 +206,13 @@ export const gateAnswer = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const [row] = yield* tx.query(
-    'select state from gates where task = $1 and gate = $2 and entry = $3',
+    'select state, payload from gates where task = $1 and gate = $2 and entry = $3',
     [task, gate, entry],
   )
   if (row === undefined) return undefined
   const state = String(row.state)
-  return state === 'approved' || state === 'rejected'
-    ? { state, result: decisionResult(state) }
+  return state === 'approved' || state === 'rejected' || state === 'received'
+    ? { state, result: gateResult(state, row.payload) }
     : { state, result: undefined }
 })
 
@@ -401,6 +403,130 @@ export const endRefusals = Effect.fnUntraced(function* (
     .sort((a, b) => (a.person < b.person ? -1 : a.person > b.person ? 1 : 0))
     .map(({ actor, count }) => ({ actor, count }))
   return refusals.length === 0 ? {} : { refusals }
+})
+
+/**
+ * Ends a gate and its entry in the change that closes it, whatever closes
+ * it: it deletes the timer of the gate and ends the rows of its refusals,
+ * and gives the member of the closing event that carries them
+ * (`endRefusals`). The caller sets the state of the row.
+ */
+export const endGate = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  gate: string,
+  entry: number,
+) {
+  yield* tx.query(
+    `delete from background where task = $1 and kind = 'expire' and key = $2`,
+    [task, gateKey(gate, entry)],
+  )
+  return yield* endRefusals(tx, task, gate, entry)
+})
+
+/**
+ * The open gate of the entry at which the task of the change stands, read
+ * before a move or a cancel changes anything: its name and its entry, or
+ * nothing when the task waits at no gate.
+ */
+export const standingGate = Effect.fnUntraced(function* (
+  context: TaskContext,
+  state: ProcessState,
+) {
+  if (state.stage === undefined) return undefined
+  const open = yield* openRow(
+    context.tx,
+    context.task.id,
+    { ...state, state: context.task.state },
+    state.stage,
+  )
+  return open === undefined
+    ? undefined
+    : { gate: state.stage, entry: open.entry }
+})
+
+/**
+ * Closes the open gate that a move or a cancel leaves, in its change: it
+ * sets the row to `closed`, deletes the timer of the gate and appends
+ * `gate.closed` with the reason and the refusals of the gate and its entry,
+ * whose rows end with it, as the actor of the change. Its trust level is
+ * the default: the event holds no text. It gives the member of
+ * `task.moved` or `task.cancelled` that names the gates that it closed,
+ * left out when there was none. A closed gate has no verdict and no result.
+ */
+export const closeGate = Effect.fnUntraced(function* (
+  context: TaskContext,
+  open: { readonly gate: string; readonly entry: number } | undefined,
+  reason: PayloadOf<'gate.closed'>['reason'],
+  actor: Actor,
+) {
+  if (open === undefined) return {}
+  const { tx, task } = context
+  const { gate, entry } = open
+  yield* tx.query(
+    `update gates set state = 'closed'
+      where task = $1 and gate = $2 and entry = $3`,
+    [task.id, gate, entry],
+  )
+  yield* context.append({
+    type: 'gate.closed',
+    payload: {
+      gate,
+      entry,
+      reason,
+      ...(yield* endGate(tx, task.id, gate, entry)),
+    },
+    actor,
+  })
+  return { gates: [gate] }
+})
+
+/**
+ * Expires the gate that a timer names by its key, `<gate>:<entry>`, in the
+ * change of the worker that claimed the timer. When the task still waits at
+ * that gate and entry and its row is open, the row becomes `expired`, the
+ * change appends `gate.expired` with its reason and the refusals of the gate
+ * and its entry and ends their rows, and sets the task open. It gives
+ * whether it expired the gate, and the caller then takes the task on with
+ * the walk, which makes it need a decision (`gate_expired`). Otherwise it
+ * does nothing, so a timer can run twice without harm. The reason is
+ * `subject_removed` when a removal emptied the subject of the gate, which
+ * makes its timer due at once, and `timeout` otherwise.
+ */
+export const expireGate = Effect.fnUntraced(function* (
+  context: TaskContext,
+  key: string,
+) {
+  const { tx, task } = context
+  // Why the last colon: the entry is a number, and the name comes before it.
+  const split = key.lastIndexOf(':')
+  const gate = key.slice(0, split)
+  const entry = Number(key.slice(split + 1))
+  const state = yield* readState(tx, task.id)
+  const open = yield* openRow(
+    tx,
+    task.id,
+    { ...state, state: task.state },
+    gate,
+  )
+  if (open === undefined || open.entry !== entry) return false
+  yield* tx.query(
+    `update gates set state = 'expired'
+      where task = $1 and gate = $2 and entry = $3`,
+    [task.id, gate, entry],
+  )
+  yield* context.append({
+    type: 'gate.expired',
+    payload: {
+      gate,
+      entry,
+      reason: subjectRemoved(open.row) ? 'subject_removed' : 'timeout',
+      ...(yield* endRefusals(tx, task.id, gate, entry)),
+    },
+    actor: engine,
+  })
+  yield* context.save({ state: 'open' })
+  return true
 })
 
 /**

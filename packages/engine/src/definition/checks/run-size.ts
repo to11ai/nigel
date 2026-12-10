@@ -8,6 +8,7 @@ import {
   type AgentGiven,
   agentGiven,
   type EnvironmentKeys,
+  type PromptRecord,
   type RunSpec,
   type RunStageKeys,
   recordOf,
@@ -38,6 +39,16 @@ import { everyStage } from './stages.ts'
 export const runSize: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
   const limit = eventLimits.payloadBytes
+  const stages = everyStage(read.project)
+  // The events of the earlier results that the prompt of an agent run can
+  // list besides task.created, which `measuredPrompt` holds: for each stage
+  // of the process its run.ended or its gate.answered, and the most valid
+  // results of one run. Each is a cursor at its longest, with its quotes and
+  // the comma before it.
+  const promptEvents =
+    stages.length *
+    (1 + defaults.run.validResults) *
+    (eventLimits.cursorChars + 3)
   // The payload of an agent run that is given nothing.
   const empty = bytesOf(specOf(noStage, '', noEnvironment))
 
@@ -84,7 +95,7 @@ export const runSize: CrossCheck = ({ read }) => {
     return size
   }
 
-  for (const { name, stage, path } of everyStage(read.project)) {
+  for (const { name, stage, path } of stages) {
     let environment: string | undefined
     let given = 0
     // The own time limit of the run: the timeout of an action, and the
@@ -103,7 +114,7 @@ export const runSize: CrossCheck = ({ read }) => {
       environment = agent?.environment
       ownMs = agent?.budget?.duration ?? ownMs
       if (agentName !== undefined && agent !== undefined) {
-        given = agentSize(agentName, agent)
+        given = agentSize(agentName, agent) + promptEvents
         const skills = skillNames(itemsOf(agent.skills), itemsOf(stage.skills))
         for (const skill of skills) given += skillSize(skill)
       }
@@ -157,7 +168,15 @@ export const runSize: CrossCheck = ({ read }) => {
 // the canonical form writes each string and each number as it does, and the
 // order of the members changes no length.
 const bytesOf = (spec: RunSpec) =>
-  Buffer.byteLength(JSON.stringify(recordOf(spec)), 'utf8')
+  Buffer.byteLength(JSON.stringify(recordOf(spec, measuredPrompt)), 'utf8')
+
+// The prompt of an agent run as the check counts it: its size with as many
+// digits as one stored content has, and the cursor of `task.created` at its
+// longest. A stage adds the events of the earlier results.
+const measuredPrompt: PromptRecord = {
+  reference: { digest: '0'.repeat(64), size: defaults.content.bytes },
+  events: [`e${'0'.repeat(eventLimits.cursorChars - 10)}.00000000`],
+}
 
 // Bytes in whole KB, rounded up, so a size above a limit never reads as the
 // limit.

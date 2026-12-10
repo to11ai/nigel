@@ -87,7 +87,7 @@ export const claimRun = (claim: Claim) =>
             return undefined
           }
           const attempt = (run.attempt ?? 0) + 1
-          const spec = yield* buildSpec(
+          const built = yield* buildSpec(
             context,
             run,
             attempt,
@@ -105,7 +105,7 @@ export const claimRun = (claim: Claim) =>
               }),
             ),
           )
-          if (spec === undefined) return undefined
+          if (built === undefined) return undefined
           const { leaseMs, heartbeatMs } = defaults.lease
           yield* tx.query(
             `update runs set state = 'running', holder = $2, deadline = $3,
@@ -117,7 +117,7 @@ export const claimRun = (claim: Claim) =>
               claim.runner,
               DateTime.toDate(DateTime.add(at, { milliseconds: leaseMs })),
               JSON.stringify(noUsage),
-              spec.timeLimitOf,
+              built.spec.timeLimitOf,
             ],
           )
           yield* append({
@@ -129,7 +129,7 @@ export const claimRun = (claim: Claim) =>
           })
           yield* append({
             type: 'run.spec',
-            payload: yield* recordSpec(context, spec),
+            payload: yield* recordSpec(context, built),
             actor: engine,
             run: run.id,
             attempt,
@@ -143,7 +143,7 @@ export const claimRun = (claim: Claim) =>
             project: task.project,
             stage: run.stage,
             kind: run.kind,
-            spec,
+            spec: built.spec,
           } satisfies Claimed
         }),
       )

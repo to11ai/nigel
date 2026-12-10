@@ -20,8 +20,6 @@ export interface RunEnd {
   /** The attempt that ended; nothing for a run that never started. */
   readonly attempt?: number | undefined
   readonly outcome: RunOutcome
-  /** The active time of the attempt in milliseconds. */
-  readonly activeMs: number
 }
 
 /**
@@ -34,24 +32,33 @@ export interface RunEnd {
  * the change ended the attempt and counted its active time and its usage:
  * the caller gives 0 ms, and `run.ended` holds no usage. With `held`, the
  * change ended an attempt that its runner still holds: the run keeps its
- * holder and is not yet over, and `run.ended` holds the usage of the
- * attempt, as for a move. With `atTaskLimit`, the run stopped at the time
- * limit of its task, and it keeps that its limit was the one of the task.
+ * holder and is not yet over, and `run.ended` counts the active time that
+ * the last heartbeat reported and holds the usage of the attempt, as for a
+ * move. With `atTaskLimit`, the run stopped at the time limit of its task,
+ * and it keeps that its limit was the one of the task.
  */
 export const recordEnd = Effect.fnUntraced(function* (
   context: TaskContext,
   end: RunEnd & {
     readonly actor: Actor
-    readonly afterEnd?: boolean
-    readonly held?: boolean
     readonly atTaskLimit?: boolean
-  },
+  } & (
+      | {
+          /** The active time of the attempt in milliseconds. */
+          readonly activeMs: number
+          readonly afterEnd?: boolean
+          readonly held?: false
+        }
+      | { readonly held: true }
+    ),
 ) {
   const held = end.held === true
   const { tx, task, save, append } = context
-  const [run] = yield* tx.query('select kind, usage from runs where id = $1', [
-    end.run,
-  ])
+  const [run] = yield* tx.query(
+    'select kind, usage, reported_ms from runs where id = $1',
+    [end.run],
+  )
+  const spent = end.held === true ? Number(run?.reported_ms) : end.activeMs
   const { outcome } = end
   const result = outcome.state === 'succeeded' ? outcome.result : null
   const reason = outcome.state === 'failed' ? outcome.reason : null
@@ -66,13 +73,13 @@ export const recordEnd = Effect.fnUntraced(function* (
       outcome.state,
       result === null ? null : JSON.stringify(result),
       reason,
-      end.activeMs,
+      spent,
       held,
       end.atTaskLimit === true,
     ],
   )
   const { activeMs } = yield* readState(tx, task.id)
-  yield* save({ activeMs: activeMs + end.activeMs })
+  yield* save({ activeMs: activeMs + spent })
   yield* append({
     type: 'run.ended',
     payload: {
@@ -80,8 +87,8 @@ export const recordEnd = Effect.fnUntraced(function* (
       ...(outcome.state === 'succeeded'
         ? { result: outcome.result as PayloadOf<'run.ended'>['result'] }
         : { reason: outcome.reason }),
-      active_ms: end.activeMs,
-      ...(end.afterEnd === true ||
+      active_ms: spent,
+      ...((end.held !== true && end.afterEnd === true) ||
       run?.usage === null ||
       run?.usage === undefined
         ? {}
@@ -130,7 +137,9 @@ export const taskTimeUsedUp = Effect.fnUntraced(function* (
  */
 export const endAtTaskLimit = (
   context: TaskContext,
-  end: Pick<RunEnd, 'run' | 'attempt' | 'activeMs'> & {
+  end: Pick<RunEnd, 'run' | 'attempt'> & {
+    /** The active time of the attempt in milliseconds. */
+    readonly activeMs: number
     readonly afterEnd?: boolean
   },
 ) =>

@@ -12,9 +12,13 @@ import { canonicalLimits } from './canonical.ts'
 export const defaults = {
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
-  // The events in one page of a thread, and the bytes of the canonical form
-  // of the payload of one event.
-  thread: { page: 500, payload: eventLimits.payloadBytes },
+  // The events in one page of a thread, the bytes of the canonical form of
+  // the payload of one event, and the characters of the longest cursor.
+  thread: {
+    page: 500,
+    payload: eventLimits.payloadBytes,
+    cursorChars: eventLimits.cursorChars,
+  },
   // The bytes of the text of one stored content in UTF-8.
   content: { bytes: 16 * 1024 * 1024 },
   // The limits of a definition.
@@ -63,6 +67,17 @@ export const defaults = {
     batchEvents: 500,
     keyBytes: 200,
     usageBytes: 64 * 1024,
+  },
+  // What the engine tools take: the updates of one run, the bytes of the
+  // text of one update in UTF-8, the artifacts that the tool attaches for
+  // one run, the follow-ups of one task, and the bytes of the key of one
+  // follow-up in UTF-8.
+  tools: {
+    updates: 200,
+    updateBytes: 64 * 1024,
+    artifacts: 20,
+    followUps: 50,
+    keyBytes: 200,
   },
   // The pause before the next try of a run that could not run: it starts at
   // the first pause and doubles, up to the longest. The run fails once the

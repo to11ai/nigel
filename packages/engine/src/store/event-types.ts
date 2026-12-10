@@ -107,6 +107,14 @@ const gateRefusals = Schema.Array(
       'How often each person was refused at the gate and its entry, in the order of the ids of the actors. Left out when nobody was refused.',
   })
 
+// The gates that a move or a cancel closed.
+const closedGates = Schema.Array(stageName)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'The gates that the change closed: the open gate of the entry at which the task stood. Left out when it closed none.',
+  })
+
 // The rounds of a loop that used them up.
 const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The rounds of the loop, when a loop used them up.',
@@ -373,8 +381,9 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      kind: Schema.Literals(['unblock']).annotate({
-        description: 'The kind of the action in the background.',
+      kind: Schema.Literals(['unblock', 'expire']).annotate({
+        description:
+          'The kind of the action in the background: the unblock of a task, or the expiry of a gate.',
       }),
       attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
         description: 'The attempts that failed.',
@@ -475,18 +484,47 @@ export const eventTypes = {
     content: ['reads', 'fault'],
     endsAttempt: false,
   }),
+  'follow_up.added': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      key: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description:
+          'The key that the agent gave the follow-up, unique within the task.',
+      }),
+      title: Schema.String.annotate({
+        description: 'The title of the work that the agent will not do.',
+      }),
+      reason: Schema.String.annotate({
+        description: 'Why the work is left out of this task.',
+      }),
+      stage: stageName.annotate({
+        description: 'The stage of the run that recorded it.',
+      }),
+    }),
+    // Why the key: the agent wrote it, so it can hold a secret.
+    content: ['key', 'title', 'reason'],
+    endsAttempt: false,
+  }),
   'gate.answered': eventType({
     class: 'process',
     v: 1,
     payload: Schema.Struct({
       gate: stageName.annotate({ description: 'The name of the gate.' }),
       entry: entryNumber,
-      state: Schema.Literals(['approved', 'rejected']).annotate({
-        description: 'The answer: an approval or a rejection.',
+      state: Schema.Literals(['approved', 'rejected', 'received']).annotate({
+        description:
+          'The answer: an approval or a rejection at an approval, and received for the payload of a signal gate.',
       }),
       note: Schema.optionalKey(
         Schema.String.annotate({
           description: 'The note of the person who decided.',
+        }),
+      ),
+      payload: Schema.optionalKey(
+        Schema.Json.annotate({
+          description:
+            'The payload of a signal gate: the JSON value that the person sent.',
         }),
       ),
       digest: hash.annotate({
@@ -505,7 +543,37 @@ export const eventTypes = {
       }),
       refusals: Schema.optionalKey(gateRefusals),
     }),
-    content: ['note'],
+    content: ['note', 'payload'],
+    endsAttempt: false,
+  }),
+  'gate.expired': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      reason: Schema.Literals(['timeout', 'subject_removed']).annotate({
+        description:
+          'Why the gate expired: its timeout passed, or a removal emptied its subject.',
+      }),
+      refusals: Schema.optionalKey(gateRefusals),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'gate.closed': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      reason: Schema.Literals(['moved', 'cancelled']).annotate({
+        description:
+          'Why the gate closed without an answer: a move or a cancel of the task.',
+      }),
+      refusals: Schema.optionalKey(gateRefusals),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'gate.opened': eventType({
@@ -754,6 +822,23 @@ export const eventTypes = {
     content: [],
     endsAttempt: true,
   }),
+  'run.over': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt that a change ended.
+    payload: Schema.Struct({
+      way: Schema.Literals(['confirmed', 'deadline', 'runner_gone']).annotate({
+        description:
+          'How the attempt became known to be over: its runner confirmed it, its deadline passed, or its runner is known to be gone.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description:
+          'The active time of the attempt in milliseconds that the run.ended before it did not count.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
   'run.queued': eventType({
     class: 'process',
     v: 1,
@@ -847,6 +932,16 @@ export const eventTypes = {
             }),
           ),
         }).annotate({ description: 'The harness of the agent.' }),
+        prompt: ContentReference.annotate({
+          description:
+            'The prompt that the engine built, as a reference to stored content with a salt of its own.',
+        }),
+        events: Schema.Array(
+          Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
+        ).annotate({
+          description:
+            'The cursors of the events whose text the prompt holds, in the order of the thread.',
+        }),
         // The text of the instructions and of the skills stays in the
         // definition snapshot of the task, so the digests are structure.
         instructions: hash.annotate({
@@ -1024,8 +1119,7 @@ export const eventTypes = {
   'task.cancelled': eventType({
     class: 'process',
     v: 1,
-    // No member.
-    payload: Schema.Record(Schema.String, Schema.Never),
+    payload: Schema.Struct({ gates: Schema.optionalKey(closedGates) }),
     content: [],
     endsAttempt: false,
   }),
@@ -1091,6 +1185,7 @@ export const eventTypes = {
             'The tasks that the task needs and that were not finished: the move takes it on without them.',
         }),
       ),
+      gates: Schema.optionalKey(closedGates),
     }),
     content: [],
     endsAttempt: false,
@@ -1101,7 +1196,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:
@@ -1159,6 +1254,17 @@ export const eventTypes = {
       }),
     }),
     content: ['title'],
+    endsAttempt: false,
+  }),
+  'update.posted': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'A note of the agent on its progress.',
+      }),
+    }),
+    content: ['text'],
     endsAttempt: false,
   }),
   usage: eventType({

@@ -95,8 +95,12 @@ export const walk = Effect.fnUntraced(function* (
     const kind = runKindOf(at)
     const entered = byStage(state.visits, at.name) ?? 0
     // What the entry handed in: the result of its run, or the answer of a
-    // gate, which holds `approved` and `rejected`.
+    // gate, which holds `approved` and `rejected` or `payload`.
     let result: unknown
+    // By its kind an agent stage passes, an action stage when its command
+    // succeeded, an approval when it was approved, and a signal gate when
+    // its payload came.
+    let passed: boolean
     if (kind === undefined) {
       // A gate starts no run. A task that the walk left at a gate before
       // 0015_gates.sql entered it without opening it: it opens now.
@@ -105,8 +109,14 @@ export const walk = Effect.fnUntraced(function* (
         yield* openGate(context, state, at, entered)
         return
       }
+      // An expired gate gets no verdict, also inside a loop. Why: nobody
+      // judged the work, and another round would ask the same person.
+      if (gate.state === 'expired') {
+        return yield* needDecision(context, 'gate_expired', at.name)
+      }
       if (gate.result === undefined) return
       result = gate.result
+      passed = gate.state !== 'rejected'
     } else {
       const run = yield* latestRun(tx, task.id, at.name, entered)
       // An entry whose run waited for an earlier one is queued now, when
@@ -136,6 +146,7 @@ export const walk = Effect.fnUntraced(function* (
       // decision; the move after it makes a new entry.
       if (run.state !== 'succeeded') return
       result = run.result
+      passed = kind === 'agent' || (isObject(result) && result.ok === true)
     }
     const entry = byStage(state.visits, at.name) ?? 1
     // The result is kept first, so the conditions read it. A new result of
@@ -163,12 +174,6 @@ export const walk = Effect.fnUntraced(function* (
     if (stops?.value === true) {
       return yield* needDecision(context, 'stopped', at.name)
     }
-    // By its kind an agent stage passes, an action stage when its command
-    // succeeded, and an approval when it was approved.
-    let passed =
-      kind === 'agent' ||
-      (isObject(result) &&
-        result[kind === undefined ? 'approved' : 'ok'] === true)
     // `passes` is read only for a stage that passed by its kind.
     if (passed) {
       const passes = yield* judge(

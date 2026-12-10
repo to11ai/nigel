@@ -189,7 +189,7 @@ type Trust = 'person' | 'agent' | 'external'
 type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
-  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended'
+  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended' | 'run.over'
   | 'permission.decided'
   | 'skill.skipped' | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
@@ -285,6 +285,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The clocks of the relay and the database may differ by (from 0.2) | 5 s |
 | Timeout of a setup or start command | 30 min |
 | Follow-ups of one task | 50 |
+| The key of one follow-up | 200 bytes, counted as the bytes of its UTF-8 form |
 | Failures in a row after which a signal file or an environment is held (from 0.3) | 5 |
 | Share of a budget or of a limit at which people are told (from 0.3) | 80 % |
 | Timeout of a question that declares none (from 0.3) | 7 d |
@@ -316,7 +317,9 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Valid results of one run | 20, then a further result is refused |
 | One value of `with`, and any text that an evaluation gives | 32 KB, counted as the bytes of its UTF-8 form; a longer one fails as an expression that passed a limit, and is never cut |
 | The `document` of an artifact | as long as one result |
+| The payload of a signal gate | as large as one result, counted as the bytes of its canonical form |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
+| The longest cursor that the check of a definition counts | 21 characters: `e`, a position of up to 2^53 − 1 in base 36, which is 11 characters, `.` and 8 hex characters; the engine holds a position as a number of JavaScript, which is exact up to 2^53 − 1, so it writes no larger one |
 | Updates of one run | 200 |
 | One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |

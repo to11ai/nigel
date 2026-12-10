@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "way": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "deadline",
+        "runner_gone"
+      ],
+      "description": "How the attempt became known to be over: its runner confirmed it, its deadline passed, or its runner is known to be gone."
+    },
+    "active_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "The active time of the attempt in milliseconds that the run.ended before it did not count."
+    }
+  },
+  "required": [
+    "way",
+    "active_ms"
+  ],
+  "additionalProperties": false
+}

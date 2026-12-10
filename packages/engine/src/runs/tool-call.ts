@@ -5,6 +5,7 @@
 import { Effect } from 'effect'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
+import { type EngineToolReply, engineTools } from '../engine/tools.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf } from '../store/event-types.ts'
@@ -31,7 +32,7 @@ export interface ToolCall {
 
 /** What a tool call answers the agent. */
 export type ToolReply =
-  | { readonly ok: true; readonly message: string }
+  | EngineToolReply
   | {
       readonly ok: false
       readonly fault: 'result_invalid'
@@ -40,7 +41,7 @@ export type ToolReply =
     }
   | {
       readonly ok: false
-      readonly fault: 'unknown_tool' | 'arguments' | 'limit'
+      readonly fault: 'unknown_tool' | 'limit'
       readonly message: string
     }
 
@@ -71,7 +72,13 @@ export const callTool = (call: ToolCall) =>
         const kept = yield* keptReply(context, call.run, call.id)
         if (kept !== undefined) return kept
         const run = yield* checkAttempt(context, call.run, call.attempt)
-        if (call.tool !== 'submit_result' || run.kind !== 'agent') {
+        const tool = Object.hasOwn(engineTools, call.tool)
+          ? engineTools[call.tool]
+          : undefined
+        if (
+          (call.tool !== 'submit_result' && tool === undefined) ||
+          run.kind !== 'agent'
+        ) {
           return {
             ok: false,
             fault: 'unknown_tool',
@@ -80,6 +87,25 @@ export const callTool = (call: ToolCall) =>
                 ? `nigel has no tool ${call.tool}`
                 : 'an action run calls no engine tool',
           } satisfies ToolReply
+        }
+        if (tool !== undefined) {
+          const declared = yield* declaredStage(context, run.stage)
+          const { reply, appended } = yield* tool(
+            context,
+            {
+              id: run.id,
+              stage: run.stage,
+              attempt: call.attempt,
+              actor: { kind: 'agent', id: String(declared?.agent) },
+            },
+            call.arguments,
+          ).pipe(
+            // Why a fault of the engine: a tool mends every text that it
+            // takes, so the canonical form takes its payload.
+            Effect.catchTag('CanonicalError', (error) => Effect.die(error)),
+          )
+          if (appended) yield* keepReply(context, run.id, call.id, reply, null)
+          return reply satisfies ToolReply
         }
         const args = call.arguments
         if (
@@ -188,7 +214,6 @@ const submitResult = Effect.fnUntraced(function* (
       run: run.id,
       attempt,
       outcome: { state: 'failed', reason: 'result_invalid' },
-      activeMs: 0,
       actor: engine,
       held: true,
     })

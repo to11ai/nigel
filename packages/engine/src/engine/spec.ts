@@ -24,8 +24,14 @@ import type { TaskContext } from '../store/with-task.ts'
 import { evaluateVariable, variablesOf } from './conditions.ts'
 import { SpecRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
-import { readState, timeLeft, undecidedResults } from './state.ts'
-import { textTrust } from './trust.ts'
+import { promptOf, promptParts } from './prompt.ts'
+import {
+  type ProcessState,
+  readState,
+  timeLeft,
+  undecidedResults,
+} from './state.ts'
+import { type TextTrust, textTrust } from './trust.ts'
 
 /** The run whose spec is built, as the claim locked it. */
 export interface SpecRun {
@@ -34,14 +40,22 @@ export interface SpecRun {
   readonly kind: 'agent' | 'action'
 }
 
+/** A spec and the cursors of the events whose text its prompt holds. */
+export interface BuiltSpec {
+  readonly spec: RunSpec
+  /** In the order of the thread; none for an action. */
+  readonly events: ReadonlyArray<string>
+}
+
 /**
  * Builds the spec of an attempt of a run under the lock of its task, from the
  * definition snapshot of the task and the rows of the database alone. It
  * works out the values of `with` of the stage and adds the six variables of
  * nigel to what the definition gives the run. It fails with
  * `SpecRefusedError` when a value of `with` cannot be worked out. An agent
- * run gets the versions that the runner named for the type of its harness in
- * `harnesses`, and the instructions and the skills whole from the snapshot.
+ * run gets the prompt that the engine builds, the versions that the runner
+ * named for the type of its harness in `harnesses`, and the instructions and
+ * the skills whole from the snapshot.
  */
 export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -66,7 +80,10 @@ export const buildSpec = Effect.fnUntraced(function* (
     )
   }
   const { definition } = snapshot
+  const state = yield* readState(tx, task.id)
+  const texts = yield* textTrust(tx, task.id)
   let keys: RunStageKeys
+  let events: ReadonlyArray<string> = []
   let environmentName: string
   if (stage.kind === 'run') {
     keys = {
@@ -96,10 +113,24 @@ export const buildSpec = Effect.fnUntraced(function* (
     const versions = Object.hasOwn(harnesses, agent.harness.type)
       ? harnesses[agent.harness.type]
       : undefined
+    const prompt = yield* promptOf(
+      yield* promptParts(tx, task, graph, state, texts, {
+        name: run.stage,
+        prompt: stage.prompt,
+        result: stage.result,
+      }),
+    )
+    events = prompt.events
     keys = {
       kind: 'agent',
       env: stage.env,
-      given: agentGiven(stage.agent, agent, stage, skills, versions),
+      given: agentGiven(
+        stage.agent,
+        agent,
+        { prompt: prompt.text, result: stage.result },
+        skills,
+        versions,
+      ),
       ...(yield* timeLimitFor(
         context,
         definition.project,
@@ -120,8 +151,8 @@ export const buildSpec = Effect.fnUntraced(function* (
       new Error(`the run ${run.id} has no idempotency key`),
     )
   }
-  const given = yield* worked(context, graph, at, stage.with)
-  return specOf(
+  const given = yield* worked(graph, at, stage.with, state, texts, task.labels)
+  const spec = specOf(
     keys,
     environmentName,
     environment,
@@ -135,10 +166,14 @@ export const buildSpec = Effect.fnUntraced(function* (
     },
     given,
   )
+  return { spec, events } satisfies BuiltSpec
 })
 
 /**
- * The payload of `run.spec` for a spec. A value of a variable that takes more
+ * The payload of `run.spec` for a spec. The prompt of an agent run is stored
+ * as salted content. Why salted: the thread holds the rest of its text, so
+ * without a salt a text of it could be found by hashing guesses against
+ * its digest. A value of a variable that takes more
  * than `defaults.spec.valueBytes` in the event, without its quotes, is stored
  * as salted content, and the payload holds its reference in the place of the
  * value. Why salted: the value can be a text that a removal deletes, and the
@@ -147,9 +182,13 @@ export const buildSpec = Effect.fnUntraced(function* (
  */
 export const recordSpec = Effect.fnUntraced(function* (
   context: TaskContext,
-  spec: RunSpec,
+  { spec, events }: BuiltSpec,
 ) {
-  const record = recordOf(spec)
+  const reference =
+    spec.kind === 'agent'
+      ? yield* context.store(spec.prompt, { salted: true })
+      : { digest: '', size: 0 }
+  const record = recordOf(spec, { reference, events })
   const held: Array<[string, string | ContentReference]> = []
   for (const [name, value] of Object.entries(record.values)) {
     held.push([
@@ -187,18 +226,17 @@ const timeLimitFor = Effect.fnUntraced(function* (
 // order of their names, each with the trust level of what it read. The first
 // that cannot be worked out refuses the spec.
 const worked = Effect.fnUntraced(function* (
-  context: TaskContext,
   graph: ProcessGraph,
   stage: GraphStage,
   declared: Readonly<Record<string, string>>,
+  state: ProcessState,
+  texts: TextTrust,
+  labels: ReadonlyArray<string>,
 ) {
   const names = Object.keys(declared).sort()
   if (names.length === 0) return []
-  const { tx, task } = context
-  const state = yield* readState(tx, task.id)
-  const variables = variablesOf(graph, task.labels, state)
+  const variables = variablesOf(graph, labels, state)
   const removed = undecidedResults(state)
-  const texts = yield* textTrust(tx, task.id)
   const given: Array<Variable> = []
   for (const name of names) {
     const expression = declared[name] ?? ''

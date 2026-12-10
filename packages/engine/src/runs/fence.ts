@@ -73,8 +73,8 @@ export const wantsRun = Effect.fnUntraced(function* (
   )
 })
 
-// The states of a run whose attempt has not ended.
-const held = new Set(['running', 'waiting'])
+/** The states of a run whose attempt has not ended. */
+export const liveAttempt: ReadonlySet<string> = new Set(['running', 'waiting'])
 
 /**
  * The fence of one attempt, in a change to the task of the run: it locks the
@@ -107,7 +107,7 @@ export const checkAttempt = Effect.fnUntraced(function* (
       message: `the attempt ${locked.attempt} holds the run ${run}`,
     })
   }
-  if (!held.has(locked.state)) {
+  if (!liveAttempt.has(locked.state)) {
     return yield* new AttemptRefusedError({
       why: 'ended',
       message: `the attempt ${attempt} of the run ${run} has ended`,
