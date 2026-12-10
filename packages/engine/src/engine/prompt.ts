@@ -319,14 +319,15 @@ const newToken = () => randomBytes(16).toString('hex')
 
 /**
  * A comment as a prompt and a steering message retell it: the line that
- * names who wrote it, and the text at the level of its writer.
+ * names who wrote it, and the text. Both have the level of the writer. Why
+ * the line as well: the writer can choose the name.
  */
 export const retoldComment = (
   name: string,
   text: string,
   trust: Trust,
 ): ReadonlyArray<PromptText> => [
-  person(`Comment from ${name}:`),
+  { text: `Comment from ${name}:`, trust },
   { text, trust },
 ]
 

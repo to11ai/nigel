@@ -2,12 +2,11 @@
 // docs/design/people-and-boards.md#people-watching-and-steering).
 
 import { Effect } from 'effect'
-import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import { withTask } from '../store/with-task.ts'
 import type { Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
-import { postComment, refuseEnded } from './move.ts'
+import { commentTooLong, postComment, refuseEnded } from './move.ts'
 import { refuseZero } from './texts.ts'
 
 /** A comment of a person on a task. */
@@ -32,18 +31,15 @@ export const commentTask = (input: TaskComment) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       yield* refuseZero(input)
-      const limit = defaults.comment.textBytes
       if (input.text.trim() === '') {
         return yield* new TaskRefusedError({
           input: 'text',
           message: 'a comment needs a text that is not empty',
         })
       }
-      if (Buffer.byteLength(input.text, 'utf8') > limit) {
-        return yield* new TaskRefusedError({
-          input: 'text',
-          message: `a comment has at most ${limit} bytes in UTF-8`,
-        })
+      const long = commentTooLong(input.text)
+      if (long !== undefined) {
+        return yield* new TaskRefusedError({ input: 'text', message: long })
       }
       yield* refuseEnded(context, 'commented on')
       return yield* postComment(context, input)

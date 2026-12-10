@@ -4,6 +4,7 @@
 
 import { Effect } from 'effect'
 import { quoted } from '../definition/words.ts'
+import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
@@ -66,14 +67,33 @@ export const refuseEnded = (context: TaskContext, what: string) =>
  */
 export type CommentPath = 'run' | 'thread'
 
-/** Appends the comment of a change by an owner, when there is one. */
-export const addComment = (
+/**
+ * Whether a comment is above its limit of bytes in UTF-8, and the message
+ * of the refusal.
+ */
+export const commentTooLong = (text: string) => {
+  const limit = defaults.comment.textBytes
+  return Buffer.byteLength(text, 'utf8') > limit
+    ? `a comment has at most ${limit} bytes in UTF-8`
+    : undefined
+}
+
+/**
+ * Appends the comment of a change by an owner, when there is one. A
+ * comment above its limit is refused with the input `comment`, and the
+ * change then writes nothing.
+ */
+export const addComment = Effect.fnUntraced(function* (
   context: TaskContext,
   input: Pick<TaskMove, 'comment' | 'writer' | 'actor'>,
-) =>
-  input.comment === undefined
-    ? Effect.void
-    : postComment(context, { ...input, text: input.comment })
+) {
+  if (input.comment === undefined) return
+  const long = commentTooLong(input.comment)
+  if (long !== undefined) {
+    return yield* new TaskRefusedError({ input: 'comment', message: long })
+  }
+  yield* postComment(context, { ...input, text: input.comment })
+})
 
 /**
  * Appends `comment.added` at the level of its writer. Each run of the task
