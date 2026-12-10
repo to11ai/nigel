@@ -44,12 +44,15 @@ export const runSize: CrossCheck = ({ read }) => {
   // task.created, which `measuredPrompt` holds: for each stage of the
   // process its run.ended or its gate.answered and the most valid results
   // of one run, the tool.call of each open call that the part for earlier
-  // attempts lists, and the follow_up.added of each follow-up of the task.
-  // Each is a cursor at its longest, with its quotes and the comma before
-  // it. Why no note, comment, update or block of an output: no number of a
-  // definition bounds how many of them a task has.
+  // attempts lists, the follow_up.added of each follow-up of the task, and
+  // for each action stage the action.output of each block that the end of
+  // the output of a failed result holds. Each is a cursor at its longest,
+  // with its quotes and the comma before it. Why no note, comment or
+  // update: no number of a definition bounds how many of them a task has.
+  const actions = stages.filter(({ stage }) => stage.kind === 'run').length
   const promptEvents =
     (stages.length * (1 + defaults.run.validResults) +
+      actions * defaults.prompt.outputBlocks +
       defaults.prompt.openCalls +
       defaults.tools.followUps) *
     (eventLimits.cursorChars + 3)

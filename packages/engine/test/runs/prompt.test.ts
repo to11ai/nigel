@@ -1027,48 +1027,62 @@ describe('the parts that retell the thread', () => {
     'FAIL health.test.ts',
   ]
 
+  // The payload of a block of the output of `test`.
+  const blockOf = (text: string, index: number) => ({
+    command: 'npm test',
+    stream: index === 0 ? 'out' : 'error',
+    text,
+  })
+
   // Brings a task of `looped` to the second round of the loop: the plan
   // posts an update and records a follow-up, a person approves with a note
   // and comments twice, the first entry of `implement` posts an update and
-  // records a follow-up, and `test` fails with `blocks` as its output.
-  const atSecondRound = Effect.gen(function* () {
-    const { project } = yield* applyProcess(looped)
-    const { id: task } = yield* createTask(newTask(project))
-    const plan = yield* claimOf(task)
-    yield* call(plan, 'post_update', { text: 'Reading the code.' })
-    yield* call(plan, 'add_follow_up', flaky)
-    yield* submit(plan, { plan: 'Add GET /health.' })
-    yield* report(plan, { state: 'succeeded' })
-    yield* approve(task, 'approval', 'Keep it small.')
-    const comment = (writer: 'person' | 'unknown', text: string, ms: number) =>
-      raiseBudget({ task, durationMs: ms, comment: text, writer, actor: alice })
-    yield* comment('person', 'Use the new router.', 7_200_000)
-    yield* comment('unknown', injected, 7_300_000)
-    const implement = yield* claimOf(task)
-    yield* call(implement, 'post_update', { text: 'Wrote src/health.ts.' })
-    yield* call(implement, 'add_follow_up', router)
-    yield* submit(implement, {})
-    yield* report(implement, { state: 'succeeded' })
-    const test = yield* claimOf(task)
-    yield* appendEvents({
-      run: test.run,
-      attempt: test.attempt,
-      key: 'output',
-      events: blocks.map((text, index) => ({
-        type: 'action.output',
-        payload: {
-          command: 'npm test',
-          stream: index === 0 ? 'out' : 'error',
-          text,
-        },
-      })),
+  // records a follow-up, and `test` fails with `output` as the events of
+  // its output.
+  const secondRoundAfter = (output: ReadonlyArray<unknown>) =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(looped)
+      const { id: task } = yield* createTask(newTask(project))
+      const plan = yield* claimOf(task)
+      yield* call(plan, 'post_update', { text: 'Reading the code.' })
+      yield* call(plan, 'add_follow_up', flaky)
+      yield* submit(plan, { plan: 'Add GET /health.' })
+      yield* report(plan, { state: 'succeeded' })
+      yield* approve(task, 'approval', 'Keep it small.')
+      const comment = (
+        writer: 'person' | 'unknown',
+        text: string,
+        ms: number,
+      ) =>
+        raiseBudget({
+          task,
+          durationMs: ms,
+          comment: text,
+          writer,
+          actor: alice,
+        })
+      yield* comment('person', 'Use the new router.', 7_200_000)
+      yield* comment('unknown', injected, 7_300_000)
+      const implement = yield* claimOf(task)
+      yield* call(implement, 'post_update', { text: 'Wrote src/health.ts.' })
+      yield* call(implement, 'add_follow_up', router)
+      yield* submit(implement, {})
+      yield* report(implement, { state: 'succeeded' })
+      const test = yield* claimOf(task)
+      yield* appendEvents({
+        run: test.run,
+        attempt: test.attempt,
+        key: 'output',
+        events: output.map((payload) => ({ type: 'action.output', payload })),
+      })
+      yield* report(test, {
+        state: 'succeeded',
+        result: { ok: false, exit_code: 1, file: {} },
+      })
+      return task
     })
-    yield* report(test, {
-      state: 'succeeded',
-      result: { ok: false, exit_code: 1, file: {} },
-    })
-    return task
-  })
+
+  const atSecondRound = secondRoundAfter(blocks.map(blockOf))
 
   // The paragraphs of `# Earlier results` under the heading of a stage.
   const underStage = (prompt: ReturnType<typeof read>, stage: string) => {
@@ -1291,6 +1305,55 @@ describe('the parts that retell the thread', () => {
           assert.deepStrictEqual(
             (spec?.payload as { events?: unknown } | undefined)?.events,
             heldBy(events, [0, 1, 3]).filter((cursor) => !gone.has(cursor)),
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'holds no more than the newest 100 blocks of the output of a failed action, however little text they hold',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          // 150 events of a few characters together: every second block is
+          // empty, and the mark of output that was left out stands at 120.
+          const texts = Array.from({ length: 150 }, (_, index) =>
+            index % 2 === 0 ? '' : `line ${index}\n`,
+          )
+          const mark = 120
+          const task = yield* secondRoundAfter(
+            texts.map((text, index) =>
+              index === mark ? { left_out: 5 } : blockOf(text, index),
+            ),
+          )
+          const second = yield* claimOf(task)
+          const prompt = read(
+            second.spec.kind === 'agent' ? second.spec.prompt : '',
+          )
+          assert.deepStrictEqual(underStage(prompt, 'test').slice(1), [
+            {
+              level: 'person',
+              text: 'The end of the output of test, its last 100 blocks:',
+            },
+            { level: 'external', text: texts.slice(50, mark).join('') },
+            {
+              level: 'person',
+              text: '(the runner left out 5 bytes of the output)',
+            },
+            { level: 'external', text: texts.slice(mark + 1).join('') },
+          ])
+          const events = yield* threadOf(task)
+          const spec = events.findLast(
+            (event) => event.type === 'run.spec' && event.run === second.run,
+          )
+          // The mark holds no text, so its event is not listed.
+          const held = Array.from({ length: 100 }, (_, index) => index + 50)
+          assert.deepStrictEqual(
+            (spec?.payload as { events?: unknown } | undefined)?.events,
+            heldBy(
+              events,
+              held.filter((index) => index !== mark),
+            ),
           )
         }),
       ),

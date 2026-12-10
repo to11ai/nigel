@@ -226,12 +226,15 @@ const placedEvent = ({ position, event }: Placed): PromptEvent => ({
 
 /**
  * The end of the output of the run that handed in the latest result of an
- * action: the last `defaults.prompt.outputChars` characters of the output
- * of the attempt that ended it, after a line that says whether that is the
- * whole output. A block whose payload a removal emptied, and the mark of
- * output that the runner left out, stand as a line in their place, and
- * they count no character. A removed block stops no claim. Why: the output
- * is no text that the task needs.
+ * action: the last `defaults.prompt.outputChars` characters of the newest
+ * `defaults.prompt.outputBlocks` blocks of the output of the attempt that
+ * ended it, after a line that says whether that is the whole output. A
+ * block whose payload a removal emptied, and the mark of output that the
+ * runner left out, stand as a line in their place, and they count no
+ * character. Why the blocks have a number: an attempt can hold any number
+ * of blocks without a character, and `run.spec` lists the event of each
+ * block that the end holds. A removed block stops no claim. Why: the
+ * output is no text that the task needs.
  */
 const outputEnd = Effect.fnUntraced(function* (
   tx: Statements,
@@ -247,9 +250,10 @@ const outputEnd = Effect.fnUntraced(function* (
     [task, stage],
   )
   if (ended === undefined) return undefined
-  const { outputChars } = defaults.prompt
+  const { outputChars, outputBlocks } = defaults.prompt
   const ofAttempt = `e.run = $2 and e.attempt = $3 and e.type = 'action.output'`
-  // The blocks whose later blocks hold fewer characters than the end.
+  // The newest blocks whose later blocks hold fewer characters than the
+  // end.
   const read = yield* structured(
     tx,
     task,
@@ -259,12 +263,13 @@ const outputEnd = Effect.fnUntraced(function* (
                 coalesce(sum(char_length(payload ->> 'text')) over (
                   order by position desc
                   rows between unbounded preceding and 1 preceding), 0)
-                  as later
+                  as later,
+                row_number() over (order by position desc) as newest
            from events
           where task = $1 and run = $2 and attempt = $3
             and type = 'action.output') as output
-        where later < $4)`,
-    [ended.run, ended.attempt, outputChars],
+        where later < $4 and newest <= $5)`,
+    [ended.run, ended.attempt, outputChars, outputBlocks],
   )
   const blocks = read.filter(({ event }) => event.type === 'action.output')
   if (blocks.length === 0) return undefined
@@ -309,13 +314,19 @@ const outputEnd = Effect.fnUntraced(function* (
         .join(''),
     }
   }
-  const cut = shown > outputChars || Number(counted?.blocks) > blocks.length
+  // Why two lines for an end: the blocks before the newest ones can hold
+  // characters of the last `outputChars`, so an end that the number of
+  // blocks cut names that number and not the characters.
+  const blocksBefore = Number(counted?.blocks) > blocks.length
+  const whole = shown <= outputChars && !blocksBefore
   return {
     texts: [
       person(
-        cut
-          ? `The last ${outputChars} characters of the output of ${stage}:`
-          : `The output of ${stage}:`,
+        whole
+          ? `The output of ${stage}:`
+          : shown >= outputChars
+            ? `The last ${outputChars} characters of the output of ${stage}:`
+            : `The end of the output of ${stage}, its last ${outputBlocks} blocks:`,
       ),
       ...texts,
     ],

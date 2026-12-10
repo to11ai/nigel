@@ -233,7 +233,7 @@ test('the end of the output of a failed action in a prompt is the one of the tab
     defaultOf('The end of the output of a failed action in a prompt'),
   ).toMatch(
     new RegExp(
-      `^the last ${defaults.prompt.outputChars.toLocaleString('en-US')} characters`,
+      `^the last ${defaults.prompt.outputChars.toLocaleString('en-US')} characters of the newest ${defaults.prompt.outputBlocks} blocks,`,
     ),
   )
 })
