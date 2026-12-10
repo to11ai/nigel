@@ -285,6 +285,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The clocks of the relay and the database may differ by (from 0.2) | 5 s |
 | Timeout of a setup or start command | 30 min |
 | Follow-ups of one task | 50 |
+| The key of one follow-up | 200 bytes, counted as the bytes of its UTF-8 form |
 | Failures in a row after which a signal file or an environment is held (from 0.3) | 5 |
 | Share of a budget or of a limit at which people are told (from 0.3) | 80 % |
 | Timeout of a question that declares none (from 0.3) | 7 d |

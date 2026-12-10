@@ -30,7 +30,7 @@ import {
   succeed,
 } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { claimed, steer } from '../helpers/runner.ts'
+import { call, claimed, steer } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
 
@@ -1080,6 +1080,40 @@ describe('a removal deletes stored content', () => {
             [held, document, end, submitted].map((e) => e.cursor).sort(),
           )
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        }),
+      ),
+  )
+})
+
+describe('a removal of follow_up.added', () => {
+  it.effect(
+    'empties its key, leaves the key in no table, and a repeat of the key still gives the first reply',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = 'key-[REDACTED:sk-secret]'
+          const { task } = yield* createProjectAndTask
+          const attempt = yield* claimed
+          const followUp = {
+            key: secret,
+            title: 'Rotate it',
+            reason: 'Leaked.',
+          }
+          const reply = yield* call(attempt, 'add_follow_up', followUp)
+          const added = (yield* readThread(yield* Database, task)).find(
+            ({ type }) => type === 'follow_up.added',
+          )
+          yield* removePayload(task, added?.cursor ?? '', 'A secret.', alice)
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+          const before = (yield* readThread(yield* Database, task)).length
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', followUp),
+            reply,
+          )
+          assert.strictEqual(
+            (yield* readThread(yield* Database, task)).length,
+            before,
+          )
         }),
       ),
   )
