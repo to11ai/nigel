@@ -12,7 +12,6 @@ import type { DatabaseError, NoAnswerError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import { linkPattern } from '../store/event-types.ts'
-import { sha256 } from '../store/hash.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { byStage, readState } from './state.ts'
@@ -251,9 +250,9 @@ const addArtifact: Tool = Effect.fnUntraced(function* (context, run, args) {
 })
 
 /**
- * Appends `follow_up.added` with the stage of the run, and keeps the digest
- * of its key for the task. A repeat of the key gets the same reply and
- * appends nothing. It changes nothing else of the task.
+ * Appends `follow_up.added` with the stage of the run. A key is taken while
+ * a `follow_up.added` of the task holds it: a repeat of it gets the same
+ * reply and appends nothing. It changes nothing else of the task.
  */
 const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
   if (!texts(args, ['key', 'title', 'reason']) || args.key === '') {
@@ -272,14 +271,20 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
   }
   const { tx, task } = context
   const reply = { ok: true, message: 'The follow-up is recorded.' } as const
-  const digest = sha256(key)
+  // Why the thread and no table of keys: an agent wrote the key, and a
+  // removal empties it in its event. A copy of it, or a digest that a reader
+  // could hash guesses against, would stay. A removed follow-up holds no
+  // key, so its key is free again, and it still counts for the task.
   const [kept] = yield* tx.query(
-    'select 1 from follow_ups where task = $1 and key_digest = $2',
-    [task.id, digest],
+    `select 1 from events
+      where task = $1 and type = 'follow_up.added' and payload ->> 'key' = $2
+      limit 1`,
+    [task.id, key],
   )
   if (kept !== undefined) return { reply, appended: false }
   const [counted] = yield* tx.query(
-    'select count(*)::int as n from follow_ups where task = $1',
+    `select count(*)::int as n from events
+      where task = $1 and type = 'follow_up.added'`,
     [task.id],
   )
   if (Number(counted?.n) >= followUps) {
@@ -296,10 +301,6 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
     run: run.id,
     attempt: run.attempt,
   })
-  yield* tx.query('insert into follow_ups (task, key_digest) values ($1, $2)', [
-    task.id,
-    digest,
-  ])
   return { reply, appended: true } satisfies ToolOutcome
 })
 
