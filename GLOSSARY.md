@@ -70,6 +70,10 @@ The typed value that a stage ends with. Expressions read it. A loop has none.
 **Subject**:
 What a person, or from 0.2 an agent, is asked to approve at an approval: the result of a stage, or one field of it.
 
+**Question**:
+What an agent asks people in words while it works on a stage. Its run waits until every question that it asked is answered or skipped.
+_Avoid_: question, for what a gate asks
+
 **Answer**:
 What closes an open gate: an approval, a rejection or a payload. A question has an answer as well, in words.
 
@@ -172,11 +176,26 @@ An attempt that the engine ended because its lease ran out or its runner was gon
 A runner that stops hands a run back before the run has ended. The run is queued again, and no lost attempt is counted.
 _Avoid_: release, except in the name of the event
 
+**Session**:
+One conversation of a harness with its model, with everything that the agent read and did in it.
+
+**Turn**:
+One stretch of work of an agent in its session: from a message to the agent until the agent stops and hands control back.
+_Avoid_: round, which belongs to a loop
+
+**Warm period**:
+The time for which a runner keeps the session and the sandbox of a run that waits for answers. An answer inside it starts the next turn in the same session.
+
+**Paused**:
+Said of a run: its attempt ended while it waited for answers, and no runner holds it. It is queued again when its last open question closes.
+_Avoid_: paused, for a task, which waits; suspended
+
 **Placement**:
 Where the harness of a run executes: inside the sandbox of the work, or split from it.
 
 **Continuation**:
 A run that carries on from an earlier run of the same stage, or of a stage that shares its session.
+_Avoid_: continuation, for the next attempt of a paused run
 
 **Runner**:
 A process that claims runs and executes them.
