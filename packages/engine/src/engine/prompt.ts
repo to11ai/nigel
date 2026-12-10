@@ -79,8 +79,9 @@ export const promptParts = Effect.fnUntraced(function* (
     [task.id],
   )
   // The run.ended of the latest run of each shown stage that ended with a
-  // result, and each result.submitted of that run that holds the result
-  // that the task keeps.
+  // result, each result.submitted of that run that holds the result that
+  // the task keeps, and the latest gate.answered of each shown gate, which
+  // holds its result.
   const ofResults = yield* tx.query(
     `with ended as (
        select distinct on (r.stage) r.stage, e.run, e.position, e.cursor
@@ -95,7 +96,14 @@ export const promptParts = Effect.fnUntraced(function* (
        join ended on ended.run = e.run
        join tasks t on t.id = e.task
       where e.task = $1 and e.type = 'result.submitted'
-        and e.payload -> 'result' = t.results -> ended.stage`,
+        and e.payload -> 'result' = t.results -> ended.stage
+     union all
+     select position, cursor
+       from (select distinct on (payload ->> 'gate') position, cursor
+               from events
+              where task = $1 and type = 'gate.answered'
+                and payload ->> 'gate' = any($2)
+              order by payload ->> 'gate', position desc) as answered`,
     [task.id, shown],
   )
   const eventOf = (row: Record<string, unknown>): PromptEvent => ({

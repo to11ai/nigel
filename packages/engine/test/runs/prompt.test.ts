@@ -352,6 +352,8 @@ describe('run.spec of an agent run', () => {
           const ofType = (type: string) =>
             events.filter((event) => event.type === type)
           const [created] = ofType('task.created')
+          // The approval: the gate.answered that holds its decision.
+          const [answered] = ofType('gate.answered')
           // The plan: the second result that its agent handed in, which its
           // run.ended holds too; the first is no text of the prompt.
           const [, kept] = ofType('result.submitted')
@@ -368,6 +370,7 @@ describe('run.spec of an agent run', () => {
               String(created?.cursor),
               String(kept?.cursor),
               endOf('plan'),
+              String(answered?.cursor),
               endOf('test'),
               endOf('lint'),
             ],
