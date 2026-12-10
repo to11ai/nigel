@@ -273,6 +273,13 @@ describe('a statement that got no answer', () => {
       const { app } = yield* testDatabase
       const error = yield* Effect.flip(app.query('select 1 / 0'))
       assert.instanceOf(error, DatabaseError)
+      // 08P01 is protocol_violation, which the server also answers with a
+      // statement given more parameters than it takes, and the session stays
+      // open.
+      const unbound = yield* Effect.flip(app.query('select 1', [1]))
+      assert.instanceOf(unbound, DatabaseError)
+      assert.strictEqual(unbound.code, '08P01')
+      assert.deepStrictEqual(yield* app.query('select 1 as one'), [{ one: 1 }])
     }),
   )
 })

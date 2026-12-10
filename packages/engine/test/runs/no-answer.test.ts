@@ -179,12 +179,13 @@ describe('a call of a runner that is repeated after it went through', () => {
       withStore(() =>
         Effect.gen(function* () {
           const { project } = yield* applyProcess(chain)
-          const { id } = yield* createTask(newTask(project))
-          const { id: later } = yield* createTask(newTask(project))
+          yield* createTask(newTask(project))
+          yield* createTask(newTask(project))
           const first = yield* claimed
+          const id = first.task
           // The answer to the first claim was lost, and the runner repeats it.
           const repeated = yield* claimed
-          assert.strictEqual(repeated.task, later)
+          assert.notStrictEqual(repeated.run, first.run)
           assert.strictEqual(yield* claim(), undefined)
           yield* passing('60 seconds')
           assert.deepInclude(

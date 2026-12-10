@@ -43,9 +43,11 @@ export class NoAnswerError extends Schema.TaggedError<NoAnswerError>()(
  * What tells a lost connection from a fault that the database answered, read
  * from the installed driver, `pg` with `pg-pool`.
  *
- * - `states`: SQLSTATEs of the server that end the session. Class `08` is a
- *   connection exception, `57P01` an administrator, `57P02` a crash and
- *   `57P03` a server that does not take a connection yet.
+ * - `states`: SQLSTATEs of a lost session: the connection exceptions of
+ *   class `08`, and a session that an administrator (`57P01`) or a crash
+ *   (`57P02`) ended or that a server does not take yet (`57P03`). Why not
+ *   `08P01`, a protocol violation: the server also answers a statement with
+ *   it and keeps the session.
  * - `system`: codes of the system that the driver passes on from its socket.
  * - `messages`: the faults that the driver makes itself when its connection
  *   ends or could not be opened in time. Why the text: the driver gives them
@@ -55,8 +57,17 @@ export class NoAnswerError extends Schema.TaggedError<NoAnswerError>()(
  *   lost no connection.
  */
 export const lostConnection = {
-  states: ['57P01', '57P02', '57P03'],
-  stateClasses: ['08'],
+  states: [
+    '08000',
+    '08003',
+    '08006',
+    '08001',
+    '08004',
+    '08007',
+    '57P01',
+    '57P02',
+    '57P03',
+  ],
   system: [
     'ECONNREFUSED',
     'ECONNRESET',
@@ -235,9 +246,7 @@ const systemCodes: ReadonlySet<string> = new Set(lostConnection.system)
 const toDatabaseError = (cause: unknown): DatabaseError | NoAnswerError => {
   if (cause instanceof DriverError) {
     const code = cause.code
-    return code !== undefined &&
-      (lostStates.has(code) ||
-        lostConnection.stateClasses.some((c) => code.startsWith(c)))
+    return code !== undefined && lostStates.has(code)
       ? new NoAnswerError({ code, message: cause.message, cause })
       : new DatabaseError({
           code,
