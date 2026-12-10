@@ -107,6 +107,14 @@ const gateRefusals = Schema.Array(
       'How often each person was refused at the gate and its entry, in the order of the ids of the actors. Left out when nobody was refused.',
   })
 
+// The gates that a move or a cancel closed.
+const closedGates = Schema.Array(stageName)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'The gates that the change closed: the open gate of the entry at which the task stood. Left out when it closed none.',
+  })
+
 // The rounds of a loop that used them up.
 const rounds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The rounds of the loop, when a loop used them up.',
@@ -539,6 +547,21 @@ export const eventTypes = {
       reason: Schema.Literals(['timeout', 'subject_removed']).annotate({
         description:
           'Why the gate expired: its timeout passed, or a removal emptied its subject.',
+      }),
+      refusals: Schema.optionalKey(gateRefusals),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'gate.closed': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      gate: stageName.annotate({ description: 'The name of the gate.' }),
+      entry: entryNumber,
+      reason: Schema.Literals(['moved', 'cancelled']).annotate({
+        description:
+          'Why the gate closed without an answer: a move or a cancel of the task.',
       }),
       refusals: Schema.optionalKey(gateRefusals),
     }),
@@ -1074,8 +1097,7 @@ export const eventTypes = {
   'task.cancelled': eventType({
     class: 'process',
     v: 1,
-    // No member.
-    payload: Schema.Record(Schema.String, Schema.Never),
+    payload: Schema.Struct({ gates: Schema.optionalKey(closedGates) }),
     content: [],
     endsAttempt: false,
   }),
@@ -1141,6 +1163,7 @@ export const eventTypes = {
             'The tasks that the task needs and that were not finished: the move takes it on without them.',
         }),
       ),
+      gates: Schema.optionalKey(closedGates),
     }),
     content: [],
     endsAttempt: false,

@@ -378,6 +378,13 @@ export function foldEvents(
         )
         break
       }
+      case 'gate.closed': {
+        // A closed gate has no verdict and no result.
+        const key = gateKey(String(payload.gate), Number(payload.entry))
+        const opened = gates[key]
+        if (opened !== undefined) gates[key] = { ...opened, state: 'closed' }
+        break
+      }
       case 'gate.expired': {
         const key = gateKey(String(payload.gate), Number(payload.entry))
         const opened = gates[key]

@@ -17,7 +17,7 @@ import { withTask } from '../store/with-task.ts'
 import { trustOf, type Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
 import {
-  endRefusals,
+  endGate,
   type GateRefusal,
   gateStage,
   openRow,
@@ -25,7 +25,7 @@ import {
   subjectRemoved,
 } from './gates.ts'
 import { graphOf } from './graph.ts'
-import { byStage, gateKey, readState } from './state.ts'
+import { byStage, readState } from './state.ts'
 import { walk } from './walk.ts'
 
 /** What every answer of a person at a gate carries. */
@@ -224,11 +224,6 @@ const answerGate = (
           input.shown,
         ],
       )
-      yield* tx.query(
-        `delete from background
-          where task = $1 and kind = 'expire' and key = $2`,
-        [task.id, gateKey(stage.name, open.entry)],
-      )
       yield* context.append({
         type: 'gate.answered',
         payload: {
@@ -239,7 +234,7 @@ const answerGate = (
           role: gate.role,
           board: input.board,
           shown: input.shown,
-          ...(yield* endRefusals(tx, task.id, stage.name, open.entry)),
+          ...(yield* endGate(tx, task.id, stage.name, open.entry)),
         },
         actor: input.actor,
         trust: trustOf[input.writer],
