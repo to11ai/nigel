@@ -56,6 +56,7 @@ export const confirmOver = (over: AttemptOver) =>
         if (
           run === undefined ||
           run.attempt === undefined ||
+          over.attempt < 1 ||
           over.attempt > run.attempt
         ) {
           return yield* new NotFoundError({
@@ -87,10 +88,12 @@ export const confirmOver = (over: AttemptOver) =>
           })
           return { held: true, keep } satisfies OverReply
         }
+        // Why the actor and not the way: only a confirmation writes run.over
+        // as a runner, and a removal can empty the payload but not the actor.
         const [confirmed] = yield* tx.query(
           `select 1 from events
             where task = $1 and run = $2 and attempt = $3
-              and type = 'run.over' and payload ->> 'way' = 'confirmed'`,
+              and type = 'run.over' and actor ->> 'kind' = 'runner'`,
           [task, over.run, over.attempt],
         )
         return { held: confirmed !== undefined, keep } satisfies OverReply

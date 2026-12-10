@@ -337,6 +337,30 @@ describe('the confirmation', () => {
   )
 
   it.effect(
+    'answers yes for held on a repeat after a removal of the payload of run.over',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          yield* move(plan.task)
+          assert.deepInclude(yield* confirm(plan), { held: true })
+          const over = (yield* readThread(yield* Database, plan.task)).find(
+            ({ type }) => type === 'run.over',
+          )
+          yield* removePayload(
+            plan.task,
+            over?.cursor ?? '',
+            'Removed by hand.',
+            alice,
+          )
+          const before = yield* countOf(plan.task)
+          assert.deepInclude(yield* confirm(plan), { held: true })
+          assert.strictEqual(yield* countOf(plan.task), before)
+        }),
+      ),
+  )
+
+  it.effect(
     'keeps no raw transcript of an attempt after a removal of what it wrote',
     () =>
       withStore(() =>
@@ -398,10 +422,12 @@ describe('the confirmation', () => {
             _tag: 'RunnerInputError',
             input: 'active_ms',
           })
-          assert.deepInclude(
-            yield* Effect.flip(confirm({ run: plan.run, attempt: 2 })),
-            { _tag: 'NotFoundError', what: 'attempt' },
-          )
+          for (const attempt of [2, 0]) {
+            assert.deepInclude(
+              yield* Effect.flip(confirm({ run: plan.run, attempt })),
+              { _tag: 'NotFoundError', what: 'attempt' },
+            )
+          }
           assert.strictEqual(yield* countOf(plan.task), before)
         }),
       ),
