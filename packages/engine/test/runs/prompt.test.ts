@@ -842,7 +842,7 @@ describe('the part for earlier attempts', () => {
   )
 
   it.effect(
-    'says that the title of an open call was removed, and does not list its event',
+    'says that the title of an open call was removed, also after its removal was removed, and does not list its event',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -855,6 +855,10 @@ describe('the part for earlier attempts', () => {
           ])
           const [removed] = yield* cursorsOf(task, 'tool.call', ['t1'])
           yield* removePayload(task, String(removed), 'A secret.', alice)
+          // The removal event is removed in its turn, so its structure is
+          // kept by the second one.
+          const [removal] = yield* cursorsOf(task, 'payload.removed')
+          yield* removePayload(task, String(removal), 'A reason.', alice)
           yield* passing('1 minute')
           const second = yield* claimed
           const text = second.spec.kind === 'agent' ? second.spec.prompt : ''

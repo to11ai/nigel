@@ -100,7 +100,10 @@ const earlierAttempts = Effect.fnUntraced(function* (
   if (started === undefined) return undefined
   // The last event of each call of each attempt of the entry. A removed
   // payload is a mark that names its payload.removed, which keeps the
-  // structure: the id, the kind and the status of the call.
+  // structure: the id, the kind and the status of the call. A removed
+  // payload.removed is a mark in its turn, and the removal that it names
+  // keeps its structure, `kept` among it, so the structure of the call lies
+  // one `kept` deeper for each removal on the way.
   const { openCalls } = defaults.prompt
   const newest = yield* tx.query(
     `with last as (
@@ -109,11 +112,22 @@ const earlierAttempts = Effect.fnUntraced(function* (
          from events e
          join runs r on r.id = e.run
          join runs own on own.id = $2
-         left join events m on e.removed and m.task = e.task
-                           and m.type = 'payload.removed'
-                           and m.cursor = e.payload -> 'removed' ->> 'cursor'
+         left join lateral (
+           with recursive chain (depth, cursor) as (
+             select 1, e.payload -> 'removed' ->> 'cursor'
+             union all
+             select chain.depth + 1, m.payload -> 'removed' ->> 'cursor'
+               from chain
+               join events m on m.task = e.task and m.cursor = chain.cursor
+              where m.type = 'payload.removed' and m.removed)
+           select m.payload #> array_fill('kept'::text, array[chain.depth])
+                    as kept
+             from chain
+             join events m on m.task = e.task and m.cursor = chain.cursor
+            where m.type = 'payload.removed' and not m.removed) as structure
+           on e.removed
          cross join lateral (
-           select case when e.removed then m.payload -> 'kept'
+           select case when e.removed then structure.kept
                        else e.payload end as call) as held
         where e.task = $1 and e.type = 'tool.call'
           and r.stage = own.stage and r.entry = own.entry
