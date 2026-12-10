@@ -45,45 +45,56 @@ export const driftOf = (on: Statements) =>
     for (const { id } of tasks) {
       const task = String(id)
       if (skipped.has(task)) continue
-      const folded = yield* foldTask(on, task)
-      const rows = yield* rowsOf(on, task)
-      const differences: Array<string> = []
-      const compare = (field: string, row: unknown, fold: unknown) => {
-        if (stable(row) !== stable(fold)) {
-          differences.push(
-            `${field}: the row holds ${stable(row)}, the fold gives ${stable(fold)}`,
-          )
-        }
-      }
-      for (const [field, row] of Object.entries(rows.task)) {
-        compare(field, row, folded[field as keyof typeof rows.task])
-      }
-
-      const ids = [
-        ...new Set([...Object.keys(rows.runs), ...Object.keys(folded.runs)]),
-      ].sort()
-      for (const run of ids) {
-        const row = rows.runs[run]
-        const fold = folded.runs[run]
-        compare(
-          `the run ${run}`,
-          row,
-          fold !== undefined && row !== undefined && live.has(fold.state)
-            ? { ...fold, usage: row.usage }
-            : fold,
-        )
-      }
-      const gates = [
-        ...new Set([...Object.keys(rows.gates), ...Object.keys(folded.gates)]),
-      ].sort()
-      for (const gate of gates) {
-        compare(`the gate ${gate}`, rows.gates[gate], folded.gates[gate])
-      }
+      const differences = yield* driftOfTask(on, task)
       if (differences.length > 0) {
         drift.push(`the task ${task}: ${differences.join('; ')}`)
       }
     }
     return drift
+  })
+
+/**
+ * One text for each column of a task and of its runs and gates whose row
+ * differs from what the fold of its thread gives, also for a task that a
+ * test said it changed by hand.
+ */
+export const driftOfTask = (on: Statements, task: string) =>
+  Effect.gen(function* () {
+    const folded = yield* foldTask(on, task)
+    const rows = yield* rowsOf(on, task)
+    const differences: Array<string> = []
+    const compare = (field: string, row: unknown, fold: unknown) => {
+      if (stable(row) !== stable(fold)) {
+        differences.push(
+          `${field}: the row holds ${stable(row)}, the fold gives ${stable(fold)}`,
+        )
+      }
+    }
+    for (const [field, row] of Object.entries(rows.task)) {
+      compare(field, row, folded[field as keyof typeof rows.task])
+    }
+
+    const ids = [
+      ...new Set([...Object.keys(rows.runs), ...Object.keys(folded.runs)]),
+    ].sort()
+    for (const run of ids) {
+      const row = rows.runs[run]
+      const fold = folded.runs[run]
+      compare(
+        `the run ${run}`,
+        row,
+        fold !== undefined && row !== undefined && live.has(fold.state)
+          ? { ...fold, usage: row.usage }
+          : fold,
+      )
+    }
+    const gates = [
+      ...new Set([...Object.keys(rows.gates), ...Object.keys(folded.gates)]),
+    ].sort()
+    for (const gate of gates) {
+      compare(`the gate ${gate}`, rows.gates[gate], folded.gates[gate])
+    }
+    return differences
   })
 
 // The states of a run whose attempt has not ended. Its usage is what the
