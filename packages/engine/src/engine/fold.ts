@@ -14,7 +14,7 @@ import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
-import { decisionResult, gateKey, type Verdict } from './state.ts'
+import { gateKey, gateResult, type Verdict } from './state.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -60,6 +60,8 @@ export interface FoldedGate {
   readonly shown?: PayloadOf<'gate.answered'>['shown']
   /** The note of a decision, unless it was removed. */
   readonly note?: string
+  /** The payload of a signal gate, a JSON value, unless it was removed. */
+  readonly payload?: unknown
 }
 
 /** A task, as the fold gives it. */
@@ -356,13 +358,19 @@ export function foldEvents(
           board: payload.board as NonNullable<FoldedGate['board']>,
           shown: payload.shown as NonNullable<FoldedGate['shown']>,
           ...(typeof payload.note === 'string' ? { note: payload.note } : {}),
+          ...(Object.hasOwn(payload, 'payload')
+            ? { payload: payload.payload }
+            : {}),
         }
         // The answer is the result of the gate, which the walk keeps before
         // it reads anything of it, as after a run that succeeded.
         state = 'open'
         answers.set(
           key,
-          decisionResult(payload.state as 'approved' | 'rejected'),
+          gateResult(
+            payload.state as PayloadOf<'gate.answered'>['state'],
+            payload.payload,
+          ),
         )
         keepResult(name, payload.entry)
         emptied = emptied.filter(

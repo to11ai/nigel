@@ -25,8 +25,8 @@ import { TaskRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
 import {
   byStage,
-  decisionResult,
   gateKey,
+  gateResult,
   type ProcessState,
   readState,
   undecidedResults,
@@ -195,8 +195,9 @@ export const openGate = Effect.fnUntraced(function* (
 
 /**
  * The row of a gate at an entry, as the walk reads it: nothing when the gate
- * has no row yet, and the result of the gate once a person decided it, which
- * holds `approved` and `rejected`. An open gate has no result.
+ * has no row yet, and the result of the gate once a person answered it. The
+ * result of an approval holds `approved` and `rejected`, and the result of a
+ * signal gate holds `payload`. An open gate has no result.
  */
 export const gateAnswer = Effect.fnUntraced(function* (
   tx: Statements,
@@ -205,13 +206,13 @@ export const gateAnswer = Effect.fnUntraced(function* (
   entry: number,
 ) {
   const [row] = yield* tx.query(
-    'select state from gates where task = $1 and gate = $2 and entry = $3',
+    'select state, payload from gates where task = $1 and gate = $2 and entry = $3',
     [task, gate, entry],
   )
   if (row === undefined) return undefined
   const state = String(row.state)
-  return state === 'approved' || state === 'rejected'
-    ? { state, result: decisionResult(state) }
+  return state === 'approved' || state === 'rejected' || state === 'received'
+    ? { state, result: gateResult(state, row.payload) }
     : { state, result: undefined }
 })
 

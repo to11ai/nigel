@@ -316,6 +316,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Valid results of one run | 20, then a further result is refused |
 | One value of `with`, and any text that an evaluation gives | 32 KB, counted as the bytes of its UTF-8 form; a longer one fails as an expression that passed a limit, and is never cut |
 | The `document` of an artifact | as long as one result |
+| The payload of a signal gate | as large as one result, counted as the bytes of its canonical form |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
 | Updates of one run | 200 |
 | One update, one question, one agent message or one summary of a compaction | 64 KB |
