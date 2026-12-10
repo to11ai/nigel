@@ -45,8 +45,8 @@ export type ToolReply =
       readonly message: string
     }
 
-// The schema of the result of an agent stage that declares none.
-const noFields = { type: 'object', additionalProperties: false }
+/** The schema of the result of an agent stage that declares none. */
+export const noFields = { type: 'object', additionalProperties: false }
 
 /**
  * Carries out a tool call behind the fence of its attempt, in one change to

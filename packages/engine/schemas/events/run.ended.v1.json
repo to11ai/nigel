@@ -17,7 +17,7 @@
     "reason": {
       "type": "string",
       "pattern": "^[a-z][a-z_]*$",
-      "description": "Why a run that failed or was cancelled ended."
+      "description": "Why a run that failed or was cancelled ended, or by_hand for a run whose result an owner handed in."
     },
     "active_ms": {
       "type": "integer",

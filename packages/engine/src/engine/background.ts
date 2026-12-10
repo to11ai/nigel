@@ -135,36 +135,38 @@ export const workStep = Effect.gen(function* () {
  * finished or cancelled task, are refused, and nothing is written.
  */
 export const armActions = (input: TaskArm) =>
-  withTask(input.task, (context) =>
-    Effect.gen(function* () {
-      const { tx, task, append, save } = context
-      yield* refuseEnded(context, 'armed')
-      const armed = yield* tx.query(
-        `update background set attempts = 0, failed = false, at = $2
+  withTask(input.task, (context) => armFailed(context, input))
+
+/** Arms the actions of the task as `armActions` does, in the change. */
+export const armFailed = (context: TaskContext, input: TaskArm) =>
+  Effect.gen(function* () {
+    const { tx, task, append, save } = context
+    yield* refuseEnded(context, 'armed')
+    const armed = yield* tx.query(
+      `update background set attempts = 0, failed = false, at = $2
           where task = $1 and failed
           returning kind`,
-        [task.id, DateTime.toDate(context.at)],
-      )
-      if (armed.length === 0) {
-        return yield* new TaskRefusedError({
-          input: 'state',
-          message: `the task ${task.id} has no action in the background that failed`,
-        })
-      }
-      yield* append({
-        type: 'background.armed',
-        payload: { actions: armed.length },
-        actor: input.actor,
+      [task.id, DateTime.toDate(context.at)],
+    )
+    if (armed.length === 0) {
+      return yield* new TaskRefusedError({
+        input: 'state',
+        message: `the task ${task.id} has no action in the background that failed`,
       })
-      yield* addComment(context, input)
-      const [row] = yield* tx.query('select reason from tasks where id = $1', [
-        task.id,
-      ])
-      if (task.state === 'needs_decision' && row?.reason === 'engine_fault') {
-        yield* save({ state: 'blocked', reason: null })
-      }
-    }),
-  )
+    }
+    yield* append({
+      type: 'background.armed',
+      payload: { actions: armed.length },
+      actor: input.actor,
+    })
+    yield* addComment(context, input)
+    const [row] = yield* tx.query('select reason from tasks where id = $1', [
+      task.id,
+    ])
+    if (task.state === 'needs_decision' && row?.reason === 'engine_fault') {
+      yield* save({ state: 'blocked', reason: null })
+    }
+  })
 
 /**
  * The class of a fault: the tag of a typed error, or the name of the class
