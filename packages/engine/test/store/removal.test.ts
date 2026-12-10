@@ -1088,7 +1088,7 @@ describe('a removal deletes stored content', () => {
 
 describe('a removal of follow_up.added', () => {
   it.effect(
-    'empties its key, leaves the key in no table, and a repeat of the key still gives the first reply',
+    'leaves its key and the digest of its key in no table, and frees the key',
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
@@ -1105,16 +1105,23 @@ describe('a removal of follow_up.added', () => {
             ({ type }) => type === 'follow_up.added',
           )
           yield* removePayload(task, added?.cursor ?? '', 'A secret.', alice)
-          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+          // Why the digest too: a key can be short, and a reader of the
+          // database could hash guesses of it against a digest that stayed.
+          for (const text of [secret, sha256(secret)]) {
+            assert.deepStrictEqual(yield* tablesHolding(owner, text), [])
+          }
+          // The key is free: a call with it records a new follow-up.
           const before = (yield* readThread(yield* Database, task)).length
           assert.deepStrictEqual(
             yield* call(attempt, 'add_follow_up', followUp),
             reply,
           )
-          assert.strictEqual(
-            (yield* readThread(yield* Database, task)).length,
-            before,
-          )
+          const thread = yield* readThread(yield* Database, task)
+          assert.strictEqual(thread.length, before + 1)
+          assert.deepInclude(thread.at(-1), {
+            type: 'follow_up.added',
+            payload: { ...followUp, stage: 'plan' },
+          })
         }),
       ),
   )
