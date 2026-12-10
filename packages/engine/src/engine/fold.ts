@@ -15,7 +15,7 @@ import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
-import { gateKey, gateResult, type Verdict } from './state.ts'
+import { decideAll, gateKey, gateResult, type Verdict } from './state.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -499,10 +499,8 @@ export function foldEvents(
         }
         break
       case 'task.moved': {
-        // The move decided every removed result.
-        emptied = emptied.map((copy) =>
-          copy.what === 'result' ? { ...copy, decided: true } : copy,
-        )
+        // The move decided every removed title, body and result.
+        emptied = decideAll(emptied)
         state = 'open'
         reason = null
         stage = null

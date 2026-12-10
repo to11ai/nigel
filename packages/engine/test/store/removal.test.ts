@@ -242,7 +242,7 @@ const remove = (task: string, cursor: string, reason = 'A secret leaked.') =>
 const verify = (task: string) =>
   Effect.flatMap(Database, (database) => verifyThread(database, task))
 
-// The plan, a signal gate, a change, and a check whose `when` reads the
+// The plan, a signal gate, a build, and a check whose `when` reads the
 // payload of the gate.
 const signalled = `process:
   start: plan
@@ -260,8 +260,8 @@ const signalled = `process:
       signal: {}
     implement:
       needs: gate
-      agent: builder
-      prompt: Implement the plan.
+      run: npm run build
+      environment: docker-node
     check:
       needs: implement
       when: task.results.gate.payload.merged
@@ -1060,8 +1060,10 @@ describe('a removal deletes stored content', () => {
           assert.notProperty(copy?.results, 'gate')
           assert.deepStrictEqual(copy?.emptied, [...emptied])
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
-          // The `when` of check reads the removed payload.
-          yield* succeed(task, {})
+          // The `when` of check reads the removed payload. Why an action
+          // before it: the claim of an agent run whose prompt would hold the
+          // removed payload stops before any `when` is read.
+          yield* succeed(task, { ok: true, exit_code: 0 })
           const [after] = yield* owner.query(
             'select state, reason from tasks where id = $1',
             [task],

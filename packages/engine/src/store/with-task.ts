@@ -48,17 +48,18 @@ export interface NewEvent<T extends EventType = EventType> {
 }
 
 /**
- * A copy that a removal emptied, as the task keeps it. A removed result is
- * `decided` once a move decided how the task goes on without it. Why with
- * the task: the entry of `payload.removed` stays as it is, because its
- * schema refuses another member.
+ * A copy that a removal emptied, as the task keeps it. A removed title, body
+ * or result is `decided` once a move decided how the task goes on without
+ * it. Why with the task: the entry of `payload.removed` stays as it is,
+ * because its schema refuses another member.
  */
 export type KeptCopy =
-  | Exclude<Emptied, { readonly what: 'result' }>
-  | (Extract<Emptied, { readonly what: 'result' }> & {
+  | Exclude<Emptied, { readonly what: Decidable }>
+  | (Extract<Emptied, { readonly what: Decidable }> & {
       readonly decided?: true
     })
 type Emptied = PayloadOf<'payload.removed'>['emptied'][number]
+type Decidable = 'title' | 'body' | 'result'
 
 /** The fields of a task that a change can save. */
 export interface TaskPatch {

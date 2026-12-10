@@ -13,7 +13,7 @@ import { TaskRefusedError } from './errors.ts'
 import { closeGate, standingGate } from './gates.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
 import { needsOf, wakeNeeding } from './needs.ts'
-import { readState } from './state.ts'
+import { decideAll, readState } from './state.ts'
 import { walk } from './walk.ts'
 
 /** A move of a task to a stage of its process, by the name of the stage. */
@@ -133,17 +133,16 @@ export const moveTask = (input: TaskMove) =>
       })
       yield* addComment(context, input)
       // The task stands at no stage until the walk enters the target. The
-      // move is the decision of the owner about every removed result: an
-      // expression reads it as missing from now on.
+      // move is the decision of the owner about every removed title, body
+      // and result: an expression reads a result as missing from now on,
+      // and a prompt says in their place that they were removed.
       yield* save({
         state: 'open',
         reason: null,
         stage: null,
         course: target.name,
         verdicts: movedVerdicts(graph, target),
-        emptied: emptied.map((copy) =>
-          copy.what === 'result' ? { ...copy, decided: true } : copy,
-        ),
+        emptied: decideAll(emptied),
       })
       yield* walk(context, target)
     }),

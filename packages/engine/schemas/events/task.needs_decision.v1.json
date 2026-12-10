@@ -4,7 +4,7 @@
   "properties": {
     "reason": {
       "type": "string",
-      "pattern": "^(?:not_passed|stopped|max_visits|expression_error|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$",
+      "pattern": "^(?:not_passed|stopped|max_visits|expression_error|removed_content|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$",
       "description": "Why the task needs a decision; run_failed names the reason of the run after a colon."
     },
     "stage": {
