@@ -1,0 +1,496 @@
+// Typed inputs: the types of a text that enters the engine, the decode that
+// a way in runs before it reads any state, and the function that declares a
+// way in of the store (see Text that cannot be stored in
+// docs/design/implementation.md#states-and-events).
+
+import { Effect, Result, Schema, SchemaIssue } from 'effect'
+import { holdsZero, zeroRefused } from '../definition/words.ts'
+import { tokenOf, zeroCharacterAt } from './canonical.ts'
+import { Actor } from './event.ts'
+import { NotFoundError } from './not-found.ts'
+import { UnstorableTextError } from './unstorable.ts'
+
+/** What a text can name. */
+export type Named = 'task' | 'project' | 'run' | 'content'
+
+/**
+ * The type that a check gives a schema of an input: a text that is kept, a
+ * text that names one of the four, a JSON value, or a map from a text.
+ */
+export type InputType = 'text' | Named | 'json' | 'map'
+
+// The annotation of a check that holds its type. Why an annotation and not
+// the check itself: `annotate` and a further check copy a check, and the
+// copy keeps its annotations.
+const typeKey = 'nigelInputType'
+const types: ReadonlyArray<unknown> = [
+  'text',
+  'task',
+  'project',
+  'run',
+  'content',
+  'json',
+  'map',
+] satisfies ReadonlyArray<InputType>
+
+/** The type that the annotations of a check hold, or nothing. */
+export const inputTypeOf = (annotations: unknown): InputType | undefined => {
+  const type =
+    typeof annotations === 'object' && annotations !== null
+      ? Reflect.get(annotations, typeKey)
+      : undefined
+  return types.includes(type) ? (type as InputType) : undefined
+}
+
+const zeroFree = (type: InputType) =>
+  Schema.makeFilter((text: string) => !holdsZero(text), { [typeKey]: type })
+
+// The annotation of the issue of a JSON value that says what holds the zero
+// character: a name of a map, or a text.
+const holderKey = 'nigelZeroIn'
+
+// The keys that the tokens of a JSON pointer stand for.
+const keysOf = (pointer: string): ReadonlyArray<string> =>
+  pointer === ''
+    ? []
+    : pointer
+        .slice(1)
+        .split('/')
+        .map((token) => token.replaceAll('~1', '/').replaceAll('~0', '~'))
+
+/**
+ * A text that the database keeps: a title, a comment, a key, the id of an
+ * actor. One with a zero character is refused, by the name of its member.
+ */
+export const Text = Schema.String.check(zeroFree('text'))
+
+/**
+ * A text that names a task, a project, a run or a content. One with a zero
+ * character names nothing, and its way in answers that it is not there.
+ * Why one for each: the fault of a decode then says what the text would
+ * name, whatever the member that holds it is called.
+ */
+export const Name = {
+  task: Schema.String.check(zeroFree('task')),
+  project: Schema.String.check(zeroFree('project')),
+  run: Schema.String.check(zeroFree('run')),
+  content: Schema.String.check(zeroFree('content')),
+} as const
+
+/**
+ * A JSON value that the database keeps: a result, a payload. One with a zero
+ * character is refused with the path of the text, or of the map whose name
+ * holds it. It looks as deep as the canonical form takes a value.
+ */
+export const StoredJson = Schema.Unknown.check(
+  Schema.makeFilter(
+    (value: unknown) => {
+      const found = zeroCharacterAt(value)
+      return found === undefined
+        ? undefined
+        : {
+            path: keysOf(found.at),
+            issue: new SchemaIssue.InvalidValue({
+              [holderKey]: found.name ? 'name' : 'text',
+            }),
+          }
+    },
+    { [typeKey]: 'json' },
+  ),
+)
+
+/**
+ * A map of an input, from a text to a value. A name with a zero character
+ * is refused at the path of the map. Why no `Schema.Record` with a `Text`
+ * as its key: a decode leaves out a name that its key refuses, and a text
+ * of a caller is refused and never dropped.
+ */
+export const TextMap = <V extends Schema.Top>(value: V) =>
+  Schema.Record(Schema.String, value).check(
+    Schema.makeFilter(
+      (map: Readonly<Record<string, unknown>>) =>
+        !Object.keys(map).some(holdsZero),
+      { [typeKey]: 'map' },
+    ),
+  )
+
+/** The actor of an input, with an id and a name that can be stored. */
+export const InputActor = Schema.Struct({
+  kind: Actor.fields.kind,
+  id: Text,
+  name: Schema.optionalKey(Text),
+})
+
+/**
+ * A text of an input that holds a zero character. `path` leads from the
+ * input to its member. Inside a `StoredJson` the path goes on to the text.
+ * With `name` it ends at the map whose name holds the character.
+ */
+export interface RefusedText {
+  readonly kind: 'zero'
+  readonly path: ReadonlyArray<PropertyKey>
+  readonly name: boolean
+}
+
+/**
+ * A `Name` of an input that holds a zero character, and so names nothing.
+ * `id` is the text as it was given.
+ */
+export interface NamesNothing {
+  readonly kind: 'names_nothing'
+  readonly what: Named
+  readonly id: string
+  readonly path: ReadonlyArray<PropertyKey>
+}
+
+/**
+ * Why an input was not decoded. With `shape` a member is missing, of
+ * another type or, for a decode that is `exact`, not known. A caller in
+ * TypeScript cannot make that fault.
+ */
+export type Fault =
+  | RefusedText
+  | NamesNothing
+  | {
+      readonly kind: 'shape'
+      readonly path: ReadonlyArray<PropertyKey>
+      readonly message: string
+    }
+
+const format = SchemaIssue.makeFormatterStandardSchemaV1()
+
+// The check of one of the types that an issue of the decode holds, with the
+// path from the input to it and the issue that the check gave. Why every
+// issue of a node: a member of a union gives an issue for each of its
+// schemas that the value does not fit, and only one of them is the check.
+const refusedBy = (
+  issue: SchemaIssue.Issue,
+  path: ReadonlyArray<PropertyKey>,
+):
+  | {
+      readonly type: InputType
+      readonly path: ReadonlyArray<PropertyKey>
+      readonly given: SchemaIssue.Issue
+    }
+  | undefined => {
+  switch (issue._tag) {
+    case 'Pointer':
+      return refusedBy(issue.issue, [...path, ...issue.path])
+    case 'Encoding':
+      return refusedBy(issue.issue, path)
+    case 'Filter': {
+      const type = inputTypeOf(issue.filter.annotations)
+      return type === undefined
+        ? refusedBy(issue.issue, path)
+        : { type, path, given: issue.issue }
+    }
+    case 'Composite':
+    case 'AnyOf':
+      for (const inner of issue.issues) {
+        const found = refusedBy(inner, path)
+        if (found !== undefined) return found
+      }
+      return undefined
+    default:
+      return undefined
+  }
+}
+
+// The path from the input to the first issue of the decode.
+const firstPath = (issue: SchemaIssue.Issue): ReadonlyArray<PropertyKey> => {
+  switch (issue._tag) {
+    case 'Pointer':
+      return [...issue.path, ...firstPath(issue.issue)]
+    case 'Encoding':
+    case 'Filter':
+      return firstPath(issue.issue)
+    case 'Composite':
+      return firstPath(issue.issues[0])
+    default:
+      return []
+  }
+}
+
+const faultOf = (issue: SchemaIssue.Issue, raw: unknown): Fault => {
+  const refused = refusedBy(issue, [])
+  if (refused === undefined) {
+    return {
+      kind: 'shape',
+      path: firstPath(issue),
+      message: format(issue).issues[0]?.message ?? 'the input does not fit',
+    }
+  }
+  const { type, path, given } = refused
+  switch (type) {
+    case 'text':
+      return { kind: 'zero', path, name: false }
+    case 'map':
+      return { kind: 'zero', path, name: true }
+    case 'json': {
+      // The issue of a JSON value points on from the member to the text.
+      const [inner, leaf] =
+        given._tag === 'Pointer' ? [given.path, given.issue] : [[], given]
+      const name =
+        leaf._tag === 'InvalidValue' && leaf.annotations?.[holderKey] === 'name'
+      return { kind: 'zero', path: [...path, ...inner], name }
+    }
+    default: {
+      const id = path.reduce<unknown>(
+        (value, key) => (value as Record<PropertyKey, unknown>)?.[key],
+        raw,
+      )
+      return { kind: 'names_nothing', what: type, id: String(id), path }
+    }
+  }
+}
+
+/**
+ * Decodes what a caller handed in, and gives the input or its first fault.
+ * It leaves out a member that the input does not have, and with `exact`
+ * such a member is a fault of the shape. It reads no state.
+ */
+export const decodeInput = <T, E>(
+  schema: Schema.Codec<T, E>,
+  raw: unknown,
+  members?: 'exact',
+): Result.Result<T, Fault> =>
+  Result.mapError(
+    Schema.decodeUnknownResult(schema)(raw, {
+      onExcessProperty: members === 'exact' ? 'error' : 'ignore',
+    }),
+    ({ issue }) => faultOf(issue, raw),
+  )
+
+/**
+ * The path of a fault as a JSON pointer, which can be stored: a zero
+ * character in a name is written as U+FFFD. The input itself is `/`.
+ */
+export const pointerOf = (path: ReadonlyArray<PropertyKey>): string =>
+  path.length === 0
+    ? '/'
+    : path.map((key) => `/${tokenOf(String(key))}`).join('')
+
+/** A way in: the function that a caller calls, with the schema of its input. */
+export type WayIn<Args extends ReadonlyArray<unknown>, A, E, R, S> = ((
+  ...args: Args
+) => Effect.Effect<A, E, R>) & { readonly input: S }
+
+type Fields = Schema.Struct.Fields
+
+type EncodedOf<S> = S extends { readonly Encoded: infer Encoded }
+  ? Encoded
+  : never
+
+// The members of an input that are refused nowhere and hold a text.
+type TextRefusedNowhere<F extends Fields, Unrefused extends PropertyKey> = {
+  [K in keyof F & Unrefused]: string extends EncodedOf<F[K]> ? K : never
+}[keyof F & Unrefused]
+
+// Why the constraint on the members: a member whose name the kind of caller
+// has no answer for fails the type check, and so does a text under a name
+// that is refused nowhere. A member cannot be added without a name for its
+// refusal.
+type Answered<
+  F extends Fields,
+  Input extends PropertyKey,
+  Unrefused extends PropertyKey,
+> =
+  Exclude<keyof F, Input | Named | Unrefused> extends never
+    ? TextRefusedNowhere<F, Unrefused> extends never
+      ? unknown
+      : {
+          readonly 'a text under a name that is refused nowhere': TextRefusedNowhere<
+            F,
+            Unrefused
+          >
+        }
+    : {
+        readonly 'a member that this kind of caller has no answer for': Exclude<
+          keyof F,
+          Input | Named | Unrefused
+        >
+      }
+
+// What the body sees in the place of an argument that is a text.
+interface InTheInput {
+  readonly 'a text reaches the body through the decoded input': never
+}
+
+// The arguments of a way in as its body gets them. Why a text is hidden:
+// the body then cannot use a text that was not decoded.
+type Beside<Args extends ReadonlyArray<unknown>> = {
+  [K in keyof Args]: [Extract<Args[K], string>] extends [never]
+    ? Args[K]
+    : InTheInput
+}
+
+/**
+ * The function that declares the ways in of one kind of caller. `Input` are
+ * the names of the inputs that the kind refuses, `Unrefused` the names of
+ * the members that are no text, and `E0` is what the kind answers a fault
+ * with.
+ *
+ * It takes the schema of the input and the body. The way in then takes the
+ * input as the caller writes it, decodes it before the body runs, and hands
+ * the body what was decoded. A function that takes its texts one by one
+ * keeps its arguments: `given` names the texts among them, and the body
+ * gets what was decoded and then the arguments that are no text. Such a
+ * function may answer every fault itself with `own`, and the kind then
+ * answers none.
+ */
+export interface KindOfCaller<
+  Input extends PropertyKey,
+  Unrefused extends PropertyKey,
+  E0,
+> {
+  <F extends Fields, A, E, R>(
+    schema: Schema.Struct<F> & Answered<F, Input, Unrefused>,
+    body: (input: Schema.Struct<F>['Type']) => Effect.Effect<A, E, R>,
+  ): WayIn<[input: Schema.Struct<F>['Encoded']], A, E | E0, R, Schema.Struct<F>>
+  <
+    F extends Fields,
+    // biome-ignore lint/suspicious/noExplicitAny: the arguments of any function
+    Args extends ReadonlyArray<any>,
+    A,
+    E,
+    R,
+  >(
+    schema: Schema.Struct<F> & Answered<F, Input, Unrefused>,
+    given: (...args: Args) => Schema.Struct<F>['Encoded'],
+    body: (
+      input: Schema.Struct<F>['Type'],
+      ...args: Beside<Args>
+    ) => Effect.Effect<A, E, R>,
+  ): WayIn<Args, A, E | E0, R, Schema.Struct<F>>
+  <
+    F extends Fields,
+    // biome-ignore lint/suspicious/noExplicitAny: the arguments of any function
+    Args extends ReadonlyArray<any>,
+    A,
+    E,
+    R,
+    A2,
+    E2,
+    R2,
+  >(
+    schema: Schema.Struct<F> & Answered<F, Input, Unrefused>,
+    given: (...args: Args) => Schema.Struct<F>['Encoded'],
+    body: (
+      input: Schema.Struct<F>['Type'],
+      ...args: Beside<Args>
+    ) => Effect.Effect<A, E, R>,
+    own: (fault: RefusedText | NamesNothing) => Effect.Effect<A2, E2, R2>,
+  ): WayIn<Args, A | A2, E | E2, R | R2, Schema.Struct<F>>
+}
+
+type Body = (
+  input: unknown,
+  ...args: ReadonlyArray<unknown>
+) => Effect.Effect<unknown, unknown, unknown>
+type Given = (...args: ReadonlyArray<unknown>) => unknown
+type Own = (
+  fault: RefusedText | NamesNothing,
+) => Effect.Effect<unknown, unknown, unknown>
+
+const notThere = ({ what, id }: NamesNothing): NotFoundError =>
+  new NotFoundError({
+    what,
+    id,
+    message:
+      what === 'project'
+        ? `no project has the id or the name ${id}`
+        : what === 'content'
+          ? `no content has the digest ${id}`
+          : `no ${what} has the id ${id}`,
+  })
+
+/**
+ * Makes the function of a kind of caller. `isInput` tells the names of the
+ * inputs that the kind refuses, and `refuse` makes the error of a text with
+ * a zero character under such a name. A `Name` with one is answered with
+ * `NotFoundError`. Two faults are defects, because the type check rules
+ * them out and only code that goes around it can make one: a fault of the
+ * shape, and a text under a name that the kind does not refuse.
+ */
+export const kindOfCaller = <
+  Input extends PropertyKey,
+  Unrefused extends PropertyKey,
+  E0,
+>(kind: {
+  readonly isInput: (name: unknown) => name is Input
+  readonly refuse: (input: Input, fault: RefusedText) => E0
+}): KindOfCaller<Input, Unrefused, E0 | NotFoundError> => {
+  const answer: Own = (fault) => {
+    if (fault.kind === 'names_nothing') return Effect.fail(notThere(fault))
+    const [input] = fault.path
+    return kind.isInput(input)
+      ? Effect.fail(kind.refuse(input, fault))
+      : Effect.die(
+          new Error(
+            `a text at ${pointerOf(fault.path)} holds a zero character, and its kind of caller has no answer for that member`,
+          ),
+        )
+  }
+  const declare = (
+    schema: Schema.Codec<unknown, unknown>,
+    second: Body | Given,
+    third?: Body,
+    own: Own = answer,
+  ) => {
+    // With a body alone, the one argument of the way in is its input.
+    const given = third === undefined ? undefined : (second as Given)
+    const body = third ?? (second as Body)
+    const way = (...args: ReadonlyArray<unknown>) =>
+      Effect.suspend(() => {
+        const decoded = decodeInput(
+          schema,
+          given === undefined ? args[0] : given(...args),
+        )
+        if (Result.isSuccess(decoded)) {
+          return given === undefined
+            ? body(decoded.success)
+            : body(decoded.success, ...args)
+        }
+        const fault = decoded.failure
+        return fault.kind === 'shape'
+          ? Effect.die(
+              new Error(
+                `an input does not fit its schema at ${pointerOf(fault.path)}: ${fault.message}`,
+              ),
+            )
+          : own(fault)
+      })
+    return Object.assign(way, { input: schema })
+  }
+  // Why a cast: the three forms of a declaration share this one body, and
+  // their tests try each form.
+  return declare as unknown as KindOfCaller<
+    Input,
+    Unrefused,
+    E0 | NotFoundError
+  >
+}
+
+// What a message of the store calls each input that it refuses.
+const storeWords = {
+  reason: 'the reason',
+  actor: 'the id or the name of the actor',
+} as const satisfies Record<UnstorableTextError['input'], string>
+
+/**
+ * Declares a read or a change of the store. A `Text` with a zero character
+ * is refused with `UnstorableTextError`, by the name of its member, and a
+ * `Name` with one is answered with `NotFoundError`.
+ */
+export const storeInput = kindOfCaller<
+  UnstorableTextError['input'],
+  never,
+  UnstorableTextError
+>({
+  isInput: Schema.is(UnstorableTextError.fields.input),
+  refuse: (input) =>
+    new UnstorableTextError({
+      input,
+      message: `${storeWords[input]} ${zeroRefused}`,
+    }),
+})

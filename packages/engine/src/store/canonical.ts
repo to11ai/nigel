@@ -353,7 +353,7 @@ function written(value: unknown, at: string, level: number): string | Refusal {
 // place of each half of a character pair and of each zero character. Why:
 // a pointer is written as JSON and stored with the fault that it names,
 // and the database holds no zero character.
-function tokenOf(name: string): string {
+export function tokenOf(name: string): string {
   return name
     .toWellFormed()
     .replaceAll('\u0000', '\ufffd')

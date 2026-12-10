@@ -383,7 +383,7 @@ export const refuseAnswer = Effect.fnUntraced(function* (
  * the order of the ids of the actors. The member is left out when nobody was
  * refused.
  */
-export const endRefusals = Effect.fnUntraced(function* (
+const endRefusals = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
   gate: string,
