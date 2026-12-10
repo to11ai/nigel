@@ -3,16 +3,14 @@ import { assert, describe, it } from '@effect/vitest'
 import { Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { RunSpec } from '../../src/definition/run-spec.ts'
-import { validateDefinition } from '../../src/definition/validate.ts'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask, raiseBudget } from '../../src/engine/move.ts'
-import type { PromptLimits } from '../../src/engine/prompt.ts'
+import { type PromptLimits, promptLimits } from '../../src/engine/prompt.ts'
 import { retryTask } from '../../src/engine/retry.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { claimRun } from '../../src/runs/claim.ts'
 import { Database } from '../../src/store/database.ts'
-import { defaults } from '../../src/store/defaults.ts'
 import type { Event } from '../../src/store/event.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -23,7 +21,6 @@ import {
   newTask,
   signal,
   succeed,
-  withProcess,
 } from '../helpers/engine.ts'
 import {
   call,
@@ -34,7 +31,6 @@ import {
   runner,
   submit,
 } from '../helpers/runner.ts'
-import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // A plan, an approval by a person, two actions and a review. `lint` stands
@@ -1384,7 +1380,7 @@ describe('a prompt above its limit', () => {
   const claimWith = (task: string, limits: Partial<PromptLimits>) =>
     Effect.gen(function* () {
       const reply = yield* claimRun(runner, {
-        prompt: { ...defaults.prompt, ...limits },
+        prompt: { ...promptLimits, ...limits },
       })
       if (reply?.task !== task) {
         return yield* Effect.die(
@@ -1511,6 +1507,37 @@ describe('a prompt above its limit', () => {
               ({ heading }) => heading !== '# Decisions and notes',
             )
           assert.deepStrictEqual(others(none), others(whole))
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps the one update of a stage when the line that would stand for it is longer',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimOf(task)
+          yield* call(first, 'post_update', { text: posted[0] })
+          yield* report(first, { state: 'failed', reason: 'setup_failed' })
+          const posting = (yield* threadOf(task)).find(
+            (event) => event.type === 'update.posted',
+          )
+          yield* removePayload(
+            task,
+            String(posting?.cursor),
+            'A reason.',
+            alice,
+          )
+          yield* TestClock.adjust(Duration.seconds(1))
+          yield* retryTask({ task, writer: 'person', actor: alice })
+          // The line of the removed update is shorter than the line that
+          // counts one update that was left out.
+          const second = yield* claimWith(task, { chars: 1 })
+          assert.deepStrictEqual(notesOf(second), [
+            { level: 'person', text: '(an update from planner was removed)' },
+          ])
         }),
       ),
   )
@@ -1739,18 +1766,32 @@ describe('a prompt that the thread cannot record', () => {
       prompt: Write a short plan.
 `
 
-  const commented = (task: string, text: string, count: number) =>
-    Effect.forEach(
-      Array.from({ length: count }),
-      () => commentTask({ task, text, writer: 'person', actor: alice }),
-      { discard: true },
-    )
-
-  // Asserts that the claim took nothing, cancelled the queued run of `plan`
-  // and made the task need a decision with `prompt_too_large`.
-  const assertRefused = (task: string) =>
+  // A task of `onlyPlan` with one comment of a person. Each such task has
+  // a prompt and a `run.spec` of the same size.
+  const commented = (project: string) =>
     Effect.gen(function* () {
-      assert.isUndefined(yield* claim())
+      const { id: task } = yield* createTask(newTask(project))
+      yield* commentTask({
+        task,
+        text: 'Keep the old route.',
+        writer: 'person',
+        actor: alice,
+      })
+      return task
+    })
+
+  // Claims with limits of a prompt in the place of the default ones.
+  const claimWith = (limits: Partial<PromptLimits>) =>
+    claimRun(runner, { prompt: { ...promptLimits, ...limits } })
+
+  const bytes = (text: string) => Buffer.byteLength(text, 'utf8')
+
+  // Asserts that a claim with `limits` takes nothing, cancels the queued
+  // run of `plan` and makes the task need a decision with
+  // `prompt_too_large`.
+  const assertRefused = (task: string, limits: Partial<PromptLimits>) =>
+    Effect.gen(function* () {
+      assert.isUndefined(yield* claimWith(limits))
       const thread = yield* threadOf(task)
       const run = thread.find(({ type }) => type === 'run.queued')?.run
       assert.deepStrictEqual(
@@ -1764,68 +1805,71 @@ describe('a prompt that the thread cannot record', () => {
         stage: 'plan',
       })
       // The second claim finds no run that waits.
-      assert.isUndefined(yield* claim())
+      assert.isUndefined(yield* claimWith(limits))
       assert.lengthOf(yield* threadOf(task), thread.length)
     })
 
   it.effect(
-    'makes the task need a decision when its prompt is longer than one content, which the cut cannot change for the text of a person',
+    'makes the task need a decision when its prompt is longer than one content, and takes a prompt of just that size',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const { project } = yield* applyProcess(onlyPlan)
-          const { id: task } = yield* createTask(newTask(project))
-          // 257 comments of 64 KB are more than the 16 MB of one content.
-          const { textBytes } = defaults.comment
-          const count = Math.floor(defaults.content.bytes / textBytes) + 1
-          yield* commented(task, 'c'.repeat(textBytes), count)
-          yield* assertRefused(task)
+          const first = yield* claimOf(yield* commented(project))
+          const size = bytes(
+            first.spec.kind === 'agent' ? first.spec.prompt : '',
+          )
+          // The cut leaves the comment of a person whole, so a small limit
+          // of characters makes this prompt no shorter.
+          const atLimit = yield* commented(project)
+          const taken = yield* claimWith({ chars: 1, bytes: size })
+          assert.strictEqual(taken?.task, atLimit)
+          yield* assertRefused(yield* commented(project), {
+            chars: 1,
+            bytes: size - 1,
+          })
         }),
       ),
   )
 
   it.effect(
-    'makes the task need a decision when the events of its prompt do not fit in run.spec',
+    'makes the task need a decision when the events of its prompt do not fit in run.spec, and takes a run.spec of just that size',
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          // A definition that gives a run almost as much as one event
-          // holds: the longest setup command that the check accepts, in
-          // steps of 1 KB. The command is a text of double quotes, each 1
-          // byte in the file and 2 bytes in an event, so the file stays
-          // below its own limit.
-          const files = withProcess(yield* fixtureFiles, onlyPlan)
-          const withSetup = (bytes: number) => ({
-            ...files,
-            'environments/docker-node.yaml': `sandbox: docker\nsetup:\n  - '${'"'.repeat(bytes / 2)}'\n`,
-          })
-          let bytes = defaults.thread.payload
-          while (
-            validateDefinition(withSetup(bytes)).problems.some(
-              ({ code }) => code === 'limit',
-            )
-          ) {
-            bytes -= 1024
-          }
-          const { project } = yield* applyFiles(withSetup(bytes))
-
-          // What one event has left next to the run.spec of a task
-          // without a comment.
-          const { id: plain } = yield* createTask(newTask(project))
-          const claimed = yield* claimOf(plain)
+          const { project } = yield* applyProcess(onlyPlan)
+          const plain = yield* commented(project)
+          const first = yield* claimOf(plain)
           const spec = (yield* threadOf(plain)).find(
-            (event) => event.type === 'run.spec' && event.run === claimed.run,
+            (event) => event.type === 'run.spec' && event.run === first.run,
           )
-          const room =
-            defaults.thread.payload -
-            Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
-          assert.isAbove(room, 0)
+          const size = bytes(JSON.stringify(spec?.payload))
+          const atLimit = yield* commented(project)
+          const taken = yield* claimWith({ specBytes: size })
+          assert.strictEqual(taken?.task, atLimit)
+          yield* assertRefused(yield* commented(project), {
+            specBytes: size - 1,
+          })
+        }),
+      ),
+  )
 
-          // Each comment adds a cursor of at least 11 characters with its
-          // quotes and a comma.
-          const { id: task } = yield* createTask(newTask(project))
-          yield* commented(task, 'Keep it small.', Math.ceil(room / 14) + 1)
-          yield* assertRefused(task)
+  it.effect(
+    'asks for no decision when run.spec is too large without the events of its prompt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(onlyPlan)
+          const task = yield* commented(project)
+          // What a runner names at its claim, such as the versions of a
+          // harness, is no part of the prompt. With the real limit the
+          // change of such a claim fails, and the run stays queued.
+          const taken = yield* claimWith({ specBytes: 100 })
+          assert.strictEqual(taken?.task, task)
+          assert.notInclude(
+            (yield* threadOf(task)).map(({ type }) => type),
+            'task.needs_decision',
+          )
         }),
       ),
   )

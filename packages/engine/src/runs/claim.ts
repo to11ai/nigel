@@ -128,10 +128,10 @@ export const claimRun = (claim: Claim, options: ClaimOptions = {}) =>
             options.prompt,
           ).pipe(
             Effect.flatMap((spec) =>
-              Effect.map(recordSpec(context, spec, run.stage), (record) => ({
-                ...spec,
-                record,
-              })),
+              Effect.map(
+                recordSpec(context, spec, run.stage, options.prompt),
+                (record) => ({ ...spec, record }),
+              ),
             ),
             Effect.catchTag('SpecRefusedError', (refused) =>
               Effect.gen(function* () {

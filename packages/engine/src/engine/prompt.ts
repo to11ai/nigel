@@ -59,6 +59,24 @@ export interface PromptLimits {
   readonly chars: number
   /** The first characters that a shortened result keeps. */
   readonly resultChars: number
+  /**
+   * The bytes of a prompt in UTF-8 above which the thread cannot record
+   * it: those of one stored content.
+   */
+  readonly bytes: number
+  /**
+   * The bytes of the payload of `run.spec` above which the thread cannot
+   * record the events of a prompt: those of the payload of one event.
+   */
+  readonly specBytes: number
+}
+
+/** The limits of a prompt as the default numbers give them. */
+export const promptLimits: PromptLimits = {
+  chars: defaults.prompt.chars,
+  resultChars: defaults.prompt.resultChars,
+  bytes: defaults.content.bytes,
+  specBytes: defaults.thread.payload,
 }
 
 /** A prompt and the cursors of the events whose text it holds. */
@@ -562,7 +580,7 @@ export const promptParts = Effect.fnUntraced(function* (
     readonly result: unknown
   },
   run: string,
-  limits: PromptLimits = defaults.prompt,
+  limits: PromptLimits = promptLimits,
 ) {
   const removed = state.emptied.filter(isDecidable)
   if (removed.some((copy) => copy.decided !== true)) {
@@ -797,7 +815,9 @@ const shortened = (
  * The first leaves out updates, the oldest first. One line, the first of
  * their part, then says how many were left out, the updates that were not
  * read among them. Why the first: an update that was not read has no place
- * among the entries. The second shortens the results that no person wrote,
+ * among the entries. A step that would not make the prompt smaller leaves
+ * out nothing. Why: the line can be longer than the one update that it
+ * stands for. The second shortens the results that no person wrote,
  * the longest first, and of two of one length the one that the definition
  * names first. A result
  * keeps its first `limits.resultChars` characters, and a line after them
@@ -826,7 +846,14 @@ const fitted = (
     size += sizeOf([person(`# ${heading}`)]) + lineSize(olderUpdates)
     for (const { texts } of entries) size += sizeOf(texts)
   }
-  const withoutUpdates = parts.map(({ heading, entries, olderUpdates = 0 }) => {
+  // A part with the line for the updates that it leaves out.
+  const withLine = (
+    heading: string,
+    kept: ReadonlyArray<PromptEntry>,
+    left: number,
+  ) => ({ heading, entries: left === 0 ? kept : [leftOut(left), ...kept] })
+  const whole = size
+  let withoutUpdates = parts.map(({ heading, entries, olderUpdates = 0 }) => {
     let left = olderUpdates
     const kept = entries.filter((entry) => {
       if (entry.update !== true || size <= limits.chars) return true
@@ -834,8 +861,14 @@ const fitted = (
       left += 1
       return false
     })
-    return { heading, entries: left === 0 ? kept : [leftOut(left), ...kept] }
+    return withLine(heading, kept, left)
   })
+  if (size >= whole) {
+    size = whole
+    withoutUpdates = parts.map(({ heading, entries, olderUpdates = 0 }) =>
+      withLine(heading, entries, olderUpdates),
+    )
+  }
   if (size <= limits.chars) return withoutUpdates
   // Why `sort` alone: it keeps the order of results of one length.
   const longestFirst = withoutUpdates
@@ -875,7 +908,7 @@ const fitted = (
  */
 export const promptOf = (
   parts: ReadonlyArray<PromptPart>,
-  limits: PromptLimits = defaults.prompt,
+  limits: PromptLimits = promptLimits,
 ) =>
   Effect.sync((): Prompt => {
     const shown = shownWith(newToken())
