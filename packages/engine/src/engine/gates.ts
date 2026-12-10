@@ -404,6 +404,25 @@ export const endRefusals = Effect.fnUntraced(function* (
 })
 
 /**
+ * Ends a gate and its entry in the change that closes it, whatever closes
+ * it: it deletes the timer of the gate and ends the rows of its refusals,
+ * and gives the member of the closing event that carries them
+ * (`endRefusals`). The caller sets the state of the row.
+ */
+export const endGate = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  gate: string,
+  entry: number,
+) {
+  yield* tx.query(
+    `delete from background where task = $1 and kind = 'expire' and key = $2`,
+    [task, gateKey(gate, entry)],
+  )
+  return yield* endRefusals(tx, task, gate, entry)
+})
+
+/**
  * The open gate of the entry at which the task of the change stands, read
  * before a move or a cancel changes anything: its name and its entry, or
  * nothing when the task waits at no gate.
@@ -429,9 +448,9 @@ export const standingGate = Effect.fnUntraced(function* (
  * sets the row to `closed`, deletes the timer of the gate and appends
  * `gate.closed` with the reason and the refusals of the gate and its entry,
  * whose rows end with it, as the actor of the change. Its trust level is
- * the default: the event holds no text. It gives the member of `task.moved` or
- * `task.cancelled` that names the gates that it closed, left out when there
- * was none. A closed gate has no verdict and no result.
+ * the default: the event holds no text. It gives the member of
+ * `task.moved` or `task.cancelled` that names the gates that it closed,
+ * left out when there was none. A closed gate has no verdict and no result.
  */
 export const closeGate = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -447,17 +466,13 @@ export const closeGate = Effect.fnUntraced(function* (
       where task = $1 and gate = $2 and entry = $3`,
     [task.id, gate, entry],
   )
-  yield* tx.query(
-    `delete from background where task = $1 and kind = 'expire' and key = $2`,
-    [task.id, gateKey(gate, entry)],
-  )
   yield* context.append({
     type: 'gate.closed',
     payload: {
       gate,
       entry,
       reason,
-      ...(yield* endRefusals(tx, task.id, gate, entry)),
+      ...(yield* endGate(tx, task.id, gate, entry)),
     },
     actor,
   })
