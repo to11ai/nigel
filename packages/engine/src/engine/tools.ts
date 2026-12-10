@@ -3,7 +3,11 @@
 // agent can do in docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect } from 'effect'
-import { type CanonicalError, canonicalExceeds } from '../store/canonical.ts'
+import {
+  type CanonicalError,
+  canonical,
+  canonicalExceeds,
+} from '../store/canonical.ts'
 import type { DatabaseError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
@@ -87,15 +91,23 @@ const texts = (
 
 const bytes = (text: string) => Buffer.byteLength(text, 'utf8')
 
-// Why a check of the whole payload: a text of any size reaches the tool, and
-// the store takes a payload only up to its limit.
-const tooLarge = (payload: unknown) =>
-  canonicalExceeds(payload, defaults.thread.payload)
+// Whether the canonical form of a payload is longer than one event holds,
+// as a refusal. Why a check of the whole payload: a text of any size reaches
+// the tool, and the store takes a payload only up to its limit. Why the
+// count first: it refuses a payload of any size without a copy of it. Why
+// the form after it: a text that the form writes with escapes is up to six
+// times as long there as its count.
+const tooLarge = Effect.fnUntraced(function* (payload: unknown) {
+  const limit = defaults.thread.payload
+  const over =
+    canonicalExceeds(payload, limit) || bytes(yield* canonical(payload)) > limit
+  return over
     ? refused(
         'limit',
-        `One event holds at most ${defaults.thread.payload / 1024 / 1024} MB. Shorten the texts.`,
+        `One event holds at most ${limit / 1024 / 1024} MB. Shorten the texts.`,
       )
     : undefined
+})
 
 // Why `toWellFormed`: the canonical form refuses half of a character pair,
 // and the API replaces it in text that enters there.
@@ -222,7 +234,7 @@ const addArtifact: Tool = Effect.fnUntraced(function* (context, run, args) {
     return refused('limit', `A run attaches at most ${limit} artifacts.`)
   }
   const payload = { ...(title === undefined ? {} : { title }), url }
-  const large = tooLarge(payload)
+  const large = yield* tooLarge(payload)
   if (large !== undefined) return large
   yield* context.append({
     type: 'artifact.added',
@@ -274,7 +286,7 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
     return refused('limit', `A task holds at most ${followUps} follow-ups.`)
   }
   const payload = { key, title, reason, stage: run.stage }
-  const large = tooLarge(payload)
+  const large = yield* tooLarge(payload)
   if (large !== undefined) return large
   yield* context.append({
     type: 'follow_up.added',

@@ -898,6 +898,20 @@ describe('add_follow_up', () => {
               message: 'One event holds at most 2 MB. Shorten the texts.',
             },
           )
+          // Text that the canonical form writes with escapes: 350 KB of
+          // control characters take 2.1 MB there.
+          const escaped = '\u0001'.repeat(350_000)
+          for (const [tool, args] of [
+            ['add_follow_up', { ...followUp, key: 'escaped', reason: escaped }],
+            ['add_artifact', { url: 'https://acme.example/a', title: escaped }],
+          ] as const) {
+            assert.deepStrictEqual(yield* call(attempt, tool, args), {
+              ok: false,
+              fault: 'limit',
+              message: 'One event holds at most 2 MB. Shorten the texts.',
+            })
+          }
+          assert.strictEqual(yield* countOf(task), before)
           for (let n = 1; n <= 50; n++) {
             yield* call(attempt, 'add_follow_up', { ...followUp, key: `k${n}` })
           }
