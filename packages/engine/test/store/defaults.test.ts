@@ -199,6 +199,9 @@ test('what the engine tools take is limited as the table of default numbers says
   expect(defaultOf('The key of one follow-up')).toBe(
     `${keyBytes} bytes, counted as the bytes of its UTF-8 form`,
   )
+  expect(defaultOf('The title of one follow-up')).toBe(
+    `${defaults.tools.titleBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
 })
 
 test('the open tool calls of a prompt are the ones of the table of default numbers', () => {

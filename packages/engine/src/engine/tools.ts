@@ -283,11 +283,19 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
   const zero = withZero(args)
   if (zero !== undefined) return zero
   const { key = '', title = '', reason = '' } = mended(args)
-  const { followUps, keyBytes } = defaults.tools
+  const { followUps, keyBytes, titleBytes } = defaults.tools
   if (bytes(key) > keyBytes) {
     return refused(
       'limit',
       `The key of a follow-up holds at most ${keyBytes} bytes.`,
+    )
+  }
+  // Why a limit of its own: the prompt of every later agent run holds the
+  // title of every follow-up of the task, and it never cuts one.
+  if (bytes(title) > titleBytes) {
+    return refused(
+      'limit',
+      `The title of a follow-up holds at most ${titleBytes} bytes. Put the rest into the reason.`,
     )
   }
   const { tx, task } = context

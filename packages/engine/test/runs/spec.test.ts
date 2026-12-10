@@ -334,11 +334,12 @@ describe('a definition that passes its check', () => {
           // The check counts the prompt of an agent run with the events of
           // the earlier results of each stage, 21 cursors of up to 21
           // characters with their quotes and a comma, the events of 100 open
-          // tool calls as such cursors, and the cursor of task.created at 21
-          // characters. The first claim of this process of one stage lists
-          // task.created alone, under a cursor of 11.
+          // tool calls and of 50 follow-ups as such cursors, and the cursor
+          // of task.created at 21 characters. The first claim of this
+          // process of one stage lists task.created alone, under a cursor
+          // of 11.
           const prompt =
-            kind === 'agent' ? 21 - 11 + (1 * 21 + 100) * (21 + 3) : 0
+            kind === 'agent' ? 21 - 11 + (1 * 21 + 100 + 50) * (21 + 3) : 0
           const none = yield* recorded('none', 0, 2)
           const each = (yield* recorded('one', 1, 2)) - none
           const gap = limit - 17 - prompt - none

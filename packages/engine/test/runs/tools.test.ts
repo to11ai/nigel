@@ -868,7 +868,7 @@ describe('add_follow_up', () => {
   )
 
   it.effect(
-    'refuses the 51st follow-up of a task, a key above 200 bytes and a payload above 2 MB, and appends nothing',
+    'refuses the 51st follow-up of a task, a key above 200 bytes, a title above 500 bytes and a payload above 2 MB, and appends nothing',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -882,6 +882,22 @@ describe('add_follow_up', () => {
               ok: false,
               fault: 'limit',
               message: 'The key of a follow-up holds at most 200 bytes.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), before)
+          // Fewer than 500 characters, and more than 500 bytes.
+          const title = `${'é'.repeat(250)}a`
+          assert.deepStrictEqual(
+            yield* call(attempt, 'add_follow_up', {
+              ...followUp,
+              key: 'long-title',
+              title,
+            }),
+            {
+              ok: false,
+              fault: 'limit',
+              message:
+                'The title of a follow-up holds at most 500 bytes. Put the rest into the reason.',
             },
           )
           assert.strictEqual(yield* countOf(task), before)
