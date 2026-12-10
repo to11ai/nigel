@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "run": {
+      "type": "string",
+      "pattern": "^run_[0-9a-hjkmnp-tv-z]{26}$",
+      "description": "The failed run that an owner runs again; the run.queued after it names the new run."
+    }
+  },
+  "required": [
+    "run"
+  ],
+  "additionalProperties": false
+}

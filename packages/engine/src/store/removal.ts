@@ -7,7 +7,13 @@ import { DateTime, Effect } from 'effect'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
-import type { Database, DatabaseError, Row, Statements } from './database.ts'
+import type {
+  Database,
+  DatabaseError,
+  NoAnswerError,
+  Row,
+  Statements,
+} from './database.ts'
 import type { Actor } from './event.ts'
 import {
   type EventTypeEntry,
@@ -68,7 +74,7 @@ export function removePayload(
   actor: Actor,
 ): Effect.Effect<
   RemovalReply,
-  CursorError | NotFoundError | DatabaseError,
+  CursorError | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   return withTask(task, ({ tx, at, append }) =>
@@ -436,14 +442,29 @@ const emptyCopies = Effect.fnUntraced(function* (
     if (body.length > 0) emptied.push({ what: 'body' })
     return emptied
   }
-  // The note of a decision. The state, the person, the role and the digest
-  // of the answer stay: they are structure.
+  // The note of a decision, or the payload of a signal gate and its copy in
+  // the results of the task, which is the result of the gate. The state, the
+  // person, the role and the digest of the answer stay: they are structure.
   if (type === 'gate.answered') {
     const gate = String(payload.gate)
     const entry = Number(payload.entry)
+    // Why `{ payload }`: it is the result of a signal gate, as the walk keeps
+    // it, and the store reads no code of the engine.
+    if (Object.hasOwn(payload, 'payload')) {
+      const result = JSON.stringify({ payload: payload.payload })
+      const ofTask = yield* tx.query(
+        `update tasks set results = results - $2
+          where id = $1 and results -> $2 = $3::jsonb
+         returning id`,
+        [task, gate, result],
+      )
+      if (ofTask.length > 0) emptied.push({ what: 'result', stage: gate })
+      emptied.push(...(yield* emptySubjects(tx, at, task, gate, result)))
+    }
     const ofGate = yield* tx.query(
-      `update gates set note = null
-        where task = $1 and gate = $2 and entry = $3 and note is not null
+      `update gates set note = null, payload = null
+        where task = $1 and gate = $2 and entry = $3
+          and (note is not null or payload is not null)
        returning gate`,
       [task, gate, entry],
     )
@@ -478,6 +499,22 @@ const emptyCopies = Effect.fnUntraced(function* (
   for (const id of ofRuns.map((row) => String(row.id)).sort()) {
     emptied.push({ what: 'run_result', run: id })
   }
+  emptied.push(...(yield* emptySubjects(tx, at, task, stage, result)))
+  return emptied
+})
+
+// Empties the subject and the salt of each gate row of the task whose
+// subject is the result of `stage`, given in JSON, or the field of it that
+// the gate names, and makes the timer of each such open gate due at `at`. It
+// gives an entry for each, in the order of the gates and the entries.
+const emptySubjects = Effect.fnUntraced(function* (
+  tx: Statements,
+  at: DateTime.Utc,
+  task: string,
+  stage: string,
+  result: string,
+) {
+  const subjects: Array<EmptiedCopy> = []
   // The subject of each gate that holds the result, or the field of it that
   // the gate names, and the salt of that gate. The digest and the reference
   // stay: they are structure. Why the salt goes: the thread keeps the digest,
@@ -500,7 +537,7 @@ const emptyCopies = Effect.fnUntraced(function* (
       a.gate === b.gate ? a.entry - b.entry : a.gate < b.gate ? -1 : 1,
     )
   for (const { gate, entry } of gates) {
-    emptied.push({ what: 'gate_subject', gate, entry })
+    subjects.push({ what: 'gate_subject', gate, entry })
   }
   // An open gate whose subject is gone can no longer be answered: its timer
   // is due at once. Why a timer row: a worker expires the gate, and the
@@ -518,7 +555,7 @@ const emptyCopies = Effect.fnUntraced(function* (
       ],
     )
   }
-  return emptied
+  return subjects
 })
 
 // Empties the text of each steering message of the task that holds the

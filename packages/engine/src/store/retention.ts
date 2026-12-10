@@ -7,7 +7,12 @@
 import { DateTime, Effect } from 'effect'
 import type { CanonicalError } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
-import { Database, type DatabaseError, type Statements } from './database.ts'
+import {
+  Database,
+  type DatabaseError,
+  type NoAnswerError,
+  type Statements,
+} from './database.ts'
 import type { Actor } from './event.ts'
 import type { NotFoundError } from './not-found.ts'
 import { activeDefinition } from './snapshots.ts'
@@ -25,7 +30,7 @@ const engine: Actor = { kind: 'engine', id: 'engine' }
  */
 export const applyRetention = Effect.fnUntraced(function* (): Effect.fn.Return<
   number,
-  CanonicalError | NotFoundError | DatabaseError,
+  CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
   Database | TransactionClock
 > {
   const database = yield* Database

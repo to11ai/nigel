@@ -8,7 +8,7 @@ import {
   canonical,
   canonicalExceeds,
 } from '../store/canonical.ts'
-import type { DatabaseError } from '../store/database.ts'
+import type { DatabaseError, NoAnswerError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import { linkPattern } from '../store/event-types.ts'
@@ -69,7 +69,7 @@ type Tool = (
   context: TaskContext,
   run: ToolRun,
   args: unknown,
-) => Effect.Effect<ToolOutcome, CanonicalError | DatabaseError>
+) => Effect.Effect<ToolOutcome, CanonicalError | DatabaseError | NoAnswerError>
 
 const refused = (fault: 'arguments' | 'limit', message: string) =>
   ({ reply: { ok: false, fault, message }, appended: false }) as const

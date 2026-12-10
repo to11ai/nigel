@@ -87,6 +87,9 @@ export const defaults = {
     longestPauseMs: 300_000,
     giveUpAfterMs: 1_800_000,
   },
+  // The pause before a call of the runner protocol that got no answer is
+  // repeated: it starts at the first pause and doubles, up to the longest.
+  noAnswer: { firstPauseMs: 1_000, longestPauseMs: 15_000 },
   // The bytes that a value of a variable takes in `run.spec` up to which the
   // event holds it in place.
   spec: { valueBytes: eventLimits.valueBytes },

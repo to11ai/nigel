@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto'
 import { Effect, Schema } from 'effect'
-import type { DatabaseError, Statements } from './database.ts'
+import type { DatabaseError, NoAnswerError, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
 import { newSalt } from './hash.ts'
 import { NotFoundError } from './not-found.ts'
@@ -161,7 +161,7 @@ export const readContent = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
   digest: string,
-): Effect.fn.Return<string, NotFoundError | DatabaseError> {
+): Effect.fn.Return<string, NotFoundError | DatabaseError | NoAnswerError> {
   const [row] = yield* on.query(
     `select text from contents
       where task = $1 and digest = $2
@@ -194,7 +194,7 @@ export const deleteUnreferenced = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
   digests: ReadonlyArray<string>,
-): Effect.fn.Return<number, DatabaseError> {
+): Effect.fn.Return<number, DatabaseError | NoAnswerError> {
   const deleted = yield* tx.query(
     `delete from contents
       where task = $1 and digest = any($2::text[])

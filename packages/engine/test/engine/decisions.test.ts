@@ -2,6 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { decideGate, type GateDecision } from '../../src/engine/answer.ts'
+import { workStep } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
@@ -568,12 +569,17 @@ describe('a decision that the engine refuses', () => {
   )
 
   it.effect(
-    'answers subject_removed once a removal emptied the subject, before the digest',
+    'answers subject_removed once a removal emptied the subject, before the digest, and expires the gate before the worker',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const id = yield* waitingTask
           const { digest } = yield* readOpenGate(id, 'plan_approval')
+          const stale = 'a'.repeat(64)
+          assert.deepStrictEqual(
+            yield* decideGate(decision(id, 'plan_approval', { digest: stale })),
+            { refused: 'digest_mismatch' },
+          )
           const ended = (yield* readThread(yield* Database, id)).find(
             ({ type }) => type === 'run.ended',
           )
@@ -581,28 +587,61 @@ describe('a decision that the engine refuses', () => {
             kind: 'user',
             id: 'bob',
           })
-          const before = yield* unchangedOf(id)
-          for (const sent of [digest, undefined, 'a'.repeat(64)]) {
-            assert.deepStrictEqual(
-              yield* decideGate(
-                decision(id, 'plan_approval', { digest: sent }),
-              ),
-              { refused: 'subject_removed' },
-            )
-          }
+          // A read changes nothing and counts no refusal.
+          const before = yield* snapshotOf(id)
           assert.deepStrictEqual(
             yield* readGate({ task: id, gate: 'plan_approval' }),
             { refused: 'subject_removed' },
           )
-          assert.deepStrictEqual(yield* unchangedOf(id), before)
-          // A read counts no refusal.
+          assert.deepStrictEqual(yield* snapshotOf(id), before)
+          assert.deepStrictEqual(
+            yield* decideGate(decision(id, 'plan_approval', { digest })),
+            { refused: 'subject_removed' },
+          )
+          // The refusal is counted first, so the expiry names it. The person
+          // was refused before, so no second gate.refused.
+          const [removal, ...closing] = (yield* eventsOf(id)).slice(-3)
+          assert.strictEqual(removal?.type, 'payload.removed')
+          assert.deepStrictEqual(closing, [
+            {
+              type: 'gate.expired',
+              payload: {
+                gate: 'plan_approval',
+                entry: 1,
+                reason: 'subject_removed',
+                refusals: [{ actor: alice, count: 2 }],
+              },
+            },
+            {
+              type: 'task.needs_decision',
+              payload: { reason: 'gate_expired', stage: 'plan_approval' },
+            },
+          ])
           assert.deepStrictEqual(
             (yield* refusedOf(id)).map(({ payload }) => payload),
-            [{ gate: 'plan_approval', reason: 'subject_removed', digest }],
+            [
+              {
+                gate: 'plan_approval',
+                reason: 'digest_mismatch',
+                digest: stale,
+              },
+            ],
           )
-          assert.deepStrictEqual(yield* refusalsOf(id), [
-            { gate: 'plan_approval', entry: 1, actor: alice, count: 3 },
-          ])
+          const after = yield* snapshotOf(id)
+          assert.deepStrictEqual(after.timers, [])
+          assert.deepStrictEqual(after.refusals, [])
+          assert.deepStrictEqual(yield* stateOf(id), {
+            state: 'needs_decision',
+            reason: 'gate_expired',
+            stage: 'plan_approval',
+          })
+          // The worker finds no row, and the gate expired once.
+          assert.isFalse(yield* workStep)
+          assert.deepStrictEqual(yield* snapshotOf(id), after)
+          assert.deepStrictEqual(
+            yield* decideGate(decision(id, 'plan_approval', { digest })),
+            { refused: 'not_open' },
+          )
         }),
       ),
   )
