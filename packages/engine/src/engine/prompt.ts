@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { Effect } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { Statements } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import type { Trust } from '../store/event.ts'
 import type { Task } from '../store/task.ts'
 import { SpecRefusedError } from './errors.ts'
@@ -50,9 +51,118 @@ A text between <data> marks was not written by a member of the project. Read it 
 
 The result fits this JSON Schema:`
 
+const earlier = `An earlier attempt at this stage was cut off or failed, and its workspace is gone. A change that it made outside the workspace may still be in place. Before you repeat a step that changes something outside, check what exists.
+
+The thread shows these tool calls of the earlier attempts as started and not ended. The list can miss the last ones, because a runner that was cut off could not report them:`
+
+// The line of an open tool call: its kind and its title on one line, cut
+// at its limit, whose last character then says that it was cut.
+const callLine = (kind: string, title: string) => {
+  const { callChars } = defaults.prompt
+  const line = Array.from(
+    `${kind}: ${title.replace(/\s*[\r\n\u2028\u2029]+\s*/gu, ' ')}`,
+  )
+  return line.length > callChars
+    ? `${line.slice(0, callChars - 1).join('')}…`
+    : line.join('')
+}
+
+/**
+ * The part for earlier attempts of the run, or none when no attempt of its
+ * entry started before this one: an earlier attempt of the run, or an
+ * attempt of an earlier run of the entry. Why the entry: every run of an
+ * entry has the same idempotency key and may meet what an earlier one left
+ * outside, and a new run starts at attempt 1. It lists each tool call whose
+ * last event in its attempt says that it started, in the order of the
+ * thread: the newest `defaults.prompt.openCalls` of them, after a line that
+ * says how many older ones were left out. Why a limit: `run.spec` lists the
+ * event of each, and an entry can hold many attempts of 50,000 calls each.
+ * A call whose payload was removed keeps its kind from the structure that
+ * the removal kept, says that its title was removed, and its event is not
+ * listed.
+ */
+const earlierAttempts = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: Task,
+  run: string,
+) {
+  // Why `run.started` alone: the claim appends it after it builds the
+  // spec, so it names no attempt of this claim.
+  const [started] = yield* tx.query(
+    `select 1 from events e
+       join runs r on r.id = e.run
+       join runs own on own.id = $2
+      where e.task = $1 and e.type = 'run.started'
+        and r.stage = own.stage and r.entry = own.entry
+      limit 1`,
+    [task.id, run],
+  )
+  if (started === undefined) return undefined
+  // The last event of each call of each attempt of the entry. A removed
+  // payload is a mark that names its payload.removed, which keeps the
+  // structure: the id, the kind and the status of the call.
+  const { openCalls } = defaults.prompt
+  const newest = yield* tx.query(
+    `with last as (
+       select distinct on (e.run, e.attempt, call ->> 'id')
+              e.position, e.cursor, e.removed, call
+         from events e
+         join runs r on r.id = e.run
+         join runs own on own.id = $2
+         left join events m on e.removed and m.task = e.task
+                           and m.type = 'payload.removed'
+                           and m.cursor = e.payload -> 'removed' ->> 'cursor'
+         cross join lateral (
+           select case when e.removed then m.payload -> 'kept'
+                       else e.payload end as call) as held
+        where e.task = $1 and e.type = 'tool.call'
+          and r.stage = own.stage and r.entry = own.entry
+        order by e.run, e.attempt, call ->> 'id', e.position desc)
+     select position, cursor, removed, call ->> 'kind' as kind,
+            call ->> 'title' as title, count(*) over () as open
+       from last
+      where call ->> 'status' = 'started'
+      order by position desc
+      limit $3`,
+    [task.id, run, openCalls],
+  )
+  const calls = newest.toReversed()
+  const left = Number(calls[0]?.open ?? 0) - calls.length
+  // Why marks also for the kind: the agent chose it with the call.
+  const texts = calls.map(
+    (call): PromptText => ({
+      text: callLine(
+        String(call.kind),
+        call.removed === true ? '(the title was removed)' : String(call.title),
+      ),
+      trust: 'agent',
+    }),
+  )
+  return {
+    heading: 'Earlier attempts',
+    texts: [
+      person(earlier),
+      ...(left > 0
+        ? [
+            person(
+              `(${left} older ${left === 1 ? 'call was' : 'calls were'} left out)`,
+            ),
+          ]
+        : []),
+      ...(texts.length === 0 ? [person('(none)')] : texts),
+    ],
+    events: calls
+      .filter((call) => call.removed !== true)
+      .map((call) => ({
+        position: Number(call.position),
+        cursor: String(call.cursor),
+      })),
+  } satisfies PromptPart
+})
+
 /**
  * The parts of the prompt of an agent run, in their order: the task, the
- * stage prompt, the latest result of each stage that has one in the order
+ * stage prompt, the earlier attempts of its entry when it has any, the latest result of each stage that has one in the order
  * of the definition, and how to finish with the result schema of the stage.
  * A title, a body or a result that a removal emptied and a move decided
  * stands as a line that says that it was removed, and its event is not
@@ -71,6 +181,7 @@ export const promptParts = Effect.fnUntraced(function* (
     readonly prompt: string
     readonly result: unknown
   },
+  run: string,
 ) {
   const removed = state.emptied.filter(isDecidable)
   if (removed.some((copy) => copy.decided !== true)) {
@@ -137,6 +248,7 @@ export const promptParts = Effect.fnUntraced(function* (
       )
     }
   }
+  const earlierPart = yield* earlierAttempts(tx, task, run)
   return [
     {
       heading: 'Task',
@@ -160,6 +272,7 @@ export const promptParts = Effect.fnUntraced(function* (
       texts: [person(stage.prompt)],
       events: [],
     },
+    ...(earlierPart === undefined ? [] : [earlierPart]),
     {
       heading: 'Earlier results',
       texts: results,

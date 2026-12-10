@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
+import type { RunSpec } from '../../src/definition/run-spec.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { retryTask } from '../../src/engine/retry.ts'
+import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { Database } from '../../src/store/database.ts'
 import type { Event } from '../../src/store/event.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -16,7 +19,7 @@ import {
   signal,
   succeed,
 } from '../helpers/engine.ts'
-import { claim, report, submit } from '../helpers/runner.ts'
+import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // A plan, an approval by a person, two actions and a review. `lint` stands
@@ -621,6 +624,293 @@ describe('removed content in a prompt', () => {
           yield* removeFirst(task, 'run.ended')
           assert.strictEqual(yield* claim(), undefined)
           yield* assertStopped(task, 'review')
+        }),
+      ),
+  )
+})
+
+describe('the part for earlier attempts', () => {
+  // A call of a tool as a runner reports it.
+  const toolCall = (
+    id: string,
+    kind: string,
+    title: string,
+    status: 'started' | 'completed' | 'failed' = 'started',
+  ): AppendedEvent => ({
+    type: 'tool.call',
+    payload: { id, kind, title, status },
+  })
+
+  let batches = 0
+  const append = (
+    of: { readonly run: string; readonly attempt: number },
+    events: ReadonlyArray<AppendedEvent>,
+  ) =>
+    appendEvents({
+      run: of.run,
+      attempt: of.attempt,
+      key: `batch-${++batches}`,
+      events,
+    })
+
+  // A title on two lines and longer than a line holds.
+  const long = `Write src/health.ts\n${'x'.repeat(300)}`
+
+  // Calls of an attempt: two that end and two that do not, the newer of
+  // which has the long title.
+  const someOpen = [
+    toolCall('t1', 'execute', 'git push origin plan'),
+    toolCall('t2', 'read', 'Read README.md'),
+    toolCall('t2', 'read', 'Read README.md', 'completed'),
+    toolCall('t3', 'edit', long),
+    toolCall('t4', 'search', 'rg health', 'started'),
+    toolCall('t4', 'search', 'rg health', 'failed'),
+  ]
+  // The lines of the two calls that did not end: the second one is cut at
+  // 200 characters, the last of which says that it was cut.
+  const openLines = [
+    'execute: git push origin plan',
+    `edit: Write src/health.ts ${'x'.repeat(173)}…`,
+  ]
+  const allEnded = [
+    toolCall('t1', 'execute', 'git push origin plan'),
+    toolCall('t1', 'execute', 'git push origin plan', 'completed'),
+  ]
+
+  const promptOf = (attempt: { readonly spec: RunSpec }) =>
+    read(attempt.spec.kind === 'agent' ? attempt.spec.prompt : '')
+
+  // The events that the run.spec of an attempt lists.
+  const listedBy = (task: string, run: string, attempt: number) =>
+    Effect.map(
+      threadOf(task),
+      (events) =>
+        (
+          events.find(
+            (event) =>
+              event.type === 'run.spec' &&
+              event.run === run &&
+              event.attempt === attempt,
+          )?.payload as { events?: ReadonlyArray<string> } | undefined
+        )?.events ?? [],
+    )
+
+  // The cursors of the events of the thread of a type, or of the tool
+  // calls that started with one of the ids.
+  const cursorsOf = (task: string, type: string, ids?: ReadonlyArray<string>) =>
+    Effect.map(threadOf(task), (events) =>
+      events
+        .filter(
+          (event) =>
+            event.type === type &&
+            (ids === undefined ||
+              (ids.includes(String((event.payload as { id?: string }).id)) &&
+                (event.payload as { status?: string }).status === 'started')),
+        )
+        .map((event) => String(event.cursor)),
+    )
+
+  // Asserts the part for earlier attempts after the part of the stage, with
+  // a line for each call in `lines`, each between marks of the level
+  // `agent`, or one that says none.
+  const assertEarlier = (
+    prompt: ReturnType<typeof read>,
+    lines: ReadonlyArray<string>,
+  ) => {
+    assert.deepStrictEqual(
+      prompt.parts.map((part) => part.heading),
+      [
+        '# Task',
+        '# Stage: plan',
+        '# Earlier attempts',
+        '# Earlier results',
+        '# How to finish',
+      ],
+    )
+    const part = partOf(prompt, '# Earlier attempts')
+    assert.include(part, 'cut off or failed')
+    assert.include(part, 'workspace is gone')
+    assert.include(part, 'outside the workspace may still be in place')
+    assert.include(part, 'check what exists')
+    assert.include(part, 'can miss the last ones')
+    const listed = part.split('\n\n').slice(2)
+    if (lines.length === 0) {
+      assert.deepStrictEqual(listed, ['(none)'])
+      return
+    }
+    assert.deepStrictEqual(
+      listed.map((line) => {
+        const at = /^«(\d+)»$/u.exec(line)?.[1]
+        return at === undefined
+          ? { level: 'person', text: line }
+          : prompt.texts[Number(at)]
+      }),
+      lines.map((text) => ({ level: 'agent', text })),
+    )
+  }
+
+  for (const [named, calls, lines, open] of [
+    ['open tool calls', someOpen, openLines, ['t1', 't3']],
+    ['no open tool call', allEnded, [], []],
+  ] as const) {
+    it.effect(`is in a second attempt after a lost lease, with ${named}`, () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimOf(task)
+          yield* append(first, calls)
+          yield* passing('1 minute')
+          const second = yield* claimed
+          assert.deepInclude(second, { run: first.run, attempt: 2 })
+          assertEarlier(promptOf(second), lines)
+          assert.deepStrictEqual(yield* listedBy(task, second.run, 2), [
+            ...(yield* cursorsOf(task, 'task.created')),
+            ...(yield* cursorsOf(task, 'tool.call', open)),
+          ])
+        }),
+      ),
+    )
+
+    it.effect(
+      `is in the first attempt of a new run after a retry by an owner, with ${named}`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { project } = yield* applyProcess(process)
+            const { id: task } = yield* createTask(newTask(project))
+            const first = yield* claimOf(task)
+            yield* append(first, calls)
+            yield* report(first, { state: 'failed', reason: 'setup_failed' })
+            yield* TestClock.adjust(Duration.seconds(1))
+            yield* retryTask({ task, writer: 'person', actor: alice })
+            const retried = yield* claimOf(task)
+            assert.notStrictEqual(retried.run, first.run)
+            assert.strictEqual(retried.attempt, 1)
+            assertEarlier(promptOf(retried), lines)
+            assert.deepStrictEqual(yield* listedBy(task, retried.run, 1), [
+              ...(yield* cursorsOf(task, 'task.created')),
+              ...(yield* cursorsOf(task, 'tool.call', open)),
+            ])
+          }),
+        ),
+    )
+  }
+
+  it.effect(
+    'lists the open calls of every earlier attempt of the entry, and none of an earlier entry',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimOf(task)
+          yield* append(first, [toolCall('t1', 'execute', 'npm publish')])
+          yield* passing('1 minute')
+          const second = yield* claimed
+          // The session of a new attempt gives its calls ids of its own.
+          yield* append(second, [
+            toolCall('t1', 'fetch', 'GET https://example.com'),
+          ])
+          yield* report(second, { state: 'failed', reason: 'setup_failed' })
+          yield* TestClock.adjust(Duration.seconds(1))
+          yield* retryTask({ task, writer: 'person', actor: alice })
+          const third = yield* claimOf(task)
+          assertEarlier(promptOf(third), [
+            'execute: npm publish',
+            'fetch: GET https://example.com',
+          ])
+          yield* report(third, { state: 'failed', reason: 'setup_failed' })
+          // A move to the same stage is a new entry.
+          yield* moveTask({
+            task,
+            stage: 'plan',
+            writer: 'person',
+            actor: alice,
+          })
+          const moved = yield* claimOf(task)
+          assert.deepStrictEqual(
+            promptOf(moved).parts.map((part) => part.heading),
+            ['# Task', '# Stage: plan', '# Earlier results', '# How to finish'],
+          )
+          assert.deepStrictEqual(
+            yield* listedBy(task, moved.run, 1),
+            yield* cursorsOf(task, 'task.created'),
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'says that the title of an open call was removed, and does not list its event',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimOf(task)
+          yield* append(first, [
+            toolCall('t1', 'execute', 'deploy --token A secret.'),
+            toolCall('t2', 'execute', 'git push origin plan'),
+          ])
+          const [removed] = yield* cursorsOf(task, 'tool.call', ['t1'])
+          yield* removePayload(task, String(removed), 'A secret.', alice)
+          yield* passing('1 minute')
+          const second = yield* claimed
+          const text = second.spec.kind === 'agent' ? second.spec.prompt : ''
+          assert.notInclude(text, 'A secret.')
+          assertEarlier(read(text), [
+            'execute: (the title was removed)',
+            'execute: git push origin plan',
+          ])
+          assert.deepStrictEqual(yield* listedBy(task, second.run, 2), [
+            ...(yield* cursorsOf(task, 'task.created')),
+            ...(yield* cursorsOf(task, 'tool.call', ['t2'])),
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'lists the newest 100 open calls and says how many older ones were left out',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimOf(task)
+          yield* append(
+            first,
+            Array.from({ length: 102 }, (_, index) =>
+              toolCall(`t${index}`, 'execute', `step ${index}`),
+            ),
+          )
+          yield* passing('1 minute')
+          const second = yield* claimed
+          const prompt = promptOf(second)
+          const listed = partOf(prompt, '# Earlier attempts')
+            .split('\n\n')
+            .slice(2)
+          assert.strictEqual(listed[0], '(2 older calls were left out)')
+          assert.deepStrictEqual(
+            listed.slice(1).map((line) => {
+              const at = /^«(\d+)»$/u.exec(line)?.[1]
+              return at === undefined ? line : prompt.texts[Number(at)]?.text
+            }),
+            Array.from(
+              { length: 100 },
+              (_, index) => `execute: step ${index + 2}`,
+            ),
+          )
+          const calls = yield* cursorsOf(
+            task,
+            'tool.call',
+            Array.from({ length: 102 }, (_, index) => `t${index}`),
+          )
+          assert.deepStrictEqual(yield* listedBy(task, second.run, 2), [
+            ...(yield* cursorsOf(task, 'task.created')),
+            ...calls.slice(2),
+          ])
         }),
       ),
   )

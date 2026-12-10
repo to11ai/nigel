@@ -40,14 +40,15 @@ export const runSize: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
   const limit = eventLimits.payloadBytes
   const stages = everyStage(read.project)
-  // The events of the earlier results that the prompt of an agent run can
-  // list besides task.created, which `measuredPrompt` holds: for each stage
-  // of the process its run.ended or its gate.answered, and the most valid
-  // results of one run. Each is a cursor at its longest, with its quotes and
-  // the comma before it.
+  // The events that the prompt of an agent run can list besides
+  // task.created, which `measuredPrompt` holds: for each stage of the
+  // process its run.ended or its gate.answered and the most valid results
+  // of one run, and the tool.call of each open call that the part for
+  // earlier attempts lists. Each is a cursor at its longest, with its quotes
+  // and the comma before it.
   const promptEvents =
-    stages.length *
-    (1 + defaults.run.validResults) *
+    (stages.length * (1 + defaults.run.validResults) +
+      defaults.prompt.openCalls) *
     (eventLimits.cursorChars + 3)
   // The payload of an agent run that is given nothing.
   const empty = bytesOf(specOf(noStage, '', noEnvironment))

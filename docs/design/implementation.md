@@ -316,6 +316,8 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Timeout of an action | 30 min |
 | Rounds of a loop that declares no `max` | 3 |
 | Text given to a fresh session | 60,000 characters |
+| The line of an open tool call in the part of a prompt for earlier attempts | 200 characters; a longer line is cut, and its last character, `…`, says so |
+| Open tool calls that the part of a prompt for earlier attempts lists | the newest 100; a line says how many older ones were left out, and `run.spec` does not list their events |
 | One output event | 16 KB |
 | Raw transcript of one attempt | 64 MB after compression; what comes later is left out, and a mark says so |
 | Output of one run | 1 MB: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
