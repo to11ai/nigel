@@ -105,6 +105,7 @@ export const callTool = (call: ToolCall) =>
               stage: run.stage,
               attempt: call.attempt,
               actor: { kind: 'agent', id: String(declared?.agent) },
+              result: run.result,
             },
             call.arguments,
           ).pipe(

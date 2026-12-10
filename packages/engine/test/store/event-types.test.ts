@@ -28,6 +28,20 @@ describe('the registry of event types', () => {
     })
   })
 
+  test('holds question.asked, a process event whose text is content', () => {
+    const { payload, ...entry } = eventTypes['question.asked']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    expect(fits({ number: 1, text: 'Which port?' })).toBe(true)
+    expect(fits({ number: 0, text: 'Which port?' })).toBe(false)
+    expect(fits({ number: 1 })).toBe(false)
+  })
+
   test('holds gate.answered, a process event whose note and payload are content', () => {
     const { payload, ...entry } = eventTypes['gate.answered']
     expect(entry).toEqual({

@@ -125,6 +125,14 @@ const steeringId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The id of a steering message, its number within its run.',
 })
 
+// The number of a question within its task.
+const questionNumber = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+).annotate({
+  description:
+    'The number of the question within its task, counted from 1 over all its runs.',
+})
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -147,6 +155,7 @@ const emptiedCopy = Schema.Union([
     run: runId,
     number: steeringId,
   }),
+  Schema.Struct({ what: Schema.Literal('question'), number: questionNumber }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
 // The newest size of the context, as a harness reports it.
@@ -717,6 +726,18 @@ export const eventTypes = {
       }),
     }),
     content: ['reason'],
+    endsAttempt: false,
+  }),
+  'question.asked': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      text: Schema.String.annotate({
+        description: 'The question, in the words of the agent.',
+      }),
+    }),
+    content: ['text'],
     endsAttempt: false,
   }),
   'result.rejected': eventType({
