@@ -13,6 +13,7 @@ import {
   approve,
   claimOf,
   newTask,
+  signal,
   succeed,
 } from '../helpers/engine.ts'
 import { claim, report, submit } from '../helpers/runner.ts'
@@ -560,6 +561,49 @@ describe('removed content in a prompt', () => {
         })
       }),
     ),
+  )
+
+  it.effect(
+    'stops the claim for a removed payload of a signal gate, and after the move the prompt says that it was removed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+    gate:
+      needs: plan
+      signal: {}
+    implement:
+      needs: gate
+      agent: builder
+      prompt: Implement the plan.
+`)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* succeed(task, { plan: 'Add GET /health.' })
+          yield* signal(task, 'gate', { token: 'A secret.' })
+          yield* removeFirst(task, 'gate.answered')
+          assert.strictEqual(yield* claim(), undefined)
+          yield* assertStopped(task, 'implement')
+          yield* moveTo(task, 'implement')
+          const implement = yield* claimOf(task)
+          const text =
+            implement.spec.kind === 'agent' ? implement.spec.prompt : ''
+          assert.notInclude(text, 'A secret.')
+          assert.match(
+            partOf(read(text), '# Earlier results'),
+            /\n## gate\n\n\(the result of gate was removed\)$/u,
+          )
+        }),
+      ),
   )
 
   it.effect(
