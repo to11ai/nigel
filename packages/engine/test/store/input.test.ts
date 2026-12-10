@@ -382,6 +382,64 @@ describe('a read or a change of the store that declares its input', () => {
     }),
   )
 
+  it('refuses to declare a text at or below a member that it does not refuse', () => {
+    const body = () => Effect.void
+    const declarations = [
+      // A text under the name of a `Name` is no `Name`.
+      [() => storeInput(Schema.Struct({ task: Text }), body), '/task'],
+      [
+        () =>
+          storeInput(
+            Schema.Struct({
+              task: Name.task,
+              run: Schema.Array(Schema.Struct({ note: Text })),
+            }),
+            body,
+          ),
+        '/run/*/note',
+      ],
+      [
+        () =>
+          storeInput(
+            Schema.Struct({ content: Schema.NullOr(StoredJson) }),
+            body,
+          ),
+        '/content',
+      ],
+      [
+        () =>
+          storeInput(Schema.Struct({ project: TextMap(Schema.Number) }), body),
+        '/project',
+      ],
+    ] as const
+    for (const [declare, at] of declarations) {
+      assert.throws(declare, `the input holds a text at ${at}, `)
+    }
+  })
+
+  it('declares a name below any member, and a text below one that it refuses', () => {
+    const declared = storeInput(
+      Schema.Struct({
+        task: Name.task,
+        run: Schema.Array(Schema.Struct({ run: Name.run })),
+        reason: Schema.NullOr(Text),
+        actor: InputActor,
+      }),
+      () => Effect.void,
+    )
+    assert.isFunction(declared)
+  })
+
+  it('declares any text for a function that answers every fault itself', () => {
+    const declared = storeInput(
+      Schema.Struct({ task: Text }),
+      (task: string) => ({ task }),
+      () => Effect.succeed(1),
+      () => Effect.succeed(0),
+    )
+    assert.isFunction(declared)
+  })
+
   it.effect('treats a fault of the shape as a fault of the engine', () =>
     Effect.gen(function* () {
       const { remove } = counted()

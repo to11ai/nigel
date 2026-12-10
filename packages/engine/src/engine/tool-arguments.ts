@@ -7,13 +7,16 @@ import { decodeInput } from '../store/input.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import type { ToolOutcome, ToolRun } from './tools.ts'
 
-// An argument as a reply names it: `key`, or `questions[1].text`.
+// An argument as a reply names it: `key`, or `questions[1].text`. A name
+// of a map is written with U+FFFD in the place of each zero character and
+// of each half of a character pair. Why: a model wrote the name, and a
+// reply is text that is shown and can be kept.
 const argumentOf = (path: ReadonlyArray<PropertyKey>): string =>
   path
     .map((key, index) =>
       typeof key === 'number'
         ? `[${key}]`
-        : `${index === 0 ? '' : '.'}${String(key)}`,
+        : `${index === 0 ? '' : '.'}${String(key).toWellFormed().replaceAll('\u0000', '\ufffd')}`,
     )
     .join('')
 

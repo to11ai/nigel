@@ -3,7 +3,13 @@ import { Effect, Schema } from 'effect'
 import { ownerInput } from '../../src/engine/input.ts'
 import { toolArguments } from '../../src/engine/tool-arguments.ts'
 import type { ToolRun } from '../../src/engine/tools.ts'
-import { InputActor, Name, StoredJson, Text } from '../../src/store/input.ts'
+import {
+  InputActor,
+  Name,
+  StoredJson,
+  Text,
+  TextMap,
+} from '../../src/store/input.ts'
 import type { TaskContext } from '../../src/store/with-task.ts'
 
 // A text that the database refuses: it holds a zero character.
@@ -149,13 +155,41 @@ describe('a change by an owner that declares its input', () => {
 
   it('takes no member whose name is no input of a refusal', () => {
     const WithSummary = Schema.Struct({ task: Name.task, summary: Text })
-    // @ts-expect-error `summary` is no input of TaskRefusedError
-    const declared = ownerInput(WithSummary, () => Effect.void)
-    assert.isFunction(declared)
     const TextAsWriter = Schema.Struct({ task: Name.task, writer: Text })
-    // @ts-expect-error `writer` is refused nowhere, so it holds no text
-    const unrefused = ownerInput(TextAsWriter, () => Effect.void)
-    assert.isFunction(unrefused)
+    // The type check refuses both, and so does the declaration.
+    assert.throws(
+      // @ts-expect-error `summary` is no input of TaskRefusedError
+      () => ownerInput(WithSummary, () => Effect.void),
+      'the input holds a text at /summary, ',
+    )
+    assert.throws(
+      // @ts-expect-error `writer` is refused nowhere, so it holds no text
+      () => ownerInput(TextAsWriter, () => Effect.void),
+      'the input holds a text at /writer, ',
+    )
+  })
+
+  it('refuses to declare a text that the type check cannot see', () => {
+    const body = () => Effect.void
+    // A text under the name of a `Name` that is no input of a refusal.
+    assert.throws(
+      () => ownerInput(Schema.Struct({ task: Text }), body),
+      'the input holds a text at /task, ',
+    )
+    // A text below a member that is refused nowhere.
+    assert.throws(
+      () =>
+        ownerInput(
+          Schema.Struct({
+            task: Name.task,
+            shown: Schema.Struct({ note: Text }),
+          }),
+          body,
+        ),
+      'the input holds a text at /shown/note, ',
+    )
+    // `project` is an input of a refusal, so a text there has its answer.
+    assert.isFunction(ownerInput(Schema.Struct({ project: Text }), body))
   })
 })
 
@@ -167,6 +201,7 @@ describe('an engine tool that declares its arguments', () => {
     title: Text,
     reason: Schema.optionalKey(Text),
     questions: Schema.optionalKey(Schema.Array(Schema.Struct({ text: Text }))),
+    versions: Schema.optionalKey(TextMap(Schema.Array(Text))),
   })
   // Why no context and no run: the body of this tool reads neither.
   const context = undefined as unknown as TaskContext
@@ -219,6 +254,23 @@ describe('an engine tool that declares its arguments', () => {
           )
         }
         assert.strictEqual(seen.runs, 0)
+      }),
+  )
+
+  it.effect(
+    'writes a name of an argument that holds a zero character so that the reply can be stored',
+    () =>
+      Effect.gen(function* () {
+        const { tool } = counted()
+        // The name of the map and a text of its value both hold it.
+        const outcome = yield* tool(context, run, {
+          ...args,
+          versions: { [zero]: ['2.1', zero] },
+        })
+        assert.deepInclude(outcome.reply, { ok: false, fault: 'arguments' })
+        const message = 'message' in outcome.reply ? outcome.reply.message : ''
+        assert.include(message, 'The argument versions.a\ufffdb[1] ')
+        assert.notInclude(message, '\u0000')
       }),
   )
 

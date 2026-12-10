@@ -3,7 +3,7 @@
 // way in of the store (see Text that cannot be stored in
 // docs/design/implementation.md#states-and-events).
 
-import { Effect, Result, Schema, SchemaIssue } from 'effect'
+import { Effect, Result, Schema, type SchemaAST, SchemaIssue } from 'effect'
 import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { tokenOf, zeroCharacterAt } from './canonical.ts'
 import { Actor } from './event.ts'
@@ -124,7 +124,11 @@ export const InputActor = Schema.Struct({
 /**
  * A text of an input that holds a zero character. `path` leads from the
  * input to its member. Inside a `StoredJson` the path goes on to the text.
- * With `name` it ends at the map whose name holds the character.
+ * With `name` it ends at the map whose name holds the character. A key of
+ * the path is a name as the caller wrote it, so it can hold the character
+ * itself: a map reports a text of a value before its own name. Code that
+ * shows or stores a path writes it with `pointerOf`, or replaces the
+ * character as `pointerOf` does.
  */
 export interface RefusedText {
   readonly kind: 'zero'
@@ -383,6 +387,60 @@ export interface KindOfCaller<
   ): WayIn<Args, A | A2, E | E2, R | R2, Schema.Struct<F>>
 }
 
+// The first place at or below a node of a schema that a check gives the
+// type of a text that is kept, of a JSON value or of a map, as a path with
+// `*` for each item, or nothing. A `Name` is none of the three.
+const keptTextIn = (
+  ast: SchemaAST.AST,
+  at: string,
+  seen: ReadonlySet<SchemaAST.AST>,
+): string | undefined => {
+  if (seen.has(ast)) return undefined
+  const kept = (ast.checks ?? []).some((check) => {
+    const type = inputTypeOf(check.annotations)
+    return type === 'text' || type === 'json' || type === 'map'
+  })
+  if (kept) return at
+  const inner: ReadonlyArray<readonly [SchemaAST.AST, string]> =
+    ast._tag === 'Objects'
+      ? [
+          ...ast.propertySignatures.map(
+            ({ name, type }) => [type, `${at}/${String(name)}`] as const,
+          ),
+          ...ast.indexSignatures.map(({ type }) => [type, `${at}/*`] as const),
+        ]
+      : ast._tag === 'Arrays'
+        ? [...ast.elements, ...ast.rest].map(
+            (item) => [item, `${at}/*`] as const,
+          )
+        : ast._tag === 'Union'
+          ? ast.types.map((type) => [type, at] as const)
+          : ast._tag === 'Suspend'
+            ? [[ast.thunk(), at]]
+            : []
+  const below = new Set([...seen, ast])
+  for (const [node, place] of inner) {
+    const found = keptTextIn(node, place, below)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+// The first text of an input that lies at or below a member which the kind
+// does not refuse, with that member, or nothing.
+const unansweredIn = (
+  ast: SchemaAST.AST,
+  isInput: (name: unknown) => boolean,
+): { readonly member: string; readonly at: string } | undefined => {
+  if (ast._tag !== 'Objects') return undefined
+  for (const { name, type } of ast.propertySignatures) {
+    if (isInput(name)) continue
+    const at = keptTextIn(type, `/${String(name)}`, new Set())
+    if (at !== undefined) return { member: String(name), at }
+  }
+  return undefined
+}
+
 type Body = (
   input: unknown,
   ...args: ReadonlyArray<unknown>
@@ -408,9 +466,16 @@ const notThere = ({ what, id }: NamesNothing): NotFoundError =>
  * Makes the function of a kind of caller. `isInput` tells the names of the
  * inputs that the kind refuses, and `refuse` makes the error of a text with
  * a zero character under such a name. A `Name` with one is answered with
- * `NotFoundError`. Two faults are defects, because the type check rules
- * them out and only code that goes around it can make one: a fault of the
- * shape, and a text under a name that the kind does not refuse.
+ * `NotFoundError`. A fault of the shape is a defect, because the type of
+ * the input rules it out and only code that goes around it can make one.
+ *
+ * A declaration throws when its input holds a `Text`, a `StoredJson` or a
+ * `TextMap` at or below a member that the kind does not refuse, unless the
+ * way in answers every fault itself. Why when the way in is declared: the
+ * type check reads the members of an input and nothing below them, and it
+ * cannot tell a `Text` from a `Name`, which are both plain strings to it.
+ * The module of such a way in then fails to load, so no call can reach a
+ * text that has no answer.
  */
 export const kindOfCaller = <
   Input extends PropertyKey,
@@ -423,6 +488,8 @@ export const kindOfCaller = <
   const answer: Own = (fault) => {
     if (fault.kind === 'names_nothing') return Effect.fail(notThere(fault))
     const [input] = fault.path
+    // The declaration takes a text only below a member that the kind
+    // refuses, so the other branch is a fault of this module.
     return kind.isInput(input)
       ? Effect.fail(kind.refuse(input, fault))
       : Effect.die(
@@ -435,8 +502,15 @@ export const kindOfCaller = <
     schema: Schema.Codec<unknown, unknown>,
     second: Body | Given,
     third?: Body,
-    own: Own = answer,
+    own?: Own,
   ) => {
+    const unanswered =
+      own === undefined ? unansweredIn(schema.ast, kind.isInput) : undefined
+    if (unanswered !== undefined) {
+      throw new Error(
+        `a way in cannot be declared: the input holds a text at ${unanswered.at}, and its kind of caller refuses no input ${unanswered.member}. Put the text under the name of an input that the kind refuses, make it a Name, or let the way in answer every fault itself.`,
+      )
+    }
     // With a body alone, the one argument of the way in is its input.
     const given = third === undefined ? undefined : (second as Given)
     const body = third ?? (second as Body)
@@ -458,7 +532,7 @@ export const kindOfCaller = <
                 `an input does not fit its schema at ${pointerOf(fault.path)}: ${fault.message}`,
               ),
             )
-          : own(fault)
+          : (own ?? answer)(fault)
       })
     return Object.assign(way, { input: schema })
   }

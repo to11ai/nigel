@@ -149,8 +149,31 @@ describe('a call of a runner that declares its input', () => {
 
   it('takes no member whose name is no input of a refusal', () => {
     const WithLabel = Schema.Struct({ run: Name.run, label: Text })
-    // @ts-expect-error `label` is no input of RunnerInputError
-    const declared = runnerInput(WithLabel, () => Effect.void)
-    assert.isFunction(declared)
+    // The type check refuses it, and so does the declaration.
+    assert.throws(
+      // @ts-expect-error `label` is no input of RunnerInputError
+      () => runnerInput(WithLabel, () => Effect.void),
+      'the input holds a text at /label, ',
+    )
+  })
+
+  it('refuses to declare a text that the type check cannot see', () => {
+    const body = () => Effect.void
+    // A text below a member that is refused nowhere.
+    assert.throws(
+      () =>
+        runnerInput(
+          Schema.Struct({
+            attempts: Schema.Array(Schema.Struct({ note: Text })),
+          }),
+          body,
+        ),
+      'the input holds a text at /attempts/*/note, ',
+    )
+    // A text under the name of a `Name`.
+    assert.throws(
+      () => runnerInput(Schema.Struct({ run: Text }), body),
+      'the input holds a text at /run, ',
+    )
   })
 })
