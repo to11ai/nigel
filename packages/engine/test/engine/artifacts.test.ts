@@ -76,6 +76,10 @@ describe('an artifact', () => {
 `)
           const { id } = yield* createTask(newTask(project))
           const agent = yield* claimed
+          assert.deepStrictEqual(agent.spec.declaredFiles, [
+            'out/report.pdf',
+            'notes',
+          ])
           const pdf = {
             path: 'out/report.pdf',
             digest: 'a'.repeat(64),
@@ -88,13 +92,20 @@ describe('an artifact', () => {
             state: 'succeeded',
             files: [notes, pdf, { ...notes, path: 'extra' }],
           })
-          yield* report(yield* claimed, {
+          const action = yield* claimed
+          assert.deepStrictEqual(action.spec.declaredFiles, ['out/report.pdf'])
+          yield* report(action, {
             state: 'succeeded',
             result: { ok: false, exit_code: 1 },
             files: [checked],
           })
           yield* walkTask(id)
           const events = yield* readThread(yield* Database, id)
+          for (const event of events.filter(
+            ({ type }) => type === 'run.spec',
+          )) {
+            assert.notInclude(JSON.stringify(event.payload), 'out/report.pdf')
+          }
           const added = events.filter(({ type }) => type === 'artifact.added')
           assert.deepStrictEqual(
             added.map(({ payload, trust, run }) => ({ payload, trust, run })),
