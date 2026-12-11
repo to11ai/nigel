@@ -194,7 +194,7 @@ The rule is in [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)
 
 ```ts
 type TaskState = 'open' | 'blocked' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
-type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
+type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'   // waiting and paused: see Waiting and continuing in runs-and-sandboxes.md
 type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired' | 'closed'   // expired: its timeout passed, or its subject was removed. closed: a move or a cancel ended the entry while the gate was open. A gate with `count` (from 0.2) stays open until its last approval
 type QuestionState = 'open' | 'answered' | 'skipped' | 'closed' | 'expired'   // closed: as for a gate. expired (from 0.3): its timeout passed
 // task.moved and task.cancelled list the numbers of the questions they closed in `questions`, in increasing order, and omit it when they closed none. No event is written for each question.
@@ -209,7 +209,7 @@ type Trust = 'person' | 'agent' | 'external'
 type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.retried' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
-  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended' | 'run.over'
+  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.paused' | 'run.ended' | 'run.over'
   | 'permission.decided'
   | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'

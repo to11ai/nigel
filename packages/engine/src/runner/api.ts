@@ -9,6 +9,7 @@ import { confirmOver } from '../runs/confirm.ts'
 import { endAttempt } from '../runs/end.ts'
 import { giveBack } from '../runs/give-back.ts'
 import { heartbeat } from '../runs/heartbeat.ts'
+import { pauseAttempt } from '../runs/pause.ts'
 import { callTool } from '../runs/tool-call.ts'
 import { NoAnswerError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
@@ -21,6 +22,7 @@ const ways = {
   callTool,
   end: endAttempt,
   giveBack,
+  pause: pauseAttempt,
   confirm: confirmOver,
 }
 
@@ -93,6 +95,7 @@ export class RunnerApi extends Context.Service<RunnerApi, RunnerCalls>()(
       callTool: (input) => repeated(form.callTool(input)),
       end: (input) => repeated(form.end(input)),
       giveBack: (input) => repeated(form.giveBack(input)),
+      pause: (input) => repeated(form.pause(input)),
       confirm: (input) => repeated(form.confirm(input)),
     })
 
@@ -114,6 +117,7 @@ export const inProcess = Effect.map(
     callTool: (input) => Effect.provideContext(ways.callTool(input), context),
     end: (input) => Effect.provideContext(ways.end(input), context),
     giveBack: (input) => Effect.provideContext(ways.giveBack(input), context),
+    pause: (input) => Effect.provideContext(ways.pause(input), context),
     confirm: (input) => Effect.provideContext(ways.confirm(input), context),
   }),
 )
@@ -170,6 +174,7 @@ export const losing = Effect.fnUntraced(function* (
     callTool: (input) => tried('callTool', form.callTool(input)),
     end: (input) => tried('end', form.end(input)),
     giveBack: (input) => tried('giveBack', form.giveBack(input)),
+    pause: (input) => tried('pause', form.pause(input)),
     confirm: (input) => tried('confirm', form.confirm(input)),
   } satisfies RunnerForm
 })
