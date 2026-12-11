@@ -100,6 +100,9 @@ export const defaults = {
   // The pause before a call of the runner protocol that got no answer is
   // repeated: it starts at the first pause and doubles, up to the longest.
   noAnswer: { firstPauseMs: 1_000, longestPauseMs: 15_000 },
+  // The versions that a claim names for one type of harness, and the bytes
+  // of one version in UTF-8.
+  harness: { versions: 20, versionBytes: 100 },
   // The bytes that a value of a variable takes in `run.spec` up to which the
   // event holds it in place.
   spec: { valueBytes: eventLimits.valueBytes },

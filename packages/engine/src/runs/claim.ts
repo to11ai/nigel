@@ -18,6 +18,9 @@ import { RunnerInputError } from './errors.ts'
 import { lockRun, wantsRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 
+const halfRefused =
+  'holds half of a character pair, which the thread cannot record'
+
 const Claim = Schema.Struct({
   /** The id of the runner, which the control plane takes from the runner. */
   runner: Text,
@@ -71,9 +74,13 @@ export interface Claimed {
  * first in every claim, so a run that cannot be claimed would otherwise stop
  * every run behind it, of every project. A change that got no answer from
  * the database fails the claim with its `NoAnswerError`. An id of the
- * runner that is empty, and an id, a provider, or a type or a version of a
- * harness that holds a zero character, are a `RunnerInputError`, and
- * nothing is claimed.
+ * runner that is empty, an id, a provider, or a type or a version of a
+ * harness that holds a zero character, an id of the runner or a version
+ * that holds half of a character pair, and a type of harness with more
+ * versions or a longer version than `defaults.harness` allows, are a
+ * `RunnerInputError`, and nothing is claimed. Why the versions: `run.spec`
+ * holds those of the type of the agent, and the check of a definition
+ * counts them at these limits.
  */
 export const claimRun = runnerInput(
   Claim,
@@ -85,6 +92,35 @@ export const claimRun = runnerInput(
           input: 'runner',
           message: 'a runner claims with its id, which is not empty',
         })
+      }
+      // Why only these two: the id of the runner and the versions reach an
+      // event, and the canonical form of an event refuses half of a
+      // character pair. A provider and a type of harness reach none.
+      if (!claim.runner.isWellFormed()) {
+        return yield* new RunnerInputError({
+          input: 'runner',
+          message: `the id of the runner ${halfRefused}`,
+        })
+      }
+      const { versions, versionBytes } = defaults.harness
+      for (const named of Object.values(claim.harnesses)) {
+        if (named.some((version) => !version.isWellFormed())) {
+          return yield* new RunnerInputError({
+            input: 'harnesses',
+            message: `a version of a harness ${halfRefused}`,
+          })
+        }
+        if (
+          named.length > versions ||
+          named.some(
+            (version) => Buffer.byteLength(version, 'utf8') > versionBytes,
+          )
+        ) {
+          return yield* new RunnerInputError({
+            input: 'harnesses',
+            message: `a claim names at most ${versions} versions of one type of harness, each of at most ${versionBytes} bytes in UTF-8`,
+          })
+        }
       }
       const candidates = yield* (yield* Database).query(
         `select id, task from runs

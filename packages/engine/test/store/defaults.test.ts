@@ -269,3 +269,14 @@ test('one comment is the one of the table of default numbers', () => {
     `${defaults.comment.textBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
   )
 })
+
+test('the versions of a harness that a claim names are the ones of the table of default numbers', () => {
+  const { versions, versionBytes } = defaults.harness
+  expect(
+    defaultOf('Versions of one type of harness that a claim names'),
+  ).toMatch(
+    new RegExp(
+      `^${versions}, each of at most ${versionBytes} bytes in its UTF-8 form;`,
+    ),
+  )
+})
