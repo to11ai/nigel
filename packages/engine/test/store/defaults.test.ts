@@ -209,6 +209,9 @@ test('what the engine tools take is limited as the table of default numbers says
   expect(defaultOf('The key of one follow-up')).toBe(
     `${keyBytes} bytes, counted as the bytes of its UTF-8 form`,
   )
+  expect(defaultOf('The title of one follow-up')).toBe(
+    `${defaults.tools.titleBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
 })
 
 test('the open tool calls of a prompt are the ones of the table of default numbers', () => {
@@ -223,6 +226,28 @@ test('the open tool calls of a prompt are the ones of the table of default numbe
       'Open tool calls that the part of a prompt for earlier attempts lists',
     ),
   ).toMatch(new RegExp(`^the newest ${openCalls};`))
+})
+
+test('the end of the output of a failed action in a prompt is the one of the table of default numbers', () => {
+  expect(
+    defaultOf('The end of the output of a failed action in a prompt'),
+  ).toMatch(
+    new RegExp(
+      `^the last ${defaults.prompt.outputChars.toLocaleString('en-US')} characters of the newest ${defaults.prompt.outputBlocks} blocks,`,
+    ),
+  )
+})
+
+test('the limit of a prompt and what a shortened result keeps are the ones of the table of default numbers', () => {
+  const { chars, resultChars } = defaults.prompt
+  expect(defaultOf('Text given to a fresh session')).toMatch(
+    new RegExp(`^${chars.toLocaleString('en-US')} characters with its marks,`),
+  )
+  expect(
+    defaultOf('What a result keeps that a prompt above its limit shortens'),
+  ).toMatch(
+    new RegExp(`^its first ${resultChars.toLocaleString('en-US')} characters,`),
+  )
 })
 
 test('one comment is the one of the table of default numbers', () => {

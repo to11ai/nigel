@@ -24,7 +24,12 @@ import type { TaskContext } from '../store/with-task.ts'
 import { evaluateVariable, variablesOf } from './conditions.ts'
 import { SpecRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
-import { promptOf, promptParts } from './prompt.ts'
+import {
+  type PromptLimits,
+  promptLimits,
+  promptOf,
+  promptParts,
+} from './prompt.ts'
 import {
   type ProcessState,
   readState,
@@ -52,8 +57,9 @@ export interface BuiltSpec {
  * definition snapshot of the task and the rows of the database alone. It
  * works out the values of `with` of the stage and adds the six variables of
  * nigel to what the definition gives the run. It fails with
- * `SpecRefusedError` when the prompt would hold removed content or a value
- * of `with` cannot be worked out. Why the prompt first: one move decides
+ * `SpecRefusedError` when the prompt would hold removed content, when the
+ * prompt is longer than one content after its cut, or when a value of
+ * `with` cannot be worked out. Why the prompt first: one move decides
  * both, and the reason then names the removal. An agent
  * run gets the prompt that the engine builds, the versions that the runner
  * named for the type of its harness in `harnesses`, and the instructions and
@@ -64,6 +70,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   run: SpecRun,
   attempt: number,
   harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
+  limits: PromptLimits = promptLimits,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -128,8 +135,19 @@ export const buildSpec = Effect.fnUntraced(function* (
           result: stage.result,
         },
         run.id,
+        limits,
       ),
+      limits,
     )
+    // Why here: the cut never shortens the text of a person, so a prompt
+    // can stay above what the store takes, and a run whose prompt cannot be
+    // stored would never be claimed.
+    if (Buffer.byteLength(prompt.text, 'utf8') > limits.bytes) {
+      return yield* new SpecRefusedError({
+        reason: 'prompt_too_large',
+        stage: run.stage,
+      })
+    }
     events = prompt.events
     keys = {
       kind: 'agent',
@@ -188,11 +206,21 @@ export const buildSpec = Effect.fnUntraced(function* (
  * as salted content, and the payload holds its reference in the place of the
  * value. Why salted: the value can be a text that a removal deletes, and the
  * digest stays. Why the bytes in the event: the check of a definition counts
- * a value of `with` at that size, so the event stays within its limit.
+ * a value of `with` at that size, so the event stays within its limit. It
+ * fails with `SpecRefusedError`, which names `stage`, when the payload of an
+ * agent run is larger than one event holds and fits without the events of
+ * its prompt. Why the prompt is named: the check of a definition bounds
+ * what a definition gives the payload, and no number bounds the events of
+ * the notes and the comments that a prompt holds. Why not without them: the
+ * rest is no part of the prompt, such as the versions of a harness that a
+ * runner names, and a task needs no decision for it. Nothing is written
+ * before an event refers to a stored text.
  */
 export const recordSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   { spec, events }: BuiltSpec,
+  stage: string,
+  limits: PromptLimits = promptLimits,
 ) {
   const reference =
     spec.kind === 'agent'
@@ -211,7 +239,20 @@ export const recordSpec = Effect.fnUntraced(function* (
   }
   // Why `fromEntries`: a variable can be named `__proto__`, which an
   // assignment would not make a member.
-  return { ...record, values: Object.fromEntries(held) }
+  const payload = { ...record, values: Object.fromEntries(held) }
+  // Why `JSON.stringify`: the canonical form writes each string and each
+  // number as it does, and the order of the members changes no length.
+  const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8')
+  // The bytes that the events take beyond an empty list.
+  const ofEvents = Buffer.byteLength(JSON.stringify(events), 'utf8') - 2
+  if (
+    spec.kind === 'agent' &&
+    bytes > limits.specBytes &&
+    bytes - ofEvents <= limits.specBytes
+  ) {
+    return yield* new SpecRefusedError({ reason: 'prompt_too_large', stage })
+  }
+  return payload
 })
 
 // The time limit of a run whose own limit is `ownMs`: what the task has

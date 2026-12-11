@@ -71,14 +71,15 @@ export const defaults = {
   // What the engine tools take: the updates of one run, the bytes of the
   // text of one update in UTF-8, the artifacts that the tool attaches for
   // one run, the follow-ups of one task, the bytes of the key of one
-  // follow-up in UTF-8, the questions that one run has open, and the bytes
-  // of the text of one question in UTF-8.
+  // follow-up and of its title in UTF-8, the questions that one run has
+  // open, and the bytes of the text of one question in UTF-8.
   tools: {
     updates: 200,
     updateBytes: 64 * 1024,
     artifacts: 20,
     followUps: 50,
     keyBytes: 200,
+    titleBytes: 500,
     openQuestions: 30,
     questionBytes: 64 * 1024,
   },
@@ -97,8 +98,19 @@ export const defaults = {
   // event holds it in place.
   spec: { valueBytes: eventLimits.valueBytes },
   // The characters of the line of an open tool call in the part of a prompt
-  // for earlier attempts, and the newest open tool calls that it lists.
-  prompt: { callChars: 200, openCalls: 100 },
+  // for earlier attempts, the newest open tool calls that it lists, the
+  // last characters of the output of a failed action that a prompt holds,
+  // the newest blocks of that output that it reads them from, the
+  // characters of a prompt with its marks, above which it is cut, and the
+  // first characters that a result keeps which the cut shortens.
+  prompt: {
+    callChars: 200,
+    openCalls: 100,
+    outputChars: 4000,
+    outputBlocks: 100,
+    chars: 400_000,
+    resultChars: 2000,
+  },
   // The bytes of the note of a decision at a gate in UTF-8.
   gate: { noteBytes: 64 * 1024 },
   // The bytes of the text of one comment in UTF-8.
