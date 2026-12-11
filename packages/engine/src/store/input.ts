@@ -354,6 +354,11 @@ type Beside<Args extends ReadonlyArray<unknown>> = {
  * gets what was decoded and then the arguments that are no text. Such a
  * function may answer every fault itself with `own`, and the kind then
  * answers none.
+ *
+ * A way in that takes its input whole may name a `bound`: checks that take
+ * the input as the caller wrote it, read no state and run before the
+ * decode, above all a limit on the work of the decode. Why: the decode
+ * reads the whole value, so a limit that bounds it stays in front of it.
  */
 export interface KindOfCaller<
   Input extends PropertyKey,
@@ -361,10 +366,21 @@ export interface KindOfCaller<
   E0,
   Judged extends PropertyKey = never,
 > {
-  <F extends Fields, A, E, R>(
+  <F extends Fields, A, E, R, E2 = never>(
     schema: Schema.Struct<F> & Answered<F, Input, Unrefused, Judged>,
     body: (input: Schema.Struct<F>['Type']) => Effect.Effect<A, E, R>,
-  ): WayIn<[input: Schema.Struct<F>['Encoded']], A, E | E0, R, Schema.Struct<F>>
+    options?: {
+      readonly bound: (
+        input: Schema.Struct<F>['Encoded'],
+      ) => Effect.Effect<void, E2>
+    },
+  ): WayIn<
+    [input: Schema.Struct<F>['Encoded']],
+    A,
+    E | E0 | E2,
+    R,
+    Schema.Struct<F>
+  >
   <
     F extends Fields,
     // biome-ignore lint/suspicious/noExplicitAny: the arguments of any function
@@ -462,6 +478,7 @@ type Body = (
   ...args: ReadonlyArray<unknown>
 ) => Effect.Effect<unknown, unknown, unknown>
 type Given = (...args: ReadonlyArray<unknown>) => unknown
+type Bound = (input: unknown) => Effect.Effect<void, unknown>
 type Own = (
   fault: RefusedText | NamesNothing,
 ) => Effect.Effect<unknown, unknown, unknown>
@@ -522,7 +539,7 @@ export const kindOfCaller = <
   const declare = (
     schema: Schema.Codec<unknown, unknown>,
     second: Body | Given,
-    third?: Body,
+    third?: Body | { readonly bound: Bound },
     own?: Own,
   ) => {
     const unanswered =
@@ -533,27 +550,32 @@ export const kindOfCaller = <
       )
     }
     // With a body alone, the one argument of the way in is its input.
-    const given = third === undefined ? undefined : (second as Given)
-    const body = third ?? (second as Body)
+    const [given, body, bound] =
+      typeof third === 'function'
+        ? [second as Given, third, undefined]
+        : [undefined, second as Body, third?.bound]
+    const decode = (args: ReadonlyArray<unknown>, raw: unknown) => {
+      const decoded = decodeInput(schema, raw)
+      if (Result.isSuccess(decoded)) {
+        return given === undefined
+          ? body(decoded.success)
+          : body(decoded.success, ...args)
+      }
+      const fault = decoded.failure
+      return fault.kind === 'shape'
+        ? Effect.die(
+            new Error(
+              `an input does not fit its schema at ${pointerOf(fault.path)}: ${fault.message}`,
+            ),
+          )
+        : (own ?? answer)(fault)
+    }
     const way = (...args: ReadonlyArray<unknown>) =>
       Effect.suspend(() => {
-        const decoded = decodeInput(
-          schema,
-          given === undefined ? args[0] : given(...args),
-        )
-        if (Result.isSuccess(decoded)) {
-          return given === undefined
-            ? body(decoded.success)
-            : body(decoded.success, ...args)
-        }
-        const fault = decoded.failure
-        return fault.kind === 'shape'
-          ? Effect.die(
-              new Error(
-                `an input does not fit its schema at ${pointerOf(fault.path)}: ${fault.message}`,
-              ),
-            )
-          : (own ?? answer)(fault)
+        const raw = given === undefined ? args[0] : given(...args)
+        return bound === undefined
+          ? decode(args, raw)
+          : Effect.flatMap(bound(raw), () => decode(args, raw))
       })
     return Object.assign(way, { input: schema })
   }

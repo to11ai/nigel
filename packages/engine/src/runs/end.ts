@@ -1,7 +1,7 @@
 // A runner reports the end of a running attempt (see The end of an attempt
 // in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Schema } from 'effect'
 import { checkValue, compileSchema } from '../definition/declared-schema.ts'
 import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import {
@@ -20,39 +20,53 @@ import {
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
+import { Name } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { RunnerInputError } from './errors.ts'
 import { type LockedRun, withAttempt } from './fence.ts'
+import { runnerInput } from './input.ts'
 import { isFailureReason } from './reasons.ts'
+
+// Why the file and the reason are no types of a text: the way in judges
+// both. A file is checked under the lock of its task, and one that does not
+// fit appends `result.rejected` and fails the run, which a decode before the
+// lock cannot write. A reason is one of the list of reasons, and any other
+// text is refused with the input `reason`.
+const ActionResult = Schema.Struct({
+  ok: Schema.Boolean,
+  exit_code: Schema.Number,
+  file: Schema.optionalKey(Schema.Unknown),
+})
 
 /**
  * What an action run hands in when it succeeded: `ok` and `exit_code`, which
  * the runner sets, and what the command wrote to its result file.
  */
-export interface ActionResult {
-  readonly ok: boolean
-  readonly exit_code: number
-  readonly file?: unknown
-}
+export type ActionResult = typeof ActionResult.Type
+
+const ReportedOutcome = Schema.Union([
+  Schema.Struct({
+    state: Schema.Literal('succeeded'),
+    /** The result of an action; an agent run hands in none here. */
+    result: Schema.optional(ActionResult),
+  }),
+  Schema.Struct({ state: Schema.Literal('failed'), reason: Schema.String }),
+])
 
 /** How the runner says that an attempt ended. */
-export type ReportedOutcome =
-  | {
-      readonly state: 'succeeded'
-      /** The result of an action; an agent run hands in none here. */
-      readonly result?: ActionResult
-    }
-  | { readonly state: 'failed'; readonly reason: string }
+export type ReportedOutcome = typeof ReportedOutcome.Type
 
-export interface AttemptEnd {
-  readonly run: string
-  readonly attempt: number
+const AttemptEnd = Schema.Struct({
+  run: Name.run,
+  attempt: Schema.Number,
   /** The active time of the attempt in milliseconds. */
-  readonly activeMs: number
-  readonly outcome: ReportedOutcome
-}
+  activeMs: Schema.Number,
+  outcome: ReportedOutcome,
+})
+
+export type AttemptEnd = typeof AttemptEnd.Type
 
 /**
  * Ends a running attempt through the fence, and the run with it. An agent
@@ -63,7 +77,7 @@ export interface AttemptEnd {
  * `tryAgain`). A reason that is not in the list, and an input that does not
  * fit, are a `RunnerInputError`, and nothing is written.
  */
-export const endAttempt = (end: AttemptEnd) =>
+export const endAttempt = runnerInput(AttemptEnd, (end) =>
   Effect.gen(function* () {
     if (!Number.isSafeInteger(end.activeMs) || end.activeMs < 0) {
       return yield* new RunnerInputError({
@@ -100,7 +114,8 @@ export const endAttempt = (end: AttemptEnd) =>
         })
       }),
     )
-  })
+  }),
+)
 
 // The reasons of an attempt that could not run and changed nothing.
 const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])

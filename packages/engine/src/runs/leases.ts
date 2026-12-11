@@ -3,7 +3,7 @@
 // grace, and the attempts of a runner that is gone end at once (see Leases
 // in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Schema } from 'effect'
 import { holdsZero } from '../definition/words.ts'
 import { endAtTaskLimit, recordEnd, taskTimeUsedUp } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
@@ -12,11 +12,13 @@ import { readState } from '../engine/state.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Usage } from '../store/event-types.ts'
+import { Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { recordOver } from './confirm.ts'
 import { liveAttempt, lockRun } from './fence.ts'
+import { runnerInput } from './input.ts'
 
 // How a lease ends: at its deadline, which a late check can move first, or
 // at once, because its runner is gone.
@@ -84,17 +86,22 @@ export const checkLeases = (check: LeaseCheck = {}) =>
  * process before. A text with a zero character is the id of no runner, so
  * nothing ends.
  */
-export const runnerGone = (runner: string) =>
-  Effect.gen(function* () {
-    if (holdsZero(runner)) return
-    const held = yield* (yield* Database).query(
-      `select id, task, attempt from runs
-        where holder = $1
-        order by task, id`,
-      [runner],
-    )
-    yield* endEach(held, { reason: 'runner_gone', runner })
-  })
+export const runnerGone = runnerInput(
+  Schema.Struct({ runner: Text }),
+  (runner: string) => ({ runner }),
+  ({ runner }) =>
+    Effect.gen(function* () {
+      if (holdsZero(runner)) return
+      const held = yield* (yield* Database).query(
+        `select id, task, attempt from runs
+          where holder = $1
+          order by task, id`,
+        [runner],
+      )
+      yield* endEach(held, { reason: 'runner_gone', runner })
+    }),
+  () => Effect.void,
+)
 
 // Handles each run that the check or the end of a runner that is gone read,
 // in a change of its own to its task.

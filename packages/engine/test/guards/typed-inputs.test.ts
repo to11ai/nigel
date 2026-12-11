@@ -11,7 +11,7 @@ import {
 import {
   declaredInputs,
   exportsOf,
-  type Listed,
+  type Judged,
   loadSource,
   untypedIn,
   untypedProblems,
@@ -21,12 +21,18 @@ import {
 // input without a type is a text that nothing checks. Every text of a
 // declared input is a `Text` or a `Name`, every JSON value a `StoredJson`
 // and every map a `TextMap`. A new member with a plain `Schema.String` or a
-// plain `Schema.Unknown` fails this test, unless it is listed here with why
-// its way in judges it itself.
+// plain `Schema.Unknown` fails this test, unless its way in judges it and
+// `judged` says why.
 
-// For each declared input, the places that its way in judges itself as they
-// are given, each with its reason.
-const judged: Listed = {
+// A place of a declared input that its way in judges itself, with the
+// reason, for each way in and each path.
+const judged: Judged = {
+  'src/runs/end.ts endAttempt': {
+    '/outcome/reason':
+      'is one of the reasons of a failed run, and the way in refuses any other text with the input reason',
+    '/outcome/result/file':
+      'is judged under the lock of its task: a file that holds a zero character appends result.rejected and fails the run with result_invalid, which a decode before the lock cannot write',
+  },
   'src/runs/tool-call.ts callTool': {
     '/tool':
       'is compared with the names of the tools and never stored: a name that no tool has gets the reply unknown_tool behind the fence, and that reply is not kept',
@@ -179,28 +185,21 @@ test('the guard reads the input of a function and of each function of a map', ()
   ])
 })
 
-test('the guard leaves out a place that is listed, and refuses an entry that no longer holds', () => {
-  const call = Object.assign(() => Effect.void, {
-    input: Schema.Struct({
-      id: Text,
-      tool: Schema.String,
-      arguments: Schema.Unknown,
-    }),
-  })
-  const inputs = declaredInputs(exportsOf('src/runs/tool-call.ts', { call }))
+test('the guard leaves out a place that its way in judges, and refuses an entry that no longer holds', () => {
+  const inputs = declaredInputs(exportsOf('src/store/removal.ts', { plain }))
+  const reason = 'is judged by its way in'
   expect(
     untypedProblems(inputs, {
-      'src/runs/tool-call.ts call': {
-        '/arguments': 'each tool decodes its own',
-        '/id': 'is judged by the call',
-        '/gone': 'is judged by the call',
-      },
-      'src/runs/tool-call.ts other': { '/tool': 'is compared' },
+      'src/store/removal.ts plain': { '/reason': reason },
+    }),
+  ).toEqual([])
+  expect(
+    untypedProblems(inputs, {
+      'src/store/removal.ts plain': { '/reason': reason, '/task': reason },
+      'src/store/removal.ts gone': { '/reason': reason },
     }),
   ).toEqual([
-    'src/runs/tool-call.ts call /tool is a plain text: give it the type Text or Name',
-    'src/runs/tool-call.ts call /id is listed in test/guards/typed-inputs.test.ts and holds no text without a type, so take it off the list',
-    'src/runs/tool-call.ts call /gone is listed in test/guards/typed-inputs.test.ts and holds no text without a type, so take it off the list',
-    'src/runs/tool-call.ts other /tool is listed in test/guards/typed-inputs.test.ts and holds no text without a type, so take it off the list',
+    'src/store/removal.ts plain /task is listed as judged by its way in, and it is no place of the input that holds a text without a type, so take it off the list',
+    'src/store/removal.ts gone /reason is listed as judged by its way in, and it is no place of the input that holds a text without a type, so take it off the list',
   ])
 })

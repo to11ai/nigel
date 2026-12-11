@@ -1,5 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, Schema } from 'effect'
+import { RunnerInputError } from '../../src/runs/errors.ts'
 import { runnerInput } from '../../src/runs/input.ts'
 import { Name, StoredJson, Text, TextMap } from '../../src/store/input.ts'
 
@@ -131,6 +132,57 @@ describe('a call of a runner that declares its input', () => {
         )
         assert.strictEqual(seen.runs, 0)
       }),
+  )
+
+  it.effect('checks a bound of its work before the decode', () =>
+    Effect.gen(function* () {
+      const seen = { runs: 0, bounds: 0 }
+      const Batch = Schema.Struct({
+        key: Text,
+        events: Schema.Array(
+          Schema.Struct({ type: Text, payload: StoredJson }),
+        ),
+      })
+      const append = runnerInput(
+        Batch,
+        () =>
+          Effect.sync(() => {
+            seen.runs += 1
+          }),
+        {
+          // It gets the input as the caller wrote it.
+          bound: ({ events }) =>
+            Effect.suspend(() => {
+              seen.bounds += 1
+              return events.length > 1
+                ? Effect.fail(
+                    new RunnerInputError({
+                      input: 'events',
+                      message: 'a batch holds at most 1 event',
+                    }),
+                  )
+                : Effect.void
+            }),
+        },
+      )
+      // The bound refuses before the decode looks at a payload.
+      const tooMany = yield* Effect.flip(
+        append({ key: zero, events: [message(zero), message('two')] }),
+      )
+      assert.deepInclude(tooMany, {
+        _tag: 'RunnerInputError',
+        input: 'events',
+      })
+      assert.notProperty(tooMany, 'event')
+      // Within the bound, the decode refuses.
+      assert.deepInclude(
+        yield* Effect.flip(append({ key: 'k', events: [message(zero)] })),
+        { _tag: 'RunnerInputError', input: 'events', event: 0 },
+      )
+      assert.deepStrictEqual(seen, { runs: 0, bounds: 2 })
+      yield* append({ key: 'k', events: [message('one')] })
+      assert.deepStrictEqual(seen, { runs: 1, bounds: 3 })
+    }),
   )
 
   it.effect('lets a call give its own answer for a fault', () =>

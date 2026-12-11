@@ -94,10 +94,7 @@ export async function loadSource(): Promise<{
   return { exported, files }
 }
 
-/**
- * The reason of each entry that a guard lists: for each file, of a function
- * in it, or for each declared input, of a place in it.
- */
+/** For each file, the reason of each function in it that a guard lists. */
 export type Listed = Readonly<Record<string, Readonly<Record<string, string>>>>
 
 const toWrite =
@@ -259,30 +256,35 @@ export function untypedIn(
 }
 
 /**
+ * For each declared input, by its `where`, the reason of each place that its
+ * way in judges itself, by its path.
+ */
+export type Judged = Readonly<Record<string, Readonly<Record<string, string>>>>
+
+/**
  * What is wrong in the inputs: each place that holds a text without a type
- * and is not listed in `judged`, by the input and its path, and each entry
- * of `judged` that is no such place.
+ * and that `judged` does not list, and each entry of `judged` that is no
+ * such place.
  */
 export function untypedProblems(
   inputs: ReadonlyArray<DeclaredInput>,
-  judged: Listed = {},
+  judged: Judged = {},
 ): string[] {
-  const found = inputs.flatMap(({ where, schema }) =>
-    untypedIn(schema.ast).map((place) => ({ where, ...place })),
+  const untyped = inputs.flatMap(({ where, schema }) =>
+    untypedIn(schema.ast).map(({ at, fix }) => ({ where, at, fix })),
   )
   return [
-    ...found
+    ...untyped
       .filter(({ where, at }) => judged[where]?.[at] === undefined)
       .map(({ where, at, fix }) => `${where} ${at} is ${fix}`),
     ...Object.entries(judged).flatMap(([where, places]) =>
       Object.keys(places)
         .filter(
-          (at) =>
-            !found.some((place) => place.where === where && place.at === at),
+          (at) => !untyped.some((one) => one.where === where && one.at === at),
         )
         .map(
           (at) =>
-            `${where} ${at} is listed in test/guards/typed-inputs.test.ts and holds no text without a type, so take it off the list`,
+            `${where} ${at} is listed as judged by its way in, and it is no place of the input that holds a text without a type, so take it off the list`,
         ),
     ),
   ]
