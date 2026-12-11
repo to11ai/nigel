@@ -502,6 +502,41 @@ describe('the last answer of a paused run', () => {
       ),
   )
 
+  it.effect(
+    'gives the next attempt every question with its answer in its prompt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking(
+            'Which port does the service listen on?',
+            'May the check read the database?',
+          )
+          yield* pauseAttempt({
+            ...attempt,
+            activeMs: 0,
+            reason: 'warm_period',
+          })
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: 'Port 8080.',
+            ...byAlice,
+          })
+          yield* skipQuestion({ task, question: 2, ...byAlice })
+          const prompt = promptOf(yield* claimed)
+          const part = prompt
+            .split(/^(?=# )/mu)
+            .find((text) => text.startsWith('# Questions and answers'))
+          assert.isDefined(part)
+          assert.include(part, 'Which port does the service listen on?')
+          assert.include(part, 'Port 8080.')
+          assert.include(part, 'alice')
+          assert.include(part, 'May the check read the database?')
+          assert.match(part ?? '', /[Ss]kipped/u)
+        }),
+      ),
+  )
+
   it.effect('gives a prompt without that line after a lost attempt', () =>
     withStore(() =>
       Effect.gen(function* () {
