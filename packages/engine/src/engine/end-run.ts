@@ -28,9 +28,10 @@ export interface RunEnd {
  * over, the task adds the active time, `run.ended` holds the result as it is
  * with the usage of the attempt, and the walk takes the task on. The trust
  * level of `run.ended` follows the writer of the result: `agent` for an agent
- * run, `external` for an action. With `afterEnd`, an event before it in
- * the change ended the attempt and counted its active time and its usage:
- * the caller gives 0 ms, and `run.ended` holds no usage. With `held`, the
+ * run, `external` for an action. With `afterEnd`, an event before it ended
+ * the attempt and counted its active time and its usage, in the change or,
+ * for a paused run that is queued again, in an earlier one: the caller
+ * gives 0 ms, and `run.ended` holds no usage. With `held`, the
  * change ended an attempt that its runner still holds: the run keeps its
  * holder and is not yet over, and `run.ended` counts the active time that
  * the last heartbeat reported and holds the usage of the attempt, as for a

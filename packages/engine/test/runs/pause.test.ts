@@ -8,7 +8,7 @@ import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
-import { runnerGone } from '../../src/runs/leases.ts'
+import { checkLeases, runnerGone } from '../../src/runs/leases.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -296,6 +296,82 @@ describe('the end of an attempt that waits', () => {
           assert.deepInclude(yield* claimed, { run: attempt.run, attempt: 2 })
         }),
       ),
+  )
+})
+
+describe('a late check of the leases', () => {
+  it.effect('gives a waiting attempt its grace before it pauses it', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* asking('Which port?')
+        yield* passing('5 seconds')
+        const from = yield* countOf(task)
+        // The control plane sleeps past the deadline at 60 s.
+        yield* TestClock.adjust('2 minutes')
+        yield* checkLeases()
+        assert.strictEqual(yield* countOf(task), from)
+        assert.deepInclude(yield* runRowOf(attempt.run), {
+          state: 'waiting',
+          holder: 'runner-1',
+        })
+        assert.deepInclude(
+          (yield* heartbeat({ attempts: [{ ...attempt, activeMs: 0 }] }))[0],
+          { alive: true },
+        )
+      }),
+    ),
+  )
+})
+
+describe('an attempt that runs again while its answers are not confirmed', () => {
+  // A task whose run asked, got its answer, and was handed the message of
+  // the answers, which the runner did not confirm.
+  const answered = Effect.gen(function* () {
+    const { task, attempt } = yield* asking('Which port?')
+    yield* answerQuestion({ task, question: 1, text: '8080.', ...byAlice })
+    yield* heartbeat({ attempts: [{ ...attempt, activeMs: 0 }] })
+    return { task, attempt }
+  })
+
+  it.effect('is paused at a give-back and queued again at once', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* answered
+        const from = yield* countOf(task)
+        yield* giveBack({ ...attempt, activeMs: 300 })
+        assert.deepStrictEqual(yield* writtenFrom(task, from), [
+          paused('released', 300),
+        ])
+        assert.deepInclude(yield* runRowOf(attempt.run), {
+          state: 'queued',
+          give_backs: 0,
+        })
+      }),
+    ),
+  )
+
+  it.effect('is paused at its deadline and queued again at once', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* answered
+        const from = yield* countOf(task)
+        yield* passing('2 minutes')
+        assert.deepInclude((yield* writtenFrom(task, from))[0], {
+          type: 'run.lease_expired',
+          payload: {
+            runner: 'runner-1',
+            reason: 'deadline',
+            outcome: 'paused',
+            active_ms: 0,
+            usage: { tokens: [] },
+          },
+        })
+        assert.deepInclude(yield* runRowOf(attempt.run), {
+          state: 'queued',
+          lost_attempts: 0,
+        })
+      }),
+    ),
   )
 })
 

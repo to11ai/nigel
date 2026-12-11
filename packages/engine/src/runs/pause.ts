@@ -83,6 +83,14 @@ export const stillWaits = Effect.fnUntraced(function* (
   return unconfirmed !== undefined
 })
 
+/**
+ * The condition of SQL on an event `e` that ended an attempt in a pause.
+ * Why one text: the window of a run that could not run and the prompt both
+ * look for the last pause.
+ */
+export const endedInPause = `(e.type = 'run.paused'
+  or (e.type = 'run.lease_expired' and e.payload ->> 'outcome' = 'paused'))`
+
 /** How an attempt that still waits ended. */
 export type PauseEnding =
   | {

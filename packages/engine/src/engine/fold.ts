@@ -363,8 +363,9 @@ export function foldEvents(
         // last refused result failed, are not yet known to be over: the
         // runner still holds its attempt until run.over. A run that was
         // queued again after an attempt has no runner, and a cancel makes it
-        // over at once, and so does a paused run. Why the engine as the actor: a runner can also
-        // report `result_invalid`, and its own report ends the attempt.
+        // over at once, and so does a paused run. Why the engine as the
+        // actor: a runner can also report `result_invalid`, and its own
+        // report ends the attempt.
         const over = !(
           (payload.state === 'cancelled' &&
             run.state !== 'queued' &&

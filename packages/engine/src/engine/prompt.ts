@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import { Effect } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
+import { endedInPause } from '../runs/pause.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Event, Trust } from '../store/event.ts'
@@ -153,9 +154,7 @@ const earlierAttempts = Effect.fnUntraced(function* (
        join runs r on r.id = e.run
        join runs own on own.id = $2
       where e.task = $1 and r.stage = own.stage and r.entry = own.entry
-        and (e.type = 'run.paused'
-             or (e.type = 'run.lease_expired'
-                 and e.payload ->> 'outcome' = 'paused'))
+        and ${endedInPause}
       limit 1`,
     [task.id, run],
   )

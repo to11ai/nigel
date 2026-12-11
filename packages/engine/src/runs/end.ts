@@ -27,6 +27,7 @@ import type { TaskContext } from '../store/with-task.ts'
 import { RedirectPendingError, RunnerInputError } from './errors.ts'
 import { type LockedRun, redirectPending, withAttempt } from './fence.ts'
 import { runnerInput } from './input.ts'
+import { endedInPause } from './pause.ts'
 import { isFailureReason } from './reasons.ts'
 
 // Why the file and the reason are no types of a text: the way in judges
@@ -128,8 +129,8 @@ const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])
 // It gives false, and writes nothing, for another reason and once the time
 // since the first such end, which the thread holds, has reached the limit.
 // The run then ends with its reason. A pause of the run sets the count and
-// the first such end back: only the ends after the last pause count. When the task has no time left after
-// the attempt, the run fails with `budget_time` here, and it gives true. A
+// the first such end back: only the ends after the last pause count. When
+// the task has no time left after the attempt, the run fails with `budget_time` here, and it gives true. A
 // result that the run kept while a redirect of it has not reached the agent
 // is dropped, and `result_dropped` says so.
 const tryAgain = Effect.fnUntraced(function* (
@@ -145,11 +146,8 @@ const tryAgain = Effect.fnUntraced(function* (
     `select count(*)::int as tries, min(at) as since from events
       where task = $1 and run = $2 and type = 'run.retried'
         and position > (
-          select coalesce(max(position), 0) from events
-           where task = $1 and run = $2
-             and (type = 'run.paused'
-                  or (type = 'run.lease_expired'
-                      and payload ->> 'outcome' = 'paused')))`,
+          select coalesce(max(e.position), 0) from events e
+           where e.task = $1 and e.run = $2 and ${endedInPause})`,
     [task.id, run.id],
   )
   const tries = Number(before?.tries ?? 0)

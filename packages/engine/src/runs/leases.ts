@@ -37,9 +37,9 @@ export interface LeaseCheck {
  * check was made before, or when more than `lease.lateAfterChecks`
  * intervals have passed since the last one. It reads, without a lock, the
  * held runs whose deadline has passed, and on a late check every held
- * running run, and handles each in a change of its own to its task. An
- * attempt that a change ended is left to its runner until its deadline, also
- * on a late check, and is then over. At its end it keeps the time that it
+ * running or waiting run, and handles each in a change of its own to its
+ * task. An attempt that a change ended is left to its runner until its
+ * deadline, also on a late check, and is then over. At its end it keeps the time that it
  * read as the time of the last check.
  * It calls nothing by itself: the control loop calls it.
  */
@@ -62,7 +62,8 @@ export const checkLeases = (check: LeaseCheck = {}) =>
         const held = yield* tx.query(
           `select id, task, attempt from runs
             where holder is not null
-              and (deadline <= $1 or ($2::boolean and state = 'running'))
+              and (deadline <= $1
+                   or ($2::boolean and state in ('running', 'waiting')))
             order by task, id`,
           [DateTime.toDate(at), late],
         )
@@ -165,7 +166,7 @@ const endLease = Effect.fnUntraced(function* (
   if (ending.reason === 'deadline' && ending.late) {
     const [graced] = yield* tx.query(
       `update runs set deadline = $3, graces = graces + 1
-        where id = $1 and attempt = $2 and state = 'running'
+        where id = $1 and attempt = $2 and state in ('running', 'waiting')
           and graces < $4
         returning id`,
       [

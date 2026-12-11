@@ -26,8 +26,8 @@ export type GiveBack = typeof GiveBack.Type
 /**
  * Gives a running attempt back through the fence. An attempt that still
  * waits for answers is paused with the reason `released` instead
- * (`recordPause`), and no `run.released` is appended. Otherwise the run counts one more
- * give-back and no lost attempt, and is queued again with no holder.
+ * (`recordPause`), and no `run.released` is appended. Otherwise the
+ * run counts one more give-back and no lost attempt, and is queued again with no holder.
  * `run.released` carries the active time and the usage of the attempt, and
  * the task adds the active time. A result that the run kept while a
  * redirect of it has not reached the agent is dropped, and `result_dropped`

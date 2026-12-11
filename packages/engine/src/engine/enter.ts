@@ -121,8 +121,8 @@ export const queueRun = Effect.fnUntraced(function* (
  * attempt ends with the event, which carries the usage of the attempt and
  * the active time that its last heartbeat reported, and the task adds that
  * time at once. Every later write of that attempt is refused. A run that was
- * queued again or paused has no open attempt and is over at once: the event that ended its last one
- * carried its usage and its time. A move, a cancel and a change to needs
+ * queued again or paused has no open attempt and is over at once: the
+ * event that ended its last one carried its usage and its time. A move, a cancel and a change to needs
  * decision call it, in their transaction.
  */
 export const endLiveRuns = Effect.fnUntraced(function* (
