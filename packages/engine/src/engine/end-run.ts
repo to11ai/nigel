@@ -2,6 +2,7 @@
 // `recordEnd`, behind the fence.
 
 import { Effect } from 'effect'
+import type { ReportedFiles } from '../runs/end.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
@@ -21,6 +22,7 @@ export interface RunEnd {
   /** The attempt that ended; nothing for a run that never started. */
   readonly attempt?: number | undefined
   readonly outcome: RunOutcome
+  readonly files?: ReportedFiles
 }
 
 /**
@@ -110,7 +112,9 @@ export const recordEnd = Effect.fnUntraced(function* (
     run: end.run,
     ...(end.attempt === undefined ? {} : { attempt: end.attempt }),
   })
-  yield* walk(context)
+  // Why only in this change: the path and digest belong to the artifact,
+  // and a second copy in the result would survive a removal.
+  yield* walk(context, { files: end.files })
 })
 
 /**

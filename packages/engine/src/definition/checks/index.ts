@@ -2,6 +2,7 @@ import { canBeNull } from './can-be-null.ts'
 import type { CrossCheck } from './check.ts'
 import { decides } from './decides.ts'
 import { expressions } from './expressions.ts'
+import { files } from './files.ts'
 import { names } from './names.ts'
 import { notActedOn } from './not-acted-on.ts'
 import { reads } from './reads.ts'
@@ -30,4 +31,5 @@ export const crossChecks: ReadonlyArray<CrossCheck> = [
   canBeNull,
   decides,
   runSize,
+  files,
 ]

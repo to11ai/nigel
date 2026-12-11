@@ -133,7 +133,7 @@ Rules for definitions:
 
   | Holds | Keys |
   | --- | --- |
-  | Text | `description`, `prompt`, `run`, the values of `env`, the `title` of an artifact, the commands of `setup` and `start` |
+  | Text | `description`, `prompt`, `run`, the values of `env`, `file` and `title` of an artifact, the commands of `setup` and `start` |
   | A CEL expression | `when`, `passes`, `stops`, the values of `with`, `url` and `document` of an artifact, and from 0.4 `for_each` |
   | The name of a result, and no expression | `subject` |
 
@@ -141,6 +141,7 @@ Rules for definitions:
   - `with` hands values of the task to a run. The values of `env` and of `with` both become variables of the run (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)), and a name that one stage has in both is refused.
   - A value of `with` is text, when the definition is checked and at run time. `nigel validate` refuses a value whose type it knows and that is no text (`type_mismatch`), and the engine evaluates a value as a text, so a value that is no text fails like any expression that cannot be evaluated and is never turned into text in silence. The author writes `string(...)` around another value, such as `string(task.visits.plan)`. **Why.** The value becomes a variable of the run, which is text, and `env` already refuses a number.
   - A `subject` is `task.results.<stage>` or `task.results.<stage>.<field>`.
+- **Declared files.** An agent stage or an action stage can keep a file from its workspace. An item of `artifacts` names one of `url`, `document` and `file`, for example `artifacts: [{ file: out/report.pdf, title: Report }]`. The title of a file is optional. `nigel validate` checks the path at `file` by the same rules as `add_artifact` (`file_path`, see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)). A stage declares a path once (`file_twice`). Another stage can declare it again.
 - **Names.** The name of a stage is made of letters, digits and `_`, and it starts with a letter. The name of the project, and a name that comes from a file (an agent, an environment, a signal file, a schema, a skill), is made of lower-case letters, digits and `-`. **Why.** An expression reads `task.results.<stage>`, and in `task.results.spec-review` the `-` would be a subtraction.
 - **Durations** are a whole number above 0 and a unit, `ms`, `s`, `m`, `h` or `d`, such as `45m` or `14d`.
 - **Descriptions.** The project, a stage and a gate can have a `description`. A board shows it, so a person at a gate reads what the approval is for.

@@ -19,14 +19,14 @@ import {
 } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
-import type { PayloadOf, Usage } from '../store/event-types.ts'
-import { Name } from '../store/input.ts'
+import { fileFaults, type PayloadOf, type Usage } from '../store/event-types.ts'
+import { Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { RedirectPendingError, RunnerInputError } from './errors.ts'
 import { type LockedRun, redirectPending, withAttempt } from './fence.ts'
-import { runnerInput } from './input.ts'
+import { ReadFile, runnerInput, validFile } from './input.ts'
 import { endedInPause } from './pause.ts'
 import { isFailureReason } from './reasons.ts'
 
@@ -47,11 +47,23 @@ const ActionResult = Schema.Struct({
  */
 export type ActionResult = typeof ActionResult.Type
 
+const ReportedFile = Schema.Union([
+  Schema.Struct({
+    path: Text,
+    fault: Schema.Literals(fileFaults),
+  }),
+  Schema.Struct({ path: Text, ...ReadFile.fields }),
+])
+type ReportedFile = typeof ReportedFile.Type
+export type ReportedFiles = ReadonlyMap<string, ReportedFile>
+
 const ReportedOutcome = Schema.Union([
   Schema.Struct({
     state: Schema.Literal('succeeded'),
     /** The result of an action; an agent run hands in none here. */
     result: Schema.optional(ActionResult),
+    /** What the runner found at each path that the stage declares. */
+    files: Schema.optionalKey(Schema.Array(ReportedFile)),
   }),
   Schema.Struct({ state: Schema.Literal('failed'), reason: Schema.String }),
 ])
@@ -80,44 +92,77 @@ export type AttemptEnd = typeof AttemptEnd.Type
  * succeeded while a redirect of it has not reached the agent is a
  * `RedirectPendingError`: the attempt stays alive, and nothing is written.
  */
-export const endAttempt = runnerInput(AttemptEnd, (end) =>
-  Effect.gen(function* () {
-    if (!Number.isSafeInteger(end.activeMs) || end.activeMs < 0) {
-      return yield* new RunnerInputError({
-        input: 'active_ms',
-        message: 'the active time is a whole number of milliseconds, 0 or more',
-      })
-    }
-    if (
-      end.outcome.state === 'failed' &&
-      !isFailureReason(end.outcome.reason)
-    ) {
-      return yield* new RunnerInputError({
-        input: 'reason',
-        message: `${end.outcome.reason} is no reason of a failed run`,
-      })
-    }
-    const reported = end.outcome
-    return yield* withAttempt(end.run, end.attempt, (context, run) =>
-      Effect.gen(function* () {
-        const actor: Actor = { kind: 'runner', id: String(run.holder) }
-        if (
-          reported.state === 'failed' &&
-          (yield* tryAgain(context, run, end, reported.reason, actor))
-        ) {
-          return
-        }
-        const outcome = yield* outcomeOf(context, run, reported, actor)
-        yield* recordEnd(context, {
-          run: run.id,
-          attempt: end.attempt,
-          outcome,
-          activeMs: end.activeMs,
-          actor,
+export const endAttempt = runnerInput(
+  AttemptEnd,
+  (end) =>
+    Effect.gen(function* () {
+      if (!Number.isSafeInteger(end.activeMs) || end.activeMs < 0) {
+        return yield* new RunnerInputError({
+          input: 'active_ms',
+          message:
+            'the active time is a whole number of milliseconds, 0 or more',
         })
-      }),
-    )
-  }),
+      }
+      if (
+        end.outcome.state === 'failed' &&
+        !isFailureReason(end.outcome.reason)
+      ) {
+        return yield* new RunnerInputError({
+          input: 'reason',
+          message: `${end.outcome.reason} is no reason of a failed run`,
+        })
+      }
+      const reported = end.outcome
+      const files = new Map<string, ReportedFile>()
+      if (reported.state === 'succeeded') {
+        for (const file of reported.files ?? []) {
+          if (files.has(file.path) || ('digest' in file && !validFile(file))) {
+            return yield* new RunnerInputError({
+              input: 'outcome',
+              message:
+                'report each path once, with a fault or a lowercase SHA-256 digest and a whole number of bytes',
+            })
+          }
+          files.set(file.path, file)
+        }
+      }
+      return yield* withAttempt(end.run, end.attempt, (context, run) =>
+        Effect.gen(function* () {
+          const actor: Actor = { kind: 'runner', id: String(run.holder) }
+          if (
+            reported.state === 'failed' &&
+            (yield* tryAgain(context, run, end, reported.reason, actor))
+          ) {
+            return
+          }
+          const outcome = yield* outcomeOf(context, run, reported, actor)
+          yield* recordEnd(context, {
+            run: run.id,
+            attempt: end.attempt,
+            outcome,
+            files,
+            activeMs: end.activeMs,
+            actor,
+          })
+        }),
+      )
+    }),
+  {
+    // Why before decoding: a union drops the members of the other form.
+    bound: ({ outcome }) =>
+      outcome.state === 'succeeded' &&
+      outcome.files?.some(
+        (file) => 'fault' in file && ('digest' in file || 'size' in file),
+      )
+        ? Effect.fail(
+            new RunnerInputError({
+              input: 'outcome',
+              message:
+                'report either the fault or the digest and size of a file, never both',
+            }),
+          )
+        : Effect.void,
+  },
 )
 
 // The reasons of an attempt that could not run and changed nothing.
