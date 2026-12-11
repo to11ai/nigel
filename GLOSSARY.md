@@ -158,6 +158,10 @@ One claim of a run by a runner. A run that loses its runner gets a new attempt.
 **Lease**:
 The time for which an attempt holds its run. The runner renews it with a heartbeat.
 
+**Active time**:
+The time of an attempt in which it works. The time in which it waits for a person does not count.
+_Avoid_: run time, duration
+
 **Spec**:
 What a run is given when it is claimed: its prompt or its command, its environment, its variables and the names of its secrets.
 
@@ -179,9 +183,19 @@ _Avoid_: release, except in the name of the event
 **Session**:
 One conversation of a harness with its model, with everything that the agent read and did in it.
 
+**Raw transcript**:
+What a harness sent its adapter, before the translation into events, kept as one object for each attempt.
+_Avoid_: log
+
 **Turn**:
 One stretch of work of an agent in its session: from a message to the agent until the agent stops and hands control back.
 _Avoid_: round, which belongs to a loop
+
+**Steering message**:
+A text that the engine writes for a live attempt, with answers, a comment or a redirect. Its runner hands it to the session.
+
+**Reminder**:
+The message that a runner sends once when a turn ended without a result and without a question.
 
 **Warm period**:
 The time for which a runner keeps the session and the sandbox of a run that waits for answers. An answer inside it starts the next turn in the same session.
@@ -199,6 +213,14 @@ _Avoid_: continuation, for the next attempt of a paused run
 
 **Runner**:
 A process that claims runs and executes them.
+
+**Runner API**:
+The calls with which a runner reaches the control plane.
+_Avoid_: runner protocol, which from 0.2 is the form of these calls between two processes
+
+**Place**:
+One of the runs that a runner holds at the same time.
+_Avoid_: slot
 
 **Harness**:
 The agent runtime, for example Claude Code or Codex.
