@@ -195,50 +195,28 @@ const refusedBy = (
   }
 }
 
-// The first issue of the decode that no check of a type gave, with the path
-// from the input to it, or nothing. A union that one of its schemas refuses
-// by a type is no such issue: the value is a text of that type.
-const shapeIn = (
-  issue: SchemaIssue.Issue,
-  path: ReadonlyArray<PropertyKey>,
-):
-  | {
-      readonly path: ReadonlyArray<PropertyKey>
-      readonly issue: SchemaIssue.Issue
-    }
-  | undefined => {
+// The path from the input to the first issue of the decode.
+const firstPath = (issue: SchemaIssue.Issue): ReadonlyArray<PropertyKey> => {
   switch (issue._tag) {
     case 'Pointer':
-      return shapeIn(issue.issue, [...path, ...issue.path])
+      return [...issue.path, ...firstPath(issue.issue)]
     case 'Encoding':
-      return shapeIn(issue.issue, path)
     case 'Filter':
-      return inputTypeOf(issue.filter.annotations) === undefined
-        ? { path, issue }
-        : undefined
+      return firstPath(issue.issue)
     case 'Composite':
-      for (const inner of issue.issues) {
-        const found = shapeIn(inner, path)
-        if (found !== undefined) return found
-      }
-      return undefined
-    case 'AnyOf':
-      return refusedBy(issue, []) === undefined ? { path, issue } : undefined
+      return firstPath(issue.issues[0])
     default:
-      return { path, issue }
+      return []
   }
 }
 
 const faultOf = (issue: SchemaIssue.Issue, raw: unknown): Fault => {
-  const shape = shapeIn(issue, [])
-  const refused = shape === undefined ? refusedBy(issue, []) : undefined
+  const refused = refusedBy(issue, [])
   if (refused === undefined) {
     return {
       kind: 'shape',
-      path: shape?.path ?? [],
-      message:
-        format(shape?.issue ?? issue).issues[0]?.message ??
-        'the input does not fit',
+      path: firstPath(issue),
+      message: format(issue).issues[0]?.message ?? 'the input does not fit',
     }
   }
   const { type, path, given } = refused
@@ -267,25 +245,34 @@ const faultOf = (issue: SchemaIssue.Issue, raw: unknown): Fault => {
 
 /**
  * Decodes what a caller handed in, and gives the input or its first fault.
- * It leaves out a member that the input does not have. With `exact` such a
- * member is a fault of the shape, and a fault of the shape anywhere in the
- * input comes before a zero character. Why: an input that no type check
- * wrote, such as the arguments of a tool from a model, gets the answer that
- * says what it should hold before the answer that names one text. It reads
- * no state.
+ * It leaves out a member that the input does not have, and with `exact`
+ * such a member is a fault of the shape. With `exact` a member that is
+ * missing, unknown or of another type also comes before a zero character
+ * anywhere in the input. Why: an input that no type check wrote, such as
+ * the arguments of a tool from a model, gets the answer that says what it
+ * should hold before the answer that names one text. Why a second decode
+ * without the checks, and not one that collects every fault: each decode
+ * stops at its first fault, so a large input that is wrong throughout costs
+ * no more than one that fits. It reads no state.
  */
 export const decodeInput = <T, E>(
   schema: Schema.Codec<T, E>,
   raw: unknown,
   members?: 'exact',
-): Result.Result<T, Fault> =>
-  Result.mapError(
-    Schema.decodeUnknownResult(schema)(raw, {
-      onExcessProperty: members === 'exact' ? 'error' : 'ignore',
-      errors: members === 'exact' ? 'all' : 'first',
-    }),
-    ({ issue }) => faultOf(issue, raw),
+): Result.Result<T, Fault> => {
+  const onExcessProperty = members === 'exact' ? 'error' : 'ignore'
+  const decoded = Schema.decodeUnknownResult(schema)(raw, { onExcessProperty })
+  if (Result.isSuccess(decoded)) return Result.succeed(decoded.success)
+  const fault = faultOf(decoded.failure.issue, raw)
+  if (members !== 'exact' || fault.kind === 'shape') return Result.fail(fault)
+  const shaped = Schema.decodeUnknownResult(schema)(raw, {
+    onExcessProperty,
+    disableChecks: true,
+  })
+  return Result.fail(
+    Result.isSuccess(shaped) ? fault : faultOf(shaped.failure.issue, raw),
   )
+}
 
 /**
  * The path of a fault as a JSON pointer, which can be stored: a zero
