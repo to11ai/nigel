@@ -36,8 +36,9 @@ export interface PromptEntry {
   /** An update of an agent, which a prompt above its limit leaves out. */
   readonly update?: true
   /**
-   * The result of a stage that no person wrote, which a prompt above its
-   * limit shortens: its stage and its place among the texts.
+   * The result of a stage that no person wrote or approved, which a
+   * prompt above its limit shortens: its stage and its place among the
+   * texts.
    */
   readonly result?: { readonly stage: string; readonly at: number }
 }
@@ -635,6 +636,23 @@ export const promptParts = Effect.fnUntraced(function* (
     position: Number(row.position),
     cursor: String(row.cursor),
   })
+  // The stages whose result holds a subject that was approved: the subject
+  // stage of each approved gate whose subject, as the gate keeps it, is the
+  // result that the task keeps, or the field of it that the gate names.
+  // Why the result is compared: a newer result of the stage is one that
+  // nobody approved.
+  const approved = new Set(
+    (yield* tx.query(
+      `select distinct g.subject_stage as stage
+         from gates g join tasks t on t.id = g.task
+        where g.task = $1 and g.state = 'approved' and g.subject is not null
+          and g.subject = case when g.subject_field is null
+                               then t.results -> g.subject_stage
+                               else t.results -> g.subject_stage
+                                              -> g.subject_field end`,
+      [task.id],
+    )).map((row) => String(row.stage)),
+  )
   // An entry for each stage: its heading, its result and, for a failed
   // action, the end of its output.
   const results: Array<PromptEntry> = []
@@ -659,8 +677,12 @@ export const promptParts = Effect.fnUntraced(function* (
         ],
         // Why none at the level `person`: a person wrote that result, such
         // as the payload at a signal gate, and the cut leaves the text of a
-        // person whole.
-        ...(trust === 'person' ? {} : { result: { stage: name, at: 1 } }),
+        // person whole. Why none for an approved subject: the later stages
+        // work from what a person approved, and a shortened one would show
+        // them less than the approval covers.
+        ...(trust === 'person' || approved.has(name)
+          ? {}
+          : { result: { stage: name, at: 1 } }),
       })
     } else if (removedResults.has(name)) {
       results.push({
@@ -817,10 +839,10 @@ const shortened = (
  * read among them. Why the first: an update that was not read has no place
  * among the entries. A step that would not make the prompt smaller leaves
  * out nothing. Why: the line can be longer than the one update that it
- * stands for. The second shortens the results that no person wrote,
- * the longest first, and of two of one length the one that the definition
- * names first. A result
- * keeps its first `limits.resultChars` characters, and a line after them
+ * stands for. The second shortens the results that no person wrote or
+ * approved, the longest first, and of two of one length the one that the
+ * definition names first. A result keeps its first `limits.resultChars`
+ * characters, and a line after them
  * names its whole length. A result that this would not make smaller stays
  * whole. Nothing else is cut, so a prompt can stay above the limit. `shown`
  * gives a text as the prompt shows it.
