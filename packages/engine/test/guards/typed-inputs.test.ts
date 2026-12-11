@@ -1,0 +1,160 @@
+import { Effect, Schema } from 'effect'
+import { expect, test } from 'vitest'
+import {
+  InputActor,
+  Name,
+  StoredJson,
+  storeInput,
+  Text,
+  TextMap,
+} from '../../src/store/input.ts'
+import {
+  declaredInputs,
+  exportsOf,
+  loadSource,
+  untypedIn,
+  untypedProblems,
+} from './ways-in.ts'
+
+// Why: the type of a text is what refuses a zero character, so a text of an
+// input without a type is a text that nothing checks. Every text of a
+// declared input is a `Text` or a `Name`, every JSON value a `StoredJson`
+// and every map a `TextMap`. A new member with a plain `Schema.String` or a
+// plain `Schema.Unknown` fails this test.
+
+test('every text of a declared input has one of the types', async () => {
+  const { exported } = await loadSource()
+  const inputs = declaredInputs(exported)
+  // The guard reads nothing when it finds no input.
+  expect(inputs.map(({ where }) => where)).toContain(
+    'src/engine/fold.ts foldTask',
+  )
+  expect(untypedProblems(inputs)).toEqual([])
+})
+
+// The guard is only as good as what it takes for a type, so that has tests
+// too.
+const placesOf = (schema: Schema.Top) =>
+  untypedIn(schema.ast).map(({ at, fix }) => `${at} is ${fix}`)
+
+test('the guard finds each text without a type, and says what to write', () => {
+  const pattern = Schema.String.check(Schema.isPattern(/^[a-z]+$/))
+  const Untyped = Schema.Struct({
+    title: Schema.String,
+    key: pattern,
+    comment: Schema.optionalKey(Schema.String),
+    labels: Schema.Array(Schema.String),
+    payload: Schema.Unknown,
+    anything: Schema.Any,
+    harnesses: Schema.Record(Schema.String, Schema.Array(Text)),
+    versions: Schema.Record(Text, Text),
+    actor: Schema.Struct({ id: Schema.String }),
+    attempts: Schema.Array(Schema.Struct({ run: Schema.String })),
+    answer: Schema.Union([Schema.Number, Schema.String]),
+    id: Schema.TemplateLiteral(['run_', Schema.String]),
+  })
+  expect(placesOf(Untyped)).toEqual([
+    '/title is a plain text: give it the type Text or Name',
+    '/key is a plain text: give it the type Text or Name',
+    '/comment is a plain text: give it the type Text or Name',
+    '/labels/* is a plain text: give it the type Text or Name',
+    '/payload is a plain value: give it the type StoredJson',
+    '/anything is a plain value: give it the type StoredJson',
+    '/harnesses is a plain map: make it a TextMap',
+    '/versions is a plain map: make it a TextMap',
+    '/actor/id is a plain text: give it the type Text or Name',
+    '/attempts/*/run is a plain text: give it the type Text or Name',
+    '/answer is a plain text: give it the type Text or Name',
+    '/id is a plain text: give it the type Text or Name',
+  ])
+  expect(placesOf(Schema.String)).toEqual([
+    '/ is a plain text: give it the type Text or Name',
+  ])
+})
+
+test('the guard allows an input whose texts have the types', () => {
+  const Typed = Schema.Struct({
+    task: Name.task,
+    project: Name.project,
+    run: Name.run,
+    digest: Name.content,
+    title: Text,
+    key: Text.check(Schema.isPattern(/^[a-z]+$/)),
+    comment: Schema.optionalKey(Text),
+    labels: Schema.Array(Text),
+    payload: StoredJson,
+    harnesses: TextMap(Schema.Array(Text)),
+    actor: InputActor,
+    attempts: Schema.Array(
+      Schema.Struct({ run: Name.run, attempt: Schema.Number }),
+    ),
+    writer: Schema.Literals(['person', 'agent', 'unknown']),
+    decision: Schema.Literal('approved'),
+    started: Schema.optionalKey(Schema.Boolean),
+    answer: Schema.Union([Schema.Number, Text, Schema.Null]),
+    note: Schema.NullOr(Text.annotate({ description: 'A note.' })),
+  })
+  expect(placesOf(Typed)).toEqual([])
+})
+
+test('the guard refuses a kind of schema that it cannot read', () => {
+  class Label extends Schema.Class<Label>('Label')({ text: Schema.String }) {}
+  const cannotRead =
+    'which the guard cannot read: build the input from Struct, Array, Union, Literals and the types Text, Name, StoredJson and TextMap'
+  const Unread = Schema.Struct({
+    json: Schema.Json,
+    object: Schema.ObjectKeyword,
+    option: Schema.Option(Schema.String),
+    label: Label,
+    count: Schema.NumberFromString,
+  })
+  expect(placesOf(Unread)).toEqual([
+    `/json is a schema of the kind Declaration, ${cannotRead}`,
+    '/object is a plain value: give it the type StoredJson',
+    `/option is a schema of the kind Declaration, ${cannotRead}`,
+    `/label is a schema that changes what it decodes, ${cannotRead}`,
+    `/count is a schema that changes what it decodes, ${cannotRead}`,
+  ])
+})
+
+test('the guard reads an input that holds itself once', () => {
+  interface Tree {
+    readonly name: string
+    readonly below: ReadonlyArray<Tree>
+  }
+  const Tree: Schema.Codec<Tree> = Schema.Struct({
+    name: Schema.String,
+    below: Schema.Array(Schema.suspend(() => Tree)),
+  })
+  expect(placesOf(Tree)).toEqual([
+    '/name is a plain text: give it the type Text or Name',
+  ])
+})
+
+const plain = storeInput(
+  Schema.Struct({ task: Name.task, reason: Schema.String }),
+  () => Effect.void,
+)
+
+test('the guard reads the input of a function and of each function of a map', () => {
+  const tool = Object.assign(() => Effect.void, {
+    input: Schema.Struct({ text: Schema.String }),
+  })
+  const inputs = declaredInputs(
+    exportsOf('src/store/removal.ts', {
+      plain,
+      tools: { post_update: tool, get_task: () => Effect.void },
+      read: (_task: string) => Effect.void,
+      Text,
+      limit: 500,
+    }),
+  )
+  expect(inputs.map(({ where }) => where)).toEqual([
+    'src/store/removal.ts plain',
+    'src/store/removal.ts tools.post_update',
+  ])
+  expect(untypedProblems(inputs)).toEqual([
+    'src/store/removal.ts plain /reason is a plain text: give it the type Text or Name',
+    'src/store/removal.ts tools.post_update /text is a plain text: give it the type Text or Name',
+  ])
+})

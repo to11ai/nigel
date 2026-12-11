@@ -143,6 +143,13 @@ function unsafeAt(
 export interface ZeroCharacter {
   /** The JSON pointer of the text, or of the map when a name holds it. */
   readonly at: string
+  /**
+   * The keys that lead from the value to that place: the place of an item
+   * in its list as a number, and the name of a member as it is. Why beside
+   * the pointer: a pointer writes both as a text, so it cannot tell an item
+   * of a list from a member whose name is a number.
+   */
+  readonly keys: ReadonlyArray<string | number>
   /** Whether a name of a map holds it, and not a text. */
   readonly name: boolean
 }
@@ -166,22 +173,24 @@ function zeroAt(
   level: number,
 ): ZeroCharacter | undefined {
   if (typeof value === 'string') {
-    return value.includes('\u0000') ? { at, name: false } : undefined
+    return value.includes('\u0000') ? { at, keys: [], name: false } : undefined
   }
   if (level > canonicalLimits.nesting) return undefined
   if (Array.isArray(value)) {
     for (const [index, item] of value.entries()) {
       const found = zeroAt(item, `${at}/${index}`, level + 1)
-      if (found !== undefined) return found
+      if (found !== undefined) {
+        return { ...found, keys: [index, ...found.keys] }
+      }
     }
     return undefined
   }
   if (isPlainObject(value)) {
     for (const name of Object.keys(value).sort(byCodeUnit)) {
-      if (name.includes('\u0000')) return { at, name: true }
+      if (name.includes('\u0000')) return { at, keys: [], name: true }
       const member = (value as Record<string, unknown>)[name]
       const found = zeroAt(member, `${at}/${tokenOf(name)}`, level + 1)
-      if (found !== undefined) return found
+      if (found !== undefined) return { ...found, keys: [name, ...found.keys] }
     }
   }
   return undefined
@@ -353,7 +362,7 @@ function written(value: unknown, at: string, level: number): string | Refusal {
 // place of each half of a character pair and of each zero character. Why:
 // a pointer is written as JSON and stored with the fault that it names,
 // and the database holds no zero character.
-function tokenOf(name: string): string {
+export function tokenOf(name: string): string {
   return name
     .toWellFormed()
     .replaceAll('\u0000', '\ufffd')

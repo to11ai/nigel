@@ -4,6 +4,7 @@ import { decideGate, signalGate } from '../../src/engine/answer.ts'
 import { armActions } from '../../src/engine/background.ts'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
@@ -582,6 +583,21 @@ describe('a zero character in text that enters the engine', () => {
             events.find(({ type }) => type === 'run.ended')?.payload,
             { state: 'failed', reason: 'result_invalid' },
           )
+        }),
+      ),
+  )
+
+  it.effect(
+    'folds what it names as a task that is not there, and asks the database nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const absent = yield* foldTask(yield* Database, 'tsk_absent')
+          // A connection that fails the test when a statement runs on it.
+          const none = {
+            query: () => Effect.die(new Error('a statement ran')),
+          }
+          assert.deepStrictEqual(yield* foldTask(none, zero), absent)
         }),
       ),
   )

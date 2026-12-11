@@ -207,21 +207,24 @@ describe('the canonical form', () => {
     it('is the text alone, or the pointer of the text in a value', () => {
       assert.deepStrictEqual(zeroCharacterAt('a\u0000b'), {
         at: '',
+        keys: [],
         name: false,
       })
       assert.deepStrictEqual(
         zeroCharacterAt({ b: ['x', 'a\u0000'], a: 'fine' }),
-        { at: '/b/1', name: false },
+        { at: '/b/1', keys: ['b', 1], name: false },
       )
     })
 
     it('is the pointer of the map whose name holds it, which holds none itself', () => {
       assert.deepStrictEqual(zeroCharacterAt({ a: { 'k\u0000': 1 } }), {
         at: '/a',
+        keys: ['a'],
         name: true,
       })
       assert.deepStrictEqual(zeroCharacterAt({ '\u0000': { x: '\u0000' } }), {
         at: '',
+        keys: [],
         name: true,
       })
     })
@@ -229,7 +232,14 @@ describe('the canonical form', () => {
     it('takes the members in the canonical order and escapes the names', () => {
       assert.deepStrictEqual(
         zeroCharacterAt({ b: '\u0000', 'a/~': ['x', '\u0000'] }),
-        { at: '/a~1~0/1', name: false },
+        { at: '/a~1~0/1', keys: ['a/~', 1], name: false },
+      )
+    })
+
+    it('tells the place of an item in a list from a name that is a number', () => {
+      assert.deepStrictEqual(
+        zeroCharacterAt({ by: { 1: ['x', '\u0000'] } })?.keys,
+        ['by', '1', 1],
       )
     })
 

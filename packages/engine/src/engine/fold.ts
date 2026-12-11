@@ -3,12 +3,13 @@
 // docs/design/tasks-and-process.md#the-event-contract). It reads no stream
 // event, and it reads a removed event by its structure.
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import type { Actor, Event } from '../store/event.ts'
 import { noUsage, type PayloadOf } from '../store/event-types.ts'
+import { Name, storeInput } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
@@ -561,30 +562,39 @@ export function foldEvents(
   }
 }
 
-/** Folds the process events of a task, as the database holds them. */
-export const foldTask = Effect.fnUntraced(function* (
-  on: Statements,
-  task: string,
-) {
-  const rows = yield* on.query(
-    `select ${eventColumns} from events
-      where task = $1 and class = 'process' order by position`,
-    [task],
-  )
-  const [row] = yield* on.query(
-    'select project, definition_version from tasks where id = $1',
-    [task],
-  )
-  const snapshot =
-    row === undefined
-      ? undefined
-      : yield* loadDefinition(
-          on,
-          String(row.project),
-          Number(row.definition_version),
-        ).pipe(Effect.orDie)
-  return foldEvents(
-    rows.map(eventOf),
-    snapshot === undefined ? undefined : graphOf(snapshot),
-  )
-})
+/**
+ * Folds the process events of a task, as the database holds them. A task
+ * that is not there folds to what no event gives, and so does a text with a
+ * zero character, which names no task.
+ */
+export const foldTask = storeInput(
+  Schema.Struct({ task: Name.task }),
+  (_on: Statements, task: string) => ({ task }),
+  Effect.fnUntraced(function* (
+    { task }: { readonly task: string },
+    on: Statements,
+  ) {
+    const rows = yield* on.query(
+      `select ${eventColumns} from events
+        where task = $1 and class = 'process' order by position`,
+      [task],
+    )
+    const [row] = yield* on.query(
+      'select project, definition_version from tasks where id = $1',
+      [task],
+    )
+    const snapshot =
+      row === undefined
+        ? undefined
+        : yield* loadDefinition(
+            on,
+            String(row.project),
+            Number(row.definition_version),
+          ).pipe(Effect.orDie)
+    return foldEvents(
+      rows.map(eventOf),
+      snapshot === undefined ? undefined : graphOf(snapshot),
+    )
+  }),
+  () => Effect.succeed(foldEvents([], undefined)),
+)
