@@ -3,6 +3,7 @@
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
+import { skipRunQuestions } from '../engine/end-questions.ts'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { AskablePeople } from '../engine/people.ts'
@@ -223,10 +224,10 @@ const submitResult = Effect.fnUntraced(function* (
       ? form
       : yield* schemaErrors(run.stage, declared?.result ?? noFields, result)
   if (errors.length === 0) {
-    yield* tx.query('update runs set result = $2 where id = $1', [
-      run.id,
-      JSON.stringify(result),
-    ])
+    yield* tx.query(
+      `update runs set result = $2, state = 'running' where id = $1`,
+      [run.id, JSON.stringify(result)],
+    )
     yield* append({
       type: 'result.submitted',
       payload: {
@@ -238,6 +239,7 @@ const submitResult = Effect.fnUntraced(function* (
       run: run.id,
       attempt,
     })
+    yield* skipRunQuestions(context, run.id, 'result')
     const reply = {
       ok: true,
       message:

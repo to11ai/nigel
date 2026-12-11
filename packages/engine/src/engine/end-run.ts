@@ -6,6 +6,7 @@ import type { Actor } from '../store/event.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { skipRunQuestions } from './end-questions.ts'
 import { engine } from './enter.ts'
 import { readState, timeLeft } from './state.ts'
 import { walk } from './walk.ts'
@@ -61,6 +62,9 @@ export const recordEnd = Effect.fnUntraced(function* (
   )
   const spent = end.held === true ? Number(run?.reported_ms) : end.activeMs
   const { outcome } = end
+  if (outcome.state === 'failed') {
+    yield* skipRunQuestions(context, end.run, 'run_ended')
+  }
   const result = outcome.state === 'succeeded' ? outcome.result : null
   const reason = outcome.state === 'failed' ? outcome.reason : null
   yield* tx.query(

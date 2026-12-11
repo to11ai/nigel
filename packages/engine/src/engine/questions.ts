@@ -8,6 +8,7 @@ import type { Actor, Trust } from '../store/event.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
+import { finishWait } from './end-questions.ts'
 import { endAtTaskLimit, taskTimeUsedUp } from './end-run.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
@@ -230,18 +231,12 @@ const endWait = Effect.fnUntraced(function* (
   run: string,
 ) {
   const { tx, task } = context
-  // Why only the questions of a waiting or paused run count for the task: a
-  // move or the end of a run leaves its questions open, and no one waits for
-  // them.
   const [open] = yield* tx.query(
-    `select count(*) filter (where q.run = $2)::int as of_run,
-            count(*) filter (where r.state in ('waiting', 'paused'))::int
-              as of_task
-       from questions q join runs r on r.task = q.task and r.id = q.run
-      where q.task = $1 and q.state = 'open'`,
+    `select 1 from questions
+      where task = $1 and run = $2 and state = 'open' limit 1`,
     [task.id, run],
   )
-  if (Number(open?.of_run) > 0) return
+  if (open !== undefined) return
   const [ended] = yield* tx.query(
     `update runs
         set state = case state when 'waiting' then 'running' else 'queued' end
@@ -250,24 +245,7 @@ const endWait = Effect.fnUntraced(function* (
     [task.id, run],
   )
   if (ended?.state === 'running') yield* tellAnswers(context, run)
-  // Why for every run: a run that does not wait gets no message, and a
-  // later wait of it holds only what closed since that wait began.
-  yield* tx.query(
-    `update questions set told = true
-      where task = $1 and run = $2 and not told`,
-    [task.id, run],
-  )
-  const gates = yield* tx.query(
-    `select 1 from gates where task = $1 and state = 'open'`,
-    [task.id],
-  )
-  if (
-    task.state === 'waiting' &&
-    Number(open?.of_task) === 0 &&
-    gates.length === 0
-  ) {
-    yield* context.save({ state: 'open' })
-  }
+  yield* finishWait(context, run)
   if (ended?.state === 'queued' && (yield* taskTimeUsedUp(context))) {
     yield* endAtTaskLimit(context, {
       run,
