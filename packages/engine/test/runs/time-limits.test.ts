@@ -507,11 +507,12 @@ describe('a run that is queued again', () => {
           const { id } = yield* createTask(newTask(project))
           const held = yield* claimOf(id)
           const from = yield* countOf(id)
-          yield* report(
+          const reply = yield* report(
             held,
             { state: 'failed', reason: 'could_not_run' },
             minutes(60),
           )
+          assert.deepStrictEqual(reply, { queued: false })
           assert.deepStrictEqual((yield* eventsOf(id)).slice(from), [
             {
               type: 'run.ended',

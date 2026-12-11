@@ -879,6 +879,12 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The new instruction of the owner.',
       }),
+      result_dropped: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'A redirected run dropped the result that it kept. Left out when none kept one.',
+        }),
+      ),
     }),
     content: ['text'],
     endsAttempt: false,
@@ -1078,12 +1084,6 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
-      result_dropped: Schema.optionalKey(
-        Schema.Literal(true).annotate({
-          description:
-            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
-        }),
-      ),
       usage: Usage,
       ...streamChain,
     }),
@@ -1110,12 +1110,6 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
-      result_dropped: Schema.optionalKey(
-        Schema.Literal(true).annotate({
-          description:
-            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
-        }),
-      ),
       usage: Usage,
       ...streamChain,
     }),
