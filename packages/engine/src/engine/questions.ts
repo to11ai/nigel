@@ -138,8 +138,10 @@ const readQuestion = Effect.fnUntraced(function* (
   context: TaskContext,
   number: number,
 ) {
+  // Why the upper bound: the column is an `integer`, and the database fails
+  // a larger number instead of finding no row.
   const [row] =
-    Number.isSafeInteger(number) && number >= 1
+    Number.isSafeInteger(number) && number >= 1 && number <= 2 ** 31 - 1
       ? yield* context.tx.query(
           `select number, run, state, closed_by from questions
             where task = $1 and number = $2`,

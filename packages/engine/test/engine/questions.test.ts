@@ -187,7 +187,7 @@ describe('an answer', () => {
         Effect.gen(function* () {
           const { task } = yield* asking('Which port?')
           const before = yield* countOf(task)
-          for (const number of [0, 2, -1, 1.5]) {
+          for (const number of [0, 2, -1, 1.5, 2 ** 31]) {
             assert.deepInclude(
               yield* Effect.flip(
                 answerQuestion({
