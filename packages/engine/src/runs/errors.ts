@@ -38,3 +38,13 @@ export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
     message: Schema.String,
   },
 ) {}
+
+/**
+ * A reported end of an agent run that would take the result that the run
+ * kept, while a redirect of the run has not reached the agent. The attempt
+ * stays alive, and nothing was written.
+ */
+export class RedirectPendingError extends Schema.TaggedError<RedirectPendingError>()(
+  'RedirectPendingError',
+  { message: Schema.String },
+) {}

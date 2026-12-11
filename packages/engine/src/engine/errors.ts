@@ -27,6 +27,7 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
       'comment',
       'result',
       'text',
+      'question',
     ]),
     message: Schema.String,
     /** For a result that does not fit: the errors of the check. */
@@ -35,6 +36,18 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
         Schema.Struct({ path: Schema.String, message: Schema.String }),
       ),
     ),
+  },
+) {}
+
+/**
+ * A redirect that the engine refuses: `no_live_run` when no agent of the
+ * task is running. Nothing was written.
+ */
+export class RedirectRefusedError extends Schema.TaggedError<RedirectRefusedError>()(
+  'RedirectRefusedError',
+  {
+    why: Schema.Literal('no_live_run'),
+    message: Schema.String,
   },
 ) {}
 

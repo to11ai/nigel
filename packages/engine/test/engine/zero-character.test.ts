@@ -7,6 +7,8 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
+import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { appendEvents } from '../../src/runs/append.ts'
@@ -162,7 +164,39 @@ describe('a zero character in text that enters the engine', () => {
                 actor: nameless,
               }),
             ],
+            ['redirect', 'text', redirectTask({ task, text: zero, ...who })],
+            [
+              'redirect',
+              'actor',
+              redirectTask({
+                task,
+                text: 'Use port 8080.',
+                ...who,
+                actor: nameless,
+              }),
+            ],
             ['cancel', 'actor', cancelTask({ task, ...who, actor: nameless })],
+            [
+              'answer',
+              'text',
+              answerQuestion({ task, question: 1, text: zero, ...who }),
+            ],
+            [
+              'answer',
+              'actor',
+              answerQuestion({
+                task,
+                question: 1,
+                text: '8080.',
+                ...who,
+                actor: nameless,
+              }),
+            ],
+            [
+              'skip',
+              'actor',
+              skipQuestion({ task, question: 1, ...who, actor: nameless }),
+            ],
             [
               'raise',
               'comment',
@@ -584,6 +618,12 @@ describe('a zero character in text that enters the engine', () => {
           ['cancel', cancelTask({ task: zero, ...who })],
           ['raise', raiseBudget({ task: zero, durationMs: 1, ...who })],
           ['comment', commentTask({ task: zero, text: 'Keep it.', ...who })],
+          [
+            'answer',
+            answerQuestion({ task: zero, question: 1, text: '8080.', ...who }),
+          ],
+          ['skip', skipQuestion({ task: zero, question: 1, ...who })],
+          ['redirect', redirectTask({ task: zero, text: 'Stop.', ...who })],
           ['arm', armActions({ task: zero, ...who })],
           ['retry', retryTask({ task: zero, ...who })],
           [

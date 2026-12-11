@@ -193,6 +193,28 @@
               "number"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "what": {
+                "type": "string",
+                "enum": [
+                  "answer"
+                ]
+              },
+              "number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "The number of the question within its task, counted from 1 over all its runs."
+              }
+            },
+            "required": [
+              "what",
+              "number"
+            ],
+            "additionalProperties": false
           }
         ],
         "description": "A copy that the state of the task kept."

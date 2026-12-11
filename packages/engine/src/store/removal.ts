@@ -544,6 +544,19 @@ const emptyCopies = Effect.fnUntraced(function* (
     if (ofQuestion.length > 0) emptied.push({ what: 'question', number })
     return emptied
   }
+  // The answer of a question. Its number, its state and who answered stay:
+  // they are structure.
+  if (type === 'question.answered') {
+    const number = Number(payload.number)
+    const ofQuestion = yield* tx.query(
+      `update questions set answer = ''
+        where task = $1 and number = $2 and answer <> ''
+       returning number`,
+      [task, number],
+    )
+    if (ofQuestion.length > 0) emptied.push({ what: 'answer', number })
+    return emptied
+  }
   if (
     (type !== 'result.submitted' && type !== 'run.ended') ||
     !Object.hasOwn(payload, 'result')

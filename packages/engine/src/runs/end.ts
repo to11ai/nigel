@@ -24,8 +24,8 @@ import { Name } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
-import { RunnerInputError } from './errors.ts'
-import { type LockedRun, withAttempt } from './fence.ts'
+import { RedirectPendingError, RunnerInputError } from './errors.ts'
+import { type LockedRun, redirectPending, withAttempt } from './fence.ts'
 import { runnerInput } from './input.ts'
 import { isFailureReason } from './reasons.ts'
 
@@ -75,7 +75,9 @@ export type AttemptEnd = typeof AttemptEnd.Type
  * a check appends `result.rejected` and fails the run with `result_invalid`.
  * A run that could not run is queued again for a next try (see
  * `tryAgain`). A reason that is not in the list, and an input that does not
- * fit, are a `RunnerInputError`, and nothing is written.
+ * fit, are a `RunnerInputError`, and nothing is written. An agent run that
+ * succeeded while a redirect of it has not reached the agent is a
+ * `RedirectPendingError`: the attempt stays alive, and nothing is written.
  */
 export const endAttempt = runnerInput(AttemptEnd, (end) =>
   Effect.gen(function* () {
@@ -126,7 +128,9 @@ const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])
 // It gives false, and writes nothing, for another reason and once the time
 // since the first such end, which the thread holds, has reached the limit:
 // the run then ends with its reason. When the task has no time left after
-// the attempt, the run fails with `budget_time` here, and it gives true.
+// the attempt, the run fails with `budget_time` here, and it gives true. A
+// result that the run kept while a redirect of it has not reached the agent
+// is dropped, and `result_dropped` says so.
 const tryAgain = Effect.fnUntraced(function* (
   context: TaskContext,
   run: LockedRun,
@@ -160,14 +164,19 @@ const tryAgain = Effect.fnUntraced(function* (
     })
     return true
   }
+  // Why: the result was kept before an owner redirected the run, and the
+  // next attempt must not end with it.
+  const dropped =
+    run.result !== null && (yield* redirectPending(context, run.id))
   const pauseMs = Math.min(firstPauseMs * 2 ** tries, longestPauseMs)
   const nextTry = DateTime.add(at, { milliseconds: pauseMs })
   const [queued] = yield* tx.query(
     `update runs set state = 'queued', holder = null, deadline = null,
-            next_try = $2, active_ms = active_ms + $3
+            next_try = $2, active_ms = active_ms + $3,
+            result = case when $4 then null else result end
       where id = $1
       returning usage`,
-    [run.id, DateTime.toDate(nextTry), end.activeMs],
+    [run.id, DateTime.toDate(nextTry), end.activeMs, dropped],
   )
   const { activeMs } = yield* readState(tx, task.id)
   yield* save({ activeMs: activeMs + end.activeMs })
@@ -178,6 +187,7 @@ const tryAgain = Effect.fnUntraced(function* (
       next_try: DateTime.formatIso(nextTry),
       active_ms: end.activeMs,
       usage: queued?.usage as Usage,
+      ...(dropped ? { result_dropped: true } : {}),
     },
     actor,
     run: run.id,
@@ -200,6 +210,13 @@ const outcomeOf = Effect.fnUntraced(function* (
       return yield* new RunnerInputError({
         input: 'result',
         message: 'an agent run hands in its result with submit_result',
+      })
+    }
+    // Why: the result was kept before an owner redirected the run, and the
+    // runner still has to carry the new instruction into the session.
+    if (yield* redirectPending(context, run.id)) {
+      return yield* new RedirectPendingError({
+        message: `the run ${run.id} has a redirect that the runner has not confirmed; carry it out and report the end of the next turn`,
       })
     }
     return (

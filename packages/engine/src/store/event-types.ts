@@ -156,6 +156,7 @@ const emptiedCopy = Schema.Union([
     number: steeringId,
   }),
   Schema.Struct({ what: Schema.Literal('question'), number: questionNumber }),
+  Schema.Struct({ what: Schema.Literal('answer'), number: questionNumber }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
 // The newest size of the context, as a harness reports it.
@@ -792,6 +793,53 @@ export const eventTypes = {
     content: ['text'],
     endsAttempt: false,
   }),
+  'question.answered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      text: Schema.String.annotate({
+        description: 'The answer, in the words of the person.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
+  'question.skipped': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      reason: Schema.Literals(['person']).annotate({
+        description: 'Why the question was skipped: a person skipped it.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'answer.refused': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      state: Schema.Literals(['answered', 'skipped', 'closed']).annotate({
+        description: 'The state that the question had: it was not open.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'redirect.requested': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'The new instruction of the owner.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
   'result.rejected': eventType({
     class: 'process',
     v: 1,
@@ -961,6 +1009,12 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
+      result_dropped: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
+        }),
+      ),
       usage: Usage,
       ...streamChain,
     }),
@@ -987,6 +1041,12 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
+      result_dropped: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
+        }),
+      ),
       usage: Usage,
       ...streamChain,
     }),

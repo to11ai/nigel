@@ -73,6 +73,26 @@ export const wantsRun = Effect.fnUntraced(function* (
   )
 })
 
+/**
+ * Whether the run has a steering message of the kind `redirect` that the
+ * runner has not confirmed. While it has, the run takes no result. Why not
+ * one that a removal emptied: no heartbeat hands it any more, so no runner
+ * would confirm it.
+ */
+export const redirectPending = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: string,
+) {
+  const [pending] = yield* context.tx.query(
+    `select 1 from steering
+      where run = $1 and kind = 'redirect' and delivered_at is null
+        and text <> ''
+      limit 1`,
+    [run],
+  )
+  return pending !== undefined
+})
+
 /** The states of a run whose attempt has not ended. */
 export const liveAttempt: ReadonlySet<string> = new Set(['running', 'waiting'])
 
