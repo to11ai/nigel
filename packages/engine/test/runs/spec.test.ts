@@ -3,13 +3,16 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { engine } from '../../src/engine/enter.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import type { Claim } from '../../src/runs/claim.ts'
+import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
 import { isObject } from '../../src/store/structure.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { withTask } from '../../src/store/with-task.ts'
 import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { claim, claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
@@ -338,7 +341,10 @@ describe('a definition that passes its check', () => {
               })
               assert.strictEqual(reply?.task, id)
               const [spec] = yield* eventsOfType(id, 'run.spec')
-              return Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
+              return {
+                project,
+                size: Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8'),
+              }
             })
           // Fills the event up to 17 bytes below its limit with as many
           // values of the stage as fit, and the rest in B. Why 17: the check
@@ -354,17 +360,58 @@ describe('a definition that passes its check', () => {
           // of 11.
           const prompt =
             kind === 'agent' ? 21 - 11 + (1 * 21 + 100 + 50) * (21 + 3) : 0
-          const none = yield* recorded('none', 0, 2)
-          const each = (yield* recorded('one', 1, 2)) - none
+          const none = (yield* recorded('none', 0, 2)).size
+          const each = (yield* recorded('one', 1, 2)).size - none
           // The list reference takes 102 bytes including its comma. An
           // action also needs the events key and brackets, but no comma
           // before its first cursor.
           const files = 102 + 200 * 24 + (kind === 'action' ? 11 : 0)
           const gap = limit - 17 - prompt - files - none
           const count = Math.floor(gap / each)
-          assert.strictEqual(
-            yield* recorded('full', count, 2 + gap - count * each),
-            limit - 17 - prompt - files,
+          const full = yield* recorded('full', count, 2 + gap - count * each)
+          assert.strictEqual(full.size, limit - 17 - prompt - files)
+          // Claim the same definition with all paths taken, each at its limit.
+          const { id } = yield* createTask(newTask(full.project))
+          const expected = Array.from({ length: 200 }, (_, index) => ({
+            path: String(index).padStart(500, 'x'),
+            digest: index.toString(16).padStart(64, '0'),
+            size: index,
+          }))
+          yield* withTask(id, ({ append }) =>
+            Effect.forEach(
+              expected,
+              (file) =>
+                append({
+                  type: 'artifact.added',
+                  actor: engine,
+                  trust: kind === 'agent' ? 'agent' : 'external',
+                  payload: { ...file, stage: 'check' },
+                }),
+              { discard: true },
+            ),
+          )
+          const reply = yield* claim({ harnesses: { 'claude-code': largest } })
+          assert.strictEqual(reply?.task, id)
+          assert.deepStrictEqual(reply?.spec.files, expected)
+          const [spec] = yield* eventsOfType(id, 'run.spec')
+          const payload = spec?.payload as {
+            files: { digest: string }
+            events: string[]
+          }
+          assert.isAtMost(
+            Buffer.byteLength(JSON.stringify(payload), 'utf8'),
+            limit,
+          )
+          const stored = yield* readContent(
+            yield* Database,
+            id,
+            payload.files.digest,
+          )
+          assert.deepStrictEqual(JSON.parse(stored), expected)
+          const attached = yield* eventsOfType(id, 'artifact.added')
+          assert.deepStrictEqual(
+            payload.events.slice(kind === 'agent' ? 1 : 0),
+            attached.map((e) => e.cursor),
           )
           // 64 bytes more, and the check refuses the stage: it stops close
           // to where the claim still fits. The rest is the number of the
