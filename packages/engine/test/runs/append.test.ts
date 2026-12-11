@@ -225,6 +225,19 @@ describe('a batch of a runner', () => {
         },
       },
     ],
+    [
+      'a member that the attempt fills, sent above 2 MB',
+      {
+        type: 'run.tools',
+        payload: {
+          runner: Array.from(
+            { length: defaults.thread.payload / 1024 + 1 },
+            () => 'x'.repeat(1024),
+          ),
+          servers: [],
+        },
+      },
+    ],
   ] as const)(
     'refuses the whole batch for %s, and names the event',
     ([, refused]) =>

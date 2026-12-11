@@ -111,9 +111,13 @@ const checkBatch = Effect.fnUntraced(function* (batch: Batch) {
     // change builds the form only of an event that is not. An empty runner
     // stands for the one that the attempt fills in, which is longer.
     const sent = filled(event, '', batch.attempt)
-    const over = overLimit(event.type, sent, (limit) =>
-      canonicalExceeds(sent, limit),
-    )
+    const over =
+      overLimit(event.type, sent, (limit) => canonicalExceeds(sent, limit)) ??
+      // Why the payload as it was sent as well: the decode walks it whole,
+      // also a member that the attempt fills and so leaves out of `sent`.
+      (canonicalExceeds(event.payload, defaults.thread.payload)
+        ? `is larger than ${defaults.thread.payload / 1024 / 1024} MB as it was sent`
+        : undefined)
     if (over !== undefined) {
       return yield* refuse(index, `the event ${index} (${event.type}) ${over}`)
     }
