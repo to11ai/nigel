@@ -1,13 +1,14 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { decideGate, signalGate } from '../../src/engine/answer.ts'
-import { armActions } from '../../src/engine/background.ts'
+import { armActions, runAction } from '../../src/engine/background.ts'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
+import { walkTask } from '../../src/engine/walk.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
@@ -238,6 +239,76 @@ describe('a zero character in text that enters the engine', () => {
   )
 
   it.effect(
+    'refuses a change of an owner by the same input in every state of its task',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          // Each change also holds a fault that the state of the task, or
+          // a check under its lock, would refuse first.
+          const ways = [
+            [
+              'result',
+              handInResult({
+                task,
+                stage: 'plan',
+                result: { plan: zero },
+                comment: 'Found in the CI log of the branch.',
+                actor: alice,
+              }),
+            ],
+            ['stage', moveTask({ task, stage: zero, ...who })],
+            [
+              'digest',
+              signalGate({
+                task,
+                gate: 'no_such_gate',
+                digest: zero,
+                payload: {},
+                ...who,
+                board: 'api',
+                shown: 'client',
+              }),
+            ],
+            [
+              'note',
+              decideGate({
+                task,
+                gate: 'plan_approval',
+                decision: 'approved',
+                note: zero,
+                writer: 'agent',
+                actor: { kind: 'agent', id: 'planner' },
+                board: 'api',
+                shown: 'client',
+              }),
+            ],
+          ] as const
+          const refusals = Effect.forEach(ways, ([, change]) =>
+            Effect.map(refusalOf(change), (refused) => {
+              const { _tag, input, errors } = refused as Partial<Rejected> & {
+                readonly _tag: string
+                readonly input: string
+              }
+              return { _tag, input, paths: errors?.map(({ path }) => path) }
+            }),
+          )
+          const expected: ReadonlyArray<object> = ways.map(([input]) => ({
+            _tag: 'TaskRefusedError',
+            input,
+            paths: input === 'result' ? ['/plan'] : undefined,
+          }))
+          assert.deepStrictEqual(yield* refusals, expected, 'open')
+          yield* cancelTask({ task, ...who })
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(yield* refusals, expected, 'cancelled')
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect(
     'refuses a result by hand with the path of the text that holds it',
     () =>
       withStore(() =>
@@ -322,6 +393,11 @@ describe('a zero character in text that enters the engine', () => {
             ['move', moveTask({ task: zero, stage: 'plan', ...who })],
             ['cancel', cancelTask({ task: zero, ...who })],
             ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+            ['walk', walkTask(zero)],
+            [
+              'run action',
+              runAction({ task: zero, kind: 'unblock', key: 'tsk_x' }),
+            ],
             ['remove', removePayload(zero, first?.cursor ?? '', 'r', alice)],
             ['read', readThread(database, zero)],
             ['head', threadHead(database, zero)],
@@ -359,6 +435,10 @@ describe('a zero character in text that enters the engine', () => {
               what: 'content',
             })
           }
+          // The key of an action names no row, as a row that is not there.
+          assert.isFalse(
+            yield* runAction({ task, kind: 'expire', key: zero, attempts: 0 }),
+          )
           assert.isUndefined(yield* activeDefinition(database, zero))
           // It names the raw transcript of no attempt either.
           yield* transcriptDeleted(zero, 1)

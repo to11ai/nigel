@@ -1,14 +1,16 @@
 // Creating a task (see Tasks and the thread in
 // docs/design/tasks-and-process.md).
 
-import { Effect, Result } from 'effect'
+import { Effect, Result, Schema } from 'effect'
 import { listed, quoted } from '../definition/words.ts'
-import type { Actor, Trust } from '../store/event.ts'
+import type { Trust } from '../store/event.ts'
+import { InputActor, Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { withNewTask } from '../store/with-task.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf, startNamed } from './graph.ts'
+import { ownerInput } from './input.ts'
 import { lockNeeds } from './needs.ts'
 import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
@@ -17,7 +19,8 @@ import { walk } from './walk.ts'
  * Who wrote the title and the body of a task. The layer that calls knows it:
  * the API maps a user to `person` and the tool of an agent to `agent`.
  */
-export type Writer = 'person' | 'agent' | 'unknown'
+export const Writer = Schema.Literals(['person', 'agent', 'unknown'])
+export type Writer = typeof Writer.Type
 
 // The trust level of the text of each writer. Nobody that is known gives the
 // lowest level, which is the default.
@@ -28,22 +31,23 @@ export const trustOf: Record<Writer, Trust> = {
 }
 
 /** What a task is created with. */
-export interface NewTask {
+export const NewTask = Schema.Struct({
   /** The project, by its id or by its name. */
-  readonly project: string
+  project: Name.project,
   /** Masked by the layer that calls, before it calls. */
-  readonly title: string
+  title: Text,
   /** Masked by the layer that calls, before it calls. */
-  readonly body: string
-  readonly labels: ReadonlyArray<string>
+  body: Text,
+  labels: Schema.Array(Text),
   /** The stage of the top that the task starts at; `process.start` without. */
-  readonly start?: string | undefined
+  start: Schema.optional(Text),
   /** The tasks of the project that it needs, by their ids or short forms. */
-  readonly needs?: ReadonlyArray<string> | undefined
-  readonly writer: Writer
+  needs: Schema.optional(Schema.Array(Text)),
+  writer: Writer,
   /** Who caused the creation. */
-  readonly actor: Actor
-}
+  actor: InputActor,
+})
+export type NewTask = typeof NewTask.Type
 
 /** The task that a creation made. */
 export interface CreatedTask {
@@ -61,7 +65,7 @@ export interface CreatedTask {
  * no task of the project or a cancelled one are refused, and nothing is
  * written.
  */
-export const createTask = (input: NewTask) =>
+export const createTask = ownerInput(NewTask, (input) =>
   withNewTask(input.project, ({ tx, project, insert }) =>
     Effect.gen(function* () {
       yield* refuseZero(input)
@@ -127,4 +131,5 @@ export const createTask = (input: NewTask) =>
         number: context.task.number,
       } satisfies CreatedTask
     }),
-  )
+  ),
+)

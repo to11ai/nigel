@@ -3,7 +3,7 @@
 // change of the engine ends with it. It runs under the lock of the task,
 // reads only the database, and a second call appends nothing.
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import type {
   GraphStage,
   Level,
@@ -12,6 +12,7 @@ import type {
 import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { Name } from '../store/input.ts'
 import { loadDefinition, type Snapshot } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
@@ -28,6 +29,7 @@ import {
 } from './enter.ts'
 import { gateAnswer, openGate } from './gates.ts'
 import { graphOf } from './graph.ts'
+import { ownerInput } from './input.ts'
 import { wakeNeeding } from './needs.ts'
 import {
   byStage,
@@ -42,7 +44,11 @@ import {
 const live = new Set(['queued', 'running', 'waiting', 'paused'])
 
 /** Takes a task on, in a change of its own. */
-export const walkTask = (task: string) => withTask(task, walk)
+export const walkTask = ownerInput(
+  Schema.Struct({ task: Name.task }),
+  (task: string) => ({ task }),
+  ({ task }) => withTask(task, walk),
+)
 
 /**
  * Takes the task of the change on, as far as it can go by itself. After a
