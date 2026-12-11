@@ -5,6 +5,7 @@
 import { Effect, Schema } from 'effect'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
+import { AskablePeople } from '../engine/people.ts'
 import { type EngineToolReply, engineTools } from '../engine/tools.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
@@ -101,6 +102,11 @@ export const callTool = runnerInput(ToolCall, (call) =>
       })
     }
     const task = yield* taskOfRun(call.run)
+    // Why before withTask: reading who can be asked can wait.
+    const people =
+      call.tool === 'ask'
+        ? new Set(yield* (yield* AskablePeople).names(task))
+        : undefined
     return yield* withTask(task, (context) =>
       Effect.gen(function* () {
         // Why before the fence: a repeat is the same call and no later
@@ -149,6 +155,7 @@ export const callTool = runnerInput(ToolCall, (call) =>
               attempt: call.attempt,
               actor: { kind: 'agent', id: String(declared?.agent) },
               result: run.result,
+              people,
               ...(file === undefined ? {} : { file }),
             },
             call.arguments,

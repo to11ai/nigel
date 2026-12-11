@@ -24,7 +24,6 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
-import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import {
   deletedTranscripts,
   transcriptDeleted,
@@ -65,9 +64,8 @@ interface Rejected {
 
 // What an effect fails with. A test that expects a refusal fails here when
 // the call went through.
-const refusalOf = (
-  effect: Effect.Effect<unknown, unknown, Database | TransactionClock>,
-) => Effect.map(Effect.flip(effect), (error) => error as object)
+const refusalOf = <R>(effect: Effect.Effect<unknown, unknown, R>) =>
+  Effect.map(Effect.flip(effect), (error) => error as object)
 
 // Why a query: a read of a thread gives one page.
 const countOf = (task: string) =>

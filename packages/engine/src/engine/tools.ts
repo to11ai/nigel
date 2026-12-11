@@ -30,6 +30,8 @@ export interface ToolRun {
   readonly actor: Actor
   /** The valid result that the run keeps, or null. */
   readonly result: unknown
+  /** The people whom `ask` can name, read before the lock. */
+  readonly people: ReadonlySet<string> | undefined
   /** The file that the runner read for the path of the call, if it read one. */
   readonly file?: ReadFile
 }
@@ -67,7 +69,7 @@ export type EngineToolReply =
   | { readonly ok: true; readonly task: TaskView }
   | {
       readonly ok: false
-      readonly fault: 'arguments' | 'limit' | 'result_kept'
+      readonly fault: 'arguments' | 'limit' | 'result_kept' | 'cannot_be_asked'
       readonly message: string
     }
 
@@ -573,15 +575,17 @@ const remember = toolArguments(
  */
 const ask = toolArguments(
   Schema.Struct({
-    questions: Schema.Array(Schema.Struct({ text: Text })).check(
-      Schema.isMinLength(1),
-    ),
+    questions: Schema.Array(
+      Schema.Struct({ text: Text, to: Schema.optionalKey(Schema.Array(Text)) }),
+    ).check(Schema.isMinLength(1)),
   }),
-  'ask takes questions, a list of one or more questions, each an object with a text',
+  'ask takes questions, a list of one or more questions, each with text and optionally to, a list of names without repeats',
   Effect.fnUntraced(function* (context, run, args) {
-    const asked = args.questions.map((question) => question.text)
-    const questions = asked.map((text) => text.toWellFormed())
-    const empty = questions.indexOf('')
+    const questions = args.questions.map(({ text, to }) => ({
+      text: text.toWellFormed(),
+      to: to?.map((name) => name.toWellFormed()),
+    }))
+    const empty = questions.findIndex(({ text }) => text === '')
     if (empty >= 0) {
       return refused(
         'arguments',
@@ -589,12 +593,29 @@ const ask = toolArguments(
       )
     }
     const { questionBytes } = defaults.tools
-    const long = questions.findIndex((text) => bytes(text) > questionBytes)
+    const long = questions.findIndex(({ text }) => bytes(text) > questionBytes)
     if (long >= 0) {
       return refused(
         'limit',
         `A question holds at most ${questionBytes / 1024} KB of text, and questions[${long}] holds more. Shorten it.`,
       )
+    }
+    for (const [index, { to }] of questions.entries()) {
+      if (to === undefined) continue
+      if (to.length === 0)
+        return refused(
+          'arguments',
+          `questions[${index}].to names nobody. Leave out to for a question for anyone.`,
+        )
+      const seen = new Set<string>()
+      for (const name of to) {
+        if (seen.has(name))
+          return refused(
+            'arguments',
+            `questions[${index}].to names ${name} twice. Name each person once.`,
+          )
+        seen.add(name)
+      }
     }
     // Why: a result wins over a question, so the question would be skipped at
     // once.
@@ -603,6 +624,14 @@ const ask = toolArguments(
         'result_kept',
         'The run keeps a valid result, and a result wins over a question. End your turn, or hand in another result.',
       )
+    }
+    for (const [index, { to }] of questions.entries()) {
+      const unknown = to?.find((name) => !run.people?.has(name))
+      if (unknown !== undefined)
+        return refused(
+          'cannot_be_asked',
+          `questions[${index}].to names ${unknown}, who cannot be asked. Name only people who can comment on the task, or leave out to.`,
+        )
     }
     const { tx, task, append, save } = context
     // Why a limit for the open questions of a run and none for a call or a
@@ -625,17 +654,28 @@ const ask = toolArguments(
       'select coalesce(max(number), 0)::int as n from questions where task = $1',
       [task.id],
     )
+    const payloads = questions.map(({ text, to }, index) => ({
+      number: Number(last?.n) + index + 1,
+      text,
+      ...(to === undefined ? {} : { to }),
+    }))
+    // Why before the first insert: the names together can exceed one event.
+    for (const payload of payloads) {
+      if (payload.to === undefined) continue
+      const over = yield* tooLarge(payload)
+      if (over) return over
+    }
     const numbers: Array<number> = []
-    for (const text of questions) {
-      const number = Number(last?.n) + numbers.length + 1
+    for (const payload of payloads) {
+      const { number, text, to } = payload
       yield* tx.query(
-        `insert into questions (task, number, run, text, state)
-       values ($1, $2, $3, $4, 'open')`,
-        [task.id, number, run.id, text],
+        `insert into questions (task, number, run, text, state, asked)
+       values ($1, $2, $3, $4, 'open', $5)`,
+        [task.id, number, run.id, text, to ?? null],
       )
       yield* append({
         type: 'question.asked',
-        payload: { number, text },
+        payload,
         actor: run.actor,
         trust: 'agent',
         run: run.id,
