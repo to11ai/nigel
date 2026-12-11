@@ -101,6 +101,8 @@ const earlier = `An earlier attempt at this stage was cut off or failed, and its
 
 The thread shows these tool calls of the earlier attempts as started and not ended. The list can miss the last ones, because a runner that was cut off could not report them:`
 
+const pausedBefore = `A session of this stage ended while it waited for answers to its questions. Everything that you need from it stands in this text.`
+
 // The line of an open tool call: its kind and its title on one line, cut
 // at its limit, whose last character then says that it was cut.
 const callLine = (kind: string, title: string) => {
@@ -125,7 +127,8 @@ const callLine = (kind: string, title: string) => {
  * event of each, and an entry can hold many attempts of 50,000 calls each.
  * A call whose payload was removed keeps its kind from the structure that
  * the removal kept, says that its title was removed, and its event is not
- * listed.
+ * listed. When an attempt of the entry ended in a pause, the part first says
+ * that a session ended while it waited for answers.
  */
 const earlierAttempts = Effect.fnUntraced(function* (
   tx: Statements,
@@ -144,6 +147,18 @@ const earlierAttempts = Effect.fnUntraced(function* (
     [task.id, run],
   )
   if (started === undefined) return undefined
+  // Whether an attempt of the entry ended in a pause.
+  const [paused] = yield* tx.query(
+    `select 1 from events e
+       join runs r on r.id = e.run
+       join runs own on own.id = $2
+      where e.task = $1 and r.stage = own.stage and r.entry = own.entry
+        and (e.type = 'run.paused'
+             or (e.type = 'run.lease_expired'
+                 and e.payload ->> 'outcome' = 'paused'))
+      limit 1`,
+    [task.id, run],
+  )
   // The last event of each call of each attempt of the entry. A removed
   // payload is a mark that names its payload.removed, which keeps the
   // structure: the id, the kind and the status of the call. A removed
@@ -203,6 +218,7 @@ const earlierAttempts = Effect.fnUntraced(function* (
     entries: [
       {
         texts: [
+          ...(paused === undefined ? [] : [person(pausedBefore)]),
           person(earlier),
           ...(left > 0
             ? [

@@ -8,6 +8,7 @@ import type { Actor, Trust } from '../store/event.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
+import { endAtTaskLimit, taskTimeUsedUp } from './end-run.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
 import { postComment, refuseEnded } from './move.ts'
@@ -195,31 +196,38 @@ const closeQuestion = Effect.fnUntraced(function* (
  * Ends the wait of a run when none of its questions is open, in the change
  * that closed the last one, with no event of its own. A waiting run is
  * running again and gets one steering message of the kind `answers` with
- * every question of the run that closed since it began to wait. The task is
- * open when it has no open question and no open gate any more.
+ * every question of the run that closed since it began to wait. A paused
+ * run is queued again for its next attempt and gets no message, because
+ * the prompt of that attempt holds every question and every answer. The
+ * task is open when it has no open question and no open gate any more. A
+ * run that is queued again while its task has no time left fails with
+ * `budget_time`.
  */
 const endWait = Effect.fnUntraced(function* (
   context: TaskContext,
   run: string,
 ) {
   const { tx, task } = context
-  // Why only the questions of a waiting run count for the task: a move or
-  // the end of a run leaves its questions open, and no one waits for them.
+  // Why only the questions of a waiting or paused run count for the task: a
+  // move or the end of a run leaves its questions open, and no one waits for
+  // them.
   const [open] = yield* tx.query(
     `select count(*) filter (where q.run = $2)::int as of_run,
-            count(*) filter (where r.state = 'waiting')::int as of_task
+            count(*) filter (where r.state in ('waiting', 'paused'))::int
+              as of_task
        from questions q join runs r on r.task = q.task and r.id = q.run
       where q.task = $1 and q.state = 'open'`,
     [task.id, run],
   )
   if (Number(open?.of_run) > 0) return
-  const waiting = yield* tx.query(
-    `update runs set state = 'running'
-      where task = $1 and id = $2 and state = 'waiting'
-     returning id`,
+  const [ended] = yield* tx.query(
+    `update runs
+        set state = case state when 'waiting' then 'running' else 'queued' end
+      where task = $1 and id = $2 and state in ('waiting', 'paused')
+     returning state, attempt`,
     [task.id, run],
   )
-  if (waiting.length > 0) yield* tellAnswers(context, run)
+  if (ended?.state === 'running') yield* tellAnswers(context, run)
   // Why for every run: a run that does not wait gets no message, and a
   // later wait of it holds only what closed since that wait began.
   yield* tx.query(
@@ -237,6 +245,14 @@ const endWait = Effect.fnUntraced(function* (
     gates.length === 0
   ) {
     yield* context.save({ state: 'open' })
+  }
+  if (ended?.state === 'queued' && (yield* taskTimeUsedUp(context))) {
+    yield* endAtTaskLimit(context, {
+      run,
+      attempt: Number(ended.attempt),
+      activeMs: 0,
+      afterEnd: true,
+    })
   }
 })
 

@@ -3,9 +3,11 @@ import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask, raiseBudget } from '../../src/engine/move.ts'
+import { answerQuestion } from '../../src/engine/questions.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
+import { pauseAttempt } from '../../src/runs/pause.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
@@ -15,7 +17,7 @@ import {
   newTask,
   withProcess,
 } from '../helpers/engine.ts'
-import { report, submit } from '../helpers/runner.ts'
+import { call, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -534,6 +536,65 @@ describe('a run that is queued again', () => {
             (yield* foldTask(yield* Database, id)).runs[held.run],
             { timeLimitOf: 'task' },
           )
+        }),
+      ),
+  )
+})
+
+describe('a paused run', () => {
+  // A task whose run of `plan` asked one question and was paused after
+  // `activeMs`, and then got its answer.
+  const pausedAfter = (activeMs: number) =>
+    Effect.gen(function* () {
+      const { project } = yield* applyBudgets({
+        project: 'budget: { duration: 1h }',
+        planner: 'budget: { duration: 45m }',
+      })
+      const { id } = yield* createTask(newTask(project))
+      const plan = yield* claimOf(id)
+      yield* call(plan, 'ask', { questions: [{ text: 'Which port?' }] })
+      yield* pauseAttempt({ ...plan, activeMs, reason: 'warm_period' })
+      yield* answerQuestion({
+        task: id,
+        question: 1,
+        text: '8080.',
+        writer: 'person',
+        actor: alice,
+      })
+      return { id, plan }
+    })
+
+  it.effect(
+    'gets the whole time of a run for its next attempt, bounded by what the task has left',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, plan } = yield* pausedAfter(minutes(10))
+          const next = yield* claimOf(id)
+          assert.deepInclude(next, { run: plan.run, attempt: 2 })
+          assert.deepInclude(next.spec, {
+            timeLimitMs: minutes(45),
+            timeLimitOf: 'run',
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'that is queued again while its task has no time left fails with budget_time',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, plan } = yield* pausedAfter(minutes(60))
+          assert.deepInclude(yield* runRowOf(plan.run), {
+            state: 'failed',
+            reason: 'budget_time',
+            time_limit_of: 'task',
+          })
+          assert.deepInclude(yield* taskRowOf(id), {
+            state: 'needs_decision',
+            reason: 'budget_time',
+          })
         }),
       ),
   )

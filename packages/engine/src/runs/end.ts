@@ -126,8 +126,9 @@ const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])
 // for its next try, and appends `run.retried`; the task adds the active
 // time. The pause doubles with each such end of the run, up to the longest.
 // It gives false, and writes nothing, for another reason and once the time
-// since the first such end, which the thread holds, has reached the limit:
-// the run then ends with its reason. When the task has no time left after
+// since the first such end, which the thread holds, has reached the limit.
+// The run then ends with its reason. A pause of the run sets the count and
+// the first such end back: only the ends after the last pause count. When the task has no time left after
 // the attempt, the run fails with `budget_time` here, and it gives true. A
 // result that the run kept while a redirect of it has not reached the agent
 // is dropped, and `result_dropped` says so.
@@ -142,7 +143,13 @@ const tryAgain = Effect.fnUntraced(function* (
   const { tx, task, at, save, append } = context
   const [before] = yield* tx.query(
     `select count(*)::int as tries, min(at) as since from events
-      where task = $1 and run = $2 and type = 'run.retried'`,
+      where task = $1 and run = $2 and type = 'run.retried'
+        and position > (
+          select coalesce(max(position), 0) from events
+           where task = $1 and run = $2
+             and (type = 'run.paused'
+                  or (type = 'run.lease_expired'
+                      and payload ->> 'outcome' = 'paused')))`,
     [task.id, run.id],
   )
   const tries = Number(before?.tries ?? 0)

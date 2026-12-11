@@ -1,0 +1,171 @@
+// The end of an attempt that waits for answers is a pause: it ends the
+// attempt and not the run (see Waiting and continuing in
+// docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
+
+import { Effect, Schema } from 'effect'
+import { endAtTaskLimit, taskTimeUsedUp } from '../engine/end-run.ts'
+import { engine } from '../engine/enter.ts'
+import { readState } from '../engine/state.ts'
+import type { Usage } from '../store/event-types.ts'
+import { Name } from '../store/input.ts'
+import type { TaskContext } from '../store/with-task.ts'
+import { PauseRefusedError, RunnerInputError } from './errors.ts'
+import { type LockedRun, withAttempt } from './fence.ts'
+import { runnerInput } from './input.ts'
+
+const AttemptPause = Schema.Struct({
+  run: Name.run,
+  attempt: Schema.Number,
+  /** The active time of the attempt in milliseconds. */
+  activeMs: Schema.Number,
+  /**
+   * Why the runner ends the attempt: its warm period ended, or a claimed
+   * run needs its place.
+   */
+  reason: Schema.Literals(['warm_period', 'place']),
+})
+
+export type AttemptPause = typeof AttemptPause.Type
+
+/**
+ * Reports the pause of an attempt that still waits, through the fence:
+ * `run.paused` with the reason, the active time and the usage of the
+ * attempt ends it (`recordPause`). An attempt that does not still wait is
+ * a `PauseRefusedError`: it stays alive, and nothing is written.
+ */
+export const pauseAttempt = runnerInput(AttemptPause, (pause) =>
+  Effect.gen(function* () {
+    if (!Number.isSafeInteger(pause.activeMs) || pause.activeMs < 0) {
+      return yield* new RunnerInputError({
+        input: 'active_ms',
+        message: 'the active time is a whole number of milliseconds, 0 or more',
+      })
+    }
+    return yield* withAttempt(pause.run, pause.attempt, (context, run) =>
+      Effect.gen(function* () {
+        if (!(yield* stillWaits(context, run))) {
+          return yield* new PauseRefusedError({
+            why: 'not_waiting',
+            message: `the attempt ${pause.attempt} of the run ${run.id} does not wait for answers`,
+          })
+        }
+        yield* recordPause(context, {
+          run: run.id,
+          attempt: pause.attempt,
+          runner: String(run.holder),
+          activeMs: pause.activeMs,
+          ending: { type: 'run.paused', reason: pause.reason },
+        })
+      }),
+    )
+  }),
+)
+
+/**
+ * Whether the live attempt of the run still waits: its run waits, or it
+ * runs again while the message of the answers that ended the wait is not
+ * confirmed and it keeps no valid result. Why the second case: an answer
+ * can cross the end of the warm period, and the attempt did no work since
+ * it waited.
+ */
+export const stillWaits = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: LockedRun,
+) {
+  if (run.state === 'waiting') return true
+  if (run.state !== 'running' || run.result !== null) return false
+  const [unconfirmed] = yield* context.tx.query(
+    `select 1 from steering
+      where run = $1 and kind = 'answers' and delivered_at is null
+      limit 1`,
+    [run.id],
+  )
+  return unconfirmed !== undefined
+})
+
+/** How an attempt that still waits ended. */
+export type PauseEnding =
+  | {
+      readonly type: 'run.paused'
+      readonly reason: 'warm_period' | 'place' | 'released'
+    }
+  | {
+      readonly type: 'run.lease_expired'
+      readonly reason: 'deadline' | 'runner_gone'
+    }
+
+/**
+ * Pauses a run whose live attempt still waits, in the change of its task:
+ * the run has no holder and no deadline, adds the active time, and its lost
+ * attempts, its give-backs and its time for a next try are set back. Why:
+ * they bound a run that fails again and again by itself, and between two
+ * pauses stands the answer of a person. The run is `paused` while a
+ * question of it is open, and `queued` at once otherwise. The task adds the
+ * active time, and the event of the ending carries it with the usage of the
+ * attempt and ends the attempt. A run that is queued again while its task
+ * has no time left fails with `budget_time`. The caller has checked that
+ * the attempt still waits.
+ */
+export const recordPause = Effect.fnUntraced(function* (
+  context: TaskContext,
+  pause: {
+    readonly run: string
+    readonly attempt: number
+    readonly runner: string
+    readonly activeMs: number
+    readonly ending: PauseEnding
+  },
+) {
+  const { tx, task, save, append } = context
+  const [paused] = yield* tx.query(
+    `update runs set holder = null, deadline = null, next_try = null,
+            lost_attempts = 0, give_backs = 0, active_ms = active_ms + $3,
+            state = case when exists (
+                           select 1 from questions
+                            where task = $2 and run = $1 and state = 'open')
+                         then 'paused' else 'queued' end
+      where id = $1
+      returning state, usage`,
+    [pause.run, task.id, pause.activeMs],
+  )
+  const { activeMs } = yield* readState(tx, task.id)
+  yield* save({ activeMs: activeMs + pause.activeMs })
+  const usage = paused?.usage as Usage
+  const { ending } = pause
+  yield* append(
+    ending.type === 'run.paused'
+      ? {
+          type: 'run.paused',
+          payload: {
+            runner: pause.runner,
+            reason: ending.reason,
+            active_ms: pause.activeMs,
+            usage,
+          },
+          actor: { kind: 'runner', id: pause.runner },
+          run: pause.run,
+          attempt: pause.attempt,
+        }
+      : {
+          type: 'run.lease_expired',
+          payload: {
+            runner: pause.runner,
+            reason: ending.reason,
+            outcome: 'paused',
+            active_ms: pause.activeMs,
+            usage,
+          },
+          actor: engine,
+          run: pause.run,
+          attempt: pause.attempt,
+        },
+  )
+  if (paused?.state === 'queued' && (yield* taskTimeUsedUp(context))) {
+    yield* endAtTaskLimit(context, {
+      run: pause.run,
+      attempt: pause.attempt,
+      activeMs: 0,
+      afterEnd: true,
+    })
+  }
+})

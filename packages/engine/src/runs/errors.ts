@@ -48,3 +48,12 @@ export class RedirectPendingError extends Schema.TaggedError<RedirectPendingErro
   'RedirectPendingError',
   { message: Schema.String },
 ) {}
+
+/**
+ * A report of a pause for an attempt that does not wait for answers. The
+ * attempt stays alive, and nothing was written.
+ */
+export class PauseRefusedError extends Schema.TaggedError<PauseRefusedError>()(
+  'PauseRefusedError',
+  { why: Schema.Literal('not_waiting'), message: Schema.String },
+) {}

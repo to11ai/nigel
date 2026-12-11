@@ -193,7 +193,7 @@ The rule is in [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)
 
 ```ts
 type TaskState = 'open' | 'blocked' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
-type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
+type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'   // waiting: an attempt holds the run and a question of it is open. paused: no attempt holds it and a question of it is open. The event that closes the last open question makes a waiting run running and a paused run queued again
 type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired' | 'closed'   // expired: its timeout passed, or its subject was removed. closed: a move or a cancel ended the entry while the gate was open. A gate with `count` (from 0.2) stays open until its last approval
 type QuestionState = 'open' | 'answered' | 'skipped' | 'closed' | 'expired'   // closed: as for a gate. task.moved and task.cancelled name what they closed. expired (from 0.3): its timeout passed
 
@@ -207,7 +207,7 @@ type Trust = 'person' | 'agent' | 'external'
 type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.retried' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
-  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended' | 'run.over'
+  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.paused' | 'run.ended' | 'run.over'   // run.paused ends an attempt that waited for answers, with the reason warm_period, place or released; run.lease_expired takes the outcome paused for such an attempt
   | 'permission.decided'
   | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'

@@ -18,6 +18,7 @@ import { type TaskContext, withTask } from '../store/with-task.ts'
 import { recordOver } from './confirm.ts'
 import { liveAttempt, lockRun, redirectPending } from './fence.ts'
 import { runnerInput } from './input.ts'
+import { recordPause, stillWaits } from './pause.ts'
 
 // How a lease ends: at its deadline, which a late check can move first, or
 // at once, because its runner is gone.
@@ -121,7 +122,8 @@ const endEach = (
 // late check, a live attempt with fewer graces than the default gets one:
 // its deadline moves to one lease from now, whether it has passed or not,
 // and the run is left alone. Otherwise the live attempt ends when its
-// deadline has still passed, or when its runner is gone. An agent run that
+// deadline has still passed, or when its runner is gone. An attempt that
+// still waits for answers is paused. Otherwise an agent run that
 // kept a valid result succeeds with it, unless a redirect of it has not
 // reached the agent. Any other agent run and a
 // repeatable action count a lost attempt and are queued again, up to the
@@ -176,6 +178,23 @@ const endLease = Effect.fnUntraced(function* (
       ],
     )
     if (graced !== undefined) return
+  }
+  // An attempt that still waits for answers is paused, and no lost attempt
+  // is counted.
+  if (yield* stillWaits(context, run)) {
+    const [due] = yield* tx.query(
+      `select reported_ms from runs
+        where id = $1 and attempt = $2 and ${condition}`,
+      [id, attempt, bound],
+    )
+    if (due === undefined) return
+    return yield* recordPause(context, {
+      run: id,
+      attempt,
+      runner: String(run.holder),
+      activeMs: Number(due.reported_ms),
+      ending: { type: 'run.lease_expired', reason: ending.reason },
+    })
   }
   const repeatable =
     run.kind === 'agent' || (yield* declaresRepeatable(context, run.stage))

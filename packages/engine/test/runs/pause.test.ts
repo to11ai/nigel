@@ -1,0 +1,565 @@
+import { assert, describe, it } from '@effect/vitest'
+import { DateTime, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
+import type { RunSpec } from '../../src/definition/run-spec.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
+import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
+import { heartbeat } from '../../src/runs/heartbeat.ts'
+import { runnerGone } from '../../src/runs/leases.ts'
+import { pauseAttempt } from '../../src/runs/pause.ts'
+import { Database } from '../../src/store/database.ts'
+import { readThread } from '../../src/store/thread.ts'
+import { applyProcess, chain, newTask } from '../helpers/engine.ts'
+import { call, claim, claimed, passing, report } from '../helpers/runner.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const byAlice = { writer: 'person', actor: alice } as const
+const runner = { kind: 'runner', id: 'runner-1' } as const
+
+// A task of the chain whose run of `plan` the runner claimed, and which
+// asked the questions, in one call.
+const asking = (...questions: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const { project } = yield* applyProcess(chain)
+    const { id: task } = yield* createTask(newTask(project))
+    const attempt = yield* claimed
+    yield* call(attempt, 'ask', {
+      questions: questions.map((text) => ({ text })),
+    })
+    return { task, attempt }
+  })
+
+const threadOf = (task: string) =>
+  Effect.flatMap(Database, (db) => readThread(db, task))
+
+const countOf = (task: string) =>
+  Effect.map(threadOf(task), (events) => events.length)
+
+// The process events of a thread from a position on, with their type, the
+// payload without the members of the stream chain, the actor and the
+// attempt.
+const writtenFrom = (task: string, from: number) =>
+  Effect.map(threadOf(task), (events) =>
+    events.slice(from).map(({ type, payload, actor, attempt }) => {
+      const {
+        stream_events: _,
+        stream_hash: __,
+        ...rest
+      } = payload as Record<string, unknown>
+      return { type, payload: rest, actor, attempt }
+    }),
+  )
+
+const runRowOf = (run: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* (yield* Database).query(
+      `select state, attempt, holder, deadline, over, active_ms, lost_attempts,
+              give_backs, next_try, key, reason
+         from runs where id = $1`,
+      [run],
+    )
+    return row
+  })
+
+const taskRowOf = (task: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* (yield* Database).query(
+      'select state, reason, active_ms from tasks where id = $1',
+      [task],
+    )
+    return row
+  })
+
+const steeringOf = (run: string) =>
+  Effect.flatMap(Database, (db) =>
+    db.query(
+      `select number, kind, delivered_at is not null as delivered
+         from steering where run = $1 order by number`,
+      [run],
+    ),
+  )
+
+const promptOf = (attempt: { readonly spec: RunSpec }) =>
+  attempt.spec.kind === 'agent' ? attempt.spec.prompt : ''
+
+const paused = (reason: string, activeMs: number) => ({
+  type: 'run.paused',
+  payload: {
+    runner: 'runner-1',
+    reason,
+    active_ms: activeMs,
+    usage: { tokens: [] },
+  },
+  actor: runner,
+  attempt: 1,
+})
+
+describe('the report of a pause', () => {
+  it.effect(
+    'appends run.paused with the reason warm_period for an attempt that waits: the run is paused with no holder, the task waits and counts the active time, and no claim takes the run',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          const before = Number((yield* taskRowOf(task))?.active_ms)
+          const from = yield* countOf(task)
+          yield* pauseAttempt({
+            ...attempt,
+            activeMs: 2000,
+            reason: 'warm_period',
+          })
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            paused('warm_period', 2000),
+          ])
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'paused',
+            attempt: 1,
+            holder: null,
+            deadline: null,
+            over: false,
+            active_ms: '2000',
+          })
+          assert.deepInclude(yield* taskRowOf(task), {
+            state: 'waiting',
+            active_ms: String(before + 2000),
+          })
+          // The attempt is over: a heartbeat finds it ended.
+          assert.deepInclude(
+            (yield* heartbeat({
+              attempts: [{ ...attempt, activeMs: 2000 }],
+            }))[0],
+            { alive: false, why: 'ended' },
+          )
+          assert.isUndefined(yield* claim())
+          const folded = yield* foldTask(yield* Database, task)
+          assert.deepInclude(folded.runs[attempt.run], {
+            state: 'paused',
+            holder: null,
+          })
+          assert.strictEqual(folded.state, 'waiting')
+        }),
+      ),
+  )
+
+  it.effect(
+    'names the reason place when a claimed run needs the place of the attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          const from = yield* countOf(task)
+          yield* pauseAttempt({ ...attempt, activeMs: 0, reason: 'place' })
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            paused('place', 0),
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'is refused with not_waiting for an attempt that does not wait, and the attempt stays alive',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(newTask(project))
+          const attempt = yield* claimed
+          const from = yield* countOf(task)
+          assert.deepInclude(
+            yield* Effect.flip(
+              pauseAttempt({ ...attempt, activeMs: 1, reason: 'warm_period' }),
+            ),
+            { _tag: 'PauseRefusedError', why: 'not_waiting' },
+          )
+          assert.strictEqual(yield* countOf(task), from)
+          assert.deepInclude(
+            (yield* heartbeat({ attempts: [{ ...attempt, activeMs: 1 }] }))[0],
+            { alive: true },
+          )
+          // A run whose answers reached the agent does not wait any more.
+          yield* call(attempt, 'ask', { questions: [{ text: 'Which port?' }] })
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          const [beat] = yield* heartbeat({
+            attempts: [{ ...attempt, activeMs: 1 }],
+          })
+          const ids =
+            beat?.alive === true ? beat.steering.map(({ id }) => id) : []
+          yield* heartbeat({
+            attempts: [{ ...attempt, activeMs: 1, confirmed: ids }],
+          })
+          assert.deepInclude(
+            yield* Effect.flip(
+              pauseAttempt({ ...attempt, activeMs: 1, reason: 'warm_period' }),
+            ),
+            { _tag: 'PauseRefusedError', why: 'not_waiting' },
+          )
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'running',
+          })
+        }),
+      ),
+  )
+})
+
+describe('the end of an attempt that waits', () => {
+  it.effect(
+    'is a pause at a give-back: run.paused with the reason released and no run.released, and no give-back counts',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          const from = yield* countOf(task)
+          yield* giveBack({ ...attempt, activeMs: 3000 })
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            paused('released', 3000),
+          ])
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'paused',
+            holder: null,
+            give_backs: 0,
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'is a pause at its deadline: run.lease_expired with the outcome paused, and no lost attempt counts',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          yield* heartbeat({ attempts: [{ ...attempt, activeMs: 4000 }] })
+          const from = yield* countOf(task)
+          yield* passing('2 minutes')
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            {
+              type: 'run.lease_expired',
+              payload: {
+                runner: 'runner-1',
+                reason: 'deadline',
+                outcome: 'paused',
+                active_ms: 4000,
+                usage: { tokens: [] },
+              },
+              actor: { kind: 'engine', id: 'engine' },
+              attempt: 1,
+            },
+          ])
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'paused',
+            holder: null,
+            deadline: null,
+            lost_attempts: 0,
+            active_ms: '4000',
+          })
+          assert.strictEqual((yield* taskRowOf(task))?.state, 'waiting')
+        }),
+      ),
+  )
+
+  it.effect(
+    'is a pause at once when its runner is gone, and a restart loses no question',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          const from = yield* countOf(task)
+          yield* runnerGone('runner-1')
+          assert.deepInclude((yield* writtenFrom(task, from))[0], {
+            type: 'run.lease_expired',
+            payload: {
+              runner: 'runner-1',
+              reason: 'runner_gone',
+              outcome: 'paused',
+              active_ms: 0,
+              usage: { tokens: [] },
+            },
+          })
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'paused',
+            lost_attempts: 0,
+          })
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          assert.deepInclude(yield* claimed, { run: attempt.run, attempt: 2 })
+        }),
+      ),
+  )
+})
+
+describe('a pause', () => {
+  it.effect(
+    'sets back the lost attempts and the give-backs, so a run that lost an attempt before can lose another',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimed
+          yield* passing('2 minutes')
+          assert.deepInclude(yield* runRowOf(first.run), { lost_attempts: 1 })
+          const second = yield* claimed
+          yield* giveBack({ ...second, activeMs: 0 })
+          const third = yield* claimed
+          assert.deepInclude(yield* runRowOf(first.run), {
+            lost_attempts: 1,
+            give_backs: 1,
+          })
+          yield* call(third, 'ask', { questions: [{ text: 'Which port?' }] })
+          yield* pauseAttempt({ ...third, activeMs: 0, reason: 'warm_period' })
+          assert.deepInclude(yield* runRowOf(first.run), {
+            lost_attempts: 0,
+            give_backs: 0,
+          })
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          // Without the pause, this second lost attempt would fail the run.
+          yield* claimed
+          yield* passing('2 minutes')
+          assert.deepInclude(yield* runRowOf(first.run), {
+            state: 'queued',
+            lost_attempts: 1,
+          })
+          const folded = yield* foldTask(yield* Database, task)
+          assert.deepInclude(folded.runs[first.run], {
+            lostAttempts: 1,
+            giveBacks: 0,
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'sets back the tries and the window of a run that could not run',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimed
+          yield* report(first, { state: 'failed', reason: 'could_not_run' }, 0)
+          yield* TestClock.adjust('10 seconds')
+          const second = yield* claimed
+          yield* call(second, 'ask', { questions: [{ text: 'Which port?' }] })
+          yield* pauseAttempt({ ...second, activeMs: 0, reason: 'warm_period' })
+          // Longer than the window of 30 min since the first such end.
+          yield* TestClock.adjust('40 minutes')
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          const third = yield* claimed
+          const from = yield* countOf(task)
+          yield* report(third, { state: 'failed', reason: 'could_not_run' }, 0)
+          // The first pause again: 10 s, and the run is not failed.
+          const [retried] = yield* writtenFrom(task, from)
+          assert.strictEqual(retried?.type, 'run.retried')
+          assert.strictEqual(
+            Date.parse(String(retried?.payload.next_try)) -
+              DateTime.toEpochMillis(yield* DateTime.now),
+            10_000,
+          )
+          assert.deepInclude(yield* runRowOf(first.run), { state: 'queued' })
+        }),
+      ),
+  )
+})
+
+describe('the last answer of a paused run', () => {
+  it.effect(
+    'queues the same run again with the same entry and key, writes no steering row, opens the task, and the next prompt says that a session ended while it waited',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?', 'Which host?')
+          const { key } = (yield* runRowOf(attempt.run)) as { key: string }
+          yield* pauseAttempt({
+            ...attempt,
+            activeMs: 0,
+            reason: 'warm_period',
+          })
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          // Not the last open question: the run stays paused.
+          assert.deepInclude(yield* runRowOf(attempt.run), { state: 'paused' })
+          assert.isUndefined(yield* claim())
+          yield* skipQuestion({ task, question: 2, ...byAlice })
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'queued',
+            key,
+          })
+          assert.strictEqual((yield* taskRowOf(task))?.state, 'open')
+          assert.deepStrictEqual(yield* steeringOf(attempt.run), [])
+          const folded = yield* foldTask(yield* Database, task)
+          assert.deepInclude(folded.runs[attempt.run], { state: 'queued' })
+          assert.strictEqual(folded.state, 'open')
+          const next = yield* claimed
+          assert.deepInclude(next, { run: attempt.run, attempt: 2 })
+          const prompt = promptOf(next)
+          assert.include(prompt, '# Earlier attempts')
+          assert.include(prompt, 'ended while it waited for answers')
+        }),
+      ),
+  )
+
+  it.effect('gives a prompt without that line after a lost attempt', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        yield* createTask(newTask(project))
+        yield* claimed
+        yield* passing('2 minutes')
+        const prompt = promptOf(yield* claimed)
+        assert.include(prompt, '# Earlier attempts')
+        assert.notInclude(prompt, 'ended while it waited for answers')
+      }),
+    ),
+  )
+})
+
+describe('an answer that crosses the report of a pause', () => {
+  it.effect(
+    'queues the run at once when the answer comes first: the attempt still waits while the answers are not confirmed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          assert.deepInclude(yield* runRowOf(attempt.run), { state: 'running' })
+          // The runner was handed the answers and did not carry them out.
+          yield* heartbeat({ attempts: [{ ...attempt, activeMs: 0 }] })
+          const from = yield* countOf(task)
+          yield* pauseAttempt({
+            ...attempt,
+            activeMs: 500,
+            reason: 'warm_period',
+          })
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            paused('warm_period', 500),
+          ])
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'queued',
+            holder: null,
+          })
+          // The message is not handed again to the next attempt.
+          assert.deepStrictEqual(yield* steeringOf(attempt.run), [
+            { number: 1, kind: 'answers', delivered: true },
+          ])
+          assert.strictEqual((yield* taskRowOf(task))?.state, 'open')
+          assert.deepInclude(yield* claimed, { run: attempt.run, attempt: 2 })
+        }),
+      ),
+  )
+
+  it.effect('queues the run at the answer when the report comes first', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* asking('Which port?')
+        yield* pauseAttempt({
+          ...attempt,
+          activeMs: 500,
+          reason: 'warm_period',
+        })
+        yield* answerQuestion({ task, question: 1, text: '8080.', ...byAlice })
+        assert.deepInclude(yield* runRowOf(attempt.run), { state: 'queued' })
+        assert.deepStrictEqual(yield* steeringOf(attempt.run), [])
+        assert.deepInclude(yield* claimed, { run: attempt.run, attempt: 2 })
+      }),
+    ),
+  )
+
+  it.effect(
+    'is no pause when the run kept a valid result after the answers',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          yield* call(attempt, 'submit_result', {
+            result: { plan: 'Listen on 8080.' },
+          })
+          assert.deepInclude(
+            yield* Effect.flip(
+              pauseAttempt({ ...attempt, activeMs: 0, reason: 'warm_period' }),
+            ),
+            { _tag: 'PauseRefusedError', why: 'not_waiting' },
+          )
+        }),
+      ),
+  )
+})
+
+describe('a move and a cancel', () => {
+  for (const [named, end] of [
+    ['a move', (task: string) => moveTask({ task, stage: 'plan', ...byAlice })],
+    ['a cancel', (task: string) => cancelTask({ task, ...byAlice })],
+  ] as const) {
+    it.effect(`cancel a paused run, which is over at once, at ${named}`, () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          yield* pauseAttempt({
+            ...attempt,
+            activeMs: 700,
+            reason: 'warm_period',
+          })
+          const from = yield* countOf(task)
+          yield* end(task)
+          const ended = (yield* writtenFrom(task, from)).find(
+            (event) => event.type === 'run.ended',
+          )
+          assert.deepInclude(ended, {
+            payload: {
+              state: 'cancelled',
+              reason: named === 'a move' ? 'moved' : 'cancelled',
+              active_ms: 0,
+            },
+          })
+          assert.deepInclude(yield* runRowOf(attempt.run), {
+            state: 'cancelled',
+            over: true,
+            holder: null,
+            active_ms: '700',
+          })
+          const folded = yield* foldTask(yield* Database, task)
+          assert.deepInclude(folded.runs[attempt.run], {
+            state: 'cancelled',
+            over: true,
+          })
+        }),
+      ),
+    )
+  }
+})
