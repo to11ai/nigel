@@ -125,6 +125,16 @@ const steeringId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The id of a steering message, its number within its run.',
 })
 
+export const SteeringWay = Schema.Literals([
+  'during_turn',
+  'next_turn',
+]).annotate({
+  description:
+    'How the message arrived: it joined the running turn, or it started the next one.',
+})
+
+export type SteeringWay = typeof SteeringWay.Type
+
 // The number of a question within its task.
 const questionNumber = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(1),
@@ -1257,9 +1267,18 @@ export const eventTypes = {
     v: 1,
     // The event names the run and the attempt.
     payload: Schema.Struct({
-      ids: Schema.Array(steeringId).annotate({
+      messages: Schema.Array(
+        Schema.Struct({
+          id: steeringId,
+          kind: Schema.Literals(['answers', 'comment', 'redirect']).annotate({
+            description:
+              'What the message carried: the answers of a wait, a comment or a redirect.',
+          }),
+          way: SteeringWay,
+        }),
+      ).annotate({
         description:
-          'The ids of the steering messages that the runner confirmed, in their order.',
+          'The steering messages that the runner confirmed, in the order of their ids.',
       }),
     }),
     content: [],
