@@ -770,6 +770,36 @@ describe('the end of an attempt', () => {
       ),
   )
 
+  it.effect(
+    'refuses a malformed file or two reports for one path without ending the attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id } = yield* createTask(newTask(project))
+          const attempt = yield* claimed
+          const before = yield* countOf(id)
+          const file = { path: 'out/a', digest: 'a'.repeat(64), size: 1 }
+          for (const files of [
+            [{ ...file, digest: 'bad' }],
+            [{ ...file, size: -1 }],
+            [{ ...file, size: 1.5 }],
+            [file, { path: file.path, fault: 'secret' }],
+            [{ ...file, fault: 'missing', digest: '\0' }],
+            [{ ...file, fault: 'secret' }],
+          ] as const) {
+            assert.deepInclude(
+              yield* Effect.flip(
+                report(attempt, { state: 'succeeded', files }),
+              ),
+              { _tag: 'RunnerInputError', input: 'outcome' },
+            )
+          }
+          assert.strictEqual(yield* countOf(id), before)
+        }),
+      ),
+  )
+
   it.effect('refuses a second end of the same attempt', () =>
     withStore(() =>
       Effect.gen(function* () {

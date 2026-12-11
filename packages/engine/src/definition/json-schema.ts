@@ -5,6 +5,7 @@ import { ProjectFile } from './project.ts'
 import { SignalFile } from './signal.ts'
 import {
   DocumentArtifact,
+  FileArtifact,
   UrlArtifact,
   WrittenAgentStage,
   WrittenApprovalStage,
@@ -28,7 +29,7 @@ const kinds: Readonly<Record<string, Schema.Top>> = {
     WrittenSignalStage,
     WrittenLoopStage,
   ]),
-  Artifact: Schema.Union([UrlArtifact, DocumentArtifact]),
+  Artifact: Schema.Union([UrlArtifact, DocumentArtifact, FileArtifact]),
 }
 
 // The JSON Schema of a file type, as an editor reads it, in the dialect

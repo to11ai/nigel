@@ -170,7 +170,7 @@
               "items": {
                 "$ref": "#/$defs/Artifact"
               },
-              "description": "Links and documents that the stage shows on a board, each with url or with document."
+              "description": "Artifacts that the stage keeps, each with one of url, document and file."
             },
             "passes": {
               "type": "string",
@@ -272,7 +272,7 @@
               "items": {
                 "$ref": "#/$defs/Artifact"
               },
-              "description": "Links and documents that the stage shows on a board, each with url or with document."
+              "description": "Artifacts that the stage keeps, each with one of url, document and file."
             },
             "passes": {
               "type": "string",
@@ -524,6 +524,23 @@
           "required": [
             "document",
             "title"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string",
+              "description": "The path of a file to keep, relative to the workspace, as text."
+            },
+            "title": {
+              "type": "string",
+              "description": "The title of the file, as text."
+            }
+          },
+          "required": [
+            "file"
           ],
           "additionalProperties": false
         }

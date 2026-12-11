@@ -228,7 +228,7 @@ export const moveTask = ownerInput(TaskMove, (input) =>
         verdicts: movedVerdicts(graph, target),
         emptied: decideAll(emptied),
       })
-      yield* walk(context, target)
+      yield* walk(context, { moved: target })
     }),
   ),
 )
