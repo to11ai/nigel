@@ -6,12 +6,7 @@
 // Why plain functions: the step needs no service, and its cases are many.
 
 import { Result } from 'effect'
-import {
-  CanonicalError,
-  canonicalLimits,
-  tokenOf,
-  tooDeep,
-} from '../store/canonical.ts'
+import { CanonicalError, canonicalLimits, tooDeep } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 
@@ -158,15 +153,36 @@ const spansOf = (pattern: RegExp, text: string) => {
   return spans
 }
 
-// The text with `***` in the place of each span.
-const replaced = (
+interface Span {
+  readonly start: number
+  readonly end: number
+  // Whether the stream gave out the `***` of this span with an earlier read.
+  readonly given?: boolean
+}
+
+// The spans of the text, with its first `covered` code units in a span that
+// the stream gave out already, joined with the spans that overlap it.
+const spansAfter = (
+  pattern: RegExp,
   text: string,
-  spans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
-) => {
+  covered: number,
+): ReadonlyArray<Span> => {
+  const spans = spansOf(pattern, text)
+  if (covered === 0) return spans
+  let end = covered
+  let index = 0
+  for (; index < spans.length && (spans[index]?.start ?? 0) < end; index++) {
+    end = Math.max(end, spans[index]?.end ?? 0)
+  }
+  return [{ start: 0, end, given: true }, ...spans.slice(index)]
+}
+
+// The text with `***` in the place of each span that was not given out.
+const replaced = (text: string, spans: ReadonlyArray<Span>) => {
   let out = ''
   let from = 0
-  for (const { start, end } of spans) {
-    out += text.slice(from, start) + mask
+  for (const { start, end, given } of spans) {
+    out += text.slice(from, start) + (given ? '' : mask)
     from = end
   }
   return out + text.slice(from)
@@ -180,34 +196,27 @@ const masked = (masker: Masker, text: string) =>
 // The text, mended and masked.
 const safe = (masker: Masker, text: string) => masked(masker, mended(text))
 
-// The place of a map or a list that nests deeper than the canonical form
-// takes, with the names on the way to it changed.
-class TooDeep {
-  readonly at: string
-  constructor(at: string) {
-    this.at = at
-  }
-}
+// A value that nests deeper than the canonical form takes.
+const tooDeepMark = Symbol('too deep')
 
-// The value with `change` made to every string and every name, or the place
-// where it nests deeper than the canonical form takes. A name that would
-// become the name of another member gets U+FFFD added until it is a name of
-// its own. Why: no member is lost in silence. Why a place and no value that
-// is left as it is: the step would then give text that it did not change.
+// The value with `change` made to every string and every name, or
+// `tooDeepMark` where it nests deeper than the canonical form takes. A name
+// that would become the name of another member gets U+FFFD added until it is
+// a name of its own. Why: no member is lost in silence. Why no value that is
+// left as it is: the step would then give text that it did not change.
 const eachText = (
   value: unknown,
   change: (text: string) => string,
-  at = '',
   level = 1,
 ): unknown => {
   if (typeof value === 'string') return change(value)
   if (typeof value !== 'object' || value === null) return value
-  if (level > canonicalLimits.nesting) return new TooDeep(at)
+  if (level > canonicalLimits.nesting) return tooDeepMark
   if (Array.isArray(value)) {
     const items: Array<unknown> = []
-    for (const [index, item] of value.entries()) {
-      const inner = eachText(item, change, `${at}/${index}`, level + 1)
-      if (inner instanceof TooDeep) return inner
+    for (const item of value) {
+      const inner = eachText(item, change, level + 1)
+      if (inner === tooDeepMark) return inner
       items.push(inner)
     }
     return items
@@ -215,8 +224,8 @@ const eachText = (
   const entries: Array<readonly [string, string, unknown]> = []
   for (const [name, member] of Object.entries(value)) {
     const after = change(name)
-    const inner = eachText(member, change, `${at}/${tokenOf(after)}`, level + 1)
-    if (inner instanceof TooDeep) return inner
+    const inner = eachText(member, change, level + 1)
+    if (inner === tooDeepMark) return inner
     entries.push([name, after, inner])
   }
   const members = new Map<string, unknown>()
@@ -292,6 +301,9 @@ export const textStream = (masker: Masker): TextStream => {
   // Why `ignoreBOM`: a byte order mark is text that the command wrote.
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   let kept = ''
+  // The first code units of `kept` that lie in a span whose `***` the stream
+  // gave out already.
+  let covered = 0
   return {
     read: (input) => {
       const text = kept + mended(decoder.decode(input, { stream: true }))
@@ -306,23 +318,35 @@ export const textStream = (masker: Masker): TextStream => {
       let until = Math.max(0, text.length - (longest - 1))
       const unit = text.charCodeAt(until)
       if (unit >= 0xdc00 && unit <= 0xdfff) until -= 1
-      const spans = spansOf(pattern, text)
-      // Why from its start: a form that the next read completes can overlap
-      // a span that crosses `until`, and the two are masked as one.
+      const spans = spansAfter(pattern, text, covered)
+      // A span that the stream gave out starts at 0, so it crosses `until`
+      // also when `until` is 0.
       const crossing = spans.find(
-        ({ start, end }) => start < until && end > until,
+        ({ start, end, given }) => end > until && (start < until || given),
       )
-      if (crossing !== undefined) until = crossing.start
       kept = text.slice(until)
-      return replaced(
-        text.slice(0, until),
-        spans.filter(({ end }) => end <= until),
+      covered = crossing === undefined ? 0 : crossing.end - until
+      // Why a span that crosses `until` is given out now, and its end kept
+      // as covered: a form that the next read completes and that overlaps it
+      // is masked as one with it, and the stream keeps back no more than the
+      // longest form, however long the span grows.
+      const end = crossing?.start ?? until
+      return (
+        replaced(
+          text.slice(0, end),
+          spans.filter((span) => span.end <= end),
+        ) + (crossing === undefined || crossing.given ? '' : mask)
       )
     },
     end: () => {
-      const text = masked(masker, kept + mended(decoder.decode()))
+      const text = kept + mended(decoder.decode())
+      const out =
+        masker.pattern === undefined
+          ? text
+          : replaced(text, spansAfter(masker.pattern, text, covered))
       kept = ''
-      return text
+      covered = 0
+      return out
     },
   }
 }
@@ -346,11 +370,14 @@ export interface OutputStream {
  */
 export const outputStream = (masker: Masker, of: OutputOf): OutputStream => {
   const stream = textStream(masker)
+  // Why the command too: a definition can name a secret in it, such as a
+  // token in the address of a clone.
+  const named = { ...of, command: safe(masker, of.command) }
   const eventsOf = (text: string) =>
     text === ''
       ? []
       : pieces(text, defaults.runner.outputBytes).map((piece) =>
-          made('setup.output', { ...of, text: piece }),
+          made('setup.output', { ...named, text: piece }),
         )
   return {
     read: (input) => eventsOf(stream.read(input)),
@@ -424,20 +451,17 @@ export const toolCall = (masker: Masker, call: PayloadOf<'tool.call'>) => {
 /**
  * The arguments of a call of an engine tool, with every string and every
  * name mended and masked. Arguments that nest deeper than the canonical form
- * takes fail with a `CanonicalError` at their place, whose names are masked,
- * and give no arguments. Why: the step does not walk them whole, so it
- * cannot say that they hold no secret.
+ * takes fail with a `CanonicalError` at the root, and give no arguments.
+ * Why: the step does not walk them whole, so it cannot say that they hold
+ * no secret. Why at the root: a place inside them is written from their
+ * names, and a secret can lie across names in a form that no masking knows.
  */
 export const toolArguments = (
   masker: Masker,
   value: unknown,
 ): Result.Result<SafeArguments, CanonicalError> => {
   const changed = eachText(value, (text) => safe(masker, text))
-  // Why the place is masked whole: a value with `/` in it can lie across
-  // two names, or across a name and the places of lists.
-  return changed instanceof TooDeep
-    ? Result.fail(
-        new CanonicalError({ at: safe(masker, changed.at), message: tooDeep }),
-      )
+  return changed === tooDeepMark
+    ? Result.fail(new CanonicalError({ at: '', message: tooDeep }))
     : Result.succeed({ arguments: changed } as SafeArguments)
 }

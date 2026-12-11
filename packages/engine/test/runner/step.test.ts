@@ -322,6 +322,35 @@ describe('a stream keeps the end of each read back', () => {
     }
   })
 
+  test('a masked run that goes on across reads is given out at once and kept back no longer than the longest form', () => {
+    const stream = textStream(maskerOf(['aaaaaaaa']))
+    expect(stream.read(utf8(`x${'a'.repeat(1000)}`))).toBe('x***')
+    for (let read = 0; read < 1000; read++) {
+      expect(stream.read(utf8('a'.repeat(1000)))).toBe('')
+    }
+    expect(stream.read(utf8('aaayz'))).toBe('')
+    expect(stream.end()).toBe('yz')
+  })
+
+  test('two secrets that overlap across three reads are masked whole at every pair of splits', () => {
+    const of = maskerOf(['AAAABBBBCCCC', 'CCCCDDDDEEEE', 'EEEEFFFFGGGG'])
+    const bytes = utf8('x AAAABBBBCCCCDDDDEEEEFFFFGGGG y AAAABBBBCCCC z')
+    for (let first = 0; first <= bytes.length; first++) {
+      for (let second = first; second <= bytes.length; second++) {
+        expect(
+          streamed(
+            [
+              bytes.slice(0, first),
+              bytes.slice(first, second),
+              bytes.slice(second),
+            ],
+            of,
+          ),
+        ).toBe('x *** y *** z')
+      }
+    }
+  })
+
   test('two secrets that overlap across two reads are masked whole at every place of the split', () => {
     const of = maskerOf(['AAAABBBBCCCC', 'CCCCDDDDEEEE', 'EEEEFFFFGGGG'])
     const bytes = utf8('x AAAABBBBCCCCDDDDEEEEFFFFGGGG y')
@@ -363,12 +392,14 @@ describe('an event is cut to its size', () => {
   // A text of characters of one to four bytes, of `size` bytes in UTF-8.
   const mixedOf = (size: number) => {
     const units = ['a', 'é', '€', '😀']
-    let text = ''
-    for (let index = 0; bytesOf(text) < size; index++) {
+    const parts: Array<string> = []
+    for (let index = 0, count = 0; count < size; index++) {
       const unit = units[index % units.length] as string
-      text += bytesOf(text) + bytesOf(unit) <= size ? unit : 'a'
+      const part = count + bytesOf(unit) <= size ? unit : 'a'
+      parts.push(part)
+      count += bytesOf(part)
     }
-    return text
+    return parts.join('')
   }
 
   // Each piece holds whole characters, has at most `limit` bytes, and the
@@ -401,6 +432,23 @@ describe('an event is cut to its size', () => {
       {
         type: 'setup.output',
         payload: { ...setup, text: 'added 3 packages' },
+      },
+    ])
+  })
+
+  test('a secret in the command of output is masked', () => {
+    const stream = outputStream(masker, {
+      command: `git clone https://x:${secret}@example.com/acme/api`,
+      phase: 'setup',
+      stream: 'error',
+    })
+    const events = [...stream.read(utf8('Cloning')), ...stream.end()]
+    expect(events.map((event) => event.payload)).toEqual([
+      {
+        command: 'git clone https://x:***@example.com/acme/api',
+        phase: 'setup',
+        stream: 'error',
+        text: 'Cloning',
       },
     ])
   })
@@ -580,23 +628,25 @@ describe('what the step made has a type of its own', () => {
     },
   )
 
-  test('the place of arguments that nest too deep names no secret', () => {
+  test('arguments that nest too deep fail at the root', () => {
     let value: unknown = 'leaf'
     for (let level = 0; level <= canonicalLimits.nesting; level++) {
       value = { [secret]: value }
     }
     const stepped = toolArguments(masker, value)
     assert.isTrue(Result.isFailure(stepped))
-    if (Result.isFailure(stepped)) {
-      expect(stepped.failure.at).toContain('***')
-      expect(stepped.failure.at).not.toContain(secret)
-    }
+    if (Result.isFailure(stepped)) expect(stepped.failure.at).toBe('')
   })
 
   test.each([
     ['across two names', 'abcd/efghijkl', { abcd: { efghijkl: 0 } }],
     ['in a name with `/`', 'ab~1cdefgh', { 'ab/cdefgh': 0 }],
     ['across a name and the places of lists', 'token/0/0/0', { token: 0 }],
+    [
+      'across two names with `~`',
+      'abcd/efgh~ijkl',
+      { abcd: { 'efgh~ijkl': 0 } },
+    ],
   ])(
     'the place of arguments that nest too deep names no secret that lies %s',
     (_, secretValue, around) => {
@@ -611,8 +661,8 @@ describe('what the step made has a type of its own', () => {
       const stepped = toolArguments(maskerOf([secretValue]), value)
       assert.isTrue(Result.isFailure(stepped))
       if (Result.isFailure(stepped)) {
-        expect(stepped.failure.at).toContain('***')
-        expect(stepped.failure.at).not.toContain(secretValue)
+        expect(JSON.stringify(stepped.failure)).not.toContain(secretValue)
+        expect(stepped.failure.at).toBe('')
       }
     },
   )

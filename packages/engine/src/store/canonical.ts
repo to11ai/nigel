@@ -20,7 +20,7 @@ export const canonicalLimits = {
  * deep. `at` is the JSON pointer of that value, with U+FFFD in the place of
  * each half of a character pair and of each zero character of a name. The
  * step of the runner refuses arguments that nest too deep with it as well,
- * and masks the secrets in `at`.
+ * at the root.
  */
 export class CanonicalError extends Schema.TaggedError<CanonicalError>()(
   'CanonicalError',
