@@ -303,6 +303,9 @@ describe('a read or a change of the store that declares its input', () => {
       const { remove } = counted()
       assert.deepStrictEqual(yield* remove(removal), removal)
       assert.strictEqual(remove.input, Removal)
+      // An actor without a name may say so with undefined, as its type allows.
+      const unnamed = { ...removal, actor: { ...alice, name: undefined } }
+      assert.deepStrictEqual(yield* remove(unnamed), unnamed)
     }),
   )
 

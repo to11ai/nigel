@@ -34,7 +34,7 @@ export const BackgroundAction = Schema.Struct({
    */
   key: Text,
   /** The failed attempts of the row when a worker took it. */
-  attempts: Schema.optionalKey(Schema.Number),
+  attempts: Schema.optional(Schema.Number),
 })
 export type BackgroundAction = typeof BackgroundAction.Type
 

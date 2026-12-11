@@ -105,11 +105,15 @@ export const TextMap = <V extends Schema.Top>(value: V) =>
     ),
   )
 
-/** The actor of an input, with an id and a name that can be stored. */
+/**
+ * The actor of an input, with an id and a name that can be stored. Why a
+ * name may be undefined: a caller that has none may say so, as the type of
+ * an actor allows.
+ */
 export const InputActor = Schema.Struct({
   kind: Actor.fields.kind,
   id: Text,
-  name: Schema.optionalKey(Text),
+  name: Schema.optional(Text),
 })
 
 /**
