@@ -114,6 +114,8 @@ it.effect(
       yield* box.writeFile('src/nested/file', data)
       data.fill(0)
       assert.isTrue(yield* box.exists('src/nested'))
+      assert.isTrue(yield* box.exists('src/nested/'))
+      assert.isFalse(yield* box.exists('src/nested/file/'))
       const absolute = `${box.workspace}/src/nested/file`
       const read = yield* box.readFile(absolute, 3)
       assert.deepStrictEqual(read, bytes('€'))

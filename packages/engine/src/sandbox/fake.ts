@@ -137,7 +137,8 @@ function fakeFiles(entry: {
     const location = yield* locate(path)
     if (!location) return false
     const { name } = location
-    return folders.has(name) || files.has(name) || links.has(name)
+    if (folders.has(name)) return true
+    return !path.endsWith('/') && (files.has(name) || links.has(name))
   })
 
   const regular = Effect.fnUntraced(function* (path: string) {
@@ -262,7 +263,10 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
         }
         const path = request.env.NIGEL_RESULT_FILE
         if (path !== undefined && answer.end?.kind !== 'not_started') {
-          yield* writeResult(path, answer)
+          yield* writeResult(
+            path.startsWith('/') ? path : `${folder}/${path}`,
+            answer,
+          )
         }
         return answer.end ?? { kind: 'exited' as const, code: 0 }
       })

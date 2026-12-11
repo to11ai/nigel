@@ -205,6 +205,26 @@ it.effect(
     }),
 )
 
+it.effect('writes a relative result in the working folder of the command', () =>
+  Effect.gen(function* () {
+    const provider = yield* fakeSandboxProvider({
+      name: 'fake',
+      answer: () => ({ result: true }),
+    })
+    const box = yield* provider.create({ id: 'run' })
+    const process = yield* box.spawn(['check'], {
+      cwd: box.temp,
+      env: { NIGEL_RESULT_FILE: 'out/result' },
+    })
+    yield* process.end
+    assert.deepStrictEqual(
+      yield* box.readFile(`${box.temp}/out/result`, 4),
+      bytes('true'),
+    )
+    assert.isFalse(yield* box.exists('out/result'))
+  }),
+)
+
 it.effect(
   'writes nothing without a path or result, or after interruption',
   () =>
@@ -242,16 +262,21 @@ it.effect(
         answer: () => ({ link: '/elsewhere' }),
       })
       const box = yield* provider.create({ id: 'run' })
+      yield* box.writeFile('work/file', bytes('x'))
       const process = yield* box.spawn(['link'], {
+        cwd: 'work',
         env: { NIGEL_RESULT_FILE: 'out/link' },
       })
       yield* process.end
+      const link = 'work/out/link'
       assert.strictEqual(
-        provider.record[0]?.links.get(`${box.workspace}/out/link`),
+        provider.record[0]?.links.get(`${box.workspace}/${link}`),
         '/elsewhere',
       )
-      assert.isTrue(yield* box.exists('out/link'))
-      for (const path of ['out/link', 'out/link/file', 'out/link/../file']) {
+      assert.isFalse(yield* box.exists('out/link'))
+      assert.isTrue(yield* box.exists(link))
+      assert.isFalse(yield* box.exists(`${link}/`))
+      for (const path of [link, `${link}/file`, `${link}/../file`]) {
         const read = yield* Effect.flip(box.readFile(path, 10))
         const write = yield* Effect.flip(box.writeFile(path, bytes('x')))
         for (const error of [read, write]) {
@@ -259,6 +284,6 @@ it.effect(
           assert.strictEqual(error.reason, 'not_a_file')
         }
       }
-      assert.isFalse(yield* box.exists('out/file'))
+      assert.isFalse(yield* box.exists('work/out/file'))
     }),
 )
