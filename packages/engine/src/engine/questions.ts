@@ -93,7 +93,11 @@ export const answerQuestion = ownerInput(QuestionAnswer, (input) =>
       }
       yield* context.append({
         type: 'question.answered',
-        payload: { number: question.number, text: input.text },
+        payload: {
+          number: question.number,
+          text: input.text,
+          ...asOwner(question, input.actor),
+        },
         actor: input.actor,
         trust: trustOf[input.writer],
       })
@@ -122,7 +126,11 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
       if (question.state !== 'open') return notOpen(question)
       yield* context.append({
         type: 'question.skipped',
-        payload: { number: question.number, reason: 'person' },
+        payload: {
+          number: question.number,
+          reason: 'person',
+          ...asOwner(question, input.actor),
+        },
         actor: input.actor,
       })
       yield* closeQuestion(context, question, 'skipped', input)
@@ -134,9 +142,16 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
 interface Question {
   readonly number: number
   readonly run: string
+  readonly asked: ReadonlyArray<string> | null
   readonly state: 'open' | 'answered' | 'skipped' | 'closed'
   readonly by: Actor | null
 }
+
+// In 0.1 every user is an owner. Only a question for others needs the mark.
+const asOwner = ({ asked }: Question, actor: Actor) =>
+  asked !== null && !asked.includes(actor.name ?? actor.id)
+    ? { as_owner: true as const }
+    : {}
 
 // The question of the task with the number, or the refusal of the input
 // `question` when the task has none.
@@ -149,7 +164,7 @@ const readQuestion = Effect.fnUntraced(function* (
   const [row] =
     Number.isSafeInteger(number) && number >= 1 && number <= 2 ** 31 - 1
       ? yield* context.tx.query(
-          `select number, run, state, closed_by from questions
+          `select number, run, state, closed_by, asked from questions
             where task = $1 and number = $2`,
           [context.task.id, number],
         )
@@ -163,6 +178,7 @@ const readQuestion = Effect.fnUntraced(function* (
   return {
     number: Number(row.number),
     run: String(row.run),
+    asked: row.asked as ReadonlyArray<string> | null,
     state: row.state as Question['state'],
     by: (row.closed_by as Actor | null) ?? null,
   } satisfies Question
@@ -256,7 +272,7 @@ const tellAnswers = Effect.fnUntraced(function* (
 ) {
   const { tx, task } = context
   const questions = yield* tx.query(
-    `select number, text, state, answer, closed_by from questions
+    `select number, text, asked, state, answer, closed_by from questions
       where task = $1 and run = $2 and not told
       order by number`,
     [task.id, run],
@@ -265,8 +281,7 @@ const tellAnswers = Effect.fnUntraced(function* (
   // Why the number in the payload: a removed event holds only its mark, and
   // the message names no removed event.
   const rows = yield* tx.query(
-    `select position, type, trust, (payload ->> 'number')::int as number,
-            payload -> 'to' as recipients
+    `select position, type, trust, (payload ->> 'number')::int as number
        from events
       where task = $1
         and type in ('question.asked', 'question.answered', 'question.skipped')
@@ -279,11 +294,7 @@ const tellAnswers = Effect.fnUntraced(function* (
   const events = new Map(
     rows.map((row) => [
       `${row.type}:${row.number}`,
-      {
-        position: Number(row.position),
-        trust: row.trust as Trust,
-        to: row.recipients,
-      },
+      { position: Number(row.position), trust: row.trust as Trust },
     ]),
   )
   const person = (text: string): PromptText => ({ text, trust: 'person' })
@@ -299,7 +310,7 @@ const tellAnswers = Effect.fnUntraced(function* (
     const asked =
       question.text === '' ? undefined : events.get(`question.asked:${number}`)
     texts.push(
-      ...retoldQuestion(number, asked && String(question.text), asked?.to),
+      ...retoldQuestion(number, asked && String(question.text), question.asked),
     )
     if (asked !== undefined) named.push(asked.position)
     if (question.state === 'skipped') {

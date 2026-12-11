@@ -125,6 +125,16 @@ const steeringId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   description: 'The id of a steering message, its number within its run.',
 })
 
+export const SteeringWay = Schema.Literals([
+  'during_turn',
+  'next_turn',
+]).annotate({
+  description:
+    'How the message arrived: it joined the running turn, or it started the next one.',
+})
+
+export type SteeringWay = typeof SteeringWay.Type
+
 // The number of a question within its task.
 const questionNumber = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(1),
@@ -132,6 +142,13 @@ const questionNumber = Schema.Int.check(
   description:
     'The number of the question within its task, counted from 1 over all its runs.',
 })
+
+const asOwner = Schema.optionalKey(
+  Schema.Literal(true).annotate({
+    description:
+      'Present only when a person closed a question addressed to other people.',
+  }),
+)
 
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
@@ -789,6 +806,14 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The question, in the words of the agent.',
       }),
+      to: Schema.optionalKey(
+        Schema.Array(Schema.String)
+          .check(Schema.isMinLength(1), Schema.isUnique())
+          .annotate({
+            description:
+              'The people asked, in order. Left out for a question for anyone.',
+          }),
+      ),
     }),
     content: ['text'],
     endsAttempt: false,
@@ -801,6 +826,7 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The answer, in the words of the person.',
       }),
+      as_owner: asOwner,
     }),
     content: ['text'],
     endsAttempt: false,
@@ -813,6 +839,7 @@ export const eventTypes = {
       reason: Schema.Literals(['person']).annotate({
         description: 'Why the question was skipped: a person skipped it.',
       }),
+      as_owner: asOwner,
     }),
     content: [],
     endsAttempt: false,
@@ -1249,9 +1276,18 @@ export const eventTypes = {
     v: 1,
     // The event names the run and the attempt.
     payload: Schema.Struct({
-      ids: Schema.Array(steeringId).annotate({
+      messages: Schema.Array(
+        Schema.Struct({
+          id: steeringId,
+          kind: Schema.Literals(['answers', 'comment', 'redirect']).annotate({
+            description:
+              'What the message carried: the answers of a wait, a comment or a redirect.',
+          }),
+          way: SteeringWay,
+        }),
+      ).annotate({
         description:
-          'The ids of the steering messages that the runner confirmed, in their order.',
+          'The steering messages that the runner confirmed, in the order of their ids.',
       }),
     }),
     content: [],

@@ -5,6 +5,7 @@
 import { DateTime, Effect, Schema } from 'effect'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { SteeringWay } from '../store/event-types.ts'
 import { Name } from '../store/input.ts'
 import { NotFoundError } from '../store/not-found.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
@@ -12,13 +13,27 @@ import { AttemptRefusedError, RunnerInputError } from './errors.ts'
 import { checkAttempt, type LockedRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 
+// Why the way is no type of a text: the way in judges it, and it refuses
+// any text but the two ways with the input `confirmed`.
+const Confirmed = Schema.Struct({
+  /** The id of the message. */
+  id: Schema.Number,
+  /**
+   * How it arrived: `during_turn` when it joined the running turn,
+   * `next_turn` when it started the next one.
+   */
+  way: Schema.String,
+})
+
+const isSteeringWay = Schema.is(SteeringWay)
+
 const AttemptBeat = Schema.Struct({
   run: Name.run,
   attempt: Schema.Number,
   /** The active time of the attempt so far, in milliseconds. */
   activeMs: Schema.Number,
-  /** The ids of the steering messages that the runner carried out. */
-  confirmed: Schema.optional(Schema.Array(Schema.Number)),
+  /** The steering messages that the runner carried out. */
+  confirmed: Schema.optional(Schema.Array(Confirmed)),
 })
 
 /** An attempt that a heartbeat names. */
@@ -62,14 +77,13 @@ export type Liveness =
  * Renews the lease of each attempt that is alive: its deadline becomes the
  * time of the change plus one lease, its graces are 0, and the run keeps
  * the largest active time that the runner reported for the attempt. It
- * marks the steering messages that the runner confirmed as delivered, and
- * answers the ones that are not, marking each as handed the first time. It
- * handles the attempts of one task in one change to that task, one task
- * after another. It saves no task, and appends no event unless the runner
- * confirmed a message. It answers for each attempt in the order of the
- * heartbeat. An active time or an id that does not fit, a run that is not
- * there and an attempt that never started fail the whole heartbeat before it
- * renews anything.
+ * records how each confirmed steering message arrived and answers the
+ * remaining messages, marking each as handed the first time. It handles
+ * the attempts of one task in one change to that task, one task after
+ * another. It saves no task, and appends no event unless the runner
+ * confirmed a message. It answers in the order of the heartbeat. An active
+ * time, an id or a way that does not fit, a run that is not there and an
+ * attempt that never started fail the heartbeat before it renews anything.
  */
 export const heartbeat = runnerInput(Heartbeat, (beat) =>
   Effect.gen(function* () {
@@ -81,10 +95,16 @@ export const heartbeat = runnerInput(Heartbeat, (beat) =>
             'the active time is a whole number of milliseconds, 0 or more',
         })
       }
-      if (confirmed.some((id) => !Number.isSafeInteger(id) || id < 1)) {
+      if (confirmed.some(({ id }) => !Number.isSafeInteger(id) || id < 1)) {
         return yield* new RunnerInputError({
           input: 'confirmed',
           message: 'the id of a steering message is a whole number above 0',
+        })
+      }
+      if (confirmed.some(({ way }) => !isSteeringWay(way))) {
+        return yield* new RunnerInputError({
+          input: 'confirmed',
+          message: 'the way of a steering message is during_turn or next_turn',
         })
       }
     }
@@ -153,10 +173,11 @@ export const heartbeat = runnerInput(Heartbeat, (beat) =>
 )
 
 // Marks the messages of the run that the runner confirmed, that were handed
-// and that are not delivered yet, and appends `steering.delivered` with their
-// ids when there are any. Then it gives the messages that are still not
-// delivered and whose text no removal emptied, in the order of their ids, and
-// marks each as handed when it was not before. Why a message comes again: an
+// and that are not delivered yet, and appends `steering.delivered` with the
+// id, the kind and the way of each, in the order of the ids, when there are
+// any. Then it gives the messages that are still not delivered and whose
+// text no removal emptied, in the order of their ids, and marks each as
+// handed when it was not before. Why a message comes again: an
 // answer that was lost must lose nothing, and the runner acts on no id twice.
 // Why only a handed message counts: the runner has seen no other.
 const deliver = Effect.fnUntraced(function* (
@@ -168,18 +189,31 @@ const deliver = Effect.fnUntraced(function* (
   const time = DateTime.toDate(at)
   const { confirmed = [] } = beat
   if (confirmed.length > 0) {
+    const wayOf = new Map<number, SteeringWay>()
+    for (const { id, way } of confirmed) {
+      if (!wayOf.has(id)) wayOf.set(id, way as SteeringWay)
+    }
     const marked = yield* tx.query(
       `update steering set delivered_at = $3
         where run = $1 and number = any($2::bigint[]) and delivered_at is null
           and handed_at is not null
-       returning number`,
-      [run.id, [...confirmed], time],
+       returning number, kind`,
+      [run.id, [...wayOf.keys()], time],
     )
-    const ids = marked.map((row) => Number(row.number)).sort((a, b) => a - b)
-    if (ids.length > 0) {
+    const messages = marked
+      .map((row) => {
+        const id = Number(row.number)
+        return {
+          id,
+          kind: row.kind as SteeringMessage['kind'],
+          way: wayOf.get(id) as SteeringWay,
+        }
+      })
+      .sort((a, b) => a.id - b.id)
+    if (messages.length > 0) {
       yield* append({
         type: 'steering.delivered',
-        payload: { ids },
+        payload: { messages },
         actor: { kind: 'runner', id: String(run.holder) },
         run: run.id,
         attempt: beat.attempt,

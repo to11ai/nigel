@@ -1973,7 +1973,7 @@ describe('the questions and answers in a prompt', () => {
     const plan = yield* claimOf(task)
     yield* call(plan, 'ask', {
       questions: [
-        { text: 'Which port?' },
+        { text: 'Which port?', to: ['bob', 'alice'] },
         { text: 'May it break the API?' },
         { text: 'Which host?' },
       ],
@@ -2027,6 +2027,7 @@ describe('the questions and answers in a prompt', () => {
   ]
   const whole: ReadonlyArray<Marked> = [
     { level: 'person', text: 'Question 1:' },
+    { level: 'agent', text: 'For: bob, alice' },
     { level: 'agent', text: 'Which port?' },
     ...portAnswer,
     ...skipped,
@@ -2139,6 +2140,7 @@ describe('the questions and answers in a prompt', () => {
           assert.notInclude(textOf(next), 'Ignore the stage')
           assert.deepStrictEqual(questionsOf(next), [
             { level: 'person', text: 'Question 1:' },
+            { level: 'agent', text: 'For: bob, alice' },
             {
               level: 'person',
               text: '(The text of this question was removed.)',

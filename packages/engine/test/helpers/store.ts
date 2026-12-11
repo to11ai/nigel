@@ -1,4 +1,5 @@
 import { Cause, Effect, Exit, type Layer } from 'effect'
+import { AskablePeople } from '../../src/engine/people.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
@@ -8,6 +9,9 @@ import { type TestDatabaseService, testDatabase } from './database.ts'
 
 /** The actor of the tests: the one local user. */
 export const alice: Actor = { kind: 'user', id: 'alice', name: 'alice' }
+
+/** The people whom a question can name in a test: `alice` and `bob`. */
+export const testPeople = AskablePeople.layer(['alice', 'bob'])
 
 /** The ids of the examples in docs/design/implementation.md#identifiers. */
 export const ids = {
@@ -47,20 +51,20 @@ export const insertProject = (
 /**
  * Runs `test` on a fresh database without a project. The store works with
  * the role of the control plane and, unless `clock` says otherwise, the time
- * of the test. `test` gets both connections, and changes by hand go through
- * `owner`.
+ * of the test, and a question can name `testPeople`. `test` gets both
+ * connections, and changes by hand go through `owner`.
  */
 export const withStore = <A, E>(
   test: (
     database: TestDatabaseService,
-  ) => Effect.Effect<A, E, Database | TransactionClock>,
+  ) => Effect.Effect<A, E, Database | TransactionClock | AskablePeople>,
   clock: Layer.Layer<TransactionClock> = testTransactionClock,
 ) =>
   Effect.gen(function* () {
     const database = yield* testDatabase
     return yield* test(database).pipe(
       Effect.provideService(Database, database.app),
-      Effect.provide(clock),
+      Effect.provide([clock, testPeople]),
     )
   })
 

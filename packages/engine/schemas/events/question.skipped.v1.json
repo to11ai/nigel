@@ -18,6 +18,13 @@
         }
       ],
       "description": "Why the question was skipped: a person skipped it."
+    },
+    "as_owner": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "Present only when a person closed a question addressed to other people."
     }
   },
   "required": [
