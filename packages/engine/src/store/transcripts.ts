@@ -6,7 +6,7 @@
 
 import { Effect, Schema } from 'effect'
 import { holdsZero } from '../definition/words.ts'
-import { Database, type DatabaseError, type NoAnswerError } from './database.ts'
+import { Database } from './database.ts'
 import { Name, storeInput } from './input.ts'
 import { withTask } from './with-task.ts'
 
@@ -94,36 +94,35 @@ export const deletedTranscripts = storeInput(
   (attempts: ReadonlyArray<TranscriptAttempt>) => ({
     run: attempts.map(({ run }) => run),
   }),
-  Effect.fnUntraced(function* (
-    _input: { readonly run: ReadonlyArray<string> },
-    attempts: ReadonlyArray<TranscriptAttempt>,
-  ) {
-    // Why without a text with a zero character: the database refuses it, and
-    // it names no run.
-    const named = attempts.filter(({ run }) => !holdsZero(run))
-    if (named.length === 0) return []
-    const rows = yield* (yield* Database).query(
-      `select run, attempt from transcripts
+  (_input, attempts) => deletedAmong(attempts),
+  // An attempt whose run names nothing has no row, and the others of the
+  // list are answered without it. Why all of them in one pass: the fault
+  // names only the first such run.
+  (_fault, attempts) =>
+    deletedAmong(attempts.filter(({ run }) => namesRun(run))),
+)
+
+const namesRun = Schema.is(Name.run)
+
+// The attempts among `attempts` whose row is deleted.
+const deletedAmong = Effect.fnUntraced(function* (
+  attempts: ReadonlyArray<TranscriptAttempt>,
+) {
+  // Why without a text with a zero character: the database refuses it, and
+  // it names no run.
+  const named = attempts.filter(({ run }) => !holdsZero(run))
+  if (named.length === 0) return []
+  const rows = yield* (yield* Database).query(
+    `select run, attempt from transcripts
       where state = 'deleted'
         and (run, attempt) in (select * from unnest($1::text[], $2::int[]))
       order by run, attempt`,
-      [named.map(({ run }) => run), named.map(({ attempt }) => attempt)],
-    )
-    return rows.map(
-      (row): TranscriptAttempt => ({
-        run: String(row.run),
-        attempt: Number(row.attempt),
-      }),
-    )
-  }),
-  // An attempt whose run names nothing has no row, and the others of the
-  // list are answered without it.
-  (
-    { path: [, at] },
-    attempts,
-  ): Effect.Effect<
-    ReadonlyArray<TranscriptAttempt>,
-    DatabaseError | NoAnswerError,
-    Database
-  > => deletedTranscripts(attempts.filter((_, place) => place !== at)),
-)
+    [named.map(({ run }) => run), named.map(({ attempt }) => attempt)],
+  )
+  return rows.map(
+    (row): TranscriptAttempt => ({
+      run: String(row.run),
+      attempt: Number(row.attempt),
+    }),
+  )
+})
