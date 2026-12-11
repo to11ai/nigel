@@ -198,6 +198,12 @@ describe('a background action that fails', () => {
           yield* TestClock.adjust('5 seconds')
           assert.isFalse(yield* runAction({ ...action, attempts: 0 }))
           assert.deepInclude((yield* rowsOf)[0], { attempts: 1, failed: false })
+          // Attempts that are undefined are no attempts, as when they are
+          // left out: the row is due, and the action runs and fails again.
+          const fault = yield* Effect.flip(
+            runAction({ ...action, attempts: undefined }),
+          )
+          assert.strictEqual(fault._tag, 'DatabaseError')
           for (let attempt = 2; attempt <= 8; attempt++) {
             yield* TestClock.adjust('10 minutes')
             yield* workStep

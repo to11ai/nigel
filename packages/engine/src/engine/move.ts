@@ -2,52 +2,48 @@
 // process in docs/design/tasks-and-process.md). A move and a cancel end the
 // live runs of the task and close its open gate in the same change.
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import { quoted } from '../definition/words.ts'
 import { defaults } from '../store/defaults.ts'
-import type { Actor } from '../store/event.ts'
+import { InputActor, Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
-import { trustOf, type Writer } from './create.ts'
+import { trustOf, Writer } from './create.ts'
 import { endLiveRuns } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { closeGate, standingGate } from './gates.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
+import { ownerInput } from './input.ts'
 import { needsOf, wakeNeeding } from './needs.ts'
 import { messageOf, retoldComment } from './prompt.ts'
 import { decideAll, readState } from './state.ts'
 import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
-/** A move of a task to a stage of its process, by the name of the stage. */
-export interface TaskMove {
-  readonly task: string
-  readonly stage: string
+/** A cancel of a task. */
+export const TaskCancel = Schema.Struct({
+  task: Name.task,
   /** Masked by the layer that calls, before it calls. */
-  readonly comment?: string | undefined
-  readonly writer: Writer
-  readonly actor: Actor
-}
+  comment: Schema.optional(Text),
+  writer: Writer,
+  actor: InputActor,
+})
+export type TaskCancel = typeof TaskCancel.Type
+
+/** A move of a task to a stage of its process, by the name of the stage. */
+export const TaskMove = Schema.Struct({
+  ...TaskCancel.fields,
+  stage: Text,
+})
+export type TaskMove = typeof TaskMove.Type
 
 /** A raise of the limit of the active time of one task. */
-export interface TaskRaise {
-  readonly task: string
+export const TaskRaise = Schema.Struct({
+  ...TaskCancel.fields,
   /** The whole new limit in milliseconds, above the time that is used. */
-  readonly durationMs: number
-  /** Masked by the layer that calls, before it calls. */
-  readonly comment?: string | undefined
-  readonly writer: Writer
-  readonly actor: Actor
-}
-
-/** A cancel of a task. */
-export interface TaskCancel {
-  readonly task: string
-  /** Masked by the layer that calls, before it calls. */
-  readonly comment?: string | undefined
-  readonly writer: Writer
-  readonly actor: Actor
-}
+  durationMs: Schema.Number,
+})
+export type TaskRaise = typeof TaskRaise.Type
 
 /** A finished or cancelled task takes no change of an owner. */
 export const refuseEnded = (context: TaskContext, what: string) =>
@@ -152,7 +148,7 @@ export const postComment = Effect.fnUntraced(function* (
  * comment or with one of white space only are refused, and nothing is
  * written.
  */
-export const moveTask = (input: TaskMove) =>
+export const moveTask = ownerInput(TaskMove, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
@@ -216,7 +212,8 @@ export const moveTask = (input: TaskMove) =>
       })
       yield* walk(context, target)
     }),
-  )
+  ),
+)
 
 /**
  * Cancels a task in one change: it ends the live runs, closes the open gate
@@ -224,7 +221,7 @@ export const moveTask = (input: TaskMove) =>
  * sets the task cancelled and appends `task.cancelled` as the last event. A
  * finished or cancelled task is refused, and nothing is written.
  */
-export const cancelTask = (input: TaskCancel) =>
+export const cancelTask = ownerInput(TaskCancel, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       yield* refuseZero(input)
@@ -244,7 +241,8 @@ export const cancelTask = (input: TaskCancel) =>
       })
       yield* wakeNeeding(context)
     }),
-  )
+  ),
+)
 
 /**
  * Sets the limit of the active time of one task, in one change: the new
@@ -256,7 +254,7 @@ export const cancelTask = (input: TaskCancel) =>
  * task that needs a decision for another reason keeps it. A finished or
  * cancelled task and any other value are refused, and nothing is written.
  */
-export const raiseBudget = (input: TaskRaise) =>
+export const raiseBudget = ownerInput(TaskRaise, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
@@ -297,4 +295,5 @@ export const raiseBudget = (input: TaskRaise) =>
         yield* walk(context)
       }
     }),
-  )
+  ),
+)

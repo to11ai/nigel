@@ -303,6 +303,9 @@ describe('a read or a change of the store that declares its input', () => {
       const { remove } = counted()
       assert.deepStrictEqual(yield* remove(removal), removal)
       assert.strictEqual(remove.input, Removal)
+      // An actor without a name may say so with undefined, as its type allows.
+      const unnamed = { ...removal, actor: { ...alice, name: undefined } }
+      assert.deepStrictEqual(yield* remove(unnamed), unnamed)
     }),
   )
 
@@ -437,9 +440,10 @@ describe('a read or a change of the store that declares its input', () => {
   })
 
   it('declares any text for a function that answers every fault itself', () => {
+    // `key` is no input that the store refuses, and the type check takes it.
     const declared = storeInput(
-      Schema.Struct({ task: Text }),
-      (task: string) => ({ task }),
+      Schema.Struct({ task: Text, key: Text }),
+      (task: string, key: string) => ({ task, key }),
       () => Effect.succeed(1),
       () => Effect.succeed(0),
     )

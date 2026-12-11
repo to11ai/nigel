@@ -7,43 +7,46 @@
 // failed for good, and a blocked task needs a decision. The kinds are the
 // unblock of a task and the expiry of a gate, its timer.
 
-import { Cause, DateTime, Effect, Exit } from 'effect'
+import { Cause, DateTime, Effect, Exit, Schema } from 'effect'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
-import type { Actor } from '../store/event.ts'
+import { InputActor, Name, notThere, Text } from '../store/input.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
-import type { Writer } from './create.ts'
+import { Writer } from './create.ts'
 import { needDecision } from './decision.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { expireGate } from './gates.ts'
+import { ownerInput } from './input.ts'
 import { addComment, refuseEnded } from './move.ts'
 import { needsOf } from './needs.ts'
 import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** An action in the background, as its row names it. */
-export interface BackgroundAction {
-  readonly task: string
-  readonly kind: 'unblock' | 'expire'
+export const BackgroundAction = Schema.Struct({
+  task: Name.task,
+  kind: Schema.Literals(['unblock', 'expire']),
   /**
    * For `unblock`, the id of the needed task that ended; for `expire`, the
    * gate and its entry, as `<gate>:<entry>`.
    */
-  readonly key: string
+  key: Text,
   /** The failed attempts of the row when a worker took it. */
-  readonly attempts?: number
-}
+  attempts: Schema.optional(Schema.Number),
+})
+export type BackgroundAction = typeof BackgroundAction.Type
 
 /** An owner arms the actions of a task that failed for good again. */
-export interface TaskArm {
-  readonly task: string
+export const TaskArm = Schema.Struct({
+  task: Name.task,
   /** Masked by the layer that calls, before it calls. */
-  readonly comment?: string | undefined
-  readonly writer: Writer
-  readonly actor: Actor
-}
+  comment: Schema.optional(Text),
+  writer: Writer,
+  actor: InputActor,
+})
+export type TaskArm = typeof TaskArm.Type
 
 /**
  * The pause after the failed attempt of that number, counted from 1, in
@@ -62,33 +65,45 @@ export const pauseAfter = (attempt: number): number =>
  * good and, when the action names them, with the attempts that the worker
  * saw, does the action. It gives whether it ran. A row that runs twice
  * appends nothing the second time. Why the check under the lock: another
- * worker can have taken the same row and counted a failure since.
+ * worker can have taken the same row and counted a failure since. A key
+ * with a zero character names no row, so it gives false and runs nothing,
+ * and a task with one is not there. Why the way in answers for itself: the
+ * worker calls it with a row that it read, and a key that names no row is
+ * no fault of an input, as a row that is gone is none.
  */
-export const runAction = (action: BackgroundAction) =>
-  withTask(action.task, (context) =>
-    Effect.gen(function* () {
-      const deleted = yield* context.tx.query(
-        `delete from background
-          where task = $1 and kind = $2 and key = $3 and not failed
-            and at <= $4 and ($5::integer is null or attempts = $5)
-          returning task`,
-        [
-          action.task,
-          action.kind,
-          action.key,
-          DateTime.toDate(context.at),
-          action.attempts ?? null,
-        ],
-      )
-      if (deleted.length === 0) return false
-      if (action.kind === 'unblock') {
-        yield* unblock(context)
-      } else if (yield* expireGate(context, action.key)) {
-        yield* walk(context)
-      }
-      return true
-    }),
-  )
+export const runAction = ownerInput(
+  BackgroundAction,
+  (action: BackgroundAction) => action,
+  (action) =>
+    withTask(action.task, (context) =>
+      Effect.gen(function* () {
+        const deleted = yield* context.tx.query(
+          `delete from background
+            where task = $1 and kind = $2 and key = $3 and not failed
+              and at <= $4 and ($5::integer is null or attempts = $5)
+            returning task`,
+          [
+            action.task,
+            action.kind,
+            action.key,
+            DateTime.toDate(context.at),
+            action.attempts ?? null,
+          ],
+        )
+        if (deleted.length === 0) return false
+        if (action.kind === 'unblock') {
+          yield* unblock(context)
+        } else if (yield* expireGate(context, action.key)) {
+          yield* walk(context)
+        }
+        return true
+      }),
+    ),
+  (fault) =>
+    fault.kind === 'names_nothing'
+      ? Effect.fail(notThere(fault))
+      : Effect.succeed(false),
+)
 
 /**
  * One step of a worker: it runs the oldest row whose time has come and that
@@ -135,10 +150,11 @@ export const workStep = Effect.gen(function* () {
  * next step of a worker runs the rows. A task without such a row, and a
  * finished or cancelled task, are refused, and nothing is written.
  */
-export const armActions = (input: TaskArm) =>
+export const armActions = ownerInput(TaskArm, (input) =>
   withTask(input.task, (context) =>
     Effect.andThen(refuseZero(input), armFailed(context, input)),
-  )
+  ),
+)
 
 /** Arms the actions of the task as `armActions` does, in the change. */
 export const armFailed = (context: TaskContext, input: TaskArm) =>
