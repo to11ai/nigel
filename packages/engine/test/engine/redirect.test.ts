@@ -17,6 +17,18 @@ import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
 
+const confirmRedirect = (run: string) =>
+  heartbeat({
+    attempts: [
+      {
+        run,
+        attempt: 1,
+        activeMs: 0,
+        confirmed: [{ id: 1, way: 'next_turn' }],
+      },
+    ],
+  })
+
 // The steering rows of the task, read as the owner, in the order of their
 // runs and numbers.
 const rowsOf = (owner: Statements, task: string) =>
@@ -193,9 +205,7 @@ describe('a result while a redirect has not reached the agent', () => {
           )
           assert.deepStrictEqual(yield* countOf(owner, task), beforeHanded)
           assert.deepStrictEqual(before.rows, beforeHanded.rows)
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmRedirect(run)
           assert.deepInclude(
             yield* submit(attempt, { plan: 'Add GET /health.' }),
             { ok: true },
@@ -313,9 +323,7 @@ describe('a run while its redirect has not reached the agent', () => {
           }
           assert.deepStrictEqual(yield* countOf(owner, task), before)
           yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmRedirect(run)
           assert.deepInclude(
             yield* call(attempt, 'ask', {
               questions: [{ text: 'Which port?' }],
@@ -350,9 +358,7 @@ describe('a run while its redirect has not reached the agent', () => {
             }))[0],
             { alive: true },
           )
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmRedirect(run)
           yield* report(attempt, { state: 'succeeded' })
           const ended = (yield* threadOf(task)).findLast(
             ({ type }) => type === 'run.ended',
@@ -411,9 +417,7 @@ describe('a run while its redirect has not reached the agent', () => {
           yield* submit(attempt, { plan: 'Add GET /health.' })
           yield* redirectTask({ task, text: 'Use port 8080.', ...by })
           yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmRedirect(run)
           yield* passing(defaults.lease.leaseMs + defaults.lease.checkMs)
           const expired = (yield* threadOf(task)).findLast(
             ({ type }) => type === 'run.lease_expired',
@@ -446,9 +450,7 @@ describe('a run queued again while its redirect has not reached the agent', () =
         yield* redirectTask({ task, text: 'Use port 8080.', ...by })
         if (confirmed) {
           yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmRedirect(run)
         }
         yield* end(attempt)
         const queued = (yield* threadOf(task)).findLast(
