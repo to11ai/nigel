@@ -246,10 +246,10 @@ function unwrap(
 }
 
 // The values of the sides of a join, each as far as it is known. Nothing
-// when a side that is known is no list and no map. Why: the checker of the
-// library checks such a join itself, and only a join of lists or maps
-// whose items differ in a field that nothing reads is one that it refuses
-// in vain.
+// unless the sides that are known are all lists or all maps. Why: the
+// checker of the library checks such a join itself, and only a join of
+// lists or of maps whose items differ in a field that nothing reads is one
+// that it refuses in vain. The sum of a list and a map fails when it runs.
 function sideValues(
   shapes: ReadonlyArray<ValueShape | undefined>,
   join: ReadJoin,
@@ -259,10 +259,10 @@ function sideValues(
       ? undefined
       : wrapIn(shape, join.sides[index]?.within ?? []),
   )
-  return values.every(
-    (value) =>
-      value === undefined || value.type === 'list' || value.type === 'object',
-  )
+  const kinds = new Set(values.map((value) => value?.type))
+  kinds.delete(undefined)
+  const [kind = 'list'] = kinds
+  return kinds.size <= 1 && (kind === 'list' || kind === 'object')
     ? values
     : undefined
 }
@@ -301,6 +301,7 @@ function joinFaults(
 ): ReadonlySet<string> {
   const messages = new Set<string>()
   const byId = new Map(joins.map((join) => [join.id, join]))
+  const apart = apartJoins(joins)
   const values = new Map<ReadJoin, ReturnType<typeof sideValues>>()
   // Each join and way below it once. Why: the reads of the items of a
   // join pass it the same way, one for each side.
@@ -308,12 +309,14 @@ function joinFaults(
   for (const { steps, sides } of reads) {
     // The outermost join that the read passes: its sides hold those of each
     // join inside it, so it finds every fault that they would find, once.
-    // Why only that one: a read below a chain of `+` passes every join of
-    // the chain, and checking each of them grows with the cube of the chain.
-    const outer = sides.findLast(({ join }) => byId.has(join))
-    for (const { join: id, below, within } of outer === undefined
-      ? []
-      : [outer]) {
+    // A join inside it whose sides it holds apart is checked as well. Why
+    // no other: a read below a chain of `+` passes every join of the chain,
+    // and checking each of them grows with the cube of the chain.
+    const passed = sides.filter(({ join }) => byId.has(join))
+    const outer = passed.at(-1)
+    for (const { join: id, below, within } of passed.filter(
+      (side) => side === outer || apart.has(side.join),
+    )) {
       const join = byId.get(id)
       if (join === undefined) continue
       const rest = steps.slice(below)
@@ -383,15 +386,17 @@ function sideRoots(
       readonly shape: ValueShape
     }
   >()
-  const keyOf = ({ variableAt, steps }: ReadJoin['sides'][number]) =>
-    `${variableAt} ${stepsKey(steps)}`
+  const apart = apartJoins(joins)
   // The outermost join first: a join comes after the joins inside its
   // sides. A join whose sides an outer one gave a shape already agrees on
-  // nothing more. Why skip it: the outer shape is the one that the sides
-  // keep, and agreeing each inner join of a chain of `+` again grows with
-  // the square of the chain.
+  // nothing more, unless that join holds them apart. Why skip it: the outer
+  // shape is the one that the sides keep, and agreeing each inner join of a
+  // chain of `+` again grows with the square of the chain.
   for (const join of [...joins].reverse()) {
-    if (join.sides.every((side) => agreedAt.has(keyOf(side)))) continue
+    const again = apart.has(join.id)
+    if (!again && join.sides.every((side) => agreedAt.has(keyOf(side)))) {
+      continue
+    }
     const shapes = sidesOf(variables, join)
     const known = join.sides.map(
       (side, index) => agreedAt.get(keyOf(side))?.shape ?? shapes[index],
@@ -406,7 +411,7 @@ function sideRoots(
     )
     for (const side of join.sides) {
       const key = keyOf(side)
-      if (agreedAt.has(key)) continue
+      if (!again && agreedAt.has(key)) continue
       const shape = unwrap(agreed, side.within) ?? unknown
       agreedAt.set(key, { ...side, shape })
     }
@@ -455,6 +460,34 @@ function sideRoots(
       return places.map((at) => ({ at, variable, shape }))
     })
   })
+}
+
+// A side of a join, by the place of its root and its steps.
+function keyOf({ variableAt, steps }: ReadJoin['sides'][number]): string {
+  return `${variableAt} ${stepsKey(steps)}`
+}
+
+// The joins whose sides the outermost join that holds them holds at places
+// that differ, such as the values at two keys of a map that is the value
+// of a map. The outer join keeps such values apart, so a read below this
+// join is where they meet.
+function apartJoins(joins: ReadonlyArray<ReadJoin>): ReadonlySet<number> {
+  const apart = new Set<number>()
+  const placeOf = new Map<string, string>()
+  for (const join of [...joins].reverse()) {
+    const places = join.sides.map((side) => placeOf.get(keyOf(side)))
+    if (places.every((place) => place !== undefined)) {
+      if (new Set(places).size > 1) apart.add(join.id)
+      continue
+    }
+    for (const side of join.sides) {
+      const key = keyOf(side)
+      if (!placeOf.has(key)) {
+        placeOf.set(key, `${join.id} ${stepsKey(side.within)}`)
+      }
+    }
+  }
+  return apart
 }
 
 // A value that replaces the one that `steps` name.

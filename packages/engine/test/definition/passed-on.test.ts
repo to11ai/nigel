@@ -332,6 +332,17 @@ describe('the type of a join', () => {
     ).toEqual([])
   })
 
+  test('the values of maps in a map, each read at a key that is not written, are joined', async () => {
+    const map = '{"a": {"x": result.steps, "y": result.other}}'
+    const read = `${map}[task.labels[0]][task.labels[1]]`
+    const problems = await passes(`${read}.all(t, t != null && t.url > 3)`)
+    expect(problems.map(({ code }) => code)).toEqual(['type_mismatch'])
+    expect(problems[0]?.message).toMatch(/"url" is a text/u)
+    expect(
+      await found(`${read}.all(t, t != null && has(t.file) && t.file != "")`),
+    ).toEqual([])
+  })
+
   test('a field whose types differ and that nothing reads is none', async () => {
     expect(
       await found(
@@ -369,6 +380,14 @@ describe('a join of values that are no list and no map', () => {
     const problems = await passes('([result.plan] + [result.total])[0] == ""')
     expect(problems.map(({ code, message }) => `${code} ${message}`)).toEqual([
       'type_mismatch the values are a text in "result.plan" and a whole number in "result.total", so the values that this joins have no one type',
+    ])
+  })
+})
+
+describe('a join of a list and a map', () => {
+  test('is type_mismatch', async () => {
+    expect(await found('size(result.other + result.other[0]) > 0')).toEqual([
+      error('type_mismatch'),
     ])
   })
 })
