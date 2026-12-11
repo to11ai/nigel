@@ -2,7 +2,7 @@
 // an event that is read holds no position. The check works out every hash
 // again (see What the thread proves in docs/design/tasks-and-process.md).
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import type { DefinitionFiles } from '../definition/parse.ts'
 import { holdsZero } from '../definition/words.ts'
 import { canonical } from './canonical.ts'
@@ -17,6 +17,7 @@ import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
 import { eventTypeOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
+import { Name, storeInput, Text } from './input.ts'
 import { NotFoundError } from './not-found.ts'
 import { snapshotDigest } from './snapshots.ts'
 import {
@@ -70,25 +71,35 @@ export interface ReadOptions {
  * a whole number from 1 to the default is a fault of the caller, which
  * checks what a client sent.
  */
-export const readThread = Effect.fnUntraced(function* (
-  on: Statements,
-  task: string,
-  options: ReadOptions = {},
-) {
-  const limit = options.limit ?? defaults.thread.page
-  if (!Number.isInteger(limit) || limit < 1 || limit > defaults.thread.page) {
-    return yield* Effect.die(
-      new Error(
-        `a page of a thread holds from 1 to ${defaults.thread.page} events, and not ${limit}`,
-      ),
-    )
-  }
-  yield* taskExists(on, task)
-  const after =
-    options.after === undefined ? 0 : yield* positionOf(task, options.after)
-  const rows = yield* rowsAfter(on, task, after, options)
-  return rows.map(eventOf)
-})
+export const readThread = storeInput(
+  Schema.Struct({ task: Name.task, cursor: Schema.optional(Text) }),
+  (_on: Statements, task: string, options: ReadOptions = {}) => ({
+    task,
+    cursor: options.after,
+  }),
+  Effect.fnUntraced(function* (
+    {
+      task,
+      cursor,
+    }: { readonly task: string; readonly cursor?: string | undefined },
+    on: Statements,
+    _task: unknown,
+    options: ReadOptions = {},
+  ) {
+    const limit = options.limit ?? defaults.thread.page
+    if (!Number.isInteger(limit) || limit < 1 || limit > defaults.thread.page) {
+      return yield* Effect.die(
+        new Error(
+          `a page of a thread holds from 1 to ${defaults.thread.page} events, and not ${limit}`,
+        ),
+      )
+    }
+    yield* taskExists(on, task)
+    const after = cursor === undefined ? 0 : yield* positionOf(task, cursor)
+    const rows = yield* rowsAfter(on, task, after, options)
+    return rows.map(eventOf)
+  }),
+)
 
 // The rows of one page of a thread, after a position, with their positions.
 const rowsAfter = (
@@ -119,23 +130,27 @@ export interface Head {
  * The head of a thread, or nothing for a thread without a process event. On
  * the connection of a transaction it sees the events of that transaction.
  */
-export const threadHead = Effect.fnUntraced(function* (
-  on: Statements,
-  task: string,
-): Effect.fn.Return<
-  Head | undefined,
-  NotFoundError | DatabaseError | NoAnswerError
-> {
-  yield* taskExists(on, task)
-  const [row] = yield* on.query(
-    `select cursor, hash from events where task = $1 and class = 'process'
+export const threadHead = storeInput(
+  Schema.Struct({ task: Name.task }),
+  (_on: Statements, task: string) => ({ task }),
+  Effect.fnUntraced(function* (
+    { task }: { readonly task: string },
+    on: Statements,
+  ): Effect.fn.Return<
+    Head | undefined,
+    NotFoundError | DatabaseError | NoAnswerError
+  > {
+    yield* taskExists(on, task)
+    const [row] = yield* on.query(
+      `select cursor, hash from events where task = $1 and class = 'process'
       order by position desc limit 1`,
-    [task],
-  )
-  return row === undefined
-    ? undefined
-    : { task, cursor: String(row.cursor), hash: String(row.hash) }
-})
+      [task],
+    )
+    return row === undefined
+      ? undefined
+      : { task, cursor: String(row.cursor), hash: String(row.hash) }
+  }),
+)
 
 /** The check of a thread that fails for an event, or for a kept head. */
 export type ThreadField =
@@ -215,26 +230,46 @@ const chainKey = (event: Event) =>
  * does not fit and the thread got an event meanwhile, it reads the thread
  * again.
  */
-export const verifyThread = Effect.fnUntraced(function* (
-  on: Statements,
-  task: string,
-  head?: { readonly cursor: string; readonly hash: string },
-): Effect.fn.Return<
-  Verdict,
-  CursorError | NotFoundError | DatabaseError | NoAnswerError
-> {
-  // Why more than one round: the check reads a thread in several statements
-  // and takes no lock. A change that commits between two of them, such as a
-  // removal, alters rows that the check has read, and a thread that fits
-  // then seems not to. Every change appends an event, so the place of the
-  // next event shows it, and a verdict that does not fit is read again.
-  for (let round = 1; ; round += 1) {
-    const before = yield* nextPosition(on, task)
-    const verdict = yield* verifyOnce(on, task, head)
-    if (verdict.fits || round === verifyRounds) return verdict
-    if ((yield* nextPosition(on, task)) === before) return verdict
-  }
-})
+export const verifyThread = storeInput(
+  // Why the hash of the head is no member: the check compares it with the
+  // hash of the event of the head, and no statement takes it.
+  Schema.Struct({ task: Name.task, cursor: Schema.optional(Text) }),
+  (_on: Statements, task: string, head?: KeptHead) => ({
+    task,
+    cursor: head?.cursor,
+  }),
+  Effect.fnUntraced(function* (
+    {
+      task,
+      cursor,
+    }: { readonly task: string; readonly cursor?: string | undefined },
+    on: Statements,
+    _task: unknown,
+    given?: KeptHead,
+  ): Effect.fn.Return<
+    Verdict,
+    CursorError | NotFoundError | DatabaseError | NoAnswerError
+  > {
+    const head =
+      given === undefined || cursor === undefined
+        ? undefined
+        : { cursor, hash: given.hash }
+    // Why more than one round: the check reads a thread in several statements
+    // and takes no lock. A change that commits between two of them, such as a
+    // removal, alters rows that the check has read, and a thread that fits
+    // then seems not to. Every change appends an event, so the place of the
+    // next event shows it, and a verdict that does not fit is read again.
+    for (let round = 1; ; round += 1) {
+      const before = yield* nextPosition(on, task)
+      const verdict = yield* verifyOnce(on, task, head)
+      if (verdict.fits || round === verifyRounds) return verdict
+      if ((yield* nextPosition(on, task)) === before) return verdict
+    }
+  }),
+)
+
+/** The head of a thread that a person kept, as the check takes it. */
+type KeptHead = { readonly cursor: string; readonly hash: string }
 
 // The rounds of a check of a thread that changes while it is read. A number
 // of the code, which nobody meets.

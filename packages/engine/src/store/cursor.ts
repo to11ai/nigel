@@ -12,6 +12,12 @@ export class CursorError extends Schema.TaggedError<CursorError>()(
   },
 ) {}
 
+/** The error of a cursor that the thread of the task did not give. */
+export const foreignCursor = () =>
+  new CursorError({
+    message: 'the cursor was not given by the thread of this task',
+  })
+
 /**
  * The cursor of a position in the thread of a task: `e`, the position in
  * base 36, `.`, and the first 8 hex characters of the SHA-256 of
@@ -37,10 +43,6 @@ export function positionOf(
     // position, and the check part belongs to this task.
     return Number.isSafeInteger(position) && cursorOf(task, position) === cursor
       ? Effect.succeed(position)
-      : Effect.fail(
-          new CursorError({
-            message: 'the cursor was not given by the thread of this task',
-          }),
-        )
+      : Effect.fail(foreignCursor())
   })
 }
