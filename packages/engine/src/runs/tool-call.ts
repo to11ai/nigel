@@ -49,7 +49,7 @@ export type ToolReply =
     }
   | {
       readonly ok: false
-      readonly fault: 'unknown_tool' | 'limit'
+      readonly fault: 'unknown_tool' | 'limit' | 'redirect_pending'
       readonly message: string
     }
 
@@ -117,6 +117,16 @@ export const callTool = runnerInput(ToolCall, (call) =>
           if (appended) yield* keepReply(context, run.id, call.id, reply, null)
           return reply satisfies ToolReply
         }
+        // Why before every other check: the agent works on an instruction
+        // that an owner just replaced, and a refused result would count.
+        if (yield* redirectPending(context, run.id)) {
+          return {
+            ok: false,
+            fault: 'redirect_pending',
+            message:
+              'An owner redirected you, and the new instruction has not reached you yet. End your turn now. It comes in your next turn, and no result is taken before.',
+          } satisfies ToolReply
+        }
         const args = call.arguments
         if (
           !isObject(args) ||
@@ -135,6 +145,23 @@ export const callTool = runnerInput(ToolCall, (call) =>
     )
   }),
 )
+
+// Whether the run has a steering message of the kind `redirect` that the
+// runner has not confirmed. Why not one that a removal emptied: no
+// heartbeat hands it any more, so no runner would confirm it.
+const redirectPending = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: string,
+) {
+  const [pending] = yield* context.tx.query(
+    `select 1 from steering
+      where run = $1 and kind = 'redirect' and delivered_at is null
+        and text <> ''
+      limit 1`,
+    [run],
+  )
+  return pending !== undefined
+})
 
 // Checks the result in the order of the design: its form, then its schema,
 // or an object without fields when the stage declares none. A valid result

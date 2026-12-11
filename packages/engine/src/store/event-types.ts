@@ -740,6 +740,17 @@ export const eventTypes = {
     content: ['text'],
     endsAttempt: false,
   }),
+  'redirect.requested': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      text: Schema.String.annotate({
+        description: 'The new instruction of the owner.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
   'result.rejected': eventType({
     class: 'process',
     v: 1,

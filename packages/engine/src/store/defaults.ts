@@ -115,4 +115,6 @@ export const defaults = {
   gate: { noteBytes: 64 * 1024 },
   // The bytes of the text of one comment in UTF-8.
   comment: { textBytes: 64 * 1024 },
+  // The bytes of the text of one redirect in UTF-8.
+  redirect: { textBytes: 64 * 1024 },
 } as const

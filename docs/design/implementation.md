@@ -355,6 +355,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
 | One comment | 64 KB, counted as the bytes of its UTF-8 form |
+| One redirect | 64 KB, counted as the bytes of its UTF-8 form |
 | One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
 | Requests that one attempt has open at the same time (from 0.2) | 64 |
 | The relay writes what an attempt used of its part of a budget (from 0.2) | every 30 s |

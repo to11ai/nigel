@@ -39,6 +39,18 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
 ) {}
 
 /**
+ * A redirect that the engine refuses: `no_live_run` when no agent of the
+ * task is running. Nothing was written.
+ */
+export class RedirectRefusedError extends Schema.TaggedError<RedirectRefusedError>()(
+  'RedirectRefusedError',
+  {
+    why: Schema.Literal('no_live_run'),
+    message: Schema.String,
+  },
+) {}
+
+/**
  * The spec of a run that cannot be built, so the run does not start. `reason`
  * is the reason of the decision that the task then needs:
  * `removed_content` when the prompt would hold a title, a body or a result

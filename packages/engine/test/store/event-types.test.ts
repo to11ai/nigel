@@ -42,6 +42,17 @@ describe('the registry of event types', () => {
     expect(fits({ number: 1 })).toBe(false)
   })
 
+  test('holds redirect.requested, a process event whose text is content', () => {
+    const { payload, ...entry } = eventTypes['redirect.requested']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+    expect(Schema.is(payload)({ text: 'Use port 8080.' })).toBe(true)
+  })
+
   test('holds gate.answered, a process event whose note and payload are content', () => {
     const { payload, ...entry } = eventTypes['gate.answered']
     expect(entry).toEqual({

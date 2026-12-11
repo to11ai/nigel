@@ -390,11 +390,11 @@ const recordNone =
 /**
  * The parts that retell the thread, each left out when it has no entry.
  * `# Decisions and notes` holds, oldest first, each answer at an approval
- * that has a note, every comment, and every update of a run of the stage of
- * the run, in any entry of it. Why that stage alone: what another stage
+ * that has a note, every comment, every redirect, and every update of a run
+ * of the stage of the run, in any entry of it. Why that stage alone: what another stage
  * must know is in its result. `# Follow-ups` holds every follow-up of the
- * task. A comment and a note have the level of their event, and so has the
- * line that names who wrote them; an update and a follow-up have the level
+ * task. A comment, a redirect and a note have the level of their event, and
+ * so has the line that names who wrote them; an update and a follow-up have the level
  * `agent`. An entry whose payload a removal
  * emptied stands as a line that says so, with the actor, the gate or the
  * stage that the removal kept, and its event is not listed. It reads the
@@ -419,7 +419,8 @@ const threadParts = Effect.fnUntraced(function* (
   const read = yield* structured(
     tx,
     task,
-    `e.type in ('gate.answered', 'comment.added', 'follow_up.added')
+    `e.type in ('gate.answered', 'comment.added', 'redirect.requested',
+                'follow_up.added')
      or (${ofStage} and e.position in (
            select position from (
              select e.position,
@@ -500,6 +501,13 @@ const threadParts = Effect.fnUntraced(function* (
           removed
             ? gone(named(`(a comment from ${name} was removed)`))
             : held(retoldComment(name, String(payload.text), event.trust)),
+        )
+        break
+      case 'redirect.requested':
+        notes.push(
+          removed
+            ? gone(named(`(a redirect from ${name} was removed)`))
+            : held(retoldRedirect(name, String(payload.text), event.trust)),
         )
         break
       // Why the level `person` for its line: the control plane takes the
@@ -769,6 +777,19 @@ export const retoldComment = (
   trust: Trust,
 ): ReadonlyArray<PromptText> => [
   { text: `Comment from ${name}:`, trust },
+  { text, trust },
+]
+
+/**
+ * A redirect as a prompt and a steering message retell it, in the same way
+ * as a comment.
+ */
+export const retoldRedirect = (
+  name: string,
+  text: string,
+  trust: Trust,
+): ReadonlyArray<PromptText> => [
+  { text: `Redirect from ${name}:`, trust },
   { text, trust },
 ]
 
