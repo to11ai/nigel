@@ -23,6 +23,7 @@ import {
   deletedTranscripts,
   transcriptDeleted,
 } from '../../src/store/transcripts.ts'
+import { testTransactionClock } from '../helpers/clock.ts'
 import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
 import { call, claim, claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
@@ -370,6 +371,43 @@ describe('a zero character in text that enters the engine', () => {
   )
 
   it.effect(
+    'names no run for a call of a runner, also inside a list, and asks the database nothing',
+    () =>
+      Effect.gen(function* () {
+        const of = { run: zero, attempt: 1 }
+        const calls = [
+          ['append', appendEvents({ ...of, key: 'k', events: [] })],
+          [
+            'heartbeat',
+            heartbeat({
+              attempts: [
+                { run: 'run_x', attempt: 1, activeMs: 1 },
+                { ...of, activeMs: 1 },
+              ],
+            }),
+          ],
+          ['give back', giveBack({ ...of, activeMs: 1 })],
+          ['confirm', confirmOver({ ...of, activeMs: 1 })],
+          ['end', report(of, { state: 'succeeded' })],
+        ] as const
+        for (const [way, lookup] of calls) {
+          assert.deepInclude(
+            yield* refusalOf(lookup),
+            { _tag: 'NotFoundError', what: 'run', id: zero },
+            way,
+          )
+        }
+      }).pipe(
+        // A database that fails the test when a statement runs on it.
+        Effect.provideService(Database, {
+          query: () => Effect.die(new Error('a statement ran')),
+          transaction: () => Effect.die(new Error('a transaction began')),
+        }),
+        Effect.provide(testTransactionClock),
+      ),
+  )
+
+  it.effect(
     'refuses a claim, a batch and a tool call of a runner by the input that holds it',
     () =>
       withStore(() =>
@@ -436,6 +474,24 @@ describe('a zero character in text that enters the engine', () => {
             attempts: [{ ...of, activeMs: 1 }],
           })
           assert.isTrue(alive?.alive)
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses the reason of a failed attempt that holds it by the input reason',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const of = yield* claimed
+          const before = yield* countOf(task)
+          assert.deepInclude(
+            yield* refusalOf(report(of, { state: 'failed', reason: zero })),
+            { _tag: 'RunnerInputError', input: 'reason' },
+          )
           assert.strictEqual(yield* countOf(task), before)
         }),
       ),

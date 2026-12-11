@@ -40,9 +40,6 @@ const noText: Listed = {
   'src/engine/trust.ts': {
     lowest: 'compares trust levels',
   },
-  'src/runs/input.ts': {
-    runnerInput: 'declares a way in, and takes its schema and its body',
-  },
   'src/runs/leases.ts': {
     checkLeases: 'takes whether the engine has just started, and no text',
   },
@@ -55,7 +52,6 @@ const noText: Listed = {
   },
   'src/store/input.ts': {
     inputTypeOf: 'reads the type of a check of a schema',
-    TextMap: 'makes the schema of a map, and takes the schema of its values',
   },
   'src/store/migrate.ts': {
     migrate:
@@ -82,13 +78,6 @@ const byHand: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/engine/move.ts': ['moveTask', 'cancelTask', 'raiseBudget'],
   'src/engine/retry.ts': ['retryTask', 'handInResult'],
   'src/engine/walk.ts': ['walkTask'],
-  'src/runs/append.ts': ['appendEvents'],
-  'src/runs/claim.ts': ['claimRun'],
-  'src/runs/confirm.ts': ['confirmOver'],
-  'src/runs/end.ts': ['endAttempt'],
-  'src/runs/give-back.ts': ['giveBack'],
-  'src/runs/heartbeat.ts': ['heartbeat'],
-  'src/runs/leases.ts': ['runnerGone'],
   'src/runs/tool-call.ts': ['callTool'],
   'src/store/content.ts': ['readContent'],
   'src/store/removal.ts': ['removePayload'],

@@ -2,7 +2,7 @@
 // the claim starts an attempt with a lease (see Runs and leases in
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { Cause, DateTime, Effect, Exit, Option } from 'effect'
+import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect'
 import type { RunSpec } from '../definition/run-spec.ts'
 import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { faultOf } from '../engine/background.ts'
@@ -13,19 +13,23 @@ import { buildSpec, recordSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
+import { Text, TextMap } from '../store/input.ts'
 import { withTask } from '../store/with-task.ts'
 import { RunnerInputError } from './errors.ts'
 import { lockRun, wantsRun } from './fence.ts'
+import { runnerInput } from './input.ts'
+
+const Claim = Schema.Struct({
+  /** The id of the runner, which the control plane takes from the runner. */
+  runner: Text,
+  /** The sandbox providers that the runner has. */
+  providers: Schema.Array(Text),
+  /** For each harness type, the versions that the adapters of the runner name. */
+  harnesses: TextMap(Schema.Array(Text)),
+})
 
 /** What a runner claims with. */
-export interface Claim {
-  /** The id of the runner, which the control plane takes from the runner. */
-  readonly runner: string
-  /** The sandbox providers that the runner has. */
-  readonly providers: ReadonlyArray<string>
-  /** For each harness type, the versions that the adapters of the runner name. */
-  readonly harnesses: Readonly<Record<string, ReadonlyArray<string>>>
-}
+export type Claim = typeof Claim.Type
 
 /** What a claim takes in the place of a default number. A test sets it. */
 export interface ClaimOptions {
@@ -72,144 +76,152 @@ export interface Claimed {
  * harness that holds a zero character, are a `RunnerInputError`, and
  * nothing is claimed.
  */
-export const claimRun = (claim: Claim, options: ClaimOptions = {}) =>
-  Effect.gen(function* () {
-    if (claim.runner === '') {
-      return yield* new RunnerInputError({
-        input: 'runner',
-        message: 'a runner claims with its id, which is not empty',
-      })
-    }
-    // Why all three: the claim writes the runner, compares the providers in
-    // the database, and the spec of the run names a version of a harness.
-    const held = holdsZero(claim.runner)
-      ? (['runner', 'the id of the runner'] as const)
-      : claim.providers.some(holdsZero)
-        ? (['providers', 'a provider'] as const)
-        : Object.entries(claim.harnesses).some(
-              ([type, versions]) => holdsZero(type) || versions.some(holdsZero),
-            )
-          ? (['harnesses', 'a type or a version of a harness'] as const)
-          : undefined
-    if (held !== undefined) {
-      return yield* new RunnerInputError({
-        input: held[0],
-        message: `${held[1]} ${zeroRefused}`,
-      })
-    }
-    const candidates = yield* (yield* Database).query(
-      `select id, task from runs
+export const claimRun = runnerInput(
+  Claim,
+  (claim: Claim, _options?: ClaimOptions) => claim,
+  (claim, _given, options = {}) =>
+    Effect.gen(function* () {
+      if (claim.runner === '') {
+        return yield* new RunnerInputError({
+          input: 'runner',
+          message: 'a runner claims with its id, which is not empty',
+        })
+      }
+      // Why all three: the claim writes the runner, compares the providers in
+      // the database, and the spec of the run names a version of a harness.
+      const held = holdsZero(claim.runner)
+        ? (['runner', 'the id of the runner'] as const)
+        : claim.providers.some(holdsZero)
+          ? (['providers', 'a provider'] as const)
+          : Object.entries(claim.harnesses).some(
+                ([type, versions]) =>
+                  holdsZero(type) || versions.some(holdsZero),
+              )
+            ? (['harnesses', 'a type or a version of a harness'] as const)
+            : undefined
+      if (held !== undefined) {
+        return yield* new RunnerInputError({
+          input: held[0],
+          message: `${held[1]} ${zeroRefused}`,
+        })
+      }
+      const candidates = yield* (yield* Database).query(
+        `select id, task from runs
         where state = 'queued' and provider = any($1)
         order by task, id`,
-      [claim.providers],
-    )
-    for (const candidate of candidates) {
-      const change = withTask(String(candidate.task), (context) =>
-        Effect.gen(function* () {
-          const { tx, task, at, append } = context
-          const run = yield* lockRun(tx, task.id, String(candidate.id))
-          if (
-            run?.state !== 'queued' ||
-            (run.nextTry !== undefined &&
-              DateTime.toEpochMillis(at) < run.nextTry.getTime()) ||
-            !(yield* wantsRun(context, run))
-          ) {
-            return undefined
-          }
-          const attempt = (run.attempt ?? 0) + 1
-          // Why the payload of `run.spec` before the run starts: a spec
-          // that the thread cannot record refuses the claim, and nothing
-          // of the attempt is written then.
-          const built = yield* buildSpec(
-            context,
-            run,
-            attempt,
-            claim.harnesses,
-            options.prompt,
-          ).pipe(
-            Effect.flatMap((spec) =>
-              Effect.map(
-                recordSpec(context, spec, run.stage, options.prompt),
-                (record) => ({ ...spec, record }),
+        [claim.providers],
+      )
+      for (const candidate of candidates) {
+        const change = withTask(String(candidate.task), (context) =>
+          Effect.gen(function* () {
+            const { tx, task, at, append } = context
+            const run = yield* lockRun(tx, task.id, String(candidate.id))
+            if (
+              run?.state !== 'queued' ||
+              (run.nextTry !== undefined &&
+                DateTime.toEpochMillis(at) < run.nextTry.getTime()) ||
+              !(yield* wantsRun(context, run))
+            ) {
+              return undefined
+            }
+            const attempt = (run.attempt ?? 0) + 1
+            // Why the payload of `run.spec` before the run starts: a spec
+            // that the thread cannot record refuses the claim, and nothing
+            // of the attempt is written then.
+            const built = yield* buildSpec(
+              context,
+              run,
+              attempt,
+              claim.harnesses,
+              options.prompt,
+            ).pipe(
+              Effect.flatMap((spec) =>
+                Effect.map(
+                  recordSpec(context, spec, run.stage, options.prompt),
+                  (record) => ({ ...spec, record }),
+                ),
               ),
-            ),
-            Effect.catchTag('SpecRefusedError', (refused) =>
-              Effect.gen(function* () {
-                if (refused.evaluated !== undefined) {
-                  yield* append({
-                    type: 'condition.evaluated',
-                    payload: refused.evaluated,
-                    actor: engine,
-                  })
-                }
-                yield* needDecision(context, refused.reason, refused.stage)
-                return undefined
-              }),
-            ),
-          )
-          if (built === undefined) return undefined
-          const { leaseMs, heartbeatMs } = defaults.lease
-          yield* tx.query(
-            `update runs set state = 'running', holder = $2, deadline = $3,
+              Effect.catchTag('SpecRefusedError', (refused) =>
+                Effect.gen(function* () {
+                  if (refused.evaluated !== undefined) {
+                    yield* append({
+                      type: 'condition.evaluated',
+                      payload: refused.evaluated,
+                      actor: engine,
+                    })
+                  }
+                  yield* needDecision(context, refused.reason, refused.stage)
+                  return undefined
+                }),
+              ),
+            )
+            if (built === undefined) return undefined
+            const { leaseMs, heartbeatMs } = defaults.lease
+            yield* tx.query(
+              `update runs set state = 'running', holder = $2, deadline = $3,
                     usage = $4, reported_ms = 0, graces = 0, next_try = null,
                     messages = 0, time_limit_of = $5
               where id = $1`,
-            [
-              run.id,
-              claim.runner,
-              DateTime.toDate(DateTime.add(at, { milliseconds: leaseMs })),
-              JSON.stringify(noUsage),
-              built.spec.timeLimitOf,
-            ],
-          )
-          yield* append({
-            type: 'run.started',
-            payload: { runner: claim.runner },
-            actor: { kind: 'runner', id: claim.runner },
-            run: run.id,
-            attempt,
-          })
-          yield* append({
-            type: 'run.spec',
-            payload: built.record,
-            actor: engine,
-            run: run.id,
-            attempt,
-          })
-          return {
-            run: run.id,
-            attempt,
-            leaseMs,
-            heartbeatMs,
-            task: task.id,
-            project: task.project,
-            stage: run.stage,
-            kind: run.kind,
-            spec: built.spec,
-          } satisfies Claimed
-        }),
-      )
-      const exit = yield* Effect.exit(change)
-      if (Exit.isSuccess(exit)) {
-        if (exit.value !== undefined) return exit.value
-        continue
-      }
-      // Why a lost connection is no fault of the run: the change may have
-      // taken the run, and a claim that went on would answer as if it had
-      // not.
-      if (
-        Cause.hasInterruptsOnly(exit.cause) ||
-        Cause.findErrorOption(exit.cause).pipe(
-          Option.exists((error) => error._tag === 'NoAnswerError'),
+              [
+                run.id,
+                claim.runner,
+                DateTime.toDate(DateTime.add(at, { milliseconds: leaseMs })),
+                JSON.stringify(noUsage),
+                built.spec.timeLimitOf,
+              ],
+            )
+            yield* append({
+              type: 'run.started',
+              payload: { runner: claim.runner },
+              actor: { kind: 'runner', id: claim.runner },
+              run: run.id,
+              attempt,
+            })
+            yield* append({
+              type: 'run.spec',
+              payload: built.record,
+              actor: engine,
+              run: run.id,
+              attempt,
+            })
+            return {
+              run: run.id,
+              attempt,
+              leaseMs,
+              heartbeatMs,
+              task: task.id,
+              project: task.project,
+              stage: run.stage,
+              kind: run.kind,
+              spec: built.spec,
+            } satisfies Claimed
+          }),
         )
-      ) {
-        return yield* Effect.failCause(exit.cause)
+        const exit = yield* Effect.exit(change)
+        if (Exit.isSuccess(exit)) {
+          if (exit.value !== undefined) return exit.value
+          continue
+        }
+        // Why a lost connection is no fault of the run: the change may have
+        // taken the run, and a claim that went on would answer as if it had
+        // not.
+        if (
+          Cause.hasInterruptsOnly(exit.cause) ||
+          Cause.findErrorOption(exit.cause).pipe(
+            Option.exists((error) => error._tag === 'NoAnswerError'),
+          )
+        ) {
+          return yield* Effect.failCause(exit.cause)
+        }
+        yield* Effect.logError(
+          'a claim passed over a run whose change failed',
+          {
+            run: String(candidate.id),
+            task: String(candidate.task),
+            fault: faultOf(exit.cause),
+          },
+        )
       }
-      yield* Effect.logError('a claim passed over a run whose change failed', {
-        run: String(candidate.id),
-        task: String(candidate.task),
-        fault: faultOf(exit.cause),
-      })
-    }
-    return undefined
-  })
+      return undefined
+    }),
+)

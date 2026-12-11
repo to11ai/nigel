@@ -2,21 +2,25 @@
 // runner that shuts down gives its runs back in
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import { endAtTaskLimit, recordEnd, taskTimeUsedUp } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { readState } from '../engine/state.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Usage } from '../store/event-types.ts'
+import { Name } from '../store/input.ts'
 import { RunnerInputError } from './errors.ts'
 import { withAttempt } from './fence.ts'
+import { runnerInput } from './input.ts'
 
-export interface GiveBack {
-  readonly run: string
-  readonly attempt: number
+const GiveBack = Schema.Struct({
+  run: Name.run,
+  attempt: Schema.Number,
   /** The active time of the attempt in milliseconds. */
-  readonly activeMs: number
-}
+  activeMs: Schema.Number,
+})
+
+export type GiveBack = typeof GiveBack.Type
 
 /**
  * Gives a running attempt back through the fence. The run counts one more
@@ -27,7 +31,7 @@ export interface GiveBack {
  * left fails it with `budget_time`: `run.ended` follows in the same change,
  * and the walk takes the task on.
  */
-export const giveBack = (back: GiveBack) =>
+export const giveBack = runnerInput(GiveBack, (back) =>
   Effect.gen(function* () {
     if (!Number.isSafeInteger(back.activeMs) || back.activeMs < 0) {
       return yield* new RunnerInputError({
@@ -78,4 +82,5 @@ export const giveBack = (back: GiveBack) =>
         })
       }),
     )
-  })
+  }),
+)

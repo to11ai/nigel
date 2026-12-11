@@ -18,25 +18,28 @@ import {
   type PayloadOf,
   Usage,
 } from '../store/event-types.ts'
+import { Name, StoredJson, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { RunnerInputError } from './errors.ts'
 import { type LockedRun, withAttempt } from './fence.ts'
+import { runnerInput } from './input.ts'
+
+const AppendedEvent = Schema.Struct({ type: Text, payload: StoredJson })
 
 /** An event as a runner sends it: its type and its payload. */
-export interface AppendedEvent {
-  readonly type: string
-  readonly payload: unknown
-}
+export type AppendedEvent = typeof AppendedEvent.Type
 
-export interface Batch {
-  readonly run: string
-  readonly attempt: number
+const Batch = Schema.Struct({
+  run: Name.run,
+  attempt: Schema.Number,
   /** The key under which the batch is stored once for its run. */
-  readonly key: string
-  readonly events: ReadonlyArray<AppendedEvent>
-}
+  key: Text,
+  events: Schema.Array(AppendedEvent),
+})
+
+export type Batch = typeof Batch.Type
 
 // The types that a runner appends.
 const appendable: ReadonlySet<string> = new Set<EventType>([
@@ -64,6 +67,59 @@ const counted: ReadonlySet<string> = new Set<EventType>([
   'tool.call',
 ])
 
+// The checks of a batch in front of the decode of its payloads: its key,
+// its number of events, and the type of each and its size from its count of
+// bytes. Why before the fence: a batch is read, checked and written in one
+// change under the lock of its task, so its size is bounded before anything
+// of it is read. Why before the decode: the decode reads every payload whole.
+const checkBatch = Effect.fnUntraced(function* (batch: Batch) {
+  if (batch.key === '') {
+    return yield* new RunnerInputError({
+      input: 'key',
+      message: 'a batch has a key, which is not empty',
+    })
+  }
+  const { batchEvents, keyBytes } = defaults.runs
+  if (bytes(batch.key) > keyBytes) {
+    return yield* new RunnerInputError({
+      input: 'key',
+      message: `the key of a batch has at most ${keyBytes} bytes`,
+    })
+  }
+  if (holdsZero(batch.key)) {
+    return yield* new RunnerInputError({
+      input: 'key',
+      message: `the key of a batch ${zeroRefused}`,
+    })
+  }
+  if (batch.events.length > batchEvents) {
+    return yield* new RunnerInputError({
+      input: 'events',
+      message: `a batch holds at most ${batchEvents} events, and this one holds ${batch.events.length}`,
+    })
+  }
+  for (const [index, event] of batch.events.entries()) {
+    if (!appendable.has(event.type)) {
+      return yield* refuse(
+        index,
+        `the event ${index} has the type ${event.type}, which a runner does not append`,
+      )
+    }
+    // Why before the fence: the canonical form of a payload is a second
+    // copy of it, and the change builds it under the lock of the task. An
+    // event that is too large is refused here from its size alone, so the
+    // change builds the form only of an event that is not. An empty runner
+    // stands for the one that the attempt fills in, which is longer.
+    const sent = filled(event, '', batch.attempt)
+    const over = overLimit(event.type, sent, (limit) =>
+      canonicalExceeds(sent, limit),
+    )
+    if (over !== undefined) {
+      return yield* refuse(index, `the event ${index} (${event.type}) ${over}`)
+    }
+  }
+})
+
 /**
  * Appends a batch of events of an attempt, through the fence, in one change
  * to the task of the run. The control plane sets the actor and the level of
@@ -73,67 +129,17 @@ const counted: ReadonlySet<string> = new Set<EventType>([
  * is above its limit, or whose payload holds a zero character, refuses the
  * whole batch with a `RunnerInputError` that names its place, and nothing is
  * written. So does a batch with more events than one batch holds, and a key
- * that is empty, too long or holds a zero character. The agent
- * messages and tool calls above the limit of an attempt are left out. A
- * `usage` event adds to the usage of the run. It answers whether this call
- * stored the batch: a key that was stored before for the run, and a batch
- * that keeps no event, store nothing.
+ * that is empty, too long or holds a zero character. The key, the number
+ * of events and the size of each are checked before the batch is decoded.
+ * The agent messages and tool calls above the limit of an attempt are left
+ * out. A `usage` event adds to the usage of the run. It answers whether this
+ * call stored the batch: a key that was stored before for the run, and a
+ * batch that keeps no event, store nothing.
  */
-export const appendEvents = (batch: Batch) =>
-  Effect.gen(function* () {
-    if (batch.key === '') {
-      return yield* new RunnerInputError({
-        input: 'key',
-        message: 'a batch has a key, which is not empty',
-      })
-    }
-    const { batchEvents, keyBytes } = defaults.runs
-    if (bytes(batch.key) > keyBytes) {
-      return yield* new RunnerInputError({
-        input: 'key',
-        message: `the key of a batch has at most ${keyBytes} bytes`,
-      })
-    }
-    if (holdsZero(batch.key)) {
-      return yield* new RunnerInputError({
-        input: 'key',
-        message: `the key of a batch ${zeroRefused}`,
-      })
-    }
-    // Why before the fence: a batch is read, checked and written in one
-    // change under the lock of its task, so its size is bounded before
-    // anything of it is read.
-    if (batch.events.length > batchEvents) {
-      return yield* new RunnerInputError({
-        input: 'events',
-        message: `a batch holds at most ${batchEvents} events, and this one holds ${batch.events.length}`,
-      })
-    }
-    for (const [index, event] of batch.events.entries()) {
-      if (!appendable.has(event.type)) {
-        return yield* refuse(
-          index,
-          `the event ${index} has the type ${event.type}, which a runner does not append`,
-        )
-      }
-      // Why before the fence: the canonical form of a payload is a second
-      // copy of it, and the change builds it under the lock of the task. An
-      // event that is too large is refused here from its size alone, so the
-      // change builds the form only of an event that is not. An empty
-      // runner stands for the one that the attempt fills in, which is
-      // longer.
-      const sent = filled(event, '', batch.attempt)
-      const over = overLimit(event.type, sent, (limit) =>
-        canonicalExceeds(sent, limit),
-      )
-      if (over !== undefined) {
-        return yield* refuse(
-          index,
-          `the event ${index} (${event.type}) ${over}`,
-        )
-      }
-    }
-    return yield* withAttempt(batch.run, batch.attempt, (context, run) =>
+export const appendEvents = runnerInput(
+  Batch,
+  (batch) =>
+    withAttempt(batch.run, batch.attempt, (context, run) =>
       Effect.gen(function* () {
         const { tx } = context
         const events = yield* checked(context, run, batch)
@@ -191,8 +197,9 @@ export const appendEvents = (batch: Batch) =>
         )
         return { stored: true }
       }),
-    )
-  })
+    ),
+  { bound: checkBatch },
+)
 
 const refuse = (index: number, message: string) =>
   new RunnerInputError({ input: 'events', event: index, message })

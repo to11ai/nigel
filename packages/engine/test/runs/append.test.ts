@@ -288,6 +288,43 @@ describe('a batch of a runner', () => {
   )
 
   it.effect(
+    'bounds a batch by its number of events and by the size of each before it looks for a zero character',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const before = yield* countOf(plan.task)
+          const zero = 'a\u0000b'
+          const tooMany = yield* Effect.flip(
+            append(plan, 'k1', [
+              message(zero),
+              ...Array.from({ length: defaults.runs.batchEvents }, () =>
+                message('one'),
+              ),
+            ]),
+          )
+          assert.deepInclude(tooMany, {
+            _tag: 'RunnerInputError',
+            input: 'events',
+          })
+          assert.notProperty(tooMany, 'event')
+          // The large event comes after the one with a zero character, and
+          // is still refused first.
+          assert.deepInclude(
+            yield* Effect.flip(
+              append(plan, 'k1', [
+                message(zero),
+                message('x'.repeat(defaults.runs.textBytes + 1)),
+              ]),
+            ),
+            { _tag: 'RunnerInputError', input: 'events', event: 1 },
+          )
+          assert.strictEqual(yield* countOf(plan.task), before)
+        }),
+      ),
+  )
+
+  it.effect(
     'refuses a key that is longer than a key may be, counted in bytes, and an empty one',
     () =>
       withStore(() =>
