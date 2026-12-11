@@ -494,9 +494,11 @@ export function foldEvents(
         ) {
           runs.set(question.run, { ...run, state: 'running' })
         }
+        // Why only a waiting run: a move or the end of a run leaves its
+        // questions open, and no one waits for them.
         if (
           state === 'waiting' &&
-          open.length === 0 &&
+          !open.some((other) => runs.get(other.run)?.state === 'waiting') &&
           !Object.values(gates).some((gate) => gate.state === 'open')
         ) {
           state = 'open'

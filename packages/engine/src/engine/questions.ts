@@ -203,10 +203,13 @@ const endWait = Effect.fnUntraced(function* (
   run: string,
 ) {
   const { tx, task } = context
+  // Why only the questions of a waiting run count for the task: a move or
+  // the end of a run leaves its questions open, and no one waits for them.
   const [open] = yield* tx.query(
-    `select count(*) filter (where run = $2)::int as of_run,
-            count(*)::int as of_task
-       from questions where task = $1 and state = 'open'`,
+    `select count(*) filter (where q.run = $2)::int as of_run,
+            count(*) filter (where r.state = 'waiting')::int as of_task
+       from questions q join runs r on r.task = q.task and r.id = q.run
+      where q.task = $1 and q.state = 'open'`,
     [task.id, run],
   )
   if (Number(open?.of_run) > 0) return

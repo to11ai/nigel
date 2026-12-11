@@ -2,8 +2,9 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
-import { cancelTask } from '../../src/engine/move.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
+import { confirmOver } from '../../src/runs/confirm.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -566,5 +567,25 @@ describe('the last open question of a waiting run', () => {
         )
       }),
     ),
+  )
+
+  it.effect(
+    'opens the task when a question of a run that ended is still open',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          // A move ends the run and leaves its question open.
+          yield* moveTask({ task, stage: 'plan', ...byAlice })
+          yield* confirmOver({ ...attempt, activeMs: 0 })
+          const later = yield* claimed
+          yield* call(later, 'ask', { questions: [{ text: 'Which host?' }] })
+          yield* answerQuestion({ task, question: 2, text: 'db.', ...byAlice })
+          assert.deepStrictEqual(yield* statesOf(task, later.run), {
+            task: 'open',
+            run: 'running',
+          })
+        }),
+      ),
   )
 })
