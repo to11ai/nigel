@@ -143,6 +143,13 @@ const questionNumber = Schema.Int.check(
     'The number of the question within its task, counted from 1 over all its runs.',
 })
 
+const closedQuestions = Schema.Array(questionNumber)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'The numbers of the questions that the change closed, in order. Left out when it closed none.',
+  })
+
 const asOwner = Schema.optionalKey(
   Schema.Literal(true).annotate({
     description:
@@ -836,8 +843,9 @@ export const eventTypes = {
     v: 1,
     payload: Schema.Struct({
       number: questionNumber,
-      reason: Schema.Literals(['person']).annotate({
-        description: 'Why the question was skipped: a person skipped it.',
+      reason: Schema.Literals(['person', 'result', 'run_ended']).annotate({
+        description:
+          'A person skipped the question, the agent handed in a valid result, or the run ended.',
       }),
       as_owner: asOwner,
     }),
@@ -1308,7 +1316,10 @@ export const eventTypes = {
   'task.cancelled': eventType({
     class: 'process',
     v: 1,
-    payload: Schema.Struct({ gates: Schema.optionalKey(closedGates) }),
+    payload: Schema.Struct({
+      gates: Schema.optionalKey(closedGates),
+      questions: Schema.optionalKey(closedQuestions),
+    }),
     content: [],
     endsAttempt: false,
   }),
@@ -1375,6 +1386,7 @@ export const eventTypes = {
         }),
       ),
       gates: Schema.optionalKey(closedGates),
+      questions: Schema.optionalKey(closedQuestions),
     }),
     content: [],
     endsAttempt: false,

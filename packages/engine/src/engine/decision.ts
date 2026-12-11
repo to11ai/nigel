@@ -4,6 +4,7 @@
 import { Effect } from 'effect'
 import type { PayloadOf } from '../store/event-types.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { skipRunQuestions } from './end-questions.ts'
 import { endLiveRuns, engine } from './enter.ts'
 import type { DecisionReason } from './state.ts'
 
@@ -19,6 +20,7 @@ export const needDecision = Effect.fnUntraced(function* (
   stage: string | undefined,
   more: Pick<PayloadOf<'task.needs_decision'>, 'rounds' | 'subject'> = {},
 ) {
+  yield* skipRunQuestions(context, undefined, 'run_ended')
   yield* endLiveRuns(context, 'needs_decision')
   yield* context.save({ state: 'needs_decision', reason })
   yield* context.append({
