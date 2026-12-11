@@ -255,13 +255,39 @@ export function untypedIn(
   }
 }
 
-/** What is wrong in the inputs: each place that holds a text without a type. */
+/**
+ * For each declared input, by its `where`, the reason of each place that its
+ * way in judges itself, by its path.
+ */
+export type Judged = Readonly<Record<string, Readonly<Record<string, string>>>>
+
+/**
+ * What is wrong in the inputs: each place that holds a text without a type
+ * and that `judged` does not list, and each entry of `judged` that is no
+ * such place.
+ */
 export function untypedProblems(
   inputs: ReadonlyArray<DeclaredInput>,
+  judged: Judged = {},
 ): string[] {
-  return inputs.flatMap(({ where, schema }) =>
-    untypedIn(schema.ast).map(({ at, fix }) => `${where} ${at} is ${fix}`),
+  const untyped = inputs.flatMap(({ where, schema }) =>
+    untypedIn(schema.ast).map(({ at, fix }) => ({ where, at, fix })),
   )
+  return [
+    ...untyped
+      .filter(({ where, at }) => judged[where]?.[at] === undefined)
+      .map(({ where, at, fix }) => `${where} ${at} is ${fix}`),
+    ...Object.entries(judged).flatMap(([where, places]) =>
+      Object.keys(places)
+        .filter(
+          (at) => !untyped.some((one) => one.where === where && one.at === at),
+        )
+        .map(
+          (at) =>
+            `${where} ${at} is listed as judged by its way in, and it is no place of the input that holds a text without a type, so take it off the list`,
+        ),
+    ),
+  ]
 }
 
 /**
