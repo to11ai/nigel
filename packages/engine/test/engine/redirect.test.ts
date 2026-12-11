@@ -19,6 +19,18 @@ import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
 
+const confirmRedirect = (run: string) =>
+  heartbeat({
+    attempts: [
+      {
+        run,
+        attempt: 1,
+        activeMs: 0,
+        confirmed: [{ id: 1, way: 'next_turn' }],
+      },
+    ],
+  })
+
 // The steering rows of the task, read as the owner, in the order of their
 // runs and numbers.
 const rowsOf = (owner: Statements, task: string) =>
@@ -74,9 +86,7 @@ const redirected = Effect.gen(function* () {
 const confirmed = (run: string) =>
   Effect.andThen(
     heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] }),
-    heartbeat({
-      attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-    }),
+    confirmRedirect(run),
   )
 
 describe('a redirect', () => {
@@ -211,9 +221,7 @@ describe('a result while a redirect has not reached the agent', () => {
           )
           assert.deepStrictEqual(yield* countOf(owner, task), beforeHanded)
           assert.deepStrictEqual(before.rows, beforeHanded.rows)
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmRedirect(run)
           assert.deepInclude(
             yield* submit(attempt, { plan: 'Add GET /health.' }),
             { ok: true },
