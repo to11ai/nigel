@@ -16,7 +16,7 @@ import { linkPattern, type PayloadOf } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
-import { structured } from './prompt.ts'
+import { memoriesOf, structured } from './prompt.ts'
 import { byStage, readState } from './state.ts'
 import { toolArguments } from './tool-arguments.ts'
 import { textTrust } from './trust.ts'
@@ -518,17 +518,11 @@ const remember = toolArguments(
       `e.type = 'memory.recorded'`,
       [],
     )
-    const recorded = read.flatMap(({ event }) =>
-      event.type === 'memory.recorded' && isObject(event.payload)
-        ? [{ cursor: event.cursor, payload: event.payload }]
-        : [],
-    )
-    const replacedOnes = new Set(
-      recorded.map(({ payload }) => payload.replaces),
-    )
-    const kept = recorded.filter(({ cursor }) => !replacedOnes.has(cursor))
+    const kept = memoriesOf(read)
     // A removed memory holds no key, so its key is free again.
-    const replaces = kept.find(({ payload }) => payload.key === key)?.cursor
+    const replaces = kept.find(
+      ({ event }) => isObject(event.payload) && event.payload.key === key,
+    )?.event.cursor
     // Why a new key alone counts: a memory that replaces another adds no
     // key. A removed memory still counts. Why a limit: the memories of a
     // task are written for every later stage, and their limits keep them
