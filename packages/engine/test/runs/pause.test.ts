@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { DateTime, Effect } from 'effect'
+import { Context, DateTime, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { RunSpec } from '../../src/definition/run-spec.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -12,11 +12,18 @@ import { checkLeases, runnerGone } from '../../src/runs/leases.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
+import type { TestDatabaseService } from '../helpers/database.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
+import { byHand } from '../helpers/fold.ts'
 import { call, claim, claimed, passing, report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const byAlice = { writer: 'person', actor: alice } as const
+
+// The connections of the test database, for a change by hand.
+class TestOwner extends Context.Service<TestOwner, TestDatabaseService>()(
+  'test/TestOwner',
+) {}
 const runner = { kind: 'runner', id: 'runner-1' } as const
 
 // A task of the chain whose run of `plan` the runner claimed, and which
@@ -634,10 +641,10 @@ describe('an answer that crosses the report of a pause', () => {
   )
 })
 
-describe('a waiting run that kept a valid result', () => {
-  // A task whose run asked and then handed in a valid result, with its
-  // question still open.
-  const kept = Effect.gen(function* () {
+describe('a run that kept a valid result while it waited', () => {
+  // A run that asked and then handed in a valid result: the result skips its
+  // question, and the run is running again.
+  const handedIn = Effect.gen(function* () {
     const { task, attempt } = yield* asking('Which port?')
     assert.deepInclude(
       yield* call(attempt, 'submit_result', {
@@ -648,36 +655,71 @@ describe('a waiting run that kept a valid result', () => {
     return { task, attempt }
   })
 
-  it.effect('is not paused by a report of the runner', () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const { attempt } = yield* kept
-        assert.deepInclude(
-          yield* Effect.flip(
-            pauseAttempt({ ...attempt, activeMs: 0, reason: 'warm_period' }),
-          ),
-          { _tag: 'PauseRefusedError', why: 'not_waiting' },
-        )
-      }),
-    ),
-  )
+  // A run that kept a valid result while it still waited, with its question
+  // open, as rows written before a result skipped the open questions hold
+  // it. Written by hand, so the fold leaves the task out.
+  const keptWhileWaiting = Effect.gen(function* () {
+    const { task, attempt } = yield* asking('Which port?')
+    const owner = (yield* TestOwner).owner
+    yield* owner.query('update runs set result = $2 where id = $1', [
+      attempt.run,
+      JSON.stringify({ plan: 'Listen on 8080.' }),
+    ])
+    yield* byHand(owner, task, 'a run keeps a result while it waits')
+    return { task, attempt }
+  })
 
-  it.effect('succeeds with its result when its lease runs out', () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const { task, attempt } = yield* kept
-        const from = yield* countOf(task)
-        yield* passing('2 minutes')
-        const [expired] = yield* writtenFrom(task, from)
-        assert.deepInclude(expired, { type: 'run.lease_expired' })
-        assert.deepInclude(expired?.payload, { outcome: 'succeeded' })
-        assert.deepInclude(yield* runRowOf(attempt.run), {
-          state: 'succeeded',
-          lost_attempts: 0,
-        })
-      }),
-    ),
-  )
+  for (const [named, made] of [
+    ['handed in its result', handedIn],
+    ['kept its result while it waited', keptWhileWaiting],
+  ] as const) {
+    it.effect(`is not paused by a report of the runner when it ${named}`, () =>
+      withStore((database) =>
+        Effect.gen(function* () {
+          const { attempt } = yield* made
+          assert.deepInclude(
+            yield* Effect.flip(
+              pauseAttempt({ ...attempt, activeMs: 0, reason: 'warm_period' }),
+            ),
+            { _tag: 'PauseRefusedError', why: 'not_waiting' },
+          )
+        }).pipe(Effect.provideService(TestOwner, database)),
+      ),
+    )
+  }
+
+  for (const [named, lose] of [
+    ['its lease runs out', passing('2 minutes')],
+    ['its runner is gone', runnerGone('runner-1')],
+  ] as const) {
+    it.effect(
+      `succeeds with the result it kept while it waited when ${named}, skips its open question, and the task goes on`,
+      () =>
+        withStore((database) =>
+          Effect.gen(function* () {
+            const { task, attempt } = yield* keptWhileWaiting
+            const from = yield* countOf(task)
+            yield* lose
+            const written = yield* writtenFrom(task, from)
+            assert.deepInclude(written[0], { type: 'run.lease_expired' })
+            assert.deepInclude(written[0]?.payload, { outcome: 'succeeded' })
+            assert.deepInclude(
+              written.find((event) => event.type === 'question.skipped'),
+              { payload: { number: 1, reason: 'result' } },
+            )
+            assert.deepInclude(yield* runRowOf(attempt.run), {
+              state: 'succeeded',
+              lost_attempts: 0,
+            })
+            const [row] = yield* (yield* Database).query(
+              'select state, stage from tasks where id = $1',
+              [task],
+            )
+            assert.deepStrictEqual(row, { state: 'open', stage: 'implement' })
+          }).pipe(Effect.provideService(TestOwner, database)),
+        ),
+    )
+  }
 })
 
 describe('a move and a cancel', () => {
@@ -712,13 +754,55 @@ describe('a move and a cancel', () => {
             holder: null,
             active_ms: '700',
           })
+          // The change names the open question of the paused run, which it
+          // closed.
+          const changed = (yield* writtenFrom(task, from)).find(
+            (event) =>
+              event.type ===
+              (named === 'a move' ? 'task.moved' : 'task.cancelled'),
+          )
+          assert.deepInclude(changed?.payload, { questions: [1] })
+          const [question] = yield* (yield* Database).query(
+            'select state from questions where task = $1 and number = 1',
+            [task],
+          )
+          assert.deepStrictEqual(question, { state: 'closed' })
           const folded = yield* foldTask(yield* Database, task)
           assert.deepInclude(folded.runs[attempt.run], {
             state: 'cancelled',
             over: true,
           })
+          assert.deepInclude(folded.questions[1], { state: 'closed' })
         }),
       ),
     )
   }
+})
+
+describe('a result that comes after the report of a pause', () => {
+  it.effect(
+    'is refused as a call of an ended attempt, and the run stays paused',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          yield* pauseAttempt({
+            ...attempt,
+            activeMs: 0,
+            reason: 'warm_period',
+          })
+          const from = yield* countOf(task)
+          assert.deepInclude(
+            yield* Effect.flip(
+              call(attempt, 'submit_result', {
+                result: { plan: 'Listen on 8080.' },
+              }),
+            ),
+            { _tag: 'AttemptRefusedError', why: 'ended' },
+          )
+          assert.strictEqual(yield* countOf(task), from)
+          assert.deepInclude(yield* runRowOf(attempt.run), { state: 'paused' })
+        }),
+      ),
+  )
 })
