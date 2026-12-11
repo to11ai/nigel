@@ -410,6 +410,16 @@ describe('joins that start at the same place', () => {
   })
 })
 
+describe('joins of a value and of a value below it', () => {
+  test('each keep the type that their own sides agree on', async () => {
+    const inner = '([result.other[0]] + [result.other[1]]).all(t, t.url == "a")'
+    expect(await found(inner)).toEqual([error('type_mismatch')])
+    expect(
+      await found(`(result.other + result.scores).size() > 0 && ${inner}`),
+    ).toEqual([error('type_mismatch')])
+  })
+})
+
 describe('a map written in the expression as a side of a join', () => {
   test('gives its values the type that the sides agree on', async () => {
     expect(

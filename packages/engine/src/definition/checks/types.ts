@@ -429,7 +429,8 @@ function sideRoots(
   }
   // As few shapes as fit for each variable, with the value of every side
   // below it replaced: the roots share one shape unless two of them give
-  // one place two shapes, as two joins that read the same value do. Why
+  // one place two shapes, as two joins that read the same value do, or one
+  // replaces a value below a value that the other replaces. Why
   // share: a root reads one chain, which passes only its own side, and one
   // shape is one type that the checker registers once.
   const groups = new Map<
@@ -440,9 +441,12 @@ function sideRoots(
     const list = groups.get(variable) ?? []
     groups.set(variable, list)
     const fits = list.find((group) =>
-      [...placed].every(([key, { shape }]) => {
+      [...placed].every(([key, { steps, shape }]) => {
         const other = group.placed.get(key)
-        return other === undefined || other.shape === shape
+        if (other !== undefined) return other.shape === shape
+        return [...group.placed.values()].every(
+          (each) => !nested(each.steps, steps),
+        )
       }),
     )
     if (fits === undefined) {
@@ -488,6 +492,22 @@ function apartJoins(joins: ReadonlyArray<ReadJoin>): ReadonlySet<number> {
     }
   }
   return apart
+}
+
+// Whether one of two reads names a value below the value that the other
+// names, as `put` walks them: an index and a key of a map are one step.
+function nested(
+  one: ReadonlyArray<ReadStep>,
+  other: ReadonlyArray<ReadStep>,
+): boolean {
+  if (one.length === other.length) return false
+  const [short, long] = one.length < other.length ? [one, other] : [other, one]
+  return short.every((step, index) => {
+    const below = long[index]
+    return step.kind === 'field'
+      ? below?.kind === 'field' && below.name === step.name
+      : below?.kind !== 'field'
+  })
 }
 
 // A value that replaces the one that `steps` name.
