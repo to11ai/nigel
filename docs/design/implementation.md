@@ -5,13 +5,14 @@ This document records the choices for milestone 0.1. A choice changes here first
 ## API and CLI
 
 - **HTTP API:** webhook endpoints for connector instances; tasks (create, list, read, cancel, move, raise); threads (history from a cursor, live stream, a check of the hashes, the removal of a payload); comments, answers and approvals; runs; definitions (validate, apply); connector instances; users, tokens and secrets. From 0.3 it also serves one typed stream of milestones over the tasks that the reader may see, which boards and the console read.
-- **Runner protocol:** claim, heartbeat, which delivers the steering messages, append events, finish, release. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease. One append carries several events and is one write. From 0.2 the protocol carries a version, and the control plane refuses a runner whose version it does not speak. When its messages are decided, one of them carries a blob for an attempt: the raw transcript and a file that an agent attached.
-- **A call that got no answer.** In 0.1 the runner calls the runner protocol in the process of the control plane. A call fails with `NoAnswerError` when the connection to the database was lost or could not be opened: the call was carried out or not, and the caller cannot tell. Every other error is an answer, and the caller does not repeat the call for it. [`src/store/database.ts`](../../packages/engine/src/store/database.ts) tells a lost connection from what the installed driver gives: an SQLSTATE of class `08` other than `08P01`, which the server also gives a statement that it answers, or `57P01`, `57P02` and `57P03`, a code of the system such as `ECONNREFUSED` or `ECONNRESET`, or one of the faults without a code that the driver makes when its connection ends or could not be opened in time. A wait for a free connection of the pool and a statement that timed out on an open connection are answers. A test checks that each of these texts is still in the installed driver. A caller repeats only after `NoAnswerError`, with the pause of [Default numbers](#default-numbers), and every call of the runner protocol is safe to repeat after it:
+- **Runner API:** the calls with which a runner reaches the control plane: claim, heartbeat, which delivers the steering messages, append events, the call of an engine tool, the end of an attempt, give-back, the pause of a waiting attempt and the confirmation of an attempt that the engine ended. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease. One append carries several events and is one write. The **runner protocol** is the form of these calls between two processes, from 0.2. It carries a version, and the control plane refuses a runner whose version it does not speak. When its messages are decided, one of them carries a blob for an attempt: the raw transcript and a file that an agent attached.
+- **A call that got no answer.** In 0.1 the runner calls the runner API in the process of the control plane. A call fails with `NoAnswerError` when the connection to the database was lost or could not be opened: the call was carried out or not, and the caller cannot tell. Every other error is an answer, and the caller does not repeat the call for it. [`src/store/database.ts`](../../packages/engine/src/store/database.ts) tells a lost connection from what the installed driver gives: an SQLSTATE of class `08` other than `08P01`, which the server also gives a statement that it answers, or `57P01`, `57P02` and `57P03`, a code of the system such as `ECONNREFUSED` or `ECONNRESET`, or one of the faults without a code that the driver makes when its connection ends or could not be opened in time. A wait for a free connection of the pool and a statement that timed out on an open connection are answers. A test checks that each of these texts is still in the installed driver. A caller repeats only after `NoAnswerError`, with the pause of [Default numbers](#default-numbers), and every call of the runner protocol is safe to repeat after it:
   - a heartbeat answers a steering message again until it is confirmed;
   - a batch is stored once by its key, and a tool call is carried out once by its id;
   - an end or a give-back that went through has ended the attempt, so its repeat is refused, and the runner goes on as for an attempt that the engine ended: its confirmation answers no for held and yes for keep;
   - a confirmation answers again as it did;
   - a repeated claim is a new claim. The attempt of the first one has no runner, runs out at its deadline and counts as a lost attempt.
+  - **One service repeats.** The runner reaches the runner API through one service, and that service repeats every call but the claim. The runner and the tool servers hold no repeat of their own. **Why.** From 0.2 the runner is a process of its own, and only a second form of the service is new then. A test loses an answer without a database that breaks.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move, verify, remove-payload), and store skills.
 - **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
 - **Reading a thread.** A client reads from a cursor, in pages of a fixed maximum size, and follows the live stream from the last cursor it got. A cursor is a string that the client does not interpret, and positions are not gapless (see [The event contract](tasks-and-process.md#the-event-contract)). A client skips an event type or a version that it does not know and still moves on, and it shows an actor of a kind that it does not know as unknown. An older client therefore works with a newer server.
@@ -135,6 +136,8 @@ nigel's code is written with Effect ([why](../adr/0001-effect-as-the-programming
   - **One copy of Effect.** Every plug-in lives in the workspace, so one lock file gives all of them the copy of `effect` that the engine runs on. **Why.** Two copies share no fiber, no service and no schema.
   - In 0.1 a process is started with `node:child_process` behind a module of nigel's own, because the process module of Effect is marked unstable.
   - **A fake follows the clock of a test.** It is made inside an effect and waits with `Effect.sleep`, so a turn that waits one minute takes no real time under the `TestClock`. A trial on 2026-12-09 showed that a wait with `setTimeout` takes real time there.
+- **The runner** is made by one effect in a scope. It takes the runner API, the two services that hold the plug-ins, the tool server, the secrets and the store of the raw transcripts as services, and it claims from then on. It has one member, `stop`: it takes no new run, stops the work of each run, gives the runs back and ends when every report is made. The end of its scope without `stop` ends every session and every sandbox and reports nothing, as a crash does. A test of a crash ends the scope, and so does a `nigel up` that lost its database. A test waits on the state of its task and never on the runner. No runner exists yet. #10 builds it.
+  - **Why the stop is no part of the end of the scope.** Effect runs a clean-up to its end. A stop that reports to a database that is gone would hang the shutdown.
 
 ## Starting a harness in 0.1
 
@@ -166,6 +169,9 @@ The rule is in [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can
 - `nigel up` tells a `nigel up` that still runs from a database server that a dead one left behind. The control plane holds an advisory lock of its session on a connection of its own. When the lock is held, another control plane works on the data folder, and `nigel up` says so and ends. When the lock is free and a server still holds the data folder, `nigel up` stops that server and starts its own. **Why.** After a kill that cannot be caught, the embedded server runs on and holds the folder and the port.
 - The embedded server on macOS does not write through the cache of the disk by default, so a power loss can lose the last commits. `nigel up` keeps that default, because a development machine is the place for it, and it says so when it starts. A deployment uses its own Postgres.
 - The one runner of `nigel up` holds a set number of runs at the same time (see [Default numbers](#default-numbers)), and `nigel up --runs <number>` changes it. A run that finds no free place stays queued, and `nigel task show` says that it waits for a free place. No event records that wait, because it follows from what the runner holds at that moment. **Why.** The `local` provider has no limits of a container to count with, so the runner counts runs.
+  - **A waiting run keeps its place.** Each run that the runner holds takes one place. When every place is taken and at least one run waits for answers with an idle session, the runner still claims. It first chooses the run that gives way, the one among them that has waited longest, and from the choice until the claim has answered it carries out no steering message for that run. When the claim gives a run, the runner pauses the chosen run. When it gives none, the chosen run waits on, and the runner carries out what it held. That pause names a reason of its own (`place`), so the thread says why a session ended before its warm period. **Why.** With the `local` provider a run waits warm for two hours. Four questions would otherwise stop all other work for that time, and without a place for a waiting run nothing would bound the harness processes that live on the machine. **The cost.** A session is lost before its warm period ends, but only when another run needs the place, and the next attempt starts fresh from the thread.
+    - **The choice stands.** An answer can arrive while the claim is under way. The runner pauses the chosen run all the same. Its attempt still waits, because the message that ended the wait is not confirmed, so the engine queues the run again at once, and its next attempt reads the answer in its prompt (see Waiting and continuing in [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). **Why.** The runner then holds no more runs than it has places, and a claimed run always finds its place. **The cost.** An answer that arrives in that moment meets a fresh session. In 0.1 the claim is a call inside one process, so the moment is short.
+    - **A session that works does not give way.** A session can start again by itself during a wait. Such a run is not chosen, and while no other run waits, the runner does not claim. A chosen run whose session starts to work before the claim has answered is paused all the same. When it handed in a valid result in that moment, it is not paused, because a result wins over a question. The runner ends that run at once as succeeded, as at a stop, and for the seconds that this takes it holds one run above its places.
 
 ## Identifiers
 
@@ -203,7 +209,7 @@ type ProcessEventType =
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
   | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended' | 'run.over'
   | 'permission.decided'
-  | 'skill.skipped' | 'steering.delivered' | 'session.compacted'
+  | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
   | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
   | 'gate.opened' | 'gate.answered' | 'gate.refused' | 'gate.expired' | 'gate.closed'
@@ -252,6 +258,7 @@ type DecisionReason =
   | 'question_expired'       // from 0.3
   | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, interrupt_timeout, harness_version, tool_server,
                              // quota, owner_limit, login, provider_refused, could_not_run, reported_could_not_run, runner_lost, outcome_unknown, release_limit, budget_time, timeout,
+                             // secret_missing, model_refused, harness_limit, harness_error, harness_protocol,
                              // and from 0.2 out_of_memory, out_of_disk, image_not_pulled, sandbox_killed, …
 ```
 
@@ -284,6 +291,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | --- | --- |
 | Lease of a run | 60 s |
 | Heartbeat of a runner | 15 s |
+| Heartbeat of the runner of `nigel up` | 1 s, so that a steering message arrives within about a second; 15 s stay the longest gap that the engine asks for |
 | Lost attempts after which a run fails | 2 |
 | Times a run can be given back | 5 |
 | Check of the engine | every 5 s |
@@ -297,6 +305,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Silence inside a turn, while no tool call is in flight | the thread says so after 5 min, and the run fails after 30 min |
 | Time limit of an agent run whose agent names no budget | 2 h |
 | A session that is idle with background work and without a result | 10 min, then the reminder |
+| A session that works on after its newest valid result | 10 min, then the runner interrupts the turn, and the run ends as succeeded |
 | The clocks of the relay and the database may differ by (from 0.2) | 5 s |
 | Timeout of a setup or start command | 30 min |
 | Follow-ups of one task | 50 |
@@ -310,6 +319,8 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The payload of one event | 2 MB, counted as the bytes of its canonical form; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | One stored content | 16 MB, counted as the bytes of its text in UTF-8; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | A runner repeats a call that the control plane did not answer | after 1 s, then after twice the pause before, 15 s at most |
+| A runner asks for a run | every 1 s, while it has a free place or a run of it waits with an idle session |
+| A runner sends the events that it holds | after 500 ms, or at 50 events |
 | A run that could not run is tried again | after 10 s, then after twice the pause before, 5 min at most, for 30 min |
 | A queued run that no runner can execute: the thread says why after (from 0.2) | 1 min |
 | A queued run that no runner can execute: the task needs a decision after (from 0.2) | 30 min |
