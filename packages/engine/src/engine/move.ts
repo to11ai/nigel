@@ -15,7 +15,7 @@ import { closeGate, standingGate } from './gates.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
 import { ownerInput } from './input.ts'
 import { needsOf, wakeNeeding } from './needs.ts'
-import { messageOf, retoldComment } from './prompt.ts'
+import { messageOf, type PromptText, retoldComment } from './prompt.ts'
 import { decideAll, readState } from './state.ts'
 import { walk } from './walk.ts'
 
@@ -66,14 +66,19 @@ export type CommentPath = 'run' | 'thread'
  * The message of the refusal of a comment that is empty, of white space
  * only or above its limit of bytes in UTF-8, or nothing for one that fits.
  */
-export const commentFault = (text: string) => {
-  const limit = defaults.comment.textBytes
-  return text.trim() === ''
-    ? 'a comment needs a text that is not empty'
+export const commentFault = (text: string) =>
+  textFault('comment', text, defaults.comment.textBytes)
+
+/**
+ * Why a text of a person, a comment or a redirect, is refused: it is empty,
+ * of white space only, or above `limit` bytes in UTF-8. Nothing when it fits.
+ */
+export const textFault = (what: string, text: string, limit: number) =>
+  text.trim() === ''
+    ? `a ${what} needs a text that is not empty`
     : Buffer.byteLength(text, 'utf8') > limit
-      ? `a comment has at most ${limit} bytes in UTF-8`
+      ? `a ${what} has at most ${limit} bytes in UTF-8`
       : undefined
-}
 
 /**
  * Appends the comment of a change by an owner, when there is one. A
@@ -120,19 +125,34 @@ export const postComment = Effect.fnUntraced(function* (
     trust,
   )
   for (const { id } of runs) {
-    yield* tx.query(
-      `insert into steering (task, run, number, kind, text, events)
-       values ($1, $2,
-               (select coalesce(max(number), 0) + 1 from steering
-                 where run = $2),
-               'comment', $3,
-               array(select position from events
-                      where task = $1 and cursor = $4))`,
-      [task.id, id, yield* messageOf(retold), added.cursor],
-    )
+    yield* addSteering(context, String(id), 'comment', retold, added.cursor)
   }
   const path: CommentPath = runs.length > 0 ? 'run' : 'thread'
   return path
+})
+
+/**
+ * Writes the next steering message of a run, with the whole text that the
+ * agent reads, and names the event whose text it holds, so that a removal
+ * of that event empties it.
+ */
+export const addSteering = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: string,
+  kind: 'comment' | 'redirect',
+  texts: ReadonlyArray<PromptText>,
+  cursor: string,
+) {
+  yield* context.tx.query(
+    `insert into steering (task, run, number, kind, text, events)
+     values ($1, $2,
+             (select coalesce(max(number), 0) + 1 from steering
+               where run = $2),
+             $3, $4,
+             array(select position from events
+                    where task = $1 and cursor = $5))`,
+    [context.task.id, run, kind, yield* messageOf(texts), cursor],
+  )
 })
 
 /**

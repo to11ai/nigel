@@ -19,7 +19,12 @@ import {
   schemaErrors,
 } from './end.ts'
 import { RunnerInputError } from './errors.ts'
-import { checkAttempt, type LockedRun, taskOfRun } from './fence.ts'
+import {
+  checkAttempt,
+  type LockedRun,
+  redirectPending,
+  taskOfRun,
+} from './fence.ts'
 import { runnerInput } from './input.ts'
 
 // Why the id first: a call whose id holds a zero character is refused by
@@ -49,7 +54,7 @@ export type ToolReply =
     }
   | {
       readonly ok: false
-      readonly fault: 'unknown_tool' | 'limit'
+      readonly fault: 'unknown_tool' | 'limit' | 'redirect_pending'
       readonly message: string
     }
 
@@ -95,6 +100,21 @@ export const callTool = runnerInput(ToolCall, (call) =>
               run.kind === 'agent'
                 ? `nigel has no tool ${call.tool}`
                 : 'an action run calls no engine tool',
+          } satisfies ToolReply
+        }
+        // Why before every check of the tool: the agent works on an instruction
+        // that an owner just replaced. A result would carry the task on with
+        // that work, a question would ask about it, and a refused result
+        // would count.
+        if (
+          (call.tool === 'submit_result' || call.tool === 'ask') &&
+          (yield* redirectPending(context, run.id))
+        ) {
+          return {
+            ok: false,
+            fault: 'redirect_pending',
+            message:
+              'An owner redirected you, and the new instruction has not reached you yet. End your turn now. It comes in your next turn, and nothing is taken before.',
           } satisfies ToolReply
         }
         if (tool !== undefined) {

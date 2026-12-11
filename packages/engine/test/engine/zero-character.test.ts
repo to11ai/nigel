@@ -8,6 +8,7 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { appendEvents } from '../../src/runs/append.ts'
@@ -158,6 +159,17 @@ describe('a zero character in text that enters the engine', () => {
               commentTask({
                 task,
                 text: 'Keep it small.',
+                ...who,
+                actor: nameless,
+              }),
+            ],
+            ['redirect', 'text', redirectTask({ task, text: zero, ...who })],
+            [
+              'redirect',
+              'actor',
+              redirectTask({
+                task,
+                text: 'Use port 8080.',
                 ...who,
                 actor: nameless,
               }),
@@ -610,6 +622,7 @@ describe('a zero character in text that enters the engine', () => {
             answerQuestion({ task: zero, question: 1, text: '8080.', ...who }),
           ],
           ['skip', skipQuestion({ task: zero, question: 1, ...who })],
+          ['redirect', redirectTask({ task: zero, text: 'Stop.', ...who })],
           ['arm', armActions({ task: zero, ...who })],
           ['retry', retryTask({ task: zero, ...who })],
           [
