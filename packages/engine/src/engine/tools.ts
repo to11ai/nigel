@@ -1,6 +1,7 @@
 // The engine tools that read the task and record what an agent reports:
-// `get_task`, `post_update`, `add_artifact` and `add_follow_up` (see What an
-// agent can do in docs/design/tasks-and-process.md#what-an-agent-can-do).
+// `get_task`, `post_update`, `ask`, `add_artifact`, `add_follow_up` and
+// `remember` (see What an agent can do in
+// docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
 import {
@@ -15,6 +16,7 @@ import { linkPattern } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { structured } from './prompt.ts'
 import { byStage, readState } from './state.ts'
 import { toolArguments } from './tool-arguments.ts'
 import { textTrust } from './trust.ts'
@@ -308,6 +310,94 @@ const addFollowUp = toolArguments(
 )
 
 /**
+ * Appends `memory.recorded` with the stage of the run. When a memory of the
+ * task holds the key and no later memory replaced it, the new one names its
+ * cursor as `replaces`.
+ */
+const remember = toolArguments(
+  Schema.Struct({
+    key: Text.check(Schema.isMinLength(1)),
+    text: Text.check(Schema.isMinLength(1)),
+  }),
+  'remember takes key and text, each a text that is not empty',
+  Effect.fnUntraced(function* (context, run, args) {
+    const { key = '', text = '' } = mended(args)
+    const { memoryKeyBytes, memoryBytes, memoryKeys, memories } = defaults.tools
+    if (bytes(key) > memoryKeyBytes) {
+      return refused(
+        'limit',
+        `The key of a memory holds at most ${memoryKeyBytes} bytes.`,
+      )
+    }
+    if (bytes(text) > memoryBytes) {
+      return refused(
+        'limit',
+        `A memory holds at most ${memoryBytes / 1024} KB of text. Shorten it.`,
+      )
+    }
+    if ((yield* countOfRun(context, run.id, 'memory.recorded')) >= memories) {
+      return refused('limit', `A run records at most ${memories} memories.`)
+    }
+    // The memories of the task that no later memory replaces, each removed
+    // one with the structure that its removal kept. Why the thread and no
+    // table of keys: a removal empties the key in its event, and a copy of
+    // it would stay, as with the key of a follow-up. Why every removal: a
+    // removed memory names what it replaced only there, and a removal can be
+    // removed itself.
+    const read = yield* structured(
+      context.tx,
+      context.task.id,
+      `e.type = 'memory.recorded'`,
+      [],
+    )
+    const recorded = read.flatMap(({ event }) =>
+      event.type === 'memory.recorded' && isObject(event.payload)
+        ? [{ cursor: event.cursor, payload: event.payload }]
+        : [],
+    )
+    const replacedOnes = new Set(
+      recorded.map(({ payload }) => payload.replaces),
+    )
+    const kept = recorded.filter(({ cursor }) => !replacedOnes.has(cursor))
+    // A removed memory holds no key, so its key is free again.
+    const replaces = kept.find(({ payload }) => payload.key === key)?.cursor
+    // Why a new key alone counts: a memory that replaces another adds no
+    // key. A removed memory still counts. Why a limit: the memories of a
+    // task are written for every later stage, and their limits keep them
+    // small.
+    if (replaces === undefined && kept.length >= memoryKeys) {
+      return refused(
+        'limit',
+        `A task holds at most ${memoryKeys} keys of memories. Replace the memory of a key that is taken.`,
+      )
+    }
+    yield* context.append({
+      type: 'memory.recorded',
+      payload: {
+        key,
+        text,
+        stage: run.stage,
+        ...(replaces === undefined ? {} : { replaces }),
+      },
+      actor: run.actor,
+      trust: 'agent',
+      run: run.id,
+      attempt: run.attempt,
+    })
+    return {
+      reply: {
+        ok: true,
+        message:
+          replaces === undefined
+            ? 'The memory is recorded.'
+            : 'The memory is recorded in the place of the one before it under this key.',
+      },
+      appended: true,
+    } satisfies ToolOutcome
+  }),
+)
+
+/**
  * Opens one or more questions: one `question.asked` for each, in the order
  * of the call, each with the next number of the task and a row in the table
  * of questions. The run and the task wait, and the reply holds the numbers
@@ -411,4 +501,5 @@ export const engineTools: Readonly<Record<string, Tool>> = {
   ask,
   add_artifact: addArtifact,
   add_follow_up: addFollowUp,
+  remember,
 }

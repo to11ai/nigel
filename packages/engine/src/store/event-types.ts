@@ -156,6 +156,7 @@ const emptiedCopy = Schema.Union([
     number: steeringId,
   }),
   Schema.Struct({ what: Schema.Literal('question'), number: questionNumber }),
+  Schema.Struct({ what: Schema.Literal('answer'), number: questionNumber }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
 // The newest size of the context, as a harness reports it.
@@ -678,6 +679,34 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'memory.recorded': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      key: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The key under which the agent recorded the memory.',
+      }),
+      text: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'What the agent recorded for the later stages.',
+      }),
+      stage: stageName.annotate({
+        description: 'The stage of the run that recorded it.',
+      }),
+      replaces: Schema.optionalKey(
+        Schema.String.check(
+          Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u),
+        ).annotate({
+          description:
+            'The cursor of the memory of the task that held the key and that this one replaces. Left out for the first memory of a key.',
+        }),
+      ),
+    }),
+    // Why the key: the agent wrote it, so it can hold a secret. Why
+    // `replaces` is structure: a removal empties the key, and the engine
+    // must still know which memory a removed one replaced.
+    content: ['key', 'text'],
+    endsAttempt: false,
+  }),
   'payload.removed': eventType({
     class: 'process',
     v: 1,
@@ -738,6 +767,42 @@ export const eventTypes = {
       }),
     }),
     content: ['text'],
+    endsAttempt: false,
+  }),
+  'question.answered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      text: Schema.String.annotate({
+        description: 'The answer, in the words of the person.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
+  'question.skipped': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      reason: Schema.Literals(['person']).annotate({
+        description: 'Why the question was skipped: a person skipped it.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'answer.refused': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      state: Schema.Literals(['answered', 'skipped', 'closed']).annotate({
+        description: 'The state that the question had: it was not open.',
+      }),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'redirect.requested': eventType({

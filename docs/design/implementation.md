@@ -211,7 +211,7 @@ type ProcessEventType =
   | 'permission.decided'
   | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
-  | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
+  | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added' | 'memory.recorded'
   | 'gate.opened' | 'gate.answered' | 'gate.refused' | 'gate.expired' | 'gate.closed'
   | 'payload.removed' | 'retention.applied' | 'background.failed' | 'background.armed' | 'budget.raised'
   | 'run.late_report' | 'permission.requested' | 'budget.part_booked' | 'usage.late' | 'outbox.failed' | 'thread.checkpoint' | 'task.read'   // these seven from 0.2
@@ -311,6 +311,10 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Follow-ups of one task | 50 |
 | The key of one follow-up | 200 bytes, counted as the bytes of its UTF-8 form |
 | The title of one follow-up | 500 bytes, counted as the bytes of its UTF-8 form |
+| The key of one memory | 200 bytes, counted as the bytes of its UTF-8 form |
+| The text of one memory | 2 KB, counted as the bytes of its UTF-8 form |
+| Keys of the memories of one task | 50 |
+| Memories that one run records, over all its attempts | 100 |
 | Failures in a row after which a signal file or an environment is held (from 0.3) | 5 |
 | Share of a budget or of a limit at which people are told (from 0.3) | 80 % |
 | Timeout of a question that declares none (from 0.3) | 7 d |
@@ -350,11 +354,12 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The `document` of an artifact | as long as one result |
 | The payload of a signal gate | as large as one result, counted as the bytes of its canonical form |
 | A value of a variable that `run.spec` holds by its digest | longer than 16 KB |
+| Versions of one type of harness that a claim names | 20, each of at most 100 bytes in its UTF-8 form; a claim that names more or a longer one is refused |
 | The longest cursor that the check of a definition counts | 21 characters: `e`, a position of up to 2^53 − 1 in base 36, which is 11 characters, `.` and 8 hex characters; the engine holds a position as a number of JavaScript, which is exact up to 2^53 − 1, so it writes no larger one |
 | Updates of one run | 200 |
 | One update, one question, one agent message or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
-| One comment | 64 KB, counted as the bytes of its UTF-8 form |
+| One comment or one answer | 64 KB, counted as the bytes of its UTF-8 form |
 | One redirect | 64 KB, counted as the bytes of its UTF-8 form |
 | One request of an attempt through the proxy or the relay (from 0.2) | 32 MB |
 | Requests that one attempt has open at the same time (from 0.2) | 64 |

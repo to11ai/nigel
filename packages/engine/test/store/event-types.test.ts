@@ -53,6 +53,42 @@ describe('the registry of event types', () => {
     expect(Schema.is(payload)({ text: 'Use port 8080.' })).toBe(true)
   })
 
+  test('holds question.answered, a process event whose text is content', () => {
+    const { payload, ...entry } = eventTypes['question.answered']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['text'],
+      endsAttempt: false,
+    })
+    const fits = Schema.is(payload)
+    expect(fits({ number: 1, text: '8080.' })).toBe(true)
+    expect(fits({ number: 0, text: '8080.' })).toBe(false)
+    expect(fits({ number: 1 })).toBe(false)
+  })
+
+  test('holds question.skipped and answer.refused, process events without content', () => {
+    const { payload: skipped, ...skip } = eventTypes['question.skipped']
+    const { payload: refused, ...refusal } = eventTypes['answer.refused']
+    for (const entry of [skip, refusal]) {
+      expect(entry).toEqual({
+        class: 'process',
+        v: 1,
+        content: [],
+        endsAttempt: false,
+      })
+    }
+    const skips = Schema.is(skipped)
+    expect(skips({ number: 1, reason: 'person' })).toBe(true)
+    expect(skips({ number: 1, reason: 'bored' })).toBe(false)
+    expect(skips({ number: 1 })).toBe(false)
+    const refuses = Schema.is(refused)
+    for (const state of ['answered', 'skipped', 'closed']) {
+      expect(refuses({ number: 1, state })).toBe(true)
+    }
+    expect(refuses({ number: 1, state: 'open' })).toBe(false)
+  })
+
   test('holds gate.answered, a process event whose note and payload are content', () => {
     const { payload, ...entry } = eventTypes['gate.answered']
     expect(entry).toEqual({
@@ -318,6 +354,35 @@ describe('the registry of event types', () => {
     expect(Exit.isSuccess(decode(added))).toBe(true)
     expect(Exit.isSuccess(decode({ ...added, key: '' }))).toBe(false)
     const { stage: _, ...withoutStage } = added
+    expect(Exit.isSuccess(decode(withoutStage))).toBe(false)
+  })
+
+  test('holds memory.recorded, a process event whose key and text are content and whose stage and replaces are structure', () => {
+    const { payload, ...entry } = eventTypes['memory.recorded']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['key', 'text'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    const recorded = {
+      key: 'tests',
+      text: 'The tests need `--run`.',
+      stage: 'implement',
+    }
+    expect(Exit.isSuccess(decode(recorded))).toBe(true)
+    expect(
+      Exit.isSuccess(decode({ ...recorded, replaces: 'e1f.0a1b2c3d' })),
+    ).toBe(true)
+    expect(Exit.isSuccess(decode({ ...recorded, replaces: 'plan' }))).toBe(
+      false,
+    )
+    expect(Exit.isSuccess(decode({ ...recorded, key: '' }))).toBe(false)
+    expect(Exit.isSuccess(decode({ ...recorded, text: '' }))).toBe(false)
+    const { stage: _, ...withoutStage } = recorded
     expect(Exit.isSuccess(decode(withoutStage))).toBe(false)
   })
 

@@ -72,7 +72,9 @@ export const defaults = {
   // text of one update in UTF-8, the artifacts that the tool attaches for
   // one run, the follow-ups of one task, the bytes of the key of one
   // follow-up and of its title in UTF-8, the questions that one run has
-  // open, and the bytes of the text of one question in UTF-8.
+  // open, the bytes of the text of one question in UTF-8, the bytes of the
+  // key of one memory and of its text in UTF-8, the keys of the memories of
+  // one task, and the memories that one run records over all its attempts.
   tools: {
     updates: 200,
     updateBytes: 64 * 1024,
@@ -82,6 +84,10 @@ export const defaults = {
     titleBytes: 500,
     openQuestions: 30,
     questionBytes: 64 * 1024,
+    memoryKeyBytes: 200,
+    memoryBytes: 2 * 1024,
+    memoryKeys: 50,
+    memories: 100,
   },
   // The pause before the next try of a run that could not run: it starts at
   // the first pause and doubles, up to the longest. The run fails once the
@@ -94,6 +100,9 @@ export const defaults = {
   // The pause before a call of the runner protocol that got no answer is
   // repeated: it starts at the first pause and doubles, up to the longest.
   noAnswer: { firstPauseMs: 1_000, longestPauseMs: 15_000 },
+  // The versions that a claim names for one type of harness, and the bytes
+  // of one version in UTF-8.
+  harness: { versions: 20, versionBytes: 100 },
   // The bytes that a value of a variable takes in `run.spec` up to which the
   // event holds it in place.
   spec: { valueBytes: eventLimits.valueBytes },
@@ -115,6 +124,8 @@ export const defaults = {
   gate: { noteBytes: 64 * 1024 },
   // The bytes of the text of one comment in UTF-8.
   comment: { textBytes: 64 * 1024 },
+  // The bytes of the text of one answer to a question in UTF-8.
+  answer: { textBytes: 64 * 1024 },
   // The bytes of the text of one redirect in UTF-8.
   redirect: { textBytes: 64 * 1024 },
 } as const

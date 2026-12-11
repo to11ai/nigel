@@ -84,6 +84,8 @@ export interface FoldedQuestion {
   /** The run that asked it. */
   readonly run: string
   readonly state: string
+  /** The person or the engine that closed it. */
+  readonly by?: Actor
 }
 
 /** A task, as the fold gives it. */
@@ -472,6 +474,40 @@ export function foldEvents(
         questions[String(payload.number)] = { run: event.run, state: 'open' }
         runs.set(event.run, { ...run, state: 'waiting' })
         state = 'waiting'
+        break
+      }
+      case 'question.answered':
+      case 'question.skipped': {
+        // The question closes. When no question of its run is open any more,
+        // a waiting run is running again, and a task that waits for no
+        // question and no gate is open.
+        const number = String(payload.number)
+        const question = questions[number]
+        if (question === undefined) break
+        questions[number] = {
+          ...question,
+          state: event.type === 'question.answered' ? 'answered' : 'skipped',
+          by: event.actor,
+        }
+        const open = Object.values(questions).filter(
+          ({ state }) => state === 'open',
+        )
+        const run = runs.get(question.run)
+        if (
+          run?.state === 'waiting' &&
+          !open.some((other) => other.run === question.run)
+        ) {
+          runs.set(question.run, { ...run, state: 'running' })
+        }
+        // Why only a waiting run: a move or the end of a run leaves its
+        // questions open, and no one waits for them.
+        if (
+          state === 'waiting' &&
+          !open.some((other) => runs.get(other.run)?.state === 'waiting') &&
+          !Object.values(gates).some((gate) => gate.state === 'open')
+        ) {
+          state = 'open'
+        }
         break
       }
       case 'task.needs_decision':

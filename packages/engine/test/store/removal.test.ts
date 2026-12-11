@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { answerQuestion } from '../../src/engine/questions.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import {
@@ -1341,6 +1342,38 @@ describe('a removal of follow_up.added', () => {
   )
 })
 
+describe('a removal of memory.recorded', () => {
+  it.effect(
+    'empties its key and its text, leaves them in no table, and keeps its stage and the memory that it replaced',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const key = 'deploy-key-of-alice-7f3a'
+          const text = 'The deploy key of alice is q8v2-k41m-zz07'
+          const { task } = yield* createProjectAndTask
+          const attempt = yield* claimed
+          yield* call(attempt, 'remember', { key, text: 'A first one.' })
+          yield* call(attempt, 'remember', { key, text })
+          const [first, second] = (yield* readThread(
+            yield* Database,
+            task,
+          )).filter(({ type }) => type === 'memory.recorded')
+          yield* removePayload(task, second?.cursor ?? '', 'A secret.', alice)
+          assert.deepStrictEqual(yield* tablesHolding(owner, text), [])
+          const removed = (yield* readThread(yield* Database, task)).findLast(
+            ({ type }) => type === 'payload.removed',
+          )
+          assert.deepStrictEqual(
+            (removed?.payload as { kept?: unknown } | undefined)?.kept,
+            { stage: 'plan', replaces: first?.cursor },
+          )
+          yield* removePayload(task, first?.cursor ?? '', 'A secret.', alice)
+          assert.deepStrictEqual(yield* tablesHolding(owner, key), [])
+        }),
+      ),
+  )
+})
+
 describe('a removal of question.asked', () => {
   it.effect(
     'empties the text of the question in the table of questions, lists the copy, and keeps the number, the run and the state',
@@ -1385,6 +1418,58 @@ describe('a removal of question.asked', () => {
               },
               { number: 2, run: attempt.run, text: '', state: 'open' },
             ],
+          )
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
+        }),
+      ),
+  )
+})
+
+describe('a removal of question.answered', () => {
+  it.effect(
+    'empties the answer in the table of questions and the steering message that held it, lists both copies, and keeps the number, the state and who answered',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const secret = 'The key is [REDACTED:sk-secret].'
+          const { task } = yield* createProjectAndTask
+          const attempt = yield* claimed
+          yield* call(attempt, 'ask', { questions: [{ text: 'Which key?' }] })
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: secret,
+            writer: 'person',
+            actor: alice,
+          })
+          assert.deepStrictEqual(yield* tablesHolding(owner, secret), [
+            'events',
+            'questions',
+            'steering',
+          ])
+          const answered = (yield* readThread(yield* Database, task)).findLast(
+            ({ type }) => type === 'question.answered',
+          )
+          const reply = yield* removePayload(
+            task,
+            answered?.cursor ?? '',
+            'A secret.',
+            alice,
+          )
+          assert.deepInclude(reply, {
+            removed: true,
+            emptied: [
+              { what: 'answer', number: 1 },
+              { what: 'message', run: attempt.run, number: 1 },
+            ],
+          })
+          assert.deepStrictEqual(
+            yield* owner.query(
+              `select number, state, answer, closed_by from questions
+                where task = $1`,
+              [task],
+            ),
+            [{ number: 1, state: 'answered', answer: '', closed_by: alice }],
           )
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
         }),

@@ -237,7 +237,7 @@ interface Placed {
  * they hold that structure. `condition` reads the event as `e`, the task as
  * `$1` and `params` from `$2` on.
  */
-const structured = Effect.fnUntraced(function* (
+export const structured = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
   condition: string,
