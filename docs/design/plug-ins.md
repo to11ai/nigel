@@ -8,11 +8,13 @@ A harness, a sandbox, a connector and a board do different things, so each kind 
 
 **Why.** Projects with plug-ins from outside authors all ended up with such a frame: a name, a version, the kinds provided, a schema for settings, and the host version that fits. None of them merged the behaviour of different kinds into one interface. The parts that were costly to change later were names, an interface once others used it, and trust defaults. A package split, a registry and signing were added later without harm.
 
+**Where a plug-in lives.** Every plug-in lives in the repository of nigel: one of ours, one that a pull request added, or one in a fork or a local checkout. nigel loads no plug-in from a package or from a folder outside. A developer who needs another plug-in adds a folder and one line in the list of the built-in plug-ins. **Why.** One lock file then gives every plug-in the copy of Effect that the engine runs on, so an interface can be written with Effect as all other code is, and a plug-in is reviewed and tested like the rest of nigel ([decision record](../adr/0003-plug-ins-live-in-the-repository.md)).
+
 **The manifest.** Every plug-in has one manifest. It declares:
 
-- its name and version, and the nigel versions it works with;
+- its name;
 - what it provides: one or more of harness, sandbox, connector and board, each with a name and its capabilities;
-- a schema for its settings, with the secrets marked;
+- a schema for its settings, with the secrets marked, and the version of that schema;
 - upgrade steps for its settings. When the schema changes, each step turns the settings that were stored under an older version into the next one. Steps only go forward;
 - for each part, the process that runs it: the control plane or the runner. A connector can have a part in both: the control plane makes the credential for an attempt, and the runner fetches sources and applies the connector's rules in the proxy. A long-lived credential of a connector never reaches a runner.
 
@@ -21,22 +23,22 @@ A harness, a sandbox, a connector and a board do different things, so each kind 
 | Kind | Form | Why |
 | --- | --- | --- |
 | Harness | Data, when the harness speaks the Agent Client Protocol: a command, its flags, its capabilities, the session settings that make it ask for permission, and what its wrapper says outside the protocol (see the ACP adapter in [Plug-in interfaces](#plug-in-interfaces)). Code is the way out for a harness that needs more. | The protocol is the boundary, and the harness is a process of its own already. |
-| Sandbox, connector, board | A TypeScript package in the process that hosts it. | It is the simplest form to write and to type. A plug-in in the process has no isolation, so a deployment installs only what it trusts. |
+| Sandbox, connector, board | TypeScript code of this repository, in the process that hosts it. | It is the simplest form to write and to type. A plug-in in the process has no isolation. It reaches a deployment only with the code of nigel: by a pull request, or in a fork that the operator chose. |
 
 A form for plug-ins in other languages, as a separate executable that is tested from outside, is not decided (see [Not decided yet](../roadmap.md#not-decided-yet)).
 
 **Rules that hold from the first version.**
 
 - A definition refers to a plug-in by its name: `harness: { type: claude-code }`, `sandbox: local`, `connector: github`. The name of a published plug-in never changes.
-- The plug-ins that ship with nigel use the same interface as any other. There is no second, internal way.
-- No type of an outside protocol or library appears in an interface. **Why.** A plug-in whose interface names a type of a library must run on the copy of that library that the host loaded. One project whose plug-ins can be written with Effect gives every plug-in the host's copy of `effect`, because two copies share no fiber, no logger and no schema, and it supports no dependency of a plug-in that is built on another major version. That was read in its documents on 2026-12-09.
+- Every plug-in uses the interface of its kind. There is no second, internal way.
+- An interface is written with Effect. No type of an outside protocol, such as ACP, and of no library but Effect appears in it. **Why.** A plug-in whose interface names a type of a library must run on the copy of that library that the host loaded, because two copies of Effect share no fiber, no logger and no schema. Every plug-in lives in this repository, so all of them run on one copy. A protocol from outside changes when its authors change it, and a harness without ACP must fit the same interface.
 - A capability is true only when it works, and the conformance kit tries every capability that a plug-in declares.
 
-**When.** Until 0.4 every plug-in is built in, and only the naming rule matters. The conformance kits for harnesses and sandboxes come in 0.2, with the kit for the Access part of a connector. The kits for boards and for the Receive part of a connector come in 0.3. The manifest, the loading of plug-ins from packages and one command that runs the conformance kit for whatever a plug-in provides come in 0.4. A registry and signing come after that.
+**When.** In 0.1 only the naming rule matters. The conformance kits for harnesses and sandboxes come in 0.2, with the kit for the Access part of a connector. The kits for boards and for the Receive part of a connector come in 0.3. The manifest and one command that runs the conformance kit for whatever a plug-in provides come in 0.4.
 
 ## Plug-in interfaces
 
-Each interface ships with a **conformance test kit**, so anyone who writes a plug-in can check it. The sketches below show the shape; exact signatures are not final.
+Each interface ships with a **conformance test kit**, so anyone who writes a plug-in can check it. The sketches below show the shape; exact signatures are not final. A function of an interface gives an effect, and a session and a sandbox live in the scope in which they were made: the end of that scope ends them, so no interface has a method that closes or destroys (see [How the code uses Effect](implementation.md#how-the-code-uses-effect)).
 
 **Harness adapter**
 
@@ -47,20 +49,19 @@ interface HarnessAdapter {
                   isolatedSettings: boolean; modelRoute: boolean; clientTools: boolean;
                   backgroundList: boolean;     // it reports what still runs in the background
                   compaction: boolean }        // it reports when it shortens the context
-  start(spec: SessionSpec): Session            // goal, instructions, model, tools, sandbox handle
-  resume(sessionId: string, spec: SessionSpec): Session
+  start(spec: SessionSpec): Effect<Session, HarnessStartError, Scope>   // goal, instructions, model, tools, sandbox handle; the end of the scope ends the session
+  resume(sessionId: string, spec: SessionSpec): Effect<Session, HarnessStartError, Scope>
 }
 interface Session {
-  events: AsyncIterable<HarnessEvent>          // messages, tool calls, usage, permission requests, state
-  raw: AsyncIterable<Uint8Array>               // what the harness sent, before the translation
-  send(message: string, key: string): Promise<"during_turn" | "next_turn" | "not_delivered">   // resolves when the agent has the message
-  interrupt(): Promise<void>
-  decidePermission(requestId: string, decision: "allow" | "deny"): Promise<void>
-  close(): Promise<void>
+  events: Stream<HarnessEvent, HarnessError>   // messages, tool calls, usage, permission requests, state
+  raw: Stream<Uint8Array>                      // what the harness sent, before the translation
+  send(message: string, key: string): Effect<"during_turn" | "next_turn" | "not_delivered", HarnessError>   // returns when the agent has the message
+  interrupt(): Effect<void, HarnessError>
+  decidePermission(requestId: string, decision: "allow" | "deny"): Effect<void, HarnessError>
 }
 ```
 
-- **One way to send.** `send` resolves when the agent has the message. It says whether the message joined the running turn or started the next one, and the engine records that in the thread and tells the sender. An adapter without `injectMidTurn` holds a message that arrives while the agent works and sends it when the session is idle. The `key` names the message, so a `send` that is repeated after a lost reply does not reach the agent twice.
+- **One way to send.** `send` returns when the agent has the message. It says whether the message joined the running turn or started the next one, and the engine records that in the thread and tells the sender. An adapter without `injectMidTurn` holds a message that arrives while the agent works and sends it when the session is idle. The `key` names the message, so a `send` that is repeated after a lost reply does not reach the agent twice.
 - **Why one method.** With one method for the next turn and one for the running turn, the engine had to know whether a turn runs before it called, and a turn can end between the check and the call.
 - **State.** A session reports that the agent works, that it waits for a decision, or that it is idle. With idle it gives the reason why the work stopped and what still runs in the background.
 - **Why the work stopped** is one of a closed list: the turn ended, it was cancelled, the model refused, a limit of the harness was reached, the login is missing or was refused, the quota is used up, a limit was reached that only the owner of the account lifts, the rate limit was reached, the provider is overloaded, the provider cannot be reached, the provider refuses this harness for good, for example as too old, or a fault. A used-up quota carries the time at which it is free again, when the provider names one. An adapter maps what its harness reports onto this list and never hands on free text as the reason. From 0.1 the thread names the reason, and from 0.4 the engine waits where waiting helps (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
@@ -82,7 +83,7 @@ Implementations in the first version:
 
 **Why version 2 of the protocol.** Version 2 fits what nigel does with a session. A prompt can be sent at any time, and its reply says that the agent has the message. The end of the work is a state of the session and no longer the reply to a prompt. A prompt carries a key, so a repeat is safe. One call resumes a session, replays its history and marks the end of the replay. In version 1 a message for a running agent needs an extension of one wrapper, and a lost reply cannot be told from a lost prompt.
 
-Version 2 is a preview and can still change, so nigel pins the version of the protocol library and of each wrapper. A provider can refuse a pinned harness as too old before the next release of nigel. A deployment can therefore name a newer version of a wrapper in its settings. The adapter then runs that version, `run.spec` records it, and the thread says that the kit has not shown it. At each change of a pin, a live run checks that a comment reaches the agent during a turn. The two versions cannot be translated into each other in general. A harness that speaks only version 1 therefore gets a second, thin layer under the same interface. That layer comes in 0.4, when harnesses from other authors arrive.
+Version 2 is a preview and can still change, so nigel pins the version of the protocol library and of each wrapper. A provider can refuse a pinned harness as too old before the next release of nigel. A deployment can therefore name a newer version of a wrapper in its settings. The adapter then runs that version, `run.spec` records it, and the thread says that the kit has not shown it. At each change of a pin, a live run checks that a comment reaches the agent during a turn. The two versions cannot be translated into each other in general. A harness that speaks only version 1 therefore gets a second, thin layer under the same interface. That layer comes in 0.4, when more harnesses arrive.
 
 A hosted agent service, for example Claude Managed Agents, runs the agent loop and the agent's tools on its own side. Its plug-in provides a harness and a sandbox that only work together, and it declares `egressHosts` when the vendor can limit the network of a session to listed hosts. The runner starts no sandbox of its own for such a run (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)). It is planned as the third harness, after Claude Code and Codex.
 
@@ -126,20 +127,19 @@ interface SandboxProvider {
     egressHosts: boolean  // the network of a sandbox can be closed to all but listed hosts
     egressProxy: boolean  // the traffic of a sandbox can be sent through the runner's proxy
   }
-  create(spec: EnvironmentSpec, from?: SnapshotRef): Promise<Sandbox>
-  attach?(id: string): Promise<Sandbox>
-  list?(): Promise<SandboxRef[]>   // every sandbox, spare and snapshot of this runner that the provider knows, also one that no run owns
+  create(spec: EnvironmentSpec, from?: SnapshotRef): Effect<Sandbox, SandboxError, Scope>   // the end of the scope destroys the sandbox
+  attach?(id: string): Effect<Sandbox, SandboxError, Scope>
+  list?(): Effect<SandboxRef[], SandboxError>   // every sandbox, spare and snapshot of this runner that the provider knows, also one that no run owns
 }
 interface Sandbox {
-  spawn(command: string[], opts: { env: Record<string, string>; cwd?: string }): Process  // stdio streams
-  writeFile(path: string, data: Uint8Array): Promise<void>
-  readFile(path: string): Promise<Uint8Array>
-  suspend?(): Promise<void>
-  resume?(): Promise<void>
-  snapshot?(): Promise<SnapshotRef>
-  fork?(): Promise<Sandbox>
-  destroy(): Promise<void>
-  ended: Promise<{ reason: "destroyed" | "out_of_memory" | "out_of_disk" | "killed"; detail?: string }>   // why the sandbox ended, as the provider says it
+  spawn(command: string[], opts: { env: Record<string, string>; cwd?: string }): Effect<Process, SandboxError, Scope>  // streams of bytes; the end of the scope ends the process
+  writeFile(path: string, data: Uint8Array): Effect<void, SandboxError>
+  readFile(path: string): Effect<Uint8Array, SandboxError>
+  suspend?(): Effect<void, SandboxError>
+  resume?(): Effect<void, SandboxError>
+  snapshot?(): Effect<SnapshotRef, SandboxError>
+  fork?(): Effect<Sandbox, SandboxError, Scope>
+  ended: Effect<{ reason: "destroyed" | "out_of_memory" | "out_of_disk" | "killed"; detail?: string }>   // why the sandbox ended, as the provider says it
 }
 ```
 
@@ -195,11 +195,11 @@ A connector also answers one question for the engine: "which correlation key bel
 interface Board {
   capabilities: { buttons: boolean; privateNotes: boolean; privateForm: boolean; verifiedIdentity: boolean; files: boolean;
                   subjectChars: number }                     // how much text of a subject it can show
-  open(task: TaskRef, key: string): Promise<BoardThread>     // the place for this task
-  post(thread: BoardThread, item: Milestone | Question | ApprovalRequest | Artifact, key: string): Promise<BoardMessage>
-  update(message: BoardMessage, state: ItemState): Promise<void>   // for example "answered by alice"
-  tell?(person: PersonRef, thread: BoardThread, text: string): Promise<void>   // a private note
-  retract(thread: BoardThread, key: string): Promise<'done' | 'refused'>   // takes back the message that the post with this key made, after a removal
+  open(task: TaskRef, key: string): Effect<BoardThread, BoardError>     // the place for this task
+  post(thread: BoardThread, item: Milestone | Question | ApprovalRequest | Artifact, key: string): Effect<BoardMessage, BoardError>
+  update(message: BoardMessage, state: ItemState): Effect<void, BoardError>   // for example "answered by alice"
+  tell?(person: PersonRef, thread: BoardThread, text: string): Effect<void, BoardError>   // a private note
+  retract(thread: BoardThread, key: string): Effect<'done' | 'refused', BoardError>   // takes back the message that the post with this key made, after a removal
 }
 ```
 

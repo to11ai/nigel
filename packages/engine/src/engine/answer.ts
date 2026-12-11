@@ -2,7 +2,7 @@
 // docs/design/tasks-and-process.md). The answer is compared with the open
 // gate under the lock of the task, and the walk takes the task on.
 
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Schema } from 'effect'
 import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import {
   canonical,
@@ -11,12 +11,12 @@ import {
   zeroCharacterAt,
 } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
-import type { Actor } from '../store/event.ts'
-import type { PayloadOf } from '../store/event-types.ts'
+import { eventTypes, type PayloadOf } from '../store/event-types.ts'
+import { InputActor, Name, StoredJson, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { type Head, threadHead } from '../store/thread.ts'
 import { withTask } from '../store/with-task.ts'
-import { trustOf, type Writer } from './create.ts'
+import { trustOf, Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
 import {
   endGate,
@@ -28,36 +28,44 @@ import {
   subjectRemoved,
 } from './gates.ts'
 import { graphOf } from './graph.ts'
+import { ownerInput } from './input.ts'
 import { byStage, gateKey, readState } from './state.ts'
 import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
+const { board, shown } = eventTypes['gate.answered'].payload.fields
+
 /** What every answer of a person at a gate carries. */
-interface GateAnswer {
-  readonly task: string
+const GateAnswer = Schema.Struct({
+  task: Name.task,
   /** The name of the gate. */
-  readonly gate: string
+  gate: Text,
   /** The digest of the open gate that was shown. */
-  readonly digest?: string | undefined
-  readonly writer: Writer
+  digest: Schema.optional(Text),
+  writer: Writer,
   /** The person who answered: an actor of the kind `user`. */
-  readonly actor: Actor
-  readonly board: PayloadOf<'gate.answered'>['board']
-  readonly shown: PayloadOf<'gate.answered'>['shown']
-}
+  actor: InputActor,
+  board,
+  shown,
+})
+type GateAnswer = typeof GateAnswer.Type
 
 /** A decision of a person at an approval. */
-export interface GateDecision extends GateAnswer {
-  readonly decision: 'approved' | 'rejected'
+export const GateDecision = Schema.Struct({
+  ...GateAnswer.fields,
+  decision: Schema.Literals(['approved', 'rejected']),
   /** Masked by the layer that calls, before it calls. */
-  readonly note?: string | undefined
-}
+  note: Schema.optional(Text),
+})
+export type GateDecision = typeof GateDecision.Type
 
 /** The payload of a signal gate that a person sends. */
-export interface GateSignal extends GateAnswer {
+export const GateSignal = Schema.Struct({
+  ...GateAnswer.fields,
   /** A JSON value. Masked by the layer that calls, before it calls. */
-  readonly payload: unknown
-}
+  payload: StoredJson,
+})
+export type GateSignal = typeof GateSignal.Type
 
 /** An answer that the engine took: the head of the thread after it. */
 export interface GateAnswered {
@@ -90,7 +98,7 @@ type Answered =
  * of the gate, sets the task open and takes it on with the walk, and the
  * reply holds the head of the thread after the events of the walk.
  */
-export const decideGate = (input: GateDecision) =>
+export const decideGate = ownerInput(GateDecision, (input) =>
   answerGate(
     input,
     'approval',
@@ -111,7 +119,8 @@ export const decideGate = (input: GateDecision) =>
             } satisfies Answered),
       ),
     ),
-  )
+  ),
+)
 
 /**
  * Sends the payload of a signal gate in one change to its task, as
@@ -125,7 +134,7 @@ export const decideGate = (input: GateDecision) =>
  * is written. A payload that is taken sets the row to `received` with it, and
  * the walk reads `{ payload }` as the result of the gate.
  */
-export const signalGate = (input: GateSignal) =>
+export const signalGate = ownerInput(GateSignal, (input) =>
   answerGate(
     input,
     'signal',
@@ -140,7 +149,8 @@ export const signalGate = (input: GateSignal) =>
         payload: input.payload as PayloadOf<'gate.answered'>['payload'],
       } satisfies Answered
     }),
-  )
+  ),
+)
 
 // The member around the payload, which `gate.answered` holds one level down.
 const wrapper = '{"payload":}'

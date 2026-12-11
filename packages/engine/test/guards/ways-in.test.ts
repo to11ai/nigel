@@ -31,9 +31,6 @@ const noText: Listed = {
   'src/engine/fold.ts': {
     foldEvents: 'folds events that were read, and asks the database nothing',
   },
-  'src/engine/input.ts': {
-    ownerInput: 'declares a way in, and takes its schema and its body',
-  },
   'src/engine/tool-arguments.ts': {
     toolArguments: 'declares an engine tool, and takes its schema and its body',
   },
@@ -74,14 +71,7 @@ const noText: Listed = {
 
 // A way in that declares no input and checks a zero character by hand.
 const byHand: Readonly<Record<string, ReadonlyArray<string>>> = {
-  'src/engine/answer.ts': ['decideGate', 'signalGate'],
-  'src/engine/background.ts': ['runAction', 'armActions'],
   'src/engine/comment.ts': ['commentTask'],
-  'src/engine/create.ts': ['createTask'],
-  'src/engine/gates.ts': ['readGate'],
-  'src/engine/move.ts': ['moveTask', 'cancelTask', 'raiseBudget'],
-  'src/engine/retry.ts': ['retryTask', 'handInResult'],
-  'src/engine/walk.ts': ['walkTask'],
   'src/runs/append.ts': ['appendEvents'],
   'src/runs/claim.ts': ['claimRun'],
   'src/runs/confirm.ts': ['confirmOver'],
