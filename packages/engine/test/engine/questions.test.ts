@@ -589,3 +589,83 @@ describe('the last open question of a waiting run', () => {
       ),
   )
 })
+
+describe('an answer or a skip of someone whom the question does not name', () => {
+  it.effect(
+    'carries as_owner, and leaves it out for a person whom the question names and for a question that names nobody',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(newTask(project))
+          const attempt = yield* claimed
+          yield* call(attempt, 'ask', {
+            questions: [
+              { text: 'Which port?', to: ['bob'] },
+              { text: 'Which host?', to: ['bob', 'alice'] },
+              { text: 'Which user?' },
+              { text: 'May it?', to: ['bob'] },
+              { text: 'Which key?', to: ['alice'] },
+            ],
+          })
+          const from = yield* countOf(task)
+          yield* answerQuestion({ task, question: 1, text: '80.', ...byAlice })
+          yield* answerQuestion({
+            task,
+            question: 2,
+            text: 'db.',
+            ...byAlice,
+            actor: { ...alice, id: 'local' },
+          })
+          yield* answerQuestion({ task, question: 3, text: 'me.', ...byAlice })
+          yield* skipQuestion({ task, question: 4, ...byAlice })
+          yield* skipQuestion({ task, question: 5, ...byAlice })
+          assert.deepStrictEqual(
+            (yield* writtenFrom(task, from)).map(({ type, payload }) => ({
+              type,
+              payload,
+            })),
+            [
+              {
+                type: 'question.answered',
+                payload: { number: 1, text: '80.', as_owner: true },
+              },
+              {
+                type: 'question.answered',
+                payload: { number: 2, text: 'db.' },
+              },
+              {
+                type: 'question.answered',
+                payload: { number: 3, text: 'me.' },
+              },
+              {
+                type: 'question.skipped',
+                payload: { number: 4, reason: 'person', as_owner: true },
+              },
+              {
+                type: 'question.skipped',
+                payload: { number: 5, reason: 'person' },
+              },
+            ],
+          )
+          assert.deepStrictEqual((yield* foldTask(owner, task)).questions, {
+            1: { run: attempt.run, state: 'answered', by: alice, to: ['bob'] },
+            2: {
+              run: attempt.run,
+              state: 'answered',
+              by: { ...alice, id: 'local' },
+              to: ['bob', 'alice'],
+            },
+            3: { run: attempt.run, state: 'answered', by: alice },
+            4: { run: attempt.run, state: 'skipped', by: alice, to: ['bob'] },
+            5: {
+              run: attempt.run,
+              state: 'skipped',
+              by: alice,
+              to: ['alice'],
+            },
+          })
+        }),
+      ),
+  )
+})
