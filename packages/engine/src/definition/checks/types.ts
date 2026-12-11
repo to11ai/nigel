@@ -98,13 +98,19 @@ export const types: CrossCheck = ({ read }) => {
       // Nothing is objected where the shape does not say what is read.
       if (
         below.length < steps.length ||
-        shape.canBeNull === true ||
+        (shape.canBeNull === true && steps.at(-1)?.notNull !== true) ||
         (shape.type === 'unknown' && shape.number !== true)
       ) {
         mayBeNull()
         continue
       }
       const written = quoted(each.written.at(-1) ?? variable)
+      // An item that a `filter` kept only when it is not `null`: its type
+      // allows `null`, and the `filter` is what to change.
+      if (steps.at(-1)?.notNull === true) {
+        found.push([written, undefined])
+        continue
+      }
       // A key of a map that a macro walks is text, whatever the map
       // declares, and no schema gives it a type.
       if (
@@ -200,21 +206,56 @@ function sidesOf(
   })
 }
 
-// The shape at `depth` lists inside a value of this shape that a side
-// holds inside `wrap` lists.
-function atDepth(
+// The value of a side that holds a value of this shape at `within` below
+// it: in a list for an index, and in a map for a key.
+function wrapIn(
   shape: ValueShape,
-  wrap: number,
-  depth: number,
-): ValueShape | undefined {
-  let at: ValueShape | undefined = shape
-  for (let level = wrap; level < depth && at !== undefined; level++) {
-    at = at.type === 'list' ? at.items : undefined
-  }
-  for (let level = depth; level < wrap; level++) {
-    at = { type: 'list', items: at ?? unknown }
+  within: ReadonlyArray<ReadStep>,
+): ValueShape {
+  let at = shape
+  for (const step of [...within].reverse()) {
+    at =
+      step.kind === 'field'
+        ? { type: 'object', fields: new Map([[step.name, at]]) }
+        : { type: 'list', items: at }
   }
   return at
+}
+
+// The value at `within` below a value of this shape. Nothing where the
+// shape does not say.
+function unwrap(
+  shape: ValueShape,
+  within: ReadonlyArray<ReadStep>,
+): ValueShape | undefined {
+  let at: ValueShape | undefined = shape
+  for (const step of within) {
+    if (at === undefined) break
+    at = shapeAfter(at, step)
+  }
+  return at
+}
+
+// The values of the sides of a join, each as far as it is known. Nothing
+// when a side that is known is no list and no map. Why: the checker of the
+// library checks such a join itself, and only a join of lists or maps
+// whose items differ in a field that nothing reads is one that it refuses
+// in vain.
+function sideValues(
+  shapes: ReadonlyArray<ValueShape | undefined>,
+  join: ReadJoin,
+): ReadonlyArray<ValueShape | undefined> | undefined {
+  const values = shapes.map((shape, index) =>
+    shape === undefined
+      ? undefined
+      : wrapIn(shape, join.sides[index]?.within ?? []),
+  )
+  return values.every(
+    (value) =>
+      value === undefined || value.type === 'list' || value.type === 'object',
+  )
+    ? values
+    : undefined
 }
 
 // The kind of a value in words, for a type of which something is known.
@@ -226,32 +267,38 @@ const kindWords: Partial<Record<ValueShape['type'], string>> = {
   object: 'a map',
 }
 
-// A read below a join of a field whose type differs between two sides: one
-// message for each such field, which names both types and both sides.
+// A read below a join of lists or maps of a value whose type differs
+// between two sides: one message for each such value, which names both
+// types and both sides.
 function joinFaults(
   variables: ReadonlyMap<string, ValueShape>,
   reads: ReadonlyArray<NamedRead>,
   joins: ReadonlyArray<ReadJoin>,
 ): ReadonlySet<string> {
   const messages = new Set<string>()
-  const byPlace = new Map(joins.map((join) => [join.at, join]))
-  const shapes = new Map<ReadJoin, ReturnType<typeof sidesOf>>()
+  const byId = new Map(joins.map((join) => [join.id, join]))
+  const values = new Map<ReadJoin, ReturnType<typeof sideValues>>()
   for (const { steps, sides } of reads) {
-    for (const { join: at, below, wrap } of sides) {
-      const join = byPlace.get(at)
+    for (const { join: id, below, within } of sides) {
+      const join = byId.get(id)
       if (join === undefined) continue
-      const known = shapes.get(join) ?? sidesOf(variables, join)
-      shapes.set(join, known)
+      const known = values.has(join)
+        ? values.get(join)
+        : sideValues(sidesOf(variables, join), join)
+      values.set(join, known)
+      if (known === undefined) continue
       const rest = steps.slice(below)
       // The shape of each side at each step below the value of the read.
-      let each = join.sides.map((side, index) => {
-        const shape = known[index]
-        return shape === undefined ? undefined : atDepth(shape, side.wrap, wrap)
-      })
-      for (const [index, step] of rest.entries()) {
-        each = each.map((shape) =>
-          shape === undefined ? undefined : shapeAfter(shape, step),
-        )
+      let each = known.map((shape) =>
+        shape === undefined ? undefined : unwrap(shape, within),
+      )
+      for (let index = 0; index <= rest.length; index++) {
+        const step = rest[index - 1]
+        if (step !== undefined) {
+          each = each.map((shape) =>
+            shape === undefined ? undefined : shapeAfter(shape, step),
+          )
+        }
         const words = each.map((shape) =>
           shape === undefined ? undefined : kindWords[shape.type],
         )
@@ -260,7 +307,7 @@ function joinFaults(
           (word) => word !== undefined && word !== words[first],
         )
         if (first === -1 || other === -1) continue
-        const name = writtenBelow(rest.slice(0, index + 1)).replace(
+        const name = writtenBelow(rest.slice(0, index)).replace(
           /^(\[\])+\.?/u,
           '',
         )
@@ -269,7 +316,7 @@ function joinFaults(
           return text === undefined ? 'one side' : quoted(text)
         }
         messages.add(
-          `${name === '' ? 'the items are' : `the field ${quoted(name)} is`} ${words[first]} in ${sideOf(first)} and ${words[other]} in ${sideOf(other)}, so the values that this joins have no one type`,
+          `${name === '' ? 'the values are' : `the field ${quoted(name)} is`} ${words[first]} in ${sideOf(first)} and ${words[other]} in ${sideOf(other)}, so the values that this joins have no one type`,
         )
         break
       }
@@ -279,10 +326,10 @@ function joinFaults(
 }
 
 // The parts of the variables that the checker gets, with the sides of each
-// join given the one shape that they agree on, so that the checker takes
-// the join. A join around another, which names the same sides, sees what
-// the inner one agreed on. Why the parts: they hold only what is read, and
-// a copy of `task` holds a result for every stage.
+// join of lists or maps given the one shape that they agree on, so that the
+// checker takes the join. A join around another, which names the same
+// sides, sees what the inner one agreed on. Why the parts: they hold only
+// what is read, and a copy of `task` holds a result for every stage.
 function joined(
   variables: ReadonlyMap<string, ValueShape>,
   parts: ReadonlyMap<string, ValueShape>,
@@ -305,16 +352,15 @@ function joined(
       (side, index) => agreedAt.get(keyOf(side))?.shape ?? shapes[index],
     )
     if (known.some((shape) => shape === undefined)) continue
-    const values = join.sides.map(({ wrap }, index) =>
-      atDepth(known[index] ?? unknown, wrap, 0),
-    )
+    const values = sideValues(known, join)
+    if (values === undefined) continue
     const [first = unknown, ...rest] = values
-    const agreed = rest.reduce(
-      (one, other) => agree(one ?? unknown, other ?? unknown),
-      first,
+    const agreed = rest.reduce<ValueShape>(
+      (one, other) => agree(one, other ?? unknown),
+      first ?? unknown,
     )
     for (const side of join.sides) {
-      const shape = atDepth(agreed ?? unknown, 0, side.wrap) ?? unknown
+      const shape = unwrap(agreed, side.within) ?? unknown
       agreedAt.set(keyOf(side), { ...side, shape })
     }
   }

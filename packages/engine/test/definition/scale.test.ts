@@ -318,6 +318,34 @@ describe('a read below forms that join lists', () => {
   }, 60_000)
 })
 
+describe('lists that cel.bind holds inside lists', () => {
+  test('a few bindings of eight copies each give read_unchecked in time', async () => {
+    const count = 500
+    // Each binding holds eight copies of the one before, so the values
+    // below the last are 8^6 without a limit.
+    let text = 'cel.bind(v0, [task.results.s0.ok], '
+    for (let level = 1; level <= 6; level++) {
+      text += `cel.bind(v${level}, [${Array(8)
+        .fill(`v${level - 1}`)
+        .join(', ')}], `
+    }
+    text += `v6[0][0][0][0] != null${')'.repeat(7)}`
+    const stages = Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        index === 0
+          ? ''
+          : `      needs: s${index - 1}\n      when: '${text}'\n`,
+      ),
+    ).join('')
+    const { problems, took } = await validated('s0', stages)
+    expect(
+      problems.filter(({ code }) => code === 'read_unchecked'),
+    ).toHaveLength(count - 1)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
 describe('the hint for a name', () => {
   test('near a long name keeps a few numbers for each letter, not a row as long as the name', async () => {
     const { didYouMean } = await import('../../src/definition/words.ts')

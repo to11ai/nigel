@@ -33,9 +33,10 @@ function result(otherUrl: unknown = integer) {
   const list = (items: unknown) => ({ type: 'array', maxItems: 20, items })
   return {
     type: 'object',
-    required: ['plan', 'steps', 'other'],
+    required: ['plan', 'total', 'steps', 'other'],
     properties: {
       plan: text,
+      total: integer,
       steps: list({
         type: ['object', 'null'],
         required: ['url', 'inner'],
@@ -294,7 +295,70 @@ describe('the type of a join', () => {
   })
 })
 
+describe('a join of values that are no list and no map', () => {
+  test.each([
+    'result.plan + result.total == ""',
+    '(true ? result.plan : result.total) == ""',
+  ])('keeps the types of its sides: %s', async (expression) => {
+    expect(await found(expression)).toEqual([error('type_mismatch')])
+  })
+
+  test('below lists, the values of its sides are named', async () => {
+    const problems = await passes('([result.plan] + [result.total])[0] == ""')
+    expect(problems.map(({ code, message }) => `${code} ${message}`)).toEqual([
+      'type_mismatch the values are a text in "result.plan" and a whole number in "result.total", so the values that this joins have no one type',
+    ])
+  })
+})
+
+describe('joins that start at the same place', () => {
+  test('are told apart', async () => {
+    const problems = await passes(
+      '([result.steps, result.other][task.visits.plan].exists(t, t != null && t.url > 3) ? result.other : result.other).size() > 0',
+    )
+    expect(problems.map(({ code }) => code)).toEqual(['type_mismatch'])
+    expect(problems[0]?.message).toMatch(/"url" is a text/u)
+  })
+})
+
+describe('a map written in the expression as a side of a join', () => {
+  test('gives its values the type that the sides agree on', async () => {
+    expect(
+      await found(
+        '(true ? {"k": result.steps} : {"k": result.other})["k"].all(t, t != null && t.count > 3)',
+      ),
+    ).toEqual([error('unknown_name')])
+  })
+
+  test('a field whose types differ is type_mismatch', async () => {
+    const problems = await passes(
+      '(true ? {"k": result.steps} : {"k": result.other})["k"].all(t, t != null && t.url > 3)',
+    )
+    expect(problems.map(({ code }) => code)).toEqual(['type_mismatch'])
+    expect(problems[0]?.message).toMatch(/"url" is a text/u)
+  })
+})
+
+describe('an item that a filter keeps only when it is not null', () => {
+  test('compared with null is type_mismatch', async () => {
+    const problems = await passes(
+      'result.steps.filter(s, s != null).all(t, t != null && t.url != "")',
+    )
+    expect(
+      problems.map(({ code, message, hint }) => `${code} ${message} ${hint}`),
+    ).toEqual([
+      'type_mismatch "t" can never be null, so this comparison always gives the same answer Drop the comparison.',
+    ])
+  })
+})
+
 describe('a read below a form that is not followed', () => {
+  test('an item of dyn() that a macro reads is read_unchecked', async () => {
+    expect(await found('dyn(result.steps).all(t, t > 3)')).toEqual([
+      `unchecked read_unchecked ${plan}/passes`,
+    ])
+  })
+
   test('below dyn() is read_unchecked and nothing else', async () => {
     const problems = await passes('dyn(result.steps).all(t, t.ulr != "")')
     expect(
