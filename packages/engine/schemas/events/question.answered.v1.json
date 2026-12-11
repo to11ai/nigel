@@ -11,6 +11,13 @@
     "text": {
       "type": "string",
       "description": "The answer, in the words of the person."
+    },
+    "as_owner": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "Present only when a person closed a question addressed to other people."
     }
   },
   "required": [
