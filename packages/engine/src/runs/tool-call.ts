@@ -38,6 +38,14 @@ const ToolCall = Schema.Struct({
   // the tool decodes its arguments.
   tool: Schema.String,
   arguments: Schema.Unknown,
+  /**
+   * The file that the runner read for the path among the arguments: the
+   * SHA-256 of its bytes in hex and its size in bytes. Why from the runner:
+   * the engine takes neither from the agent.
+   */
+  file: Schema.optionalKey(
+    Schema.Struct({ digest: Text, size: Schema.Number }),
+  ),
 })
 
 /** A call of an engine tool for an attempt. */
@@ -68,7 +76,8 @@ export const noFields = { type: 'object', additionalProperties: false }
  * run and its id in the same change; one that appends nothing keeps
  * nothing. An unknown tool and arguments that do not fit are a reply that
  * names the fault. A call with an empty id, or with an id that holds a
- * zero character, is a `RunnerInputError`.
+ * zero character, is a `RunnerInputError`, and so is a call with a file
+ * whose digest or size has another form.
  */
 export const callTool = runnerInput(ToolCall, (call) =>
   Effect.gen(function* () {
@@ -76,6 +85,19 @@ export const callTool = runnerInput(ToolCall, (call) =>
       return yield* new RunnerInputError({
         input: 'id',
         message: 'a tool call has an id, which is not empty',
+      })
+    }
+    const { file } = call
+    if (
+      file !== undefined &&
+      (!/^[0-9a-f]{64}$/u.test(file.digest) ||
+        !Number.isSafeInteger(file.size) ||
+        file.size < 0)
+    ) {
+      return yield* new RunnerInputError({
+        input: 'file',
+        message:
+          'the file of a tool call has the SHA-256 of its bytes as 64 hex characters in lower case and its size as a whole number of bytes',
       })
     }
     const task = yield* taskOfRun(call.run)
@@ -127,6 +149,7 @@ export const callTool = runnerInput(ToolCall, (call) =>
               attempt: call.attempt,
               actor: { kind: 'agent', id: String(declared?.agent) },
               result: run.result,
+              ...(file === undefined ? {} : { file }),
             },
             call.arguments,
           ).pipe(

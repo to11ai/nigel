@@ -16,6 +16,7 @@ import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
+import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -724,6 +725,18 @@ describe('a zero character in text that enters the engine', () => {
             _tag: 'RunnerInputError',
             input: 'id',
           })
+          assert.deepInclude(
+            yield* refusalOf(
+              callTool({
+                ...of,
+                id: 'call-file',
+                tool: 'add_artifact',
+                arguments: { path: 'out/a' },
+                file: { digest: zero, size: 1 },
+              }),
+            ),
+            { _tag: 'RunnerInputError', input: 'file' },
+          )
           assert.strictEqual(yield* countOf(task), before)
 
           // A runner of that name holds nothing, so nothing ends.
@@ -778,6 +791,7 @@ describe('a zero character in text that enters the engine', () => {
               { questions: [{ text: 'Which port?' }, { text: zero }] },
             ],
             ['add_artifact', 'title', { url, title: zero }],
+            ['add_artifact', 'path', { path: zero }],
             ['add_follow_up', 'key', { ...followUp, key: zero }],
             ['add_follow_up', 'title', { ...followUp, title: zero }],
             ['add_follow_up', 'reason', { ...followUp, reason: zero }],

@@ -12,7 +12,7 @@ import {
 import type { DatabaseError, NoAnswerError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
-import { linkPattern } from '../store/event-types.ts'
+import { linkPattern, type PayloadOf } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
@@ -30,6 +30,8 @@ export interface ToolRun {
   readonly actor: Actor
   /** The valid result that the run keeps, or null. */
   readonly result: unknown
+  /** The file that the runner read for the path of the call, if it read one. */
+  readonly file?: ReadFile
 }
 
 /** What `get_task` answers: each text with its trust level. */
@@ -205,27 +207,193 @@ const postUpdate = toolArguments(
   }),
 )
 
-/**
- * Appends `artifact.added` with a link and an optional title, up to the
- * artifacts that the tool attaches for a run. The artifacts that a stage
- * declares carry no run and are not counted.
- */
-const addArtifact = toolArguments(
-  Schema.Struct({ url: Text, title: Schema.optionalKey(Text) }),
-  'add_artifact takes url, which holds the link, and an optional title',
-  Effect.fnUntraced(function* (context, run, args) {
-    const { url = '', title } = mended(args)
-    if (!linkPattern.test(url)) {
+/** A file that the runner read: the SHA-256 of its bytes in hex, and its size. */
+interface ReadFile {
+  readonly digest: string
+  readonly size: number
+}
+
+// The refusal for the first rule that a path breaks, or nothing. Why no `.`
+// either: a path names one file among the files of its task, and `out/./a`
+// would name the file of `out/a` a second time.
+const pathFault = (path: string) => {
+  // Why `\`: a runner that reads it as a separator would read `..\a` outside
+  // the workspace. Why control characters: no file name needs one. White
+  // space and quotes stay, because a file name holds them, and a board
+  // shows a path as text.
+  if (/[\\\p{Cc}]/u.test(path)) {
+    return refused(
+      'arguments',
+      'The path holds no \\ and no control character.',
+    )
+  }
+  // Why: a runner that resolves the path as Windows does would read `C:/a`
+  // outside the workspace, as it would read `/a`.
+  if (/^[A-Za-z]:/u.test(path)) {
+    return refused(
+      'arguments',
+      'The path does not start with a drive letter and a colon, such as C:.',
+    )
+  }
+  if (path.startsWith('/')) {
+    return refused(
+      'arguments',
+      'The path is relative to the workspace: it does not start with /.',
+    )
+  }
+  const parts = path.split('/')
+  if (parts.includes('..')) {
+    return refused('arguments', 'The path holds no part `..`.')
+  }
+  if (parts.includes('.')) {
+    return refused('arguments', 'The path holds no part `.`.')
+  }
+  if (parts.includes('')) {
+    return refused(
+      'arguments',
+      'The path holds no empty part: no two / in a row and no / at its end.',
+    )
+  }
+  const { pathBytes } = defaults.tools
+  return bytes(path) > pathBytes
+    ? refused(
+        'limit',
+        `A path holds at most ${pathBytes} bytes, counted in its UTF-8 form.`,
+      )
+    : undefined
+}
+
+// The payload of a file that the runner read for the path, or a refusal
+// when the task holds its most paths or files. The file names the file of
+// its path that it takes the place of. That is the newest file of the path
+// whose event was not removed, unless a removed event took its place: a
+// file whose newest event was removed has no older file in its place. A
+// path is taken while an event that was not removed names it.
+const filePayload = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: ToolRun,
+  path: string,
+  file: ReadFile,
+) {
+  const { tx, task } = context
+  const { paths, taskFileBytes } = defaults.tools
+  const [newest] = yield* tx.query(
+    `select cursor from events
+      where task = $1 and type = 'artifact.added' and payload ->> 'path' = $2
+      order by position desc limit 1`,
+    [task.id, path],
+  )
+  let replaces: string | undefined
+  if (newest === undefined) {
+    // Why a removed file counts no more: no later run is handed it, so its
+    // path is listed nowhere.
+    const [counted] = yield* tx.query(
+      `select count(distinct payload ->> 'path')::int as n from events
+        where task = $1 and type = 'artifact.added' and payload ? 'path'`,
+      [task.id],
+    )
+    if (Number(counted?.n) >= paths) {
       return refused(
-        'arguments',
-        'The link is no http or https address without white space, quotes, angle brackets or control characters.',
+        'limit',
+        `A task holds at most ${paths} paths. Put a file under a path that it holds, or pack files into one.`,
       )
     }
-    const limit = defaults.tools.artifacts
-    if ((yield* countOfRun(context, run.id, 'artifact.added')) >= limit) {
-      return refused('limit', `A run attaches at most ${limit} artifacts.`)
+  } else {
+    // Why the removal events: a removed event keeps `replaces` only in the
+    // structure that its removal holds, which a later removal of that
+    // removal holds in turn. A cursor names one event, so a `replaces` of
+    // another type never holds it.
+    const [taken] = yield* tx.query(
+      `select 1 from events
+        where task = $1 and type = 'payload.removed'
+          and jsonb_path_exists(payload, '$.**.replaces ? (@ == $c)',
+                                jsonb_build_object('c', $2::text))
+        limit 1`,
+      [task.id, newest.cursor],
+    )
+    if (taken === undefined) replaces = String(newest.cursor)
+  }
+  // Why every file that was not removed, a replaced one too: the store
+  // still holds it. Why each digest once: the store holds its bytes once.
+  const [held] = yield* tx.query(
+    `select coalesce(sum(size), 0)::bigint as bytes,
+            coalesce(bool_or(digest = $2), false) as kept
+       from (select payload ->> 'digest' as digest,
+                    max((payload ->> 'size')::bigint) as size
+               from events
+              where task = $1 and type = 'artifact.added'
+                and payload ? 'digest'
+              group by 1) files`,
+    [task.id, file.digest],
+  )
+  if (held?.kept !== true && Number(held?.bytes) + file.size > taskFileBytes) {
+    return refused(
+      'limit',
+      `The files of a task hold at most ${taskFileBytes / 1024 ** 3} GB together. Attach a smaller file, or ask an owner to remove a file.`,
+    )
+  }
+  return {
+    path,
+    digest: file.digest,
+    size: file.size,
+    stage: run.stage,
+    ...(replaces === undefined ? {} : { replaces }),
+  }
+})
+
+const artifactSentence =
+  'add_artifact takes url, which holds a link, or path, which names a file that you made in the workspace, and an optional title'
+
+/**
+ * Appends `artifact.added` with a link or a file and an optional title, up
+ * to the artifacts that the tool attaches for a run. The artifacts that a
+ * stage declares carry no run and are not counted. A file is the one that
+ * the runner read for its path, with the stage of the run.
+ */
+const addArtifact = toolArguments(
+  Schema.Struct({
+    url: Schema.optionalKey(Text),
+    path: Schema.optionalKey(Text),
+    title: Schema.optionalKey(Text),
+  }),
+  artifactSentence,
+  Effect.fnUntraced(function* (context, run, args) {
+    const { url, path, title } = mended(args)
+    const { artifacts, fileBytes } = defaults.tools
+    if ((yield* countOfRun(context, run.id, 'artifact.added')) >= artifacts) {
+      return refused('limit', `A run attaches at most ${artifacts} artifacts.`)
     }
-    const payload = { ...(title === undefined ? {} : { title }), url }
+    const titled = title === undefined ? {} : { title }
+    let payload: PayloadOf<'artifact.added'>
+    if (url !== undefined && path === undefined) {
+      if (!linkPattern.test(url)) {
+        return refused(
+          'arguments',
+          'The link is no http or https address without white space, quotes, angle brackets or control characters.',
+        )
+      }
+      payload = { ...titled, url }
+    } else if (path !== undefined && url === undefined) {
+      const fault = pathFault(path)
+      if (fault !== undefined) return fault
+      if (run.file === undefined) {
+        return refused(
+          'arguments',
+          'The runner read no file at the path. Name a regular file that you made in the workspace.',
+        )
+      }
+      if (run.file.size > fileBytes) {
+        return refused(
+          'limit',
+          `One file holds at most ${fileBytes / 1024 ** 2} MB.`,
+        )
+      }
+      const file = yield* filePayload(context, run, path, run.file)
+      if ('reply' in file) return file
+      payload = { ...titled, ...file }
+    } else {
+      return refused('arguments', artifactSentence)
+    }
     const large = yield* tooLarge(payload)
     if (large !== undefined) return large
     yield* context.append({
