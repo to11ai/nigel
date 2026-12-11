@@ -307,14 +307,9 @@ export function foldEvents(
           })
           break
         }
-        // A run that fails is ended by the run.ended after it. A run that
-        // does not succeed keeps no result: an agent run that kept one
-        // succeeds unless a redirect had not reached it.
+        // When the run ends, the following run.ended gives its state.
         runs.set(event.run, {
           ...run,
-          ...(payload.outcome === 'succeeded'
-            ? {}
-            : { result: null, hasResult: false }),
           state: payload.outcome === 'queued' ? 'queued' : run.state,
           holder: null,
           lostAttempts:
@@ -341,10 +336,17 @@ export function foldEvents(
           ...(event.type === 'run.released'
             ? { giveBacks: Number(payload.give_backs) }
             : { nextTry: String(payload.next_try) }),
-          ...(payload.result_dropped === true
-            ? { result: null, hasResult: false }
-            : {}),
         })
+        break
+      }
+      case 'redirect.requested': {
+        // A redirect names the task, so the fold finds its running agents.
+        if (payload.result_dropped !== true) break
+        for (const [id, run] of runs) {
+          if (run.kind === 'agent' && run.state === 'running') {
+            runs.set(id, { ...run, result: null, hasResult: false })
+          }
+        }
         break
       }
       case 'result.submitted': {

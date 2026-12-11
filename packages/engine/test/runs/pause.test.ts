@@ -6,6 +6,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { checkLeases, runnerGone } from '../../src/runs/leases.ts'
@@ -342,6 +343,31 @@ describe('an attempt that runs again while its answers are not confirmed', () =>
     yield* heartbeat({ attempts: [{ ...attempt, activeMs: 0 }] })
     return { task, attempt }
   })
+
+  it.effect(
+    'pauses when an end crosses a redirect and queues both instructions for the next prompt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* answered
+          yield* redirectTask({ task, text: 'Use HTTPS.', ...byAlice })
+          const from = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* report(attempt, { state: 'succeeded' }, 300),
+            {
+              queued: true,
+            },
+          )
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            paused('released', 300),
+          ])
+          const next = yield* claimed
+          assert.deepInclude(next, { run: attempt.run, attempt: 2 })
+          assert.include(promptOf(next), '8080.')
+          assert.include(promptOf(next), 'Use HTTPS.')
+        }),
+      ),
+  )
 
   it.effect('is paused at a give-back and queued again at once', () =>
     withStore(() =>

@@ -21,13 +21,6 @@
       "maximum": 9007199254740991,
       "description": "The active time of the attempt in milliseconds."
     },
-    "result_dropped": {
-      "type": "boolean",
-      "enum": [
-        true
-      ],
-      "description": "The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise."
-    },
     "usage": {
       "type": "object",
       "properties": {

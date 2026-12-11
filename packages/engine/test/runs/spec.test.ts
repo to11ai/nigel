@@ -354,12 +354,12 @@ describe('a definition that passes its check', () => {
           // The check counts the prompt of an agent run with the events of
           // the earlier results of each stage, 21 cursors of up to 21
           // characters with their quotes and a comma, the events of 100 open
-          // tool calls and of 50 follow-ups as such cursors, and the cursor
+          // tool calls, 50 follow-ups and 50 memories, and the cursor
           // of task.created at 21 characters. The first claim of this
           // process of one stage lists task.created alone, under a cursor
           // of 11.
           const prompt =
-            kind === 'agent' ? 21 - 11 + (1 * 21 + 100 + 50) * (21 + 3) : 0
+            kind === 'agent' ? 21 - 11 + (1 * 21 + 100 + 50 + 50) * (21 + 3) : 0
           const none = (yield* recorded('none', 0, 2)).size
           const each = (yield* recorded('one', 1, 2)).size - none
           // The list reference takes 102 bytes including its comma. An

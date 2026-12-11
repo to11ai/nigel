@@ -194,5 +194,7 @@ export const recordPause = Effect.fnUntraced(function* (
       activeMs: 0,
       afterEnd: true,
     })
+    return { queued: false }
   }
+  return { queued: paused?.state === 'queued' }
 })

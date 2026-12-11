@@ -16,7 +16,7 @@ import { loadDefinition } from '../store/snapshots.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { recordOver } from './confirm.ts'
-import { liveAttempt, lockRun, redirectPending } from './fence.ts'
+import { liveAttempt, lockRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 import { recordPause, stillWaits } from './pause.ts'
 
@@ -124,9 +124,8 @@ const endEach = (
 // its deadline moves to one lease from now, whether it has passed or not,
 // and the run is left alone. Otherwise the live attempt ends when its
 // deadline has still passed, or when its runner is gone. An attempt that
-// still waits for answers is paused. Otherwise an agent run that
-// kept a valid result succeeds with it, unless a redirect of it has not
-// reached the agent. Any other agent run and a
+// still waits for answers is paused. Otherwise an agent run that kept
+// a valid result succeeds with it. Any other agent run and a
 // repeatable action count a lost attempt and are queued again, up to the
 // last lost attempt, after which they fail with `runner_lost`. Any other
 // action fails with `outcome_unknown`. A run that would be queued again
@@ -200,18 +199,12 @@ const endLease = Effect.fnUntraced(function* (
   const repeatable =
     run.kind === 'agent' || (yield* declaresRepeatable(context, run.stage))
   // An agent run that kept a valid result succeeds with it, and no lost
-  // attempt is counted. Why not while a redirect is pending: the result was
-  // kept before an owner redirected the run. Any other run keeps no result,
-  // so a later attempt cannot end with that one.
-  const kept =
-    run.kind === 'agent' &&
-    run.result !== null &&
-    !(yield* redirectPending(context, id))
+  // attempt is counted.
+  const kept = run.kind === 'agent' && run.result !== null
   const [ended] = yield* tx.query(
     `update runs set holder = null, deadline = null,
             lost_attempts = lost_attempts + case when $6 then 0 else 1 end,
             active_ms = active_ms + reported_ms,
-            result = case when $6 then result end,
             state = case when $6 then 'succeeded'
                          when $4 and lost_attempts + 1 < $5 then 'queued'
                          else 'failed' end
