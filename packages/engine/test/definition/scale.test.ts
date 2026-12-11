@@ -344,6 +344,32 @@ describe('lists that cel.bind holds inside lists', () => {
     ).toHaveLength(count - 1)
     expect(took).toBeLessThan(bound)
   }, 60_000)
+
+  test('bindings of eight copies of an empty list each give read_unchecked in time', async () => {
+    const count = 500
+    // Without a limit on the lists themselves, the lists below the last
+    // binding are 8^9, and none of them holds a read.
+    let text = 'cel.bind(v0, [], '
+    for (let level = 1; level <= 9; level++) {
+      text += `cel.bind(v${level}, [${Array(8)
+        .fill(`v${level - 1}`)
+        .join(', ')}], `
+    }
+    text += `v9[0][0] != null${')'.repeat(10)}`
+    const stages = Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        index === 0
+          ? ''
+          : `      needs: s${index - 1}\n      when: '${text}'\n`,
+      ),
+    ).join('')
+    const { problems, took } = await validated('s0', stages)
+    expect(
+      problems.filter(({ code }) => code === 'read_unchecked'),
+    ).toHaveLength(count - 1)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
 })
 
 describe('the hint for a name', () => {

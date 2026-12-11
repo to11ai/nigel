@@ -184,6 +184,8 @@ export interface ReadJoin {
   readonly id: number
   readonly sides: ReadonlyArray<{
     readonly variable: string
+    // The place of the variable in the text, as `ExpressionRead` gives it.
+    readonly variableAt: number
     readonly steps: ReadonlyArray<ReadStep>
     readonly within: ReadonlyArray<ReadStep>
     // The side as the author wrote it. Nothing when it cannot be cut out
@@ -288,13 +290,8 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     if (known !== undefined) return known
     const key =
       value.kind === 'chain'
-        ? JSON.stringify([value.variable, value.steps, value.moved])
-        : JSON.stringify([
-            value.list.variable,
-            value.list.steps,
-            value.flags,
-            value.tail,
-          ])
+        ? `${value.variable} ${stepsKey(value.steps)} ${value.moved === true}`
+        : `${value.list.variable} ${stepsKey(value.list.steps)} ${JSON.stringify(value.flags)} ${stepsKey(value.tail)}`
     keys.set(value, key)
     return key
   }
@@ -308,20 +305,21 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     })
     return beyondLimit(once) ? [opaque(node)] : once
   }
-  // True when these values stand for more than the checks follow, those
-  // inside the lists and maps that they hold counted. Why inside: a list
-  // that `cel.bind` holds can hold itself many times, one level deeper
-  // each time.
+  // True when these values stand for more than the checks follow, each
+  // list and map that they hold counted as well, and the values inside
+  // them. Why inside: a list that `cel.bind` holds can hold itself many
+  // times, one level deeper each time, also when it holds no read.
   const beyondLimit = (values: Values): boolean => {
     let count = 0
     const pending = [...values]
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      if (++count > expressionLimits.followedValues) return true
       if (next.kind === 'list') {
         for (const each of next.elements) pending.push(...each)
       } else if (next.kind === 'elements') pending.push(...next.of)
       else if (next.kind === 'map') {
         for (const [, each] of next.entries) pending.push(...each)
-      } else if (++count > expressionLimits.followedValues) return true
+      }
     }
     return false
   }
@@ -471,6 +469,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           return [
             {
               variable: value.variable,
+              variableAt: value.variableAt,
               steps: value.steps,
               within,
               text: value.sides[0]?.side ?? text,
@@ -480,6 +479,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           return [
             {
               variable: value.list.variable,
+              variableAt: value.list.variableAt,
               steps: [...value.list.steps, anyIndex, ...value.tail],
               within: [...within, anyIndex],
               text: value.list.sides[0]?.side ?? value.sides[0]?.side ?? text,
@@ -967,6 +967,19 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
   return { reads, unchecked: [...unchecked.values()], joins }
 }
 
+// The steps of a read as a text that tells them from other steps, made
+// once for each list of steps. Why once: the forms that join values pass
+// the same steps on many times, and the checks that walk them compare them
+// for each join.
+const stepKeys = new WeakMap<ReadonlyArray<ReadStep>, string>()
+export function stepsKey(steps: ReadonlyArray<ReadStep>): string {
+  const known = stepKeys.get(steps)
+  if (known !== undefined) return known
+  const key = JSON.stringify(steps)
+  stepKeys.set(steps, key)
+  return key
+}
+
 // How a read is used, as far as it says whether `null` fails the use.
 type Use = Pick<ExpressionRead, 'guarded' | 'compared' | 'withNull'>
 const plain: Use = { guarded: false, compared: false }
@@ -1344,7 +1357,10 @@ export interface ExpressionType {
 
 // A read that `==` or `!=` compares with the literal `null`, as the list of
 // reads of the expression gives it.
-export type NullComparison = Pick<ExpressionRead, 'variable' | 'steps'> & {
+export type NullComparison = Pick<
+  ExpressionRead,
+  'variable' | 'variableAt' | 'steps'
+> & {
   readonly nullAt: number
 }
 
@@ -1360,8 +1376,22 @@ export function checkTypes(
   parsed: ParsedExpression,
   variables: ReadonlyMap<string, ValueShape>,
   nulls: ReadonlyArray<NullComparison> = [],
+  sides: ReadonlyArray<SideRoot> = [],
 ): Result.Result<ExpressionType, string> {
-  const { text, declared } = withoutLibraryNames(parsed, variables)
+  const withNames = withoutLibraryNames(parsed, variables)
+  const { text, declared, renamed } = withSideRoots(
+    withNames.text,
+    withNames.declared,
+    sides,
+  )
+  // A comparison with `null` of a read below such a root has the type that
+  // the root has there.
+  if (renamed.size > 0) {
+    nulls = nulls.map((each) => ({
+      ...each,
+      variable: renamed.get(each.variableAt) ?? each.variable,
+    }))
+  }
   const typed = checkIn(text, declared, nulls, 'fields')
   if (typed.valid) return Result.succeed(typeOfWhole(typed.type))
   if (typed.error instanceof ParseError || isNameFault(typed.error)) {
@@ -1384,6 +1414,53 @@ export function checkTypes(
 }
 
 const unknownType: ExpressionType = { kind: 'unknown', words: 'not known' }
+
+// The variable at the root of a side of a join, at its place in the text,
+// with the shape that the checker gives it there.
+export interface SideRoot {
+  readonly at: number
+  readonly variable: string
+  readonly shape: ValueShape
+}
+
+// Each root of a side of a join replaced by a variable of its own, so that
+// the shape that the sides agree on holds for that read alone, and every
+// other read of the same value keeps its own types. The variable has a name
+// that the text does not hold and that is as long as the name that it
+// stands for, so that every place in a message of the checker stays the
+// place in the text of the author.
+function withSideRoots(
+  text: string,
+  declared: ReadonlyMap<string, ValueShape>,
+  sides: ReadonlyArray<SideRoot>,
+): {
+  readonly text: string
+  readonly declared: ReadonlyMap<string, ValueShape>
+  readonly renamed: ReadonlyMap<number, string>
+} {
+  const renamed = new Map<number, string>()
+  if (sides.length === 0) return { text, declared, renamed }
+  const own = new Map(declared)
+  // One stand-in for each shape.
+  const names = new Map<ValueShape, string>()
+  let checked = text
+  let next = 0
+  for (const { at, variable, shape } of sides) {
+    if (!checked.startsWith(variable, at) || variable.length < 3) continue
+    let name = names.get(shape)
+    if (name === undefined) {
+      do {
+        name = `_j${(next++).toString(36).padStart(variable.length - 2, '0')}`
+      } while (text.includes(name) || own.has(name))
+      names.set(shape, name)
+      own.set(name, shape)
+    }
+    if (name.length !== variable.length) continue
+    renamed.set(at, name)
+    checked = `${checked.slice(0, at)}${name}${checked.slice(at + variable.length)}`
+  }
+  return { text: checked, declared: own, renamed }
+}
 
 // The text and the variables of an expression as the checker takes them.
 // A name that the library knows itself, such as the type `string`, is no

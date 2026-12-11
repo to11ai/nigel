@@ -6,7 +6,9 @@ import {
   type NullComparison,
   type ReadJoin,
   type ReadStep,
+  type SideRoot,
   shapeAfter,
+  stepsKey,
 } from '../expression.ts'
 import type { Problem } from '../problem.ts'
 import { listed, quoted } from '../words.ts'
@@ -83,7 +85,12 @@ export const types: CrossCheck = ({ read }) => {
     for (const each of reads) {
       const { variable, steps, withNull } = each
       if (withNull === undefined) continue
-      nulls.push({ variable, steps, nullAt: withNull.at })
+      nulls.push({
+        variable,
+        variableAt: each.variableAt,
+        steps,
+        nullAt: withNull.at,
+      })
       if (!comparisons.has(withNull.at)) comparisons.set(withNull.at, [])
       const found = comparisons.get(withNull.at)
       if (found === undefined) continue
@@ -159,10 +166,12 @@ export const types: CrossCheck = ({ read }) => {
     for (const message of joinFaults(variables, reads, joins)) {
       problems.push({ ...problem, message })
     }
+    const parts = readParts(variables, reads)
     const checked = checkTypes(
       expression,
-      joined(variables, readParts(variables, reads), joins),
+      parts,
       nulls,
+      sideRoots(variables, parts, joins),
     )
     if (Result.isFailure(checked)) {
       problems.push({ ...problem, message: checked.failure })
@@ -278,16 +287,29 @@ function joinFaults(
   const messages = new Set<string>()
   const byId = new Map(joins.map((join) => [join.id, join]))
   const values = new Map<ReadJoin, ReturnType<typeof sideValues>>()
+  // Each join and way below it once. Why: the reads of the items of a
+  // join pass it the same way, one for each side.
+  const done = new Set<string>()
   for (const { steps, sides } of reads) {
-    for (const { join: id, below, within } of sides) {
+    // The outermost join that the read passes: its sides hold those of each
+    // join inside it, so it finds every fault that they would find, once.
+    // Why only that one: a read below a chain of `+` passes every join of
+    // the chain, and checking each of them grows with the cube of the chain.
+    const outer = sides.findLast(({ join }) => byId.has(join))
+    for (const { join: id, below, within } of outer === undefined
+      ? []
+      : [outer]) {
       const join = byId.get(id)
       if (join === undefined) continue
+      const rest = steps.slice(below)
+      const key = JSON.stringify([id, within, rest])
+      if (done.has(key)) continue
+      done.add(key)
       const known = values.has(join)
         ? values.get(join)
         : sideValues(sidesOf(variables, join), join)
       values.set(join, known)
       if (known === undefined) continue
-      const rest = steps.slice(below)
       // The shape of each side at each step below the value of the read.
       let each = known.map((shape) =>
         shape === undefined ? undefined : unwrap(shape, within),
@@ -325,28 +347,36 @@ function joinFaults(
   return messages
 }
 
-// The parts of the variables that the checker gets, with the sides of each
-// join of lists or maps given the one shape that they agree on, so that the
-// checker takes the join. A join around another, which names the same
-// sides, sees what the inner one agreed on. Why the parts: they hold only
-// what is read, and a copy of `task` holds a result for every stage.
-function joined(
+// The root of each side of a join of lists or maps, with the part of its
+// variable that the checker gets there: the value of the side has the one
+// shape that the sides agree on, so that the checker takes the join. A join
+// around another, which names the same sides, sees what the inner one
+// agreed on. Why a root of its own for each side: another read of the same
+// value outside the join keeps its own types.
+function sideRoots(
   variables: ReadonlyMap<string, ValueShape>,
   parts: ReadonlyMap<string, ValueShape>,
   joins: ReadonlyArray<ReadJoin>,
-): ReadonlyMap<string, ValueShape> {
-  if (joins.length === 0) return parts
+): ReadonlyArray<SideRoot> {
+  if (joins.length === 0) return []
   const agreedAt = new Map<
     string,
     {
       readonly variable: string
+      readonly variableAt: number
       readonly steps: ReadonlyArray<ReadStep>
       readonly shape: ValueShape
     }
   >()
-  const keyOf = ({ variable, steps }: ReadJoin['sides'][number]) =>
-    JSON.stringify([variable, steps])
-  for (const join of joins) {
+  const keyOf = ({ variableAt, steps }: ReadJoin['sides'][number]) =>
+    `${variableAt} ${stepsKey(steps)}`
+  // The outermost join first: a join comes after the joins inside its
+  // sides. A join whose sides an outer one gave a shape already agrees on
+  // nothing more. Why skip it: the outer shape is the one that the sides
+  // keep, and agreeing each inner join of a chain of `+` again grows with
+  // the square of the chain.
+  for (const join of [...joins].reverse()) {
+    if (join.sides.every((side) => agreedAt.has(keyOf(side)))) continue
     const shapes = sidesOf(variables, join)
     const known = join.sides.map(
       (side, index) => agreedAt.get(keyOf(side))?.shape ?? shapes[index],
@@ -360,22 +390,31 @@ function joined(
       first ?? unknown,
     )
     for (const side of join.sides) {
+      const key = keyOf(side)
+      if (agreedAt.has(key)) continue
       const shape = unwrap(agreed, side.within) ?? unknown
-      agreedAt.set(keyOf(side), { ...side, shape })
+      agreedAt.set(key, { ...side, shape })
     }
   }
-  const byVariable = new Map<string, Array<Placed>>()
-  for (const { variable, steps, shape } of agreedAt.values()) {
-    const list = byVariable.get(variable) ?? []
-    list.push({ steps, shape })
-    byVariable.set(variable, list)
+  // One shape for each variable, with the value of every side below it
+  // replaced. Why one: a root reads one chain, which passes only its own
+  // side, and one shape is one type that the checker registers once.
+  const byVariable = new Map<
+    string,
+    { readonly places: Set<number>; readonly placed: Array<Placed> }
+  >()
+  for (const { variable, variableAt, steps, shape } of agreedAt.values()) {
+    const at = byVariable.get(variable) ?? { places: new Set(), placed: [] }
+    at.places.add(variableAt)
+    at.placed.push({ steps, shape })
+    byVariable.set(variable, at)
   }
-  const result = new Map(parts)
-  for (const [variable, placed] of byVariable) {
-    const part = result.get(variable)
-    if (part !== undefined) result.set(variable, put(part, placed))
-  }
-  return result
+  return [...byVariable].flatMap(([variable, { places, placed }]) => {
+    const part = parts.get(variable)
+    if (part === undefined) return []
+    const shape = put(part, placed)
+    return [...places].map((at) => ({ at, variable, shape }))
+  })
 }
 
 // A value that replaces the one that `steps` name.
@@ -409,9 +448,10 @@ function agree(one: ValueShape, other: ValueShape): ValueShape {
   return { type: 'unknown', ...canBeNull }
 }
 
-// A shape with the values that the steps of each name below it replaced,
-// each map copied once. Nothing changes where a step names no part that
-// the shape declares.
+// The part of a shape on the way down to the values that the steps of each
+// name, with those values replaced: an object keeps only the fields on the
+// way. Why only those: the root of a side is read down to its side alone,
+// and the checker types each field that a variable declares.
 function put(shape: ValueShape, placed: ReadonlyArray<Placed>): ValueShape {
   const here = placed.findLast(({ steps }) => steps.length === 0)
   if (here !== undefined) return here.shape
@@ -430,12 +470,12 @@ function put(shape: ValueShape, placed: ReadonlyArray<Placed>): ValueShape {
       : { ...shape, items: put(shape.items, items.map(rest)) }
   }
   if (shape.type !== 'object') return shape
-  const fields = new Map(shape.fields)
+  const fields = new Map<string, ValueShape>()
   for (const [name, field] of shape.fields) {
     const named = placed.filter(below({ kind: 'field', name }))
     if (named.length > 0) fields.set(name, put(field, named.map(rest)))
   }
-  return { ...shape, fields }
+  return { type: 'object', fields }
 }
 
 // An object of which no field is known: a map of values not known.

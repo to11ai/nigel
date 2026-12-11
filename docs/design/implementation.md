@@ -367,7 +367,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | A secret value that is masked | 8 characters or more |
 | One expression | 2,000 characters, 32 levels deep |
 | Items of a list that an expression walks through | 1,000 |
-| Values that one part of an expression stands for, which the checks of a definition follow through `+`, `? :`, a list or a map written in the expression, those inside the lists and maps that it holds counted | 64; a read below a part that stands for more is `read_unchecked` |
+| Values that one part of an expression stands for, which the checks of a definition follow through `+`, `? :`, a list or a map written in the expression, each list and map that it holds counted as well, and the values inside them | 64; a read below a part that stands for more is `read_unchecked` |
 | Text that `matches` reads | 1,000 characters |
 | `maxLength` next to a `pattern` in a declared schema | 1,000 characters at most |
 | Time for one evaluation | 1 s |

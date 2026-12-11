@@ -270,6 +270,15 @@ describe('the type of a join', () => {
     ])
   })
 
+  test('a read of a side outside the join keeps the types of that side', async () => {
+    const problems = await passes(
+      '(result.steps + result.other).all(t, t != null && has(t.file) && t.file != "") && result.other[0].url == "a"',
+    )
+    expect(problems.map(({ code, message }) => `${code} ${message}`)).toEqual([
+      expect.stringMatching(/^type_mismatch .*int == string/u),
+    ])
+  })
+
   test('a field whose types differ and that nothing reads is none', async () => {
     expect(
       await found(
