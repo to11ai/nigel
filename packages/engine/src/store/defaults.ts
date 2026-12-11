@@ -72,7 +72,9 @@ export const defaults = {
   // text of one update in UTF-8, the artifacts that the tool attaches for
   // one run, the follow-ups of one task, the bytes of the key of one
   // follow-up and of its title in UTF-8, the questions that one run has
-  // open, and the bytes of the text of one question in UTF-8.
+  // open, the bytes of the text of one question in UTF-8, the bytes of the
+  // key of one memory and of its text in UTF-8, the keys of the memories of
+  // one task, and the memories that one run records over all its attempts.
   tools: {
     updates: 200,
     updateBytes: 64 * 1024,
@@ -82,6 +84,10 @@ export const defaults = {
     titleBytes: 500,
     openQuestions: 30,
     questionBytes: 64 * 1024,
+    memoryKeyBytes: 200,
+    memoryBytes: 2 * 1024,
+    memoryKeys: 50,
+    memories: 100,
   },
   // The pause before the next try of a run that could not run: it starts at
   // the first pause and doubles, up to the longest. The run fails once the

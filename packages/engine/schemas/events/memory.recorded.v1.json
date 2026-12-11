@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The key under which the agent recorded the memory."
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What the agent recorded for the later stages."
+    },
+    "stage": {
+      "type": "string",
+      "description": "The stage of the run that recorded it."
+    },
+    "replaces": {
+      "type": "string",
+      "pattern": "^e[0-9a-z]+\\.[0-9a-f]{8}$",
+      "description": "The cursor of the memory of the task that held the key and that this one replaces. Left out for the first memory of a key."
+    }
+  },
+  "required": [
+    "key",
+    "text",
+    "stage"
+  ],
+  "additionalProperties": false
+}
