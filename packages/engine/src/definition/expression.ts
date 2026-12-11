@@ -80,22 +80,52 @@ export function parseExpression(
 // One step of a read below its variable.
 export type ReadStep =
   // A field, written `.name` or `["name"]`.
-  | { readonly kind: 'field'; readonly name: string }
-  // An item of a list, or the value of a map, at an index that is not a
-  // literal name, such as `[0]` or `[x]`. `at` is the index as it is
-  // written when it is a whole number, and nothing for every other index,
-  // of which nobody knows which item it names.
-  | { readonly kind: 'index'; readonly at?: string }
-  // What a macro such as `exists` or `map` walks through: an item of a list,
-  // or a key of a map. `macro` is the place of that macro in the text, so
-  // that the items of one walk are told from those of another.
-  | { readonly kind: 'each'; readonly macro: number }
+  (
+    | { readonly kind: 'field'; readonly name: string }
+    // An item of a list, or the value of a map, at an index that is not a
+    // literal name, such as `[0]` or `[x]`. `at` is the index as it is
+    // written when it is a whole number, and nothing for every other index,
+    // of which nobody knows which item it names. An index after a form that
+    // moves the items, such as `filter` or `+`, has no `at` either.
+    | { readonly kind: 'index'; readonly at?: string }
+    // What a macro such as `exists` or `map` walks through: an item of a list,
+    // or a key of a map. `macro` is the place of the variable of that macro
+    // in the text, so that the items of one walk are told from those of
+    // another, also of a macro that walks what another one gives.
+    | { readonly kind: 'each'; readonly macro: number }
+  ) & {
+    // True when the value after this step is not `null`: a `filter` whose
+    // condition demands `!= null` of its items kept only such ones.
+    readonly notNull?: true
+    // The fields that the value after this step has: a `filter` whose
+    // condition demands `has()` of them kept only such ones.
+    readonly has?: ReadonlyArray<string>
+  }
 
-// A value that an expression reads: a variable and the steps below it, as
-// far as they are written as one chain, such as `task.results.plan.plan`.
-// A variable of a macro is replaced by what it walks through, so `i.name`
-// inside `result.items.exists(i, ...)` reads `result` with the steps
-// `items`, each, `name`.
+// A form that joins values, which a read passes through: `+`, `? :`, a
+// list or a map written in the expression. A read below it is a read below
+// one side.
+export interface ReadSide {
+  // The place of the form in the text.
+  readonly join: number
+  // The text of the side, as the author wrote it. Nothing when it cannot
+  // be cut out of the text.
+  readonly side: string | undefined
+  // The steps of the read below the value that the side holds start at
+  // this one.
+  readonly below: number
+  // The lists that the side holds that value in: 1 for the side
+  // `[result.a]` of `+`, and for a side that `filter` gives, which is the
+  // list of its items.
+  readonly wrap: number
+}
+
+// A value that an expression reads: a variable and the steps below it. A
+// variable of a macro or of `cel.bind` is replaced by what it stands for,
+// so `i.name` inside `result.items.exists(i, ...)` reads `result` with the
+// steps `items`, each, `name`. A read below a form that passes values on,
+// such as `filter`, `+`, `? :` or a list, is a read of each value that the
+// form passes on.
 export interface ExpressionRead {
   // The name at the root, also one that no key has, such as `gates`.
   readonly variable: string
@@ -106,8 +136,9 @@ export interface ExpressionRead {
   // True when the read is the argument of `has()`, which asks whether the
   // last field is there.
   readonly guarded: boolean
-  // True when `==` or `!=` compares the read with another value, or when
-  // it stands on the left of `in`: the uses that take a value which is
+  // True when `==` or `!=` compares the read with another value, when it
+  // stands on the left of `in`, or when it is the whole value of a `map`,
+  // which passes it on as an item: the uses that take a value which is
   // `null`. Every other use of a value fails on `null`.
   readonly compared: boolean
   // The comparison of the read with the literal `null`, in either order:
@@ -125,24 +156,104 @@ export interface ExpressionRead {
   // True when the root of the read is a variable of a macro or of
   // `cel.bind`, so its text means nothing outside of that one.
   readonly scoped: boolean
+  // The forms that join values which the read passes through, the
+  // innermost first.
+  readonly sides: ReadonlyArray<ReadSide>
+}
+
+// A part of an expression below which a read is not checked, because the
+// value that it gives is not followed: `dyn()`, a `map` whose value is no
+// chain of its variable, and a part that stands for more values than the
+// checks follow.
+export interface UncheckedRead {
+  // The place of the part in the text, and its text.
+  readonly at: number
+  readonly text: string
+}
+
+// A form that joins values, with the value of each side: a type check
+// gives them one type. A side is the value after `steps` below its
+// variable, inside `wrap` lists: the side `[result.a]` of `+` is the value
+// of `result.a` inside one list, and a side that `filter` gives is the
+// list of its items.
+export interface ReadJoin {
+  readonly at: number
+  readonly sides: ReadonlyArray<{
+    readonly variable: string
+    readonly steps: ReadonlyArray<ReadStep>
+    readonly wrap: number
+    // The side as the author wrote it. Nothing when it cannot be cut out
+    // of the text.
+    readonly text: string | undefined
+  }>
+}
+
+export interface ExpressionReads {
+  readonly reads: ReadonlyArray<ExpressionRead>
+  // Each part that a read below it is not checked for, once.
+  readonly unchecked: ReadonlyArray<UncheckedRead>
+  // Each form that joins the values of two or more sides.
+  readonly joins: ReadonlyArray<ReadJoin>
 }
 
 // Every value that a parsed expression reads, in the order of the text,
 // the names inside `has()` and inside macros included. A read that is part
 // of a longer chain is not listed apart: `task.results.plan.plan` is one
-// read. A chain whose root is no variable, such as `string(x).y`, is no
+// read. A chain whose root holds no read, such as `string(x).y`, is no
 // read.
 export function readsOf(
   parsed: ParsedExpression,
 ): ReadonlyArray<ExpressionRead> {
+  return expressionReads(parsed).reads
+}
+
+// A chain of steps below a variable. `moved` is true for one that a form
+// passes on which moves the items: an index right below it names no known
+// item.
+type Chain = Omit<ExpressionRead, keyof Use> & {
+  readonly kind: 'chain'
+  readonly moved?: true
+}
+// The flags that a `filter` puts on the items that it keeps.
+type Flags = Pick<ReadStep, 'notNull' | 'has'>
+// What a part of an expression gives, as far as the reads below it go.
+type Value =
+  | Chain
+  // A list whose items are the items of `list`, each followed by `tail`,
+  // at no known position: what `filter` and `map` give.
+  | {
+      readonly kind: 'items'
+      readonly list: Chain
+      readonly flags: Flags
+      readonly tail: ReadonlyArray<ReadStep>
+      readonly sides: ReadonlyArray<ReadSide>
+    }
+  // A list written in the expression, each item at its place.
+  | {
+      readonly kind: 'list'
+      readonly at: number
+      readonly elements: ReadonlyArray<Values>
+    }
+  // A list whose items are these values, at no known position.
+  | { readonly kind: 'elements'; readonly of: Values }
+  // A map written in the expression: each key that is written as a text,
+  // with its value.
+  | {
+      readonly kind: 'map'
+      readonly at: number
+      readonly entries: ReadonlyArray<readonly [string | undefined, Values]>
+    }
+  // A value that is not followed.
+  | { readonly kind: 'opaque'; readonly place: UncheckedRead }
+type Values = ReadonlyArray<Value>
+
+// Every value that a parsed expression reads, and the parts below which
+// a read is not checked.
+export function expressionReads(parsed: ParsedExpression): ExpressionReads {
   const reads: Array<ExpressionRead> = []
-  // What each variable of a macro stands for: the chain that it walks, or
-  // nothing when it walks a value that no variable holds.
-  type Bound = ReadonlyMap<string, Chain | undefined>
-  type Chain = Pick<
-    ExpressionRead,
-    'variable' | 'variableAt' | 'steps' | 'written' | 'scoped'
-  >
+  const unchecked = new Map<number, UncheckedRead>()
+  // What each variable of a macro or of `cel.bind` stands for.
+  type Bound = ReadonlyMap<string, Values>
   // The text of a part. Nothing for one whose place in the text cuts a
   // pair of parentheses in two, as the place of `(a).b` does.
   const textOf = (node: ExpressionTree): string | undefined => {
@@ -154,79 +265,455 @@ export function readsOf(
     }
     return open === 0 ? text : undefined
   }
-  // A chain as a variable of a macro or of `cel.bind` holds it: the text
-  // of the read that it stands for is not the text of a read of it.
-  const held = (chain: Chain | undefined): Chain | undefined =>
-    chain === undefined
-      ? undefined
-      : { ...chain, written: chain.written.map(() => undefined), scoped: true }
-  const step = (below: Chain, node: ExpressionTree, next: ReadStep): Chain => ({
-    ...below,
-    steps: [...below.steps, next],
-    written: [...below.written, textOf(node)],
+  const opaque = (node: ExpressionTree): Value => ({
+    kind: 'opaque',
+    place: { at: node.start, text: parsed.text.slice(node.start, node.end) },
   })
-  const chainOf = (node: ExpressionTree, bound: Bound): Chain | undefined => {
-    if (node.op === 'id') {
-      if (!bound.has(node.args)) {
-        return {
-          variable: node.args,
-          variableAt: node.start,
-          steps: [],
-          written: [node.args],
-          scoped: false,
-        }
-      }
-      const chain = bound.get(node.args)
-      return chain === undefined
-        ? undefined
-        : { ...chain, written: [...chain.written.slice(0, -1), node.args] }
-    }
-    if (node.op === '.') {
-      const below = chainOf(node.args[0], bound)
-      return below === undefined
-        ? undefined
-        : step(below, node, { kind: 'field', name: node.args[1] })
-    }
-    if (node.op === '[]') {
-      const below = chainOf(node.args[0], bound)
-      const index = node.args[1]
-      const next: ReadStep =
-        index.op !== 'value'
-          ? { kind: 'index' }
-          : typeof index.args === 'string'
-            ? { kind: 'field', name: index.args }
-            : // The parser gives a whole number as a bigint. A number is
-              // one with a fraction, also `1.0`, and no list has such an
-              // index.
-              typeof index.args === 'bigint'
-              ? { kind: 'index', at: String(index.args) }
-              : { kind: 'index' }
-      return below === undefined ? undefined : step(below, node, next)
-    }
-    return undefined
+  // The values once each, and a part that stands for more than the checks
+  // follow as one that is not followed.
+  const keys = new WeakMap<Value, string>()
+  const keyOf = (value: Value): string | Value => {
+    if (value.kind !== 'chain' && value.kind !== 'items') return value
+    const known = keys.get(value)
+    if (known !== undefined) return known
+    const key =
+      value.kind === 'chain'
+        ? JSON.stringify([value.variable, value.steps, value.moved])
+        : JSON.stringify([
+            value.list.variable,
+            value.list.steps,
+            value.flags,
+            value.tail,
+          ])
+    keys.set(value, key)
+    return key
   }
-  // The parts of a chain that are expressions of their own: the indexes,
-  // and the value at its root when that is no variable, as in
-  // `string(x).y`.
-  const insideChain = (node: ExpressionTree, bound: Bound): void => {
-    if (node.op === '.') {
-      insideChain(node.args[0], bound)
-    } else if (node.op === '[]') {
-      insideChain(node.args[0], bound)
-      visit(node.args[1], bound, plain)
-    } else if (node.op !== 'id') {
-      visit(node, bound, plain)
+  const bounded = (node: ExpressionTree, values: Values): Values => {
+    const seen = new Set<string | Value>()
+    const once = values.filter((value) => {
+      const key = keyOf(value)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    return once.length > expressionLimits.followedValues ? [opaque(node)] : once
+  }
+  // Values as a variable of a macro or of `cel.bind` holds them: the text
+  // of the read that it stands for is not the text of a read of it.
+  const heldChain = (chain: Chain): Chain => ({
+    ...chain,
+    written: chain.written.map(() => undefined),
+    scoped: true,
+  })
+  const held = (values: Values): Values =>
+    values.map((value): Value => {
+      switch (value.kind) {
+        case 'chain':
+          return heldChain(value)
+        case 'items':
+          return { ...value, list: heldChain(value.list) }
+        case 'list':
+          return { ...value, elements: value.elements.map(held) }
+        case 'elements':
+          return { ...value, of: held(value.of) }
+        case 'map':
+          return {
+            ...value,
+            entries: value.entries.map(([key, each]) => [key, held(each)]),
+          }
+        default:
+          return value
+      }
+    })
+  // Values that a form passes on which moves the items.
+  const moved = (values: Values): Values =>
+    values.map((value): Value => {
+      if (value.kind === 'chain') return { ...value, moved: true }
+      if (value.kind === 'list') {
+        return { kind: 'elements', of: value.elements.flat() }
+      }
+      return value
+    })
+  // Values that are the sides of the form at `join`: each chain and each
+  // list that `filter` or `map` gives learns that it passes through it.
+  // A side that a form inside the side passed through keeps its own text.
+  const sideOf = (
+    values: Values,
+    join: ExpressionTree,
+    text: string | undefined,
+    wrap = 0,
+  ): Values =>
+    values.map((value): Value => {
+      switch (value.kind) {
+        case 'chain': {
+          const side = value.sides[0]?.side ?? text
+          const below = value.steps.length
+          return {
+            ...value,
+            sides: [...value.sides, { join: join.start, side, below, wrap }],
+          }
+        }
+        case 'items': {
+          const side = value.list.sides[0]?.side ?? value.sides[0]?.side
+          return {
+            ...value,
+            sides: [
+              ...value.sides,
+              {
+                join: join.start,
+                side: side ?? text,
+                below: value.list.steps.length + 1 + value.tail.length,
+                wrap: wrap + 1,
+              },
+            ],
+          }
+        }
+        case 'list':
+          return {
+            ...value,
+            elements: value.elements.map((each) =>
+              sideOf(each, join, text, wrap + 1),
+            ),
+          }
+        case 'elements':
+          return { ...value, of: sideOf(value.of, join, text, wrap + 1) }
+        default:
+          return value
+      }
+    })
+  // Values read at a written place of a list or a map written at `at`:
+  // they are that one value, and pass no join there.
+  const unside = (values: Values | undefined, at: number): Values =>
+    (values ?? []).map((value): Value => {
+      switch (value.kind) {
+        case 'chain':
+        case 'items':
+          return {
+            ...value,
+            sides: value.sides.filter(({ join }) => join !== at),
+          }
+        case 'list':
+          return {
+            ...value,
+            elements: value.elements.map((each) => unside(each, at)),
+          }
+        case 'elements':
+          return { ...value, of: unside(value.of, at) }
+        default:
+          return value
+      }
+    })
+  // The sides of a join that these values give, inside `wrap` lists. A
+  // side that passed a join before keeps the text of the side there.
+  const slotsOf = (
+    values: Values,
+    wrap: number,
+    text: string | undefined,
+  ): Array<ReadJoin['sides'][number]> =>
+    values.flatMap((value): Array<ReadJoin['sides'][number]> => {
+      switch (value.kind) {
+        case 'chain':
+          return [
+            {
+              variable: value.variable,
+              steps: value.steps,
+              wrap,
+              text: value.sides[0]?.side ?? text,
+            },
+          ]
+        case 'items':
+          return [
+            {
+              variable: value.list.variable,
+              steps: [...value.list.steps, { kind: 'index' }, ...value.tail],
+              wrap: wrap + 1,
+              text: value.list.sides[0]?.side ?? value.sides[0]?.side ?? text,
+            },
+          ]
+        case 'list':
+          return slotsOf(value.elements.flat(), wrap + 1, text)
+        case 'elements':
+          return slotsOf(value.of, wrap + 1, text)
+        default:
+          return []
+      }
+    })
+  const joins: Array<ReadJoin> = []
+  const join = (
+    node: ExpressionTree,
+    sides: ReadonlyArray<readonly [Values, string | undefined]>,
+  ) => {
+    const slots = sides.flatMap(([values, text]) => slotsOf(values, 0, text))
+    if (slots.length > 1) joins.push({ at: node.start, sides: slots })
+  }
+  const joinFlags = (one: Flags, other: Flags): Flags => {
+    const has = [...new Set([...(one.has ?? []), ...(other.has ?? [])])]
+    return {
+      ...(one.notNull === true || other.notNull === true
+        ? { notNull: true }
+        : {}),
+      ...(has.length > 0 ? { has } : {}),
     }
+  }
+  const withFlags = (step: ReadStep, flags: Flags): ReadStep => {
+    const { notNull: _, has: __, ...plainStep } = step
+    return { ...plainStep, ...joinFlags(step, flags) }
+  }
+  // The values after one step below these values. `text` gives the value
+  // after the step, when the author wrote it.
+  const stepInto = (
+    node: ExpressionTree,
+    values: Values,
+    step: ReadStep,
+    text: string | undefined,
+  ): Values => {
+    const found: Array<Value> = []
+    for (const value of values) {
+      switch (value.kind) {
+        case 'chain': {
+          const next: ReadStep =
+            value.moved === true && step.kind === 'index'
+              ? { kind: 'index' }
+              : step
+          const { moved: _, ...below } = value
+          found.push({
+            ...below,
+            steps: [...value.steps, next],
+            written: [...value.written, text],
+          })
+          break
+        }
+        case 'items': {
+          if (step.kind === 'field') break
+          const item = withFlags(
+            step.kind === 'index' ? { kind: 'index' } : step,
+            value.flags,
+          )
+          const { list, tail } = value
+          found.push({
+            ...list,
+            steps: [...list.steps, item, ...tail],
+            written: [
+              ...list.written,
+              ...[item, ...tail].map((_, index) =>
+                index === tail.length ? text : undefined,
+              ),
+            ],
+            sides: [...list.sides, ...value.sides],
+          })
+          break
+        }
+        case 'list': {
+          if (step.kind === 'field') break
+          if (step.kind === 'index' && step.at !== undefined) {
+            found.push(...unside(value.elements[Number(step.at)], value.at))
+          } else found.push(...value.elements.flat())
+          break
+        }
+        case 'elements':
+          if (step.kind !== 'field') found.push(...value.of)
+          break
+        case 'map': {
+          // A macro walks the keys, which no read gives.
+          if (step.kind === 'each') break
+          const named =
+            step.kind === 'field'
+              ? value.entries.find(([key]) => key === step.name)
+              : undefined
+          found.push(
+            ...(named === undefined
+              ? value.entries.flatMap(([, each]) => each)
+              : unside(named[1], value.at)),
+          )
+          break
+        }
+        case 'opaque':
+          // A macro that walks it reads nothing below it yet.
+          if (step.kind !== 'each' && !unchecked.has(value.place.at)) {
+            unchecked.set(value.place.at, value.place)
+          }
+          found.push(value)
+          break
+      }
+    }
+    return bounded(node, found)
+  }
+  // The list that `filter` gives: the items of these values that pass its
+  // condition, each with what the condition demands of it.
+  const filtered = (values: Values, flags: Flags): Values =>
+    values.flatMap((value): Values => {
+      switch (value.kind) {
+        case 'chain': {
+          const { moved: _, ...list } = value
+          return [{ kind: 'items', list, flags, tail: [], sides: [] }]
+        }
+        case 'items': {
+          const last = value.tail.at(-1)
+          return [
+            last === undefined
+              ? { ...value, flags: joinFlags(value.flags, flags) }
+              : {
+                  ...value,
+                  tail: [...value.tail.slice(0, -1), withFlags(last, flags)],
+                },
+          ]
+        }
+        case 'list':
+          return [
+            { kind: 'elements', of: flagged(value.elements.flat(), flags) },
+          ]
+        case 'elements':
+          return [{ kind: 'elements', of: flagged(value.of, flags) }]
+        case 'map':
+          return []
+        default:
+          return [value]
+      }
+    })
+  const flagged = (values: Values, flags: Flags): Values =>
+    values.map((value) => {
+      const last = value.kind === 'chain' ? value.steps.at(-1) : undefined
+      return value.kind === 'chain' && last !== undefined
+        ? {
+            ...value,
+            steps: [...value.steps.slice(0, -1), withFlags(last, flags)],
+          }
+        : value
+    })
+  // The list that `map` gives when its value is a chain of its variable:
+  // the items of these values, each followed by `tail`.
+  const mapped = (
+    node: ExpressionTree,
+    values: Values,
+    tail: ReadonlyArray<ReadStep>,
+  ): Values =>
+    values.flatMap((value): Values => {
+      switch (value.kind) {
+        case 'chain': {
+          const { moved: _, ...list } = value
+          return [{ kind: 'items', list, flags: {}, tail, sides: [] }]
+        }
+        case 'items':
+          return [{ ...value, tail: [...value.tail, ...tail] }]
+        case 'list':
+        case 'elements': {
+          let of = value.kind === 'list' ? value.elements.flat() : value.of
+          for (const step of tail) of = stepInto(node, of, step, undefined)
+          return [{ kind: 'elements', of }]
+        }
+        case 'map':
+          return []
+        default:
+          return [value]
+      }
+    })
+  // The step that a `.` or a `[]` takes.
+  const stepOf = (
+    node: Extract<ExpressionTree, { readonly op: '.' | '[]' }>,
+  ): ReadStep => {
+    if (node.op === '.') return { kind: 'field', name: node.args[1] }
+    const index = node.args[1]
+    return index.op !== 'value'
+      ? { kind: 'index' }
+      : typeof index.args === 'string'
+        ? { kind: 'field', name: index.args }
+        : // The parser gives a whole number as a bigint. A number is one
+          // with a fraction, also `1.0`, and no list has such an index.
+          typeof index.args === 'bigint'
+          ? { kind: 'index', at: String(index.args) }
+          : { kind: 'index' }
   }
   const isChain = (node: ExpressionTree) =>
     node.op === 'id' || node.op === '.' || node.op === '[]'
+  // The steps of a chain below the variable `name`, such as `s.inner` for
+  // `s`. Nothing for a part that is no such chain.
+  const tailOf = (
+    node: ExpressionTree,
+    name: string,
+  ): ReadonlyArray<ReadStep> | undefined => {
+    if (node.op === 'id') return node.args === name ? [] : undefined
+    if (node.op !== '.' && node.op !== '[]') return undefined
+    const above = tailOf(node.args[0], name)
+    return above === undefined ? undefined : [...above, stepOf(node)]
+  }
+  // What the condition of a `filter` demands of each item that it keeps:
+  // `name != null`, and `has(name.field)`, as the whole condition or as a
+  // side of `&&` at its top.
+  const demands = (condition: ExpressionTree, name: string): Flags => {
+    const has: Array<string> = []
+    let notNull = false
+    const isVariable = (node: ExpressionTree) =>
+      node.op === 'id' && node.args === name
+    const isNull = (node: ExpressionTree) =>
+      node.op === 'value' && node.args === null
+    const walk = (node: ExpressionTree): void => {
+      if (node.op === '&&') {
+        walk(node.args[0])
+        walk(node.args[1])
+      } else if (node.op === '!=') {
+        const [left, right] = node.args
+        if (
+          (isVariable(left) && isNull(right)) ||
+          (isNull(left) && isVariable(right))
+        ) {
+          notNull = true
+        }
+      } else if (node.op === 'call' && node.args[0] === 'has') {
+        const [argument] = node.args[1]
+        if (argument?.op === '.' && isVariable(argument.args[0])) {
+          has.push(argument.args[1])
+        }
+      }
+    }
+    walk(condition)
+    return {
+      ...(notNull ? { notNull: true } : {}),
+      ...(has.length > 0 ? { has } : {}),
+    }
+  }
+  // The values of a chain, `.` or `[]`. An index is an expression of its
+  // own, which is visited once the read of the whole chain is listed.
+  const access = (
+    node: ExpressionTree,
+    bound: Bound,
+    later: Array<() => void>,
+  ): Values => {
+    if (node.op === 'id') {
+      const stands = bound.get(node.args)
+      if (stands === undefined) {
+        return [
+          {
+            kind: 'chain',
+            variable: node.args,
+            variableAt: node.start,
+            steps: [],
+            written: [node.args],
+            scoped: false,
+            sides: [],
+          },
+        ]
+      }
+      return stands.map((value) =>
+        value.kind === 'chain'
+          ? { ...value, written: [...value.written.slice(0, -1), node.args] }
+          : value,
+      )
+    }
+    if (node.op !== '.' && node.op !== '[]') return []
+    const [below] = node.args
+    const values = isChain(below)
+      ? access(below, bound, later)
+      : visit(below, bound, plain)
+    if (node.op === '[]') later.push(() => visit(node.args[1], bound, plain))
+    return stepInto(node, values, stepOf(node), textOf(node))
+  }
   // An operand of `==` or `!=`, beside the other one.
   const operand = (
     operator: '==' | '!=',
     node: ExpressionTree,
     other: ExpressionTree,
     bound: Bound,
-  ): void =>
+  ): void => {
     visit(
       node,
       bound,
@@ -234,72 +721,174 @@ export function readsOf(
         ? { ...compared, withNull: { operator, at: other.start } }
         : compared,
     )
-  const visit = (part: unknown, bound: Bound, use: Use): void => {
+  }
+  // A form that joins the values of its sides: `+` and `? :`.
+  const joined = (
+    node: ExpressionTree,
+    sides: ReadonlyArray<ExpressionTree>,
+    bound: Bound,
+  ): Values => {
+    const given = sides.map(
+      (side) => [visit(side, bound, plain), textOf(side)] as const,
+    )
+    join(node, given)
+    return bounded(
+      node,
+      given.flatMap(([values, text]) => moved(sideOf(values, node, text))),
+    )
+  }
+  const visit = (part: unknown, bound: Bound, use: Use): Values => {
     if (Array.isArray(part)) {
       for (const item of part) visit(item, bound, plain)
-      return
+      return []
     }
-    if (!isNode(part)) return
+    if (!isNode(part)) return []
     if (isChain(part)) {
-      // A variable of a macro that walks a value that no variable holds
-      // reads nothing.
-      const chain = chainOf(part, bound)
-      if (chain !== undefined) reads.push({ ...chain, ...use })
-      insideChain(part, bound)
-      return
-    }
-    if (part.op === '==' || part.op === '!=') {
-      const [left, right] = part.args
-      operand(part.op, left, right, bound)
-      operand(part.op, right, left, bound)
-      return
-    }
-    if (part.op === 'in') {
-      const [value, container] = part.args
-      visit(value, bound, compared)
-      visit(container, bound, plain)
-      return
-    }
-    if (part.op === 'call' && part.args[0] === 'has') {
-      for (const argument of part.args[1]) visit(argument, bound, asked)
-      return
-    }
-    if (part.op === 'rcall') {
-      const [name, receiver, args] = part.args
-      if (name === 'bind' && receiver.op === 'id' && receiver.args === 'cel') {
-        const [variable, value, body] = args
-        visit(value, bound, plain)
-        if (variable?.op === 'id' && value !== undefined) {
-          const inner = new Map(bound)
-          inner.set(
-            variable.args,
-            isChain(value) ? held(chainOf(value, bound)) : undefined,
-          )
-          visit(body, inner, plain)
-        }
-        return
+      const later: Array<() => void> = []
+      const values = access(part, bound, later)
+      for (const value of values) {
+        if (value.kind !== 'chain') continue
+        const { kind: _, moved: __, ...read } = value
+        reads.push({ ...read, ...use })
       }
-      visit(receiver, bound, plain)
-      const [variable, ...rest] = args
-      if (macros.has(name) && variable?.op === 'id' && rest.length > 0) {
-        const walked = isChain(receiver) ? chainOf(receiver, bound) : undefined
-        const inner = new Map(bound)
-        inner.set(
-          variable.args,
-          walked === undefined
-            ? undefined
-            : held(step(walked, part, { kind: 'each', macro: part.start })),
+      for (const each of later) each()
+      return values
+    }
+    switch (part.op) {
+      case '==':
+      case '!=': {
+        const [left, right] = part.args
+        operand(part.op, left, right, bound)
+        operand(part.op, right, left, bound)
+        return []
+      }
+      case 'in': {
+        const [value, container] = part.args
+        visit(value, bound, compared)
+        visit(container, bound, plain)
+        return []
+      }
+      case '+':
+        return joined(part, part.args, bound)
+      case '?:': {
+        const [condition, then, otherwise] = part.args
+        visit(condition, bound, plain)
+        return joined(part, [then, otherwise], bound)
+      }
+      case 'list': {
+        const given = part.args.map(
+          (element) => [visit(element, bound, plain), textOf(element)] as const,
         )
-        visit(rest, inner, plain)
-        return
+        join(part, given)
+        return [
+          {
+            kind: 'list',
+            at: part.start,
+            elements: given.map(([values, text]) => sideOf(values, part, text)),
+          },
+        ]
       }
-      visit(args, bound, plain)
-      return
+      case 'map': {
+        const given = part.args.map(([key, value]) => {
+          visit(key, bound, plain)
+          return [
+            key.op === 'value' && typeof key.args === 'string'
+              ? key.args
+              : undefined,
+            visit(value, bound, plain),
+            textOf(value),
+          ] as const
+        })
+        join(
+          part,
+          given.map(([, values, text]) => [values, text]),
+        )
+        return [
+          {
+            kind: 'map',
+            at: part.start,
+            entries: given.map(
+              ([key, values, text]) =>
+                [key, sideOf(values, part, text)] as const,
+            ),
+          },
+        ]
+      }
+      case 'call': {
+        const [name, args] = part.args
+        if (name === 'has') {
+          for (const argument of args) visit(argument, bound, asked)
+          return []
+        }
+        if (name === 'dyn' && args.length === 1) {
+          const values = visit(args[0], bound, plain)
+          return values.length === 0 ? [] : [opaque(part)]
+        }
+        visit(args, bound, plain)
+        return []
+      }
+      case 'rcall':
+        return call(part, bound)
+      default:
+        visit(part.args, bound, plain)
+        return []
     }
-    visit(part.args, bound, plain)
+  }
+  // A call of a function on a value: `cel.bind`, a macro, or any other.
+  const call = (
+    part: Extract<ExpressionTree, { readonly op: 'rcall' }>,
+    bound: Bound,
+  ): Values => {
+    const [name, receiver, args] = part.args
+    if (name === 'bind' && receiver.op === 'id' && receiver.args === 'cel') {
+      const [variable, value, body] = args
+      const values = visit(value, bound, plain)
+      if (variable?.op !== 'id' || value === undefined) return []
+      const inner = new Map(bound)
+      inner.set(variable.args, held(values))
+      return visit(body, inner, plain)
+    }
+    const walked = visit(receiver, bound, plain)
+    const [variable, ...rest] = args
+    if (!macros.has(name) || variable?.op !== 'id' || rest.length === 0) {
+      visit(args, bound, plain)
+      return []
+    }
+    const inner = new Map(bound)
+    inner.set(
+      variable.args,
+      held(
+        stepInto(
+          part,
+          walked,
+          { kind: 'each', macro: variable.start },
+          undefined,
+        ),
+      ),
+    )
+    // `map(s, value)` and `map(s, condition, value)`.
+    const body = name === 'map' ? rest.at(-1) : undefined
+    const tail = body === undefined ? undefined : tailOf(body, variable.args)
+    for (const each of rest) {
+      if (each !== body) visit(each, inner, plain)
+    }
+    const value =
+      body === undefined
+        ? []
+        : visit(body, inner, tail === undefined ? plain : compared)
+    const condition =
+      name === 'filter' || rest.length === 2 ? rest[0] : undefined
+    const kept =
+      condition === undefined
+        ? walked
+        : filtered(walked, demands(condition, variable.args))
+    if (name === 'filter') return bounded(part, kept)
+    if (body === undefined) return []
+    if (tail !== undefined) return bounded(part, mapped(part, kept, tail))
+    return value.length === 0 ? [] : [opaque(body)]
   }
   visit(parsed.tree, new Map(), plain)
-  return reads
+  return { reads, unchecked: [...unchecked.values()], joins }
 }
 
 // How a read is used, as far as it says whether `null` fails the use.
@@ -776,7 +1365,10 @@ function checkIn(
   objects: 'fields' | 'maps',
 ) {
   const environment = checker.clone()
-  const names = new Map<ValueShape, string>()
+  // Each object by its fields. Why by its fields: two objects with the same
+  // fields are one type, also when two schemas declare them, such as the
+  // items of the two sides of `+`.
+  const names = new Map<string, string>()
   const typeOf = (shape: ValueShape): string => {
     switch (shape.type) {
       case 'text':
@@ -793,13 +1385,14 @@ function checkIn(
         if (objects === 'maps' || (shape.open && shape.fields.size === 0)) {
           return 'map<string, dyn>'
         }
-        const known = names.get(shape)
-        if (known !== undefined) return known
-        const name = `${objectType}${names.size + 1}`
-        names.set(shape, name)
         const fields = Object.fromEntries(
           [...shape.fields].map(([field, value]) => [field, typeOf(value)]),
         )
+        const key = JSON.stringify(Object.entries(fields).sort())
+        const known = names.get(key)
+        if (known !== undefined) return known
+        const name = `${objectType}${names.size + 1}`
+        names.set(key, name)
         environment.registerType({ name, fields })
         // What a map has at run time and the library gives no object with
         // fields. With these the object keeps the types of its fields in

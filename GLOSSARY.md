@@ -85,7 +85,7 @@ _Avoid_: decision, for a move or a cancel
 An answer that the engine did not take. It has a reason, and the gate stays as it was.
 
 **Guard**:
-The part of an expression that asks whether a value is there before the expression reads it. `has()` asks it of a result or a field that can be left out, and a comparison with `null` asks it of a field that can be `null`.
+The part of an expression that asks whether a value is there before the expression reads it. `has()` asks it of a result or a field that can be left out, and a comparison with `null` asks it of a field that can be `null`. A `filter` whose condition demands `s != null` or `has(s.f)` of its items guards the items that it keeps.
 _Avoid_: check, condition
 
 **Condition**:

@@ -4,7 +4,9 @@ import {
   checkTypes,
   type ExpressionType,
   type NullComparison,
+  type ReadJoin,
   type ReadStep,
+  shapeAfter,
 } from '../expression.ts'
 import type { Problem } from '../problem.ts'
 import { listed, quoted } from '../words.ts'
@@ -22,7 +24,15 @@ import { declaredResults } from './schemas.ts'
 //
 // A comparison with `null` fits every value that can be `null`. One of a
 // value that can never be `null` always gives the same answer, so it is a
-// problem of its own, whatever the type of the value is.
+// problem of its own, whatever the type of the value is. A comparison of a
+// value that a join passes on, such as an item of `a + b`, can be `null`
+// when one side can.
+//
+// The sides of a join, `+`, `? :` or a list or a map written in the
+// expression, have the one type that they agree on. A field of the same
+// type on each side keeps it, and a read of a field whose types differ is
+// a problem that names both. Why not once for each side: a check for each
+// side doubles with each join of an expression.
 
 // What the whole of each key is, as the type that the checker gives and in
 // words for a message.
@@ -47,9 +57,14 @@ const writable: ReadonlyArray<ExpressionType['kind']> = [
 export const types: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
   const declared = declaredResults(read)
-  for (const { key, path, expression, variables, reads } of expressionNames(
-    read,
-  ).expressions) {
+  for (const {
+    key,
+    path,
+    expression,
+    variables,
+    reads,
+    joins,
+  } of expressionNames(read).expressions) {
     const problem = {
       level: 'error',
       code: 'type_mismatch',
@@ -59,19 +74,36 @@ export const types: CrossCheck = ({ read }) => {
     // The reads that the expression compares with `null`, and those of
     // them that can never be `null`, each once by its name in a message.
     const nulls: Array<NullComparison> = []
-    const neverNull = new Map<string, string | undefined>()
+    // Each comparison by the place of its `null`: the reads of each value
+    // that it compares, or nothing when one of them may be `null`.
+    const comparisons = new Map<
+      number,
+      Array<readonly [string, string | undefined]> | undefined
+    >()
     for (const each of reads) {
       const { variable, steps, withNull } = each
       if (withNull === undefined) continue
       nulls.push({ variable, steps, nullAt: withNull.at })
+      if (!comparisons.has(withNull.at)) comparisons.set(withNull.at, [])
+      const found = comparisons.get(withNull.at)
+      if (found === undefined) continue
+      const mayBeNull = () => comparisons.set(withNull.at, undefined)
       const root = variables.get(variable)
-      if (root === undefined) continue
+      if (root === undefined) {
+        mayBeNull()
+        continue
+      }
       const below = shapesBelow(root, steps)
-      // Nothing is objected where the shape does not say what is read.
-      if (below.length < steps.length) continue
       const shape = below.at(-1) ?? root
-      if (shape.canBeNull === true) continue
-      if (shape.type === 'unknown' && shape.number !== true) continue
+      // Nothing is objected where the shape does not say what is read.
+      if (
+        below.length < steps.length ||
+        shape.canBeNull === true ||
+        (shape.type === 'unknown' && shape.number !== true)
+      ) {
+        mayBeNull()
+        continue
+      }
       const written = quoted(each.written.at(-1) ?? variable)
       // A key of a map that a macro walks is text, whatever the map
       // declares, and no schema gives it a type.
@@ -79,7 +111,7 @@ export const types: CrossCheck = ({ read }) => {
         steps.at(-1)?.kind === 'each' &&
         (below.at(-2) ?? root).type === 'object'
       ) {
-        neverNull.set(`the key ${written}`, undefined)
+        found.push([`the key ${written}`, undefined])
         continue
       }
       // A field that a schema declares can be given a type with `"null"`.
@@ -91,10 +123,16 @@ export const types: CrossCheck = ({ read }) => {
         result.shape.type === 'object' &&
         first?.kind === 'field' &&
         result.shape.fields.has(first.name)
-      neverNull.set(
+      found.push([
         ofSchema ? fieldOf(each) : written,
         ofSchema ? schemaType(shape) : undefined,
-      )
+      ])
+    }
+    const neverNull = new Map<string, string | undefined>()
+    for (const found of comparisons.values()) {
+      for (const [name, type] of found ?? []) {
+        if (!neverNull.has(name)) neverNull.set(name, type)
+      }
     }
     if (neverNull.size > 0) {
       const one = neverNull.size === 1
@@ -112,7 +150,14 @@ export const types: CrossCheck = ({ read }) => {
               : `Allow null in the type of each that may hold no value, such as [${example}, "null"], or drop its comparison.`,
       })
     }
-    const checked = checkTypes(expression, readParts(variables, reads), nulls)
+    for (const message of joinFaults(variables, reads, joins)) {
+      problems.push({ ...problem, message })
+    }
+    const checked = checkTypes(
+      expression,
+      joined(variables, readParts(variables, reads), joins),
+      nulls,
+    )
     if (Result.isFailure(checked)) {
       problems.push({ ...problem, message: checked.failure })
       continue
@@ -140,6 +185,213 @@ function fieldOf({ stage, field }: NamedRead): string {
 }
 
 const unknown: ValueShape = { type: 'unknown' }
+
+// The shape of each side of a join, as far as it is known: the value that
+// the side holds, at the depth of `wrap` lists inside the side.
+function sidesOf(
+  variables: ReadonlyMap<string, ValueShape>,
+  join: ReadJoin,
+): ReadonlyArray<ValueShape | undefined> {
+  return join.sides.map(({ variable, steps }) => {
+    const root = variables.get(variable)
+    if (root === undefined) return undefined
+    const below = shapesBelow(root, steps)
+    return below.length < steps.length ? undefined : (below.at(-1) ?? root)
+  })
+}
+
+// The shape at `depth` lists inside a value of this shape that a side
+// holds inside `wrap` lists.
+function atDepth(
+  shape: ValueShape,
+  wrap: number,
+  depth: number,
+): ValueShape | undefined {
+  let at: ValueShape | undefined = shape
+  for (let level = wrap; level < depth && at !== undefined; level++) {
+    at = at.type === 'list' ? at.items : undefined
+  }
+  for (let level = depth; level < wrap; level++) {
+    at = { type: 'list', items: at ?? unknown }
+  }
+  return at
+}
+
+// The kind of a value in words, for a type of which something is known.
+const kindWords: Partial<Record<ValueShape['type'], string>> = {
+  text: 'a text',
+  integer: 'a whole number',
+  boolean: 'true or false',
+  list: 'a list',
+  object: 'a map',
+}
+
+// A read below a join of a field whose type differs between two sides: one
+// message for each such field, which names both types and both sides.
+function joinFaults(
+  variables: ReadonlyMap<string, ValueShape>,
+  reads: ReadonlyArray<NamedRead>,
+  joins: ReadonlyArray<ReadJoin>,
+): ReadonlySet<string> {
+  const messages = new Set<string>()
+  const byPlace = new Map(joins.map((join) => [join.at, join]))
+  const shapes = new Map<ReadJoin, ReturnType<typeof sidesOf>>()
+  for (const { steps, sides } of reads) {
+    for (const { join: at, below, wrap } of sides) {
+      const join = byPlace.get(at)
+      if (join === undefined) continue
+      const known = shapes.get(join) ?? sidesOf(variables, join)
+      shapes.set(join, known)
+      const rest = steps.slice(below)
+      // The shape of each side at each step below the value of the read.
+      let each = join.sides.map((side, index) => {
+        const shape = known[index]
+        return shape === undefined ? undefined : atDepth(shape, side.wrap, wrap)
+      })
+      for (const [index, step] of rest.entries()) {
+        each = each.map((shape) =>
+          shape === undefined ? undefined : shapeAfter(shape, step),
+        )
+        const words = each.map((shape) =>
+          shape === undefined ? undefined : kindWords[shape.type],
+        )
+        const first = words.findIndex((word) => word !== undefined)
+        const other = words.findIndex(
+          (word) => word !== undefined && word !== words[first],
+        )
+        if (first === -1 || other === -1) continue
+        const name = writtenBelow(rest.slice(0, index + 1)).replace(
+          /^(\[\])+\.?/u,
+          '',
+        )
+        const sideOf = (at: number) => {
+          const text = join.sides[at]?.text
+          return text === undefined ? 'one side' : quoted(text)
+        }
+        messages.add(
+          `${name === '' ? 'the items are' : `the field ${quoted(name)} is`} ${words[first]} in ${sideOf(first)} and ${words[other]} in ${sideOf(other)}, so the values that this joins have no one type`,
+        )
+        break
+      }
+    }
+  }
+  return messages
+}
+
+// The parts of the variables that the checker gets, with the sides of each
+// join given the one shape that they agree on, so that the checker takes
+// the join. A join around another, which names the same sides, sees what
+// the inner one agreed on. Why the parts: they hold only what is read, and
+// a copy of `task` holds a result for every stage.
+function joined(
+  variables: ReadonlyMap<string, ValueShape>,
+  parts: ReadonlyMap<string, ValueShape>,
+  joins: ReadonlyArray<ReadJoin>,
+): ReadonlyMap<string, ValueShape> {
+  if (joins.length === 0) return parts
+  const agreedAt = new Map<
+    string,
+    {
+      readonly variable: string
+      readonly steps: ReadonlyArray<ReadStep>
+      readonly shape: ValueShape
+    }
+  >()
+  const keyOf = ({ variable, steps }: ReadJoin['sides'][number]) =>
+    JSON.stringify([variable, steps])
+  for (const join of joins) {
+    const shapes = sidesOf(variables, join)
+    const known = join.sides.map(
+      (side, index) => agreedAt.get(keyOf(side))?.shape ?? shapes[index],
+    )
+    if (known.some((shape) => shape === undefined)) continue
+    const values = join.sides.map(({ wrap }, index) =>
+      atDepth(known[index] ?? unknown, wrap, 0),
+    )
+    const [first = unknown, ...rest] = values
+    const agreed = rest.reduce(
+      (one, other) => agree(one ?? unknown, other ?? unknown),
+      first,
+    )
+    for (const side of join.sides) {
+      const shape = atDepth(agreed ?? unknown, 0, side.wrap) ?? unknown
+      agreedAt.set(keyOf(side), { ...side, shape })
+    }
+  }
+  const byVariable = new Map<string, Array<Placed>>()
+  for (const { variable, steps, shape } of agreedAt.values()) {
+    const list = byVariable.get(variable) ?? []
+    list.push({ steps, shape })
+    byVariable.set(variable, list)
+  }
+  const result = new Map(parts)
+  for (const [variable, placed] of byVariable) {
+    const part = result.get(variable)
+    if (part !== undefined) result.set(variable, put(part, placed))
+  }
+  return result
+}
+
+// A value that replaces the one that `steps` name.
+interface Placed {
+  readonly steps: ReadonlyArray<ReadStep>
+  readonly shape: ValueShape
+}
+
+// The shape that two values agree on: a value of which nothing is known
+// where their types differ. It can be `null` when one of them can.
+function agree(one: ValueShape, other: ValueShape): ValueShape {
+  const canBeNull =
+    one.canBeNull === true || other.canBeNull === true
+      ? ({ canBeNull: true } as const)
+      : {}
+  if (one.type === 'list' && other.type === 'list') {
+    return { type: 'list', items: agree(one.items, other.items), ...canBeNull }
+  }
+  if (one.type === 'object' && other.type === 'object') {
+    const fields = new Map(one.fields)
+    for (const [name, shape] of other.fields) {
+      const mine = fields.get(name)
+      fields.set(name, mine === undefined ? shape : agree(mine, shape))
+    }
+    const open = one.open === true || other.open === true ? { open: true } : {}
+    return { type: 'object', fields, ...open, ...canBeNull }
+  }
+  if (one.type === other.type && one.type !== 'unknown') {
+    return { ...one, ...canBeNull }
+  }
+  return { type: 'unknown', ...canBeNull }
+}
+
+// A shape with the values that the steps of each name below it replaced,
+// each map copied once. Nothing changes where a step names no part that
+// the shape declares.
+function put(shape: ValueShape, placed: ReadonlyArray<Placed>): ValueShape {
+  const here = placed.findLast(({ steps }) => steps.length === 0)
+  if (here !== undefined) return here.shape
+  const below = (step: ReadStep) => (each: Placed) =>
+    each.steps[0]?.kind === step.kind &&
+    (step.kind !== 'field' ||
+      (each.steps[0]?.kind === 'field' && each.steps[0].name === step.name))
+  const rest = (each: Placed): Placed => ({
+    ...each,
+    steps: each.steps.slice(1),
+  })
+  if (shape.type === 'list') {
+    const items = placed.filter(({ steps }) => steps[0]?.kind !== 'field')
+    return items.length === 0
+      ? shape
+      : { ...shape, items: put(shape.items, items.map(rest)) }
+  }
+  if (shape.type !== 'object') return shape
+  const fields = new Map(shape.fields)
+  for (const [name, field] of shape.fields) {
+    const named = placed.filter(below({ kind: 'field', name }))
+    if (named.length > 0) fields.set(name, put(field, named.map(rest)))
+  }
+  return { ...shape, fields }
+}
+
 // An object of which no field is known: a map of values not known.
 const anyMap: ValueShape = { type: 'object', fields: new Map(), open: true }
 

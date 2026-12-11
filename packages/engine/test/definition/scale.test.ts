@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import { expressionLimits } from '../../src/definition/limits.ts'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { fixture } from '../helpers/fixtures.ts'
 
@@ -217,6 +218,102 @@ describe('the whole of task.results', () => {
     ).join('')
     const { problems, took } = await validated('s0', chain)
     expect(problems.filter(({ code }) => code === 'type_mismatch')).toEqual([])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+})
+
+describe('a read below forms that join lists', () => {
+  // `s0` declares the lists `l0` to `l99`, each of objects with `url`, and
+  // each later stage reads below a join of them, as one chain of `+` or as
+  // `? :` nested to the limit of the depth. 500 stages with such an
+  // expression fill most of the 1 MB of one file.
+  const lists = 100
+  const count = 500
+  const result = `      result: ${JSON.stringify({
+    type: 'object',
+    required: Array.from({ length: lists }, (_, index) => `l${index}`),
+    properties: Object.fromEntries(
+      Array.from({ length: lists }, (_, index) => [
+        `l${index}`,
+        {
+          type: 'array',
+          maxItems: 20,
+          items: {
+            type: 'object',
+            required: ['url'],
+            properties: { url: { type: 'string' } },
+          },
+        },
+      ]),
+    ),
+  })}\n`
+  const side = (index: number) => `task.results.s0.l${index}`
+  const process = (join: (stage: number) => string) =>
+    Array.from({ length: count }, (_, index) =>
+      stage(
+        `s${index}`,
+        index === 0
+          ? result
+          : `      needs: s${index - 1}\n      when: '(${join(index)}).all(t, t.ulr != "")'\n`,
+      ),
+    ).join('')
+  const codes = (problems: ReadonlyArray<{ readonly code: string }>) => {
+    const counted = new Map<string, number>()
+    for (const { code } of problems) {
+      if (!/^(unknown_name|read_unchecked|type_mismatch)$/u.test(code)) continue
+      counted.set(code, (counted.get(code) ?? 0) + 1)
+    }
+    return Object.fromEntries(counted)
+  }
+
+  test('a chain of + of 60 lists in each of 499 stages gives a problem for each side', async () => {
+    const sides = 60
+    const { problems, took } = await validated(
+      's0',
+      process((offset) =>
+        Array.from({ length: sides }, (_, index) =>
+          side((index + offset) % lists),
+        ).join(' + '),
+      ),
+    )
+    expect(codes(problems)).toEqual({ unknown_name: (count - 1) * sides })
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('a chain of + of more lists than the checks follow gives one read_unchecked for each stage, and checks the sides after it', async () => {
+    const sides = 80
+    const { problems, took } = await validated(
+      's0',
+      process((offset) =>
+        Array.from({ length: sides }, (_, index) =>
+          side((index + offset) % lists),
+        ).join(' + '),
+      ),
+    )
+    // The first sides up to the limit are one part that is not followed,
+    // and each side that `+` joins to that part is checked.
+    const { followedValues } = expressionLimits
+    expect(codes(problems)).toEqual({
+      read_unchecked: count - 1,
+      unknown_name: (count - 1) * (sides - followedValues - 1),
+    })
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('? : nested to the limit of the depth in each of 499 stages gives a problem for each side', async () => {
+    // 28 levels and the macro below them are the deepest that parses.
+    const levels = 28
+    const nested = (offset: number) => {
+      let text = side(offset % lists)
+      for (let level = 1; level <= levels; level++) {
+        text = `true ? ${side((level + offset) % lists)} : ${text}`
+      }
+      return text
+    }
+    const { problems, took } = await validated('s0', process(nested))
+    expect(codes(problems)).toEqual({
+      unknown_name: (count - 1) * (levels + 1),
+    })
     expect(took).toBeLessThan(bound)
   }, 60_000)
 })

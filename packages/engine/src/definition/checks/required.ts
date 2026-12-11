@@ -68,7 +68,10 @@ function optionalOn(
     if (field === undefined) break
     written = written === '' ? step.name : `${written}.${step.name}`
     const asked = guarded && index === steps.length - 1
-    if (at.optional?.has(step.name) === true && !asked) {
+    // A `filter` whose condition demands `has()` of the field kept only
+    // the items that have it.
+    const kept = steps[index - 1]?.has?.includes(step.name) === true
+    if (at.optional?.has(step.name) === true && !asked && !kept) {
       found.push({
         at: place(stage, steps.slice(0, index + 1)),
         written,

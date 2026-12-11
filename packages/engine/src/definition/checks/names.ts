@@ -2,9 +2,10 @@ import { Result } from 'effect'
 import type { ValueShape } from '../declared-schema.ts'
 import {
   type ExpressionRead,
+  expressionReads,
   type ParsedExpression,
+  type ReadJoin,
   type ReadStep,
-  readsOf,
 } from '../expression.ts'
 import { laterMilestone } from '../later.ts'
 import type { ReadDefinition, ResultPlace } from '../parse.ts'
@@ -65,6 +66,8 @@ export interface NamedExpression extends ReadExpression {
   // for `passes`, `stops`, `url` and `document`.
   readonly variables: ReadonlyMap<string, ValueShape>
   readonly reads: ReadonlyArray<NamedRead>
+  // Each form that joins the values of two or more sides.
+  readonly joins: ReadonlyArray<ReadJoin>
   // True when no name of it got an error of this check.
   readonly named: boolean
 }
@@ -95,6 +98,9 @@ export const keyVariables: Readonly<
 }
 
 const file = 'project.yaml'
+
+// The characters of a part of an expression that a message quotes.
+const shownPart = 60
 
 interface Analysis extends ExpressionNames {
   readonly problems: ReadonlyArray<Problem>
@@ -409,7 +415,23 @@ function analyse(read: ReadDefinition): Analysis {
         )
       }
     }
-    const reads = readsOf(parsed).map((each): NamedRead => {
+    const found = expressionReads(parsed)
+    if (found.unchecked.length > 0) {
+      // A long part is named by its start. Why: a part can hold most of
+      // an expression of 2,000 characters.
+      const places = found.unchecked.map(
+        ({ at, text }) =>
+          `${quoted(text.length > shownPart ? `${text.slice(0, shownPart)}…` : text)}, at character ${at + 1},`,
+      )
+      problems.push({
+        level: 'unchecked',
+        code: 'read_unchecked',
+        file,
+        path: expression.path,
+        message: `the names, the fields and the types that this expression reads below ${listed(places, 'and')} were not checked, because nigel does not follow the value that ${places.length === 1 ? 'it gives' : 'they give'}`,
+      })
+    }
+    const reads = found.reads.map((each): NamedRead => {
       const { problem, stage, field } = check(expression, reader, each)
       if (problem !== undefined) problems.push(problem)
       const through =
@@ -426,6 +448,7 @@ function analyse(read: ReadDefinition): Analysis {
       reader,
       variables,
       reads,
+      joins: found.joins,
       named: reads.every(({ faulty }) => !faulty),
     })
   }
