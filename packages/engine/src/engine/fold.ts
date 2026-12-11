@@ -281,11 +281,32 @@ export function foldEvents(
         })
         break
       }
+      case 'run.paused':
       case 'run.lease_expired': {
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
         if (run === undefined || event.run === undefined) break
+        // A pause ends the attempt and not the run, and sets back the lost
+        // attempts, the give-backs and the time for a next try. The run is
+        // paused while a question of it is open, and queued otherwise.
+        if (event.type === 'run.paused' || payload.outcome === 'paused') {
+          const asks = Object.values(questions).some(
+            (question) =>
+              question.run === event.run && question.state === 'open',
+          )
+          runs.set(event.run, {
+            ...run,
+            state: asks ? 'paused' : 'queued',
+            holder: null,
+            lostAttempts: 0,
+            giveBacks: 0,
+            nextTry: null,
+            activeMs: run.activeMs + spent,
+            usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
+          })
+          break
+        }
         // When the run ends, the following run.ended gives its state.
         runs.set(event.run, {
           ...run,
@@ -354,10 +375,13 @@ export function foldEvents(
         // last refused result failed, are not yet known to be over: the
         // runner still holds its attempt until run.over. A run that was
         // queued again after an attempt has no runner, and a cancel makes it
-        // over at once. Why the engine as the actor: a runner can also
-        // report `result_invalid`, and its own report ends the attempt.
+        // over at once, and so does a paused run. Why the engine as the
+        // actor: a runner can also report `result_invalid`, and its own
+        // report ends the attempt.
         const over = !(
-          (payload.state === 'cancelled' && run.state !== 'queued') ||
+          (payload.state === 'cancelled' &&
+            run.state !== 'queued' &&
+            run.state !== 'paused') ||
           (run.kind === 'agent' &&
             payload.reason === 'result_invalid' &&
             event.actor.kind === 'engine')
@@ -498,8 +522,8 @@ export function foldEvents(
       case 'question.answered':
       case 'question.skipped': {
         // The question closes. When no question of its run is open any more,
-        // a waiting run is running again, and a task that waits for no
-        // question and no gate is open.
+        // a waiting run is running again, a paused run is queued again, and
+        // a task that waits for no question and no gate is open.
         const number = String(payload.number)
         const question = questions[number]
         if (question === undefined) break
@@ -513,10 +537,13 @@ export function foldEvents(
         )
         const run = runs.get(question.run)
         if (
-          run?.state === 'waiting' &&
+          (run?.state === 'waiting' || run?.state === 'paused') &&
           !open.some((other) => other.run === question.run)
         ) {
-          runs.set(question.run, { ...run, state: 'running' })
+          runs.set(question.run, {
+            ...run,
+            state: run.state === 'waiting' ? 'running' : 'queued',
+          })
         }
         // An older move left questions open on a run that no longer waits.
         if (

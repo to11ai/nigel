@@ -28,6 +28,7 @@ import { RunnerInputError } from './errors.ts'
 import { type LockedRun, redirectPending, withAttempt } from './fence.ts'
 import { recordGiveBack } from './give-back.ts'
 import { ReadFile, runnerInput, validFile } from './input.ts'
+import { endedInPause } from './pause.ts'
 import { isFailureReason } from './reasons.ts'
 
 // Why the file and the reason are no types of a text: the way in judges
@@ -181,7 +182,7 @@ const couldNotRun = new Set(['could_not_run', 'reported_could_not_run'])
 // time. The pause doubles with each such end of the run, up to the longest.
 // It gives no reply and writes nothing for another reason or once the time
 // since the first such end has reached the limit: the run then ends with
-// its reason.
+// its reason. Only the ends after the last pause of the run count.
 const tryAgain = Effect.fnUntraced(function* (
   context: TaskContext,
   run: LockedRun,
@@ -193,7 +194,10 @@ const tryAgain = Effect.fnUntraced(function* (
   const { tx, task, at, save, append } = context
   const [before] = yield* tx.query(
     `select count(*)::int as tries, min(at) as since from events
-      where task = $1 and run = $2 and type = 'run.retried'`,
+      where task = $1 and run = $2 and type = 'run.retried'
+        and position > (
+          select coalesce(max(e.position), 0) from events e
+           where e.task = $1 and e.run = $2 and ${endedInPause})`,
     [task.id, run.id],
   )
   const tries = Number(before?.tries ?? 0)

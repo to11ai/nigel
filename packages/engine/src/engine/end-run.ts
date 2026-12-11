@@ -26,14 +26,17 @@ export interface RunEnd {
 }
 
 /**
- * Records the end of a run in the change of its task: the run keeps its
+ * Records the end of a run in the change of its task: the open questions
+ * of the run are skipped, with the reason `run_ended` for a run that failed
+ * and `result` for one that succeeded, the run keeps its
  * state, its result or its reason and its active time, has no holder and is
  * over, the task adds the active time, `run.ended` holds the result as it is
  * with the usage of the attempt, and the walk takes the task on. The trust
  * level of `run.ended` follows the writer of the result: `agent` for an agent
- * run, `external` for an action. With `afterEnd`, an event before it in
- * the change ended the attempt and counted its active time and its usage:
- * the caller gives 0 ms, and `run.ended` holds no usage. With `held`, the
+ * run, `external` for an action. With `afterEnd`, an event before it ended
+ * the attempt and counted its active time and its usage, in the change or,
+ * for a paused run that is queued again, in an earlier one: the caller
+ * gives 0 ms, and `run.ended` holds no usage. With `held`, the
  * change ended an attempt that its runner still holds: the run keeps its
  * holder and is not yet over, and `run.ended` counts the active time that
  * the last heartbeat reported and holds the usage of the attempt, as for a
@@ -63,9 +66,13 @@ export const recordEnd = Effect.fnUntraced(function* (
   )
   const spent = end.held === true ? Number(run?.reported_ms) : end.activeMs
   const { outcome } = end
-  if (outcome.state === 'failed') {
-    yield* skipRunQuestions(context, end.run, 'run_ended')
-  }
+  // Why also a run that succeeds: a run that kept its result while it
+  // still waited ends with it, and a result wins over a question.
+  yield* skipRunQuestions(
+    context,
+    end.run,
+    outcome.state === 'failed' ? 'run_ended' : 'result',
+  )
   const result = outcome.state === 'succeeded' ? outcome.result : null
   const reason = outcome.state === 'failed' ? outcome.reason : null
   yield* tx.query(

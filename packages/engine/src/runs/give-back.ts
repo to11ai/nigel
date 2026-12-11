@@ -13,6 +13,7 @@ import type { TaskContext } from '../store/with-task.ts'
 import { RunnerInputError } from './errors.ts'
 import { type LockedRun, withAttempt } from './fence.ts'
 import { runnerInput } from './input.ts'
+import { recordPause, stillWaits } from './pause.ts'
 
 const GiveBack = Schema.Struct({
   run: Name.run,
@@ -24,8 +25,10 @@ const GiveBack = Schema.Struct({
 export type GiveBack = typeof GiveBack.Type
 
 /**
- * Gives a running attempt back through the fence. The run counts one more
- * give-back and no lost attempt, and is queued again with no holder.
+ * Gives a running attempt back through the fence. An attempt that still
+ * waits for answers is paused with the reason `released` instead, and no
+ * `run.released` is appended. Otherwise the run counts one more give-back
+ * and no lost attempt, and is queued again with no holder.
  * `run.released` carries the active time and the usage of the attempt, and
  * the task adds the active time. The give-back above the limit fails the run
  * with `release_limit`, and a give-back after which the task has no time
@@ -52,6 +55,16 @@ export const recordGiveBack = Effect.fnUntraced(function* (
   run: LockedRun,
   back: GiveBack,
 ) {
+  const runner = String(run.holder)
+  if (yield* stillWaits(context, run)) {
+    return yield* recordPause(context, {
+      run: run.id,
+      attempt: back.attempt,
+      runner,
+      activeMs: back.activeMs,
+      ending: { type: 'run.paused', reason: 'released' },
+    })
+  }
   const { tx, task, save, append } = context
   const [givenBack] = yield* tx.query(
     `update runs set holder = null, deadline = null,
@@ -65,7 +78,6 @@ export const recordGiveBack = Effect.fnUntraced(function* (
   )
   const { activeMs } = yield* readState(tx, task.id)
   yield* save({ activeMs: activeMs + back.activeMs })
-  const runner = String(run.holder)
   yield* append({
     type: 'run.released',
     payload: {
