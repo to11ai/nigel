@@ -33,6 +33,10 @@ const judged: Judged = {
     '/outcome/result/file':
       'is judged under the lock of its task: a file that holds a zero character appends result.rejected and fails the run with result_invalid, which a decode before the lock cannot write',
   },
+  'src/runs/heartbeat.ts heartbeat': {
+    '/attempts/*/confirmed/*/way':
+      'is one of the two ways of a steering message, and the way in refuses any other text with the input confirmed',
+  },
   'src/runs/tool-call.ts callTool': {
     '/tool':
       'is compared with the names of the tools and never stored: a name that no tool has gets the reply unknown_tool behind the fence, and that reply is not kept',
