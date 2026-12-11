@@ -11,6 +11,7 @@ import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { checkLeases, runnerGone } from '../../src/runs/leases.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
 import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import type { TestDatabaseService } from '../helpers/database.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
@@ -462,6 +463,45 @@ describe('a pause', () => {
               DateTime.toEpochMillis(yield* DateTime.now),
             10_000,
           )
+          assert.deepInclude(yield* runRowOf(first.run), { state: 'queued' })
+        }),
+      ),
+  )
+})
+
+describe('a pause whose run.lease_expired a removal emptied', () => {
+  it.effect(
+    'still sets back the window of a run that could not run, and the next prompt still says that a session ended while it waited',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimed
+          yield* report(first, { state: 'failed', reason: 'could_not_run' }, 0)
+          yield* TestClock.adjust('10 seconds')
+          const second = yield* claimed
+          yield* call(second, 'ask', { questions: [{ text: 'Which port?' }] })
+          yield* passing('2 minutes')
+          const expired = (yield* threadOf(task)).findLast(
+            (event) => event.type === 'run.lease_expired',
+          )
+          assert.deepInclude(expired?.payload, { outcome: 'paused' })
+          yield* removePayload(task, String(expired?.cursor), 'test', alice)
+          // Longer than the window of 30 min since the first such end.
+          yield* TestClock.adjust('40 minutes')
+          yield* answerQuestion({
+            task,
+            question: 1,
+            text: '8080.',
+            ...byAlice,
+          })
+          const third = yield* claimed
+          assert.include(promptOf(third), 'ended while it waited for answers')
+          const from = yield* countOf(task)
+          yield* report(third, { state: 'failed', reason: 'could_not_run' }, 0)
+          const [retried] = yield* writtenFrom(task, from)
+          assert.strictEqual(retried?.type, 'run.retried')
           assert.deepInclude(yield* runRowOf(first.run), { state: 'queued' })
         }),
       ),

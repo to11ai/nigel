@@ -88,10 +88,27 @@ export const stillWaits = Effect.fnUntraced(function* (
 /**
  * The condition of SQL on an event `e` that ended an attempt in a pause.
  * Why one text: the window of a run that could not run and the prompt both
- * look for the last pause.
+ * look for the last pause. A removed payload is a mark that names its
+ * payload.removed, which keeps the outcome among the structure. A removed
+ * payload.removed is a mark in its turn, so the structure lies one `kept`
+ * deeper for each removal on the way.
  */
 export const endedInPause = `(e.type = 'run.paused'
-  or (e.type = 'run.lease_expired' and e.payload ->> 'outcome' = 'paused'))`
+  or (e.type = 'run.lease_expired'
+      and case when not e.removed then e.payload ->> 'outcome'
+               else (with recursive chain (depth, cursor) as (
+                       select 1, e.payload -> 'removed' ->> 'cursor'
+                       union all
+                       select chain.depth + 1, m.payload -> 'removed' ->> 'cursor'
+                         from chain
+                         join events m on m.task = e.task and m.cursor = chain.cursor
+                        where m.type = 'payload.removed' and m.removed)
+                     select m.payload #> array_fill('kept'::text, array[chain.depth])
+                              ->> 'outcome'
+                       from chain
+                       join events m on m.task = e.task and m.cursor = chain.cursor
+                      where m.type = 'payload.removed' and not m.removed)
+           end = 'paused'))`
 
 /** How an attempt that still waits ended. */
 export type PauseEnding =
