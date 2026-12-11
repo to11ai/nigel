@@ -184,6 +184,19 @@ describe('the registry of event types', () => {
     ).toBe(true)
   })
 
+  test('keeps the paths grouped by fault as content of task.needs_decision', () => {
+    const { payload, content } = eventTypes['task.needs_decision']
+    const fits = Schema.is(payload)
+    const decision = (fault: string) => ({
+      reason: 'file_fault',
+      stage: 'plan',
+      files: [{ fault, paths: ['out/a'] }],
+    })
+    expect(fits(decision('missing'))).toBe(true)
+    expect(fits(decision('unknown'))).toBe(false)
+    expect(content).toEqual(['files'])
+  })
+
   test('holds artifact.added: a link that can have a title, a document that has one, or a file', () => {
     const { payload, ...entry } = eventTypes['artifact.added']
     expect(entry).toEqual({

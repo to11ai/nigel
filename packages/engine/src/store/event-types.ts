@@ -319,7 +319,15 @@ const streamChain = {
   ),
 }
 
-// The title of an artifact. A link can have one, and a document has one.
+// What the runner can find at a path that a stage declares.
+export const fileFaults = [
+  'missing',
+  'not_regular',
+  'too_large',
+  'secret',
+] as const
+
+// The title of an artifact. A link or file can have one, and a document has one.
 const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
 })
@@ -1397,7 +1405,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|file_fault|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:
@@ -1407,6 +1415,31 @@ export const eventTypes = {
         stageName.annotate({ description: 'The stage that the reason is at.' }),
       ),
       rounds: Schema.optionalKey(rounds),
+      files: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            fault: Schema.Literals([
+              ...fileFaults,
+              'unreported',
+              'paths',
+              'task_size',
+            ]).annotate({
+              description:
+                'What the runner found, a missing report, or the task limit exceeded.',
+            }),
+            paths: Schema.Array(Schema.String)
+              .check(Schema.isMinLength(1))
+              .annotate({
+                description: 'The paths with this fault, in declaration order.',
+              }),
+          }),
+        )
+          .check(Schema.isMinLength(1))
+          .annotate({
+            description:
+              'The declared files the stage could not keep, grouped by fault, with file_fault.',
+          }),
+      ),
       subject: Schema.optionalKey(
         Schema.Struct({
           ...subjectReference,
@@ -1417,7 +1450,7 @@ export const eventTypes = {
         }),
       ),
     }),
-    content: [],
+    content: ['files'],
     endsAttempt: false,
   }),
   'task.retried': eventType({

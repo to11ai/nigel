@@ -252,6 +252,7 @@ interface Event {
 type DecisionReason =
   | 'not_passed'             // a stage outside a loop did not pass, or a loop used up its rounds
   | 'stopped'                // `stops` was true
+  | 'file_fault'             // the stage could not keep a declared file
   | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'   // expression_error: also a value of `with` that a claim cannot work out
   | 'engine_fault'           // a background action failed every time
   | 'removed_content'        // the prompt of a run would hold a title, a body or a result that a removal emptied and no move has decided
@@ -267,6 +268,12 @@ type DecisionReason =
 `condition.evaluated` names the key of the stage that holds its expression: `when`, `passes` or `stops`, or `with` together with the variable, for a value of `with` that a claim cannot work out. An event with `with` holds the fault and no value, because it is written for a fault only (see [The event contract](tasks-and-process.md#the-event-contract)).
 
 `artifact.added` has three forms, and never two of them in one event: a link (`url`), a document (`document`, a reference to stored content) and a file. A link can have a `title`, and a document has one. A file has `path`, `digest`, `size` and `stage`, an optional `title`, and `replaces` when it takes the place of the file of its path. `path` is the name of the file among the files of its task, `digest` the SHA-256 of its bytes in hex, `size` its bytes, `stage` the stage that kept it, and `replaces` the cursor of the file that it takes the place of. The title, the URL, the reference, the path and the digest are content, and a removal empties them. The size, the stage and `replaces` are structure, so the removal event keeps them (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
+
+**Declared files at the claim.** When a stage declares files, the claim gives the runner their paths in `spec.declaredFiles`, in declaration order. These are the files to read after success. The definition snapshot holds the declarations, so `run.spec` keeps no second copy.
+
+**Declared files at the end of an attempt.** With `state: succeeded`, the runner sends `outcome.files`, a list in any order. Each item names `path` and gives either `digest` and `size` as for `artifact.added`, or `fault`: `missing`, `not_regular`, `too_large` or `secret`. The runner API refuses a repeated path, a report with both forms, a malformed digest or size, or a zero character in a path or digest with `RunnerInputError` at `outcome`. The engine takes only declared paths. An absent list reports no files. The reports go straight to the walk, never into the result or `run.ended`. **Why.** A second copy of a digest would survive removal of its artifact.
+
+With `file_fault`, `task.needs_decision` names the stage and holds `files` as content. Each item gives a `fault` and all its `paths` in declaration order. The fault is one of the runner's four, `unreported` for a path without a report, `paths` for a new path above the task limit or `task_size` for bytes above it. The engine checks the size of one file itself too. It counts the largest size reported for each digest once, including files that another file replaced. **Why a member of the decision.** One event tells a person where the task stopped and which files to fix. Grouping the paths keeps the event within its limit even when the runner reports no files.
 
 The reason of a failed run comes from the closed list after `run_failed:`, which the code holds in one place ([`src/runs/reasons.ts`](../../packages/engine/src/runs/reasons.ts)). The runner API refuses another reason, and nothing is written. The payload schema of `run.ended` holds a pattern for a reason and no list, so a later release adds a reason without a new version of the event. **Why.** The reason never comes from text that a model wrote, and a decision of a person reads it. A run that succeeded has no reason, except a result by hand, which has the reason `by_hand` (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
