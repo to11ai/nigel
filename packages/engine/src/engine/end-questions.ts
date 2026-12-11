@@ -40,7 +40,6 @@ export const skipRunQuestions = Effect.fnUntraced(function* (
   run: string | undefined,
   reason: 'result' | 'run_ended',
 ) {
-  if (context.task.state !== 'waiting') return
   const questions = yield* endQuestions(context, 'skipped', engine, run)
   if (questions.length === 0) return
   for (const number of questions) {

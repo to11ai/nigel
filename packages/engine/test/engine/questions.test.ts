@@ -620,6 +620,42 @@ describe('the last open question of a waiting run', () => {
       ),
   )
 
+  it.effect(
+    'a result skips the questions of a retried run even after the task opened',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* asking('Which port?')
+          yield* moveTask({ task, stage: 'plan', ...byAlice })
+          yield* confirmOver({ ...attempt, activeMs: 0 })
+          // An older move left the question of the cancelled run open.
+          yield* owner.query(
+            `update questions set state = 'open', closed_by = null
+              where task = $1 and number = 1`,
+            [task],
+          )
+          const later = yield* claimed
+          yield* call(later, 'ask', { questions: [{ text: 'Which host?' }] })
+          yield* report(later, { state: 'failed', reason: 'could_not_run' })
+          yield* TestClock.adjust(defaults.couldNotRun.firstPauseMs)
+          const retry = yield* claimed
+          yield* answerQuestion({ task, question: 1, text: '8080', ...byBob })
+          assert.deepStrictEqual(yield* statesOf(task, later.run), {
+            task: 'open',
+            run: 'running',
+          })
+          const from = yield* countOf(task)
+          assert.deepInclude(yield* submit(retry, { plan: 'Use db.' }), {
+            ok: true,
+          })
+          assert.deepStrictEqual(
+            (yield* writtenFrom(task, from)).at(-1),
+            skipped(2, 'result'),
+          )
+        }),
+      ),
+  )
+
   it.effect.each(['timeout', 'result_invalid', 'runner_lost'])(
     'a run that fails with %s skips its open questions before the walk',
     (reason) =>
