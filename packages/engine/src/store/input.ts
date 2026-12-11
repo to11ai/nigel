@@ -368,7 +368,9 @@ export interface KindOfCaller<
     E2,
     R2,
   >(
-    schema: Schema.Struct<F> & Answered<F, Input, Unrefused>,
+    // Why no constraint on the members: the way in answers every fault
+    // itself, so the kind needs no answer for any of them.
+    schema: Schema.Struct<F>,
     given: (...args: Args) => Schema.Struct<F>['Encoded'],
     body: (
       input: Schema.Struct<F>['Type'],
@@ -441,7 +443,11 @@ type Own = (
   fault: RefusedText | NamesNothing,
 ) => Effect.Effect<unknown, unknown, unknown>
 
-const notThere = ({ what, id }: NamesNothing): NotFoundError =>
+/**
+ * The answer to a `Name` with a zero character: what it would name is not
+ * there. A way in that answers every fault itself gives it for such a name.
+ */
+export const notThere = ({ what, id }: NamesNothing): NotFoundError =>
   new NotFoundError({
     what,
     id,

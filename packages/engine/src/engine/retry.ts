@@ -3,7 +3,7 @@
 // attempt, in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 // Both keep the entry at which the task stands.
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import { quoted } from '../definition/words.ts'
 import {
   actionErrors,
@@ -14,38 +14,41 @@ import {
   schemaErrors,
 } from '../runs/end.ts'
 import { noFields } from '../runs/tool-call.ts'
-import type { Actor } from '../store/event.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { newId } from '../store/ids.ts'
+import { InputActor, Name, StoredJson, Text } from '../store/input.ts'
 import { isObject } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { armFailed } from './background.ts'
-import type { Writer } from './create.ts'
+import { Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
+import { ownerInput } from './input.ts'
 import { addComment } from './move.ts'
 import { byStage, type ProcessState, readState } from './state.ts'
 import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** A retry of the stage at which a task needs a decision. */
-export interface TaskRetry {
-  readonly task: string
+export const TaskRetry = Schema.Struct({
+  task: Name.task,
   /** Masked by the layer that calls, before it calls. */
-  readonly comment?: string | undefined
-  readonly writer: Writer
-  readonly actor: Actor
-}
+  comment: Schema.optional(Text),
+  writer: Writer,
+  actor: InputActor,
+})
+export type TaskRetry = typeof TaskRetry.Type
 
 /** A result that an owner found outside, for the stage of the task. */
-export interface TaskResult {
-  readonly task: string
-  readonly stage: string
+export const TaskResult = Schema.Struct({
+  task: Name.task,
+  stage: Text,
   /** A JSON value, as the stage takes it. */
-  readonly result: unknown
+  result: StoredJson,
   /** Where the result comes from. Masked by the layer that calls. */
-  readonly comment: string
-  readonly actor: Actor
-}
+  comment: Text,
+  actor: InputActor,
+})
+export type TaskResult = typeof TaskResult.Type
 
 /**
  * Retries a task that needs a decision, in one change. After a failed run it
@@ -56,7 +59,7 @@ export interface TaskResult {
  * queues no run. Every other state and reason is refused, and nothing is
  * written.
  */
-export const retryTask = (input: TaskRetry) =>
+export const retryTask = ownerInput(TaskRetry, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
@@ -77,7 +80,8 @@ export const retryTask = (input: TaskRetry) =>
       yield* save({ state: 'open', reason: null })
       yield* walk(context)
     }),
-  )
+  ),
+)
 
 /**
  * Hands in the result of the stage at which a task needs a decision after a
@@ -91,7 +95,7 @@ export const retryTask = (input: TaskRetry) =>
  * the walk judges the stage. Another state, an empty comment, another stage
  * and a result that does not fit are refused, and nothing is written.
  */
-export const handInResult = (input: TaskResult) =>
+export const handInResult = ownerInput(TaskResult, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, at, append, save } = context
@@ -172,7 +176,8 @@ export const handInResult = (input: TaskResult) =>
       yield* save({ state: 'open', reason: null })
       yield* walk(context)
     }),
-  )
+  ),
+)
 
 // The reason for which the task needs a decision, or nothing for a task in
 // another state.

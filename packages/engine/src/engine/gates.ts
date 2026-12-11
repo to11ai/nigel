@@ -2,7 +2,7 @@
 // docs/design/tasks-and-process.md). A gate opens when the walk enters it,
 // and the task waits on a person.
 
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Schema } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { holdsZero, quoted } from '../definition/words.ts'
 import { canonical } from '../store/canonical.ts'
@@ -14,6 +14,7 @@ import {
   refusedDigestCharacters,
 } from '../store/event-types.ts'
 import { newSalt } from '../store/hash.ts'
+import { Name, Text } from '../store/input.ts'
 import { NotFoundError } from '../store/not-found.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
@@ -23,6 +24,7 @@ import { gateDigest } from './digest.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
+import { ownerInput } from './input.ts'
 import {
   byStage,
   gateKey,
@@ -540,10 +542,8 @@ export const subjectRemoved = (row: Row) =>
   row.subject_stage !== null && row.subject === null
 
 /** A read of the gate of a task, by the name of the gate. */
-export interface GateRead {
-  readonly task: string
-  readonly gate: string
-}
+export const GateRead = Schema.Struct({ task: Name.task, gate: Text })
+export type GateRead = typeof GateRead.Type
 
 /**
  * Reads the open gate of a name at the entry at which the task stands, and
@@ -553,7 +553,7 @@ export interface GateRead {
  * process of the task is refused as an input, and a task that is not there
  * is a `NotFoundError`.
  */
-export const readGate = (input: GateRead) =>
+export const readGate = ownerInput(GateRead, (input) =>
   Effect.gen(function* () {
     const database = yield* Database
     return yield* database.transaction((tx) =>
@@ -615,4 +615,5 @@ export const readGate = (input: GateRead) =>
         } satisfies OpenGate
       }),
     )
-  })
+  }),
+)
