@@ -83,6 +83,7 @@ export interface FoldedGate {
 export interface FoldedQuestion {
   /** The run that asked it. */
   readonly run: string
+  readonly to?: ReadonlyArray<string>
   readonly state: string
   /** The person or the engine that closed it. */
   readonly by?: Actor
@@ -483,7 +484,11 @@ export function foldEvents(
         // An open question makes its run and the task wait.
         const run = event.run === undefined ? undefined : runs.get(event.run)
         if (run === undefined || event.run === undefined) break
-        questions[String(payload.number)] = { run: event.run, state: 'open' }
+        questions[String(payload.number)] = {
+          run: event.run,
+          state: 'open',
+          ...(Array.isArray(payload.to) ? { to: payload.to.map(String) } : {}),
+        }
         runs.set(event.run, { ...run, state: 'waiting' })
         state = 'waiting'
         break

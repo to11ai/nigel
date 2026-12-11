@@ -16,6 +16,13 @@
         "run_ended"
       ],
       "description": "A person skipped the question, the agent handed in a valid result, or the run ended."
+    },
+    "as_owner": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "Present only when a person closed a question addressed to other people."
     }
   },
   "required": [
