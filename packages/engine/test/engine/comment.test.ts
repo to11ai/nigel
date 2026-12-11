@@ -2,7 +2,9 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
+import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
@@ -18,12 +20,24 @@ import {
   readOpenGate,
   succeed,
 } from '../helpers/engine.ts'
-import { byHand } from '../helpers/fold.ts'
-import { claimed, passing, report } from '../helpers/runner.ts'
+import { call, claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
+
+// An action whose success queues an agent run.
+const lintThenFix = `process:
+  start: lint
+  stages:
+    lint:
+      run: npm run lint
+      environment: docker-node
+    fix:
+      needs: lint
+      agent: builder
+      prompt: Fix what the lint found.
+`
 
 // The steering rows of the task, read as the owner, in the order of their
 // runs and numbers.
@@ -142,21 +156,91 @@ describe('a comment', () => {
       Effect.gen(function* () {
         const { project } = yield* applyProcess(chain)
         const { id: task } = yield* createTask(newTask(project))
-        const { run } = yield* claimed
-        yield* owner.query(`update runs set state = 'waiting' where id = $1`, [
-          run,
-        ])
-        yield* byHand(owner, task, 'a run waits without a question')
+        const attempt = yield* claimOf(task)
+        yield* call(attempt, 'ask', { questions: [{ text: 'Which port?' }] })
         assert.strictEqual(
           yield* commentTask({ task, text: 'One more thing.', ...by }),
           'run',
         )
+        const folded = yield* foldTask(owner, task)
+        assert.strictEqual(folded.runs[attempt.run]?.state, 'waiting')
         assert.deepStrictEqual(
           (yield* rowsOf(owner, task)).map(({ run, kind }) => ({ run, kind })),
-          [{ run, kind: 'comment' }],
+          [{ run: attempt.run, kind: 'comment' }],
         )
       }),
     ),
+  )
+
+  it.effect(
+    'goes to the thread when the live run is an action, and the prompt of the next agent run holds it',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(lintThenFix)
+          const { id: task } = yield* createTask(newTask(project))
+          const lint = yield* claimOf(task)
+          assert.strictEqual(lint.spec.kind, 'action')
+          assert.strictEqual(
+            yield* commentTask({ task, text: 'Use port 8080.', ...by }),
+            'thread',
+          )
+          assert.deepInclude(yield* lastEvent(task), {
+            type: 'comment.added',
+            payload: { text: 'Use port 8080.' },
+          })
+          const folded = yield* foldTask(owner, task)
+          assert.strictEqual(folded.runs[lint.run]?.state, 'running')
+          assert.deepStrictEqual(yield* rowsOf(owner, task), [])
+          assert.deepStrictEqual(
+            yield* heartbeat({
+              attempts: [{ run: lint.run, attempt: 1, activeMs: 0 }],
+            }),
+            [{ run: lint.run, attempt: 1, alive: true, steering: [] }],
+          )
+          yield* report(lint, {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0, file: {} },
+          })
+          const fix = yield* claimOf(task)
+          assert.include(
+            fix.spec.kind === 'agent' ? fix.spec.prompt : '',
+            'Use port 8080.',
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'of a raise or a move during an action stays in the thread for the next agent',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(
+            newTask(project, { start: 'triage' }),
+          )
+          const { run, attempt } = yield* claimOf(task)
+          yield* raiseBudget({
+            task,
+            durationMs: 99_000_000,
+            comment: 'Take your time.',
+            ...by,
+          })
+          yield* moveTask({
+            task,
+            stage: 'plan',
+            comment: 'Plan the change first.',
+            ...by,
+          })
+          assert.deepStrictEqual(yield* rowsOf(owner, task), [])
+          yield* confirmOver({ run, attempt, activeMs: 1000 })
+          const { spec } = yield* claimOf(task)
+          const prompt = spec.kind === 'agent' ? spec.prompt : ''
+          assert.include(prompt, 'Take your time.')
+          assert.include(prompt, 'Plan the change first.')
+        }),
+      ),
   )
 
   it.effect(
