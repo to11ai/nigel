@@ -11,6 +11,15 @@
     "text": {
       "type": "string",
       "description": "The question, in the words of the agent."
+    },
+    "to": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "The people asked, in order. Left out for a question for anyone."
     }
   },
   "required": [

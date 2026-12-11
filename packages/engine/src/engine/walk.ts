@@ -10,6 +10,7 @@ import type {
   ProcessGraph,
 } from '../definition/checks/graph.ts'
 import type { TimeLimit } from '../definition/run-spec.ts'
+import type { ReportedFiles } from '../runs/end.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { Name } from '../store/input.ts'
@@ -58,7 +59,10 @@ export const walkTask = ownerInput(
  */
 export const walk = Effect.fnUntraced(function* (
   context: TaskContext,
-  moved?: GraphStage,
+  {
+    moved,
+    files,
+  }: { moved?: GraphStage; files?: ReportedFiles | undefined } = {},
 ) {
   const { tx, task, append, save } = context
   // A task that is finished, cancelled or needs a decision is left alone,
@@ -181,8 +185,19 @@ export const walk = Effect.fnUntraced(function* (
     // wrote the result of an agent stage, and an owner a result by hand.
     const trust =
       reason === 'by_hand' ? 'person' : kind === 'agent' ? 'agent' : 'external'
-    if (!(yield* attachArtifacts(context, at, variables, trust, removed))) {
-      return yield* needDecision(context, 'expression_error', at.name)
+    const fault = yield* attachArtifacts(
+      context,
+      at,
+      variables,
+      trust,
+      removed,
+      files,
+    )
+    if (fault === 'expression_error') {
+      return yield* needDecision(context, fault, at.name)
+    }
+    if (fault !== undefined) {
+      return yield* needDecision(context, 'file_fault', at.name, fault)
     }
     // `stops` is read before the verdict, and a true one needs a decision
     // also where the stage would not pass, and inside a loop uses up no

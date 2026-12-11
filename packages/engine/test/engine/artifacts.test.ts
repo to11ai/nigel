@@ -2,12 +2,15 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { walkTask } from '../../src/engine/walk.ts'
+import { inProcess, RunnerApi } from '../../src/runner/api.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, eventsOf, newTask, succeed } from '../helpers/engine.ts'
-import { withStore } from '../helpers/store.ts'
+import { claimed, report, submit } from '../helpers/runner.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 // A plan that declares a link and a document, then a change.
 const process = (artifacts: string) => `process:
@@ -52,6 +55,302 @@ const afterRun = (task: string) =>
   )
 
 describe('an artifact', () => {
+  it.effect(
+    'keeps only declared files in declaration order, and an action replaces an agent file',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: write
+  stages:
+    write:
+      agent: planner
+      prompt: Write the report.
+      artifacts:
+        - file: out/report.pdf
+          title: Report
+        - file: notes
+    check:
+      needs: write
+      run: check
+      environment: docker-node
+      artifacts: [{ file: out/report.pdf }]
+`)
+          const { id } = yield* createTask(newTask(project))
+          const agent = yield* claimed
+          assert.deepStrictEqual(agent.spec.declaredFiles, [
+            'out/report.pdf',
+            'notes',
+          ])
+          const pdf = {
+            path: 'out/report.pdf',
+            digest: 'a'.repeat(64),
+            size: 123,
+          }
+          const notes = { path: 'notes', digest: 'b'.repeat(64), size: 0 }
+          const checked = { ...pdf, digest: 'c'.repeat(64), size: 456 }
+          yield* submit(agent, {})
+          yield* report(agent, {
+            state: 'succeeded',
+            files: [notes, pdf, { ...notes, path: 'extra' }],
+          })
+          const action = yield* claimed
+          assert.deepStrictEqual(action.spec.declaredFiles, ['out/report.pdf'])
+          yield* report(action, {
+            state: 'succeeded',
+            result: { ok: false, exit_code: 1 },
+            files: [checked],
+          })
+          yield* walkTask(id)
+          const events = yield* readThread(yield* Database, id)
+          for (const event of events.filter(
+            ({ type }) => type === 'run.spec',
+          )) {
+            assert.notInclude(JSON.stringify(event.payload), 'out/report.pdf')
+          }
+          const added = events.filter(({ type }) => type === 'artifact.added')
+          assert.deepStrictEqual(
+            added.map(({ payload, trust, run }) => ({ payload, trust, run })),
+            [
+              {
+                payload: { ...pdf, stage: 'write', title: 'Report' },
+                trust: 'agent',
+                run: undefined,
+              },
+              {
+                payload: { ...notes, stage: 'write' },
+                trust: 'agent',
+                run: undefined,
+              },
+              {
+                payload: {
+                  ...checked,
+                  stage: 'check',
+                  replaces: added[0]?.cursor,
+                },
+                trust: 'external',
+                run: undefined,
+              },
+            ],
+          )
+          assert.deepInclude(events.at(-1)?.payload, { reason: 'not_passed' })
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps only the next attempt’s file when a reported end crosses a redirect',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const api = RunnerApi.make(yield* inProcess)
+          const { project } = yield* applyProcess(
+            process('        - file: notes'),
+          )
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimed
+          yield* submit(first, plan)
+          yield* redirectTask({
+            task,
+            writer: 'person',
+            actor: alice,
+            text: 'Use port 8080.',
+          })
+          const old = { path: 'notes', digest: 'a'.repeat(64), size: 123 }
+          assert.deepStrictEqual(
+            yield* api.end({
+              run: first.run,
+              attempt: first.attempt,
+              activeMs: 1000,
+              outcome: { state: 'succeeded', files: [old] },
+            }),
+            { queued: true },
+          )
+          const second = yield* claimed
+          assert.deepStrictEqual([second.run, second.attempt], [first.run, 2])
+          yield* submit(second, { ...plan, plan: 'Serve on port 8080.' })
+          const fresh = { path: 'notes', digest: 'b'.repeat(64), size: 456 }
+          assert.deepStrictEqual(
+            yield* api.end({
+              run: second.run,
+              attempt: second.attempt,
+              activeMs: 1000,
+              outcome: { state: 'succeeded', files: [fresh] },
+            }),
+            { queued: false },
+          )
+          assert.deepStrictEqual(
+            (yield* eventsOf(task)).filter(
+              ({ type }) => type === 'artifact.added',
+            ),
+            [{ type: 'artifact.added', payload: { ...fresh, stage: 'plan' } }],
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'names the file fault and attaches nothing, even a link, document or earlier file',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            process(`${both}
+        - file: notes
+        - file: report.pdf`),
+          )
+          const notes = { path: 'notes', digest: 'a'.repeat(64), size: 0 }
+          const path = 'report.pdf'
+          for (const [fault, reports] of [
+            ['unreported', []],
+            ['missing', [{ path, fault: 'missing' }]],
+            ['not_regular', [{ path, fault: 'not_regular' }]],
+            ['secret', [{ path, fault: 'secret' }]],
+            ['too_large', [{ path, fault: 'too_large' }]],
+            [
+              'too_large',
+              [{ path, digest: 'b'.repeat(64), size: 100 * 1024 ** 2 + 1 }],
+            ],
+          ] as const) {
+            const { id } = yield* createTask(newTask(project))
+            const attempt = yield* claimed
+            yield* submit(attempt, plan)
+            yield* report(attempt, {
+              state: 'succeeded',
+              files: [notes, ...reports],
+            })
+            assert.deepStrictEqual(yield* afterRun(id), [
+              {
+                type: 'task.needs_decision',
+                payload: {
+                  reason: 'file_fault',
+                  stage: 'plan',
+                  files: [{ fault, paths: [path] }],
+                },
+              },
+            ])
+          }
+          // A report without a kept result fails the run before any file is attached.
+          const { id } = yield* createTask(newTask(project))
+          yield* report(yield* claimed, {
+            state: 'succeeded',
+            files: [notes, { ...notes, path }],
+          })
+          assert.deepStrictEqual(yield* afterRun(id), [
+            {
+              type: 'task.needs_decision',
+              payload: { reason: 'run_failed:no_result', stage: 'plan' },
+            },
+          ])
+        }),
+      ),
+  )
+
+  it.effect('names all the file faults even when an earlier link is bad', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(
+          process(`${both}
+        - file: notes
+        - file: report.pdf
+        - file: skipped
+        - file: log`),
+        )
+        const { id } = yield* createTask(newTask(project))
+        const attempt = yield* claimed
+        yield* submit(attempt, { ...plan, pr_url: 'bad' })
+        yield* report(attempt, {
+          state: 'succeeded',
+          files: [
+            { path: 'log', fault: 'missing' },
+            { path: 'notes', fault: 'missing' },
+            {
+              path: 'report.pdf',
+              digest: 'a'.repeat(64),
+              size: 101 * 1024 ** 2,
+            },
+          ],
+        })
+        assert.deepStrictEqual(yield* afterRun(id), [
+          {
+            type: 'task.needs_decision',
+            payload: {
+              reason: 'file_fault',
+              stage: 'plan',
+              files: [
+                { fault: 'missing', paths: ['notes', 'log'] },
+                { fault: 'too_large', paths: ['report.pdf'] },
+                { fault: 'unreported', paths: ['skipped'] },
+              ],
+            },
+          },
+        ])
+      }),
+    ),
+  )
+
+  it.effect(
+    'counts paths and distinct bytes across the whole declaration before attaching anything',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const mb = 1024 ** 2
+          const files = Array.from({ length: 201 }, (_, i) => ({
+            path: `out/${i}`,
+            digest: Math.min(i, 10).toString(16).padStart(64, '0'),
+            size: (i < 10 ? 100 : 24) * mb,
+          }))
+          // The first ten files hold 1000 MB. The others share the last 24 MB.
+          for (const [count, fault, last] of [
+            [200, undefined],
+            [201, 'paths'],
+            [12, 'task_size', { digest: 'f'.repeat(64), size: 1 }],
+            [
+              12,
+              'task_size',
+              { digest: 'a'.padStart(64, '0'), size: 24 * mb + 1 },
+            ],
+          ] as const) {
+            const declared = files.slice(0, count)
+            const { project } = yield* applyProcess(
+              process(
+                declared
+                  .map(({ path }) => `        - file: ${path}`)
+                  .join('\n'),
+              ),
+            )
+            const { id } = yield* createTask(newTask(project))
+            const attempt = yield* claimed
+            yield* submit(attempt, plan)
+            if (last !== undefined) declared[11] = { path: 'out/11', ...last }
+            yield* report(attempt, { state: 'succeeded', files: declared })
+            const events = yield* afterRun(id)
+            if (fault === undefined) {
+              assert.lengthOf(
+                events.filter(({ type }) => type === 'artifact.added'),
+                200,
+              )
+              yield* report(yield* claimed, {
+                state: 'failed',
+                reason: 'setup_failed',
+              })
+            } else {
+              assert.deepStrictEqual(events, [
+                {
+                  type: 'task.needs_decision',
+                  payload: {
+                    reason: 'file_fault',
+                    stage: 'plan',
+                    files: [{ fault, paths: [`out/${count - 1}`] }],
+                  },
+                },
+              ])
+            }
+          }
+        }),
+      ),
+  )
+
   it.effect(
     'is attached when the result is kept, before stops is read, and only once',
     () =>

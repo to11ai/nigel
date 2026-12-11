@@ -2,10 +2,12 @@
 // `recordEnd`, behind the fence.
 
 import { Effect } from 'effect'
+import type { ReportedFiles } from '../runs/end.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { skipRunQuestions } from './end-questions.ts'
 import { engine } from './enter.ts'
 import { readState, timeLeft } from './state.ts'
 import { walk } from './walk.ts'
@@ -20,6 +22,7 @@ export interface RunEnd {
   /** The attempt that ended; nothing for a run that never started. */
   readonly attempt?: number | undefined
   readonly outcome: RunOutcome
+  readonly files?: ReportedFiles
 }
 
 /**
@@ -60,6 +63,9 @@ export const recordEnd = Effect.fnUntraced(function* (
   )
   const spent = end.held === true ? Number(run?.reported_ms) : end.activeMs
   const { outcome } = end
+  if (outcome.state === 'failed') {
+    yield* skipRunQuestions(context, end.run, 'run_ended')
+  }
   const result = outcome.state === 'succeeded' ? outcome.result : null
   const reason = outcome.state === 'failed' ? outcome.reason : null
   yield* tx.query(
@@ -99,7 +105,9 @@ export const recordEnd = Effect.fnUntraced(function* (
     run: end.run,
     ...(end.attempt === undefined ? {} : { attempt: end.attempt }),
   })
-  yield* walk(context)
+  // Why only in this change: the path and digest belong to the artifact,
+  // and a second copy in the result would survive a removal.
+  yield* walk(context, { files: end.files })
 })
 
 /**

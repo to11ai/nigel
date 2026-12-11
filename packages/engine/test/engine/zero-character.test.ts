@@ -23,7 +23,6 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
-import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import {
   deletedTranscripts,
   transcriptDeleted,
@@ -64,9 +63,8 @@ interface Rejected {
 
 // What an effect fails with. A test that expects a refusal fails here when
 // the call went through.
-const refusalOf = (
-  effect: Effect.Effect<unknown, unknown, Database | TransactionClock>,
-) => Effect.map(Effect.flip(effect), (error) => error as object)
+const refusalOf = <R>(effect: Effect.Effect<unknown, unknown, R>) =>
+  Effect.map(Effect.flip(effect), (error) => error as object)
 
 // Why a query: a read of a thread gives one page.
 const countOf = (task: string) =>
@@ -667,7 +665,7 @@ describe('a zero character in text that enters the engine', () => {
   )
 
   it.effect(
-    'refuses a claim, a batch and a tool call of a runner by the input that holds it',
+    'refuses a claim, a batch, a tool call and an end by the input that holds it',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -737,6 +735,17 @@ describe('a zero character in text that enters the engine', () => {
             ),
             { _tag: 'RunnerInputError', input: 'file' },
           )
+          for (const file of [
+            { path: zero, fault: 'missing' } as const,
+            { path: 'out/a', digest: zero, size: 1 },
+          ]) {
+            assert.deepInclude(
+              yield* refusalOf(
+                report(of, { state: 'succeeded', files: [file] }),
+              ),
+              { _tag: 'RunnerInputError', input: 'outcome' },
+            )
+          }
           assert.strictEqual(yield* countOf(task), before)
 
           // A runner of that name holds nothing, so nothing ends.

@@ -73,12 +73,16 @@ export interface TimeLimit {
   readonly timeLimitOf: 'run' | 'task'
 }
 
-/** What a runner gets to start a run. The lists of names are sorted. */
+/**
+ * What a runner gets to start a run. The lists of names are sorted.
+ * `declaredFiles` gives the paths to report on success, in declaration order.
+ */
 export type RunSpec =
   | ({
       readonly kind: 'agent'
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
+      readonly declaredFiles?: ReadonlyArray<string>
     } & AgentGiven &
       TimeLimit)
   | ({
@@ -92,6 +96,7 @@ export type RunSpec =
       readonly secrets: ReadonlyArray<string>
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
+      readonly declaredFiles?: ReadonlyArray<string>
     } & TimeLimit)
 
 /**
@@ -112,7 +117,7 @@ export type RunStageKeys = (
       | 'env'
     >
 ) &
-  TimeLimit
+  TimeLimit & { readonly artifacts?: AgentStage['artifacts'] }
 
 /** What an agent file declares for a run. */
 export type AgentKeys = Pick<
@@ -220,7 +225,11 @@ export function specOf(
   const variables = [...byNameOf.values()].sort((a, b) =>
     byName(a.name, b.name),
   )
+  const declaredFiles = (stage.artifacts ?? []).flatMap((artifact) =>
+    artifact.kind === 'file' ? [artifact.file] : [],
+  )
   const common = {
+    ...(declaredFiles.length === 0 ? {} : { declaredFiles }),
     environment: {
       name: environmentName,
       provider: environment.sandbox,
@@ -274,8 +283,8 @@ export interface PromptRecord {
  * the variables are structure, and their values by name are content. The
  * prompt of an agent run is recorded by its reference and the events whose
  * text it holds, the instructions and the skills by digest alone, and the
- * result schema and the permission rules not at all: the definition
- * snapshot of the task holds them.
+ * result schema, permission rules and declared paths not at all: the
+ * definition snapshot of the task holds them.
  */
 export function recordOf(spec: RunSpec, prompt: PromptRecord) {
   const { environment: env } = spec

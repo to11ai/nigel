@@ -154,6 +154,7 @@ describe('the kinds of stage', () => {
   artifacts:
     - { url: result.link, title: The spec }
     - { document: result.text, title: The text }
+    - { file: out/spec.pdf, title: Print copy }
   passes: result.ready
   stops: result.stuck
 test:
@@ -169,7 +170,7 @@ test:
   result: { type: object }
   with: { REF: task.results.spec.ref }
   env: { CI: "1" }
-  artifacts: [{ url: result.report }]
+  artifacts: [{ url: result.report }, { file: out/test.log }]
   passes: result.ok
   stops: result.broken
 spec_approval:
@@ -216,6 +217,7 @@ rounds:
         artifacts: [
           { kind: 'url', url: 'result.link', title: 'The spec' },
           { kind: 'document', document: 'result.text', title: 'The text' },
+          { kind: 'file', file: 'out/spec.pdf', title: 'Print copy' },
         ],
         passes: 'result.ready',
         stops: 'result.stuck',
@@ -234,7 +236,10 @@ rounds:
         result: { type: 'object' },
         with: { REF: 'task.results.spec.ref' },
         env: { CI: '1' },
-        artifacts: [{ kind: 'url', url: 'result.report' }],
+        artifacts: [
+          { kind: 'url', url: 'result.report' },
+          { kind: 'file', file: 'out/test.log' },
+        ],
         passes: 'result.ok',
         stops: 'result.broken',
       },
