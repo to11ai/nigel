@@ -12,6 +12,7 @@ import { Name } from '../store/input.ts'
 import { RunnerInputError } from './errors.ts'
 import { redirectPending, withAttempt } from './fence.ts'
 import { runnerInput } from './input.ts'
+import { recordPause, stillWaits } from './pause.ts'
 
 const GiveBack = Schema.Struct({
   run: Name.run,
@@ -23,8 +24,10 @@ const GiveBack = Schema.Struct({
 export type GiveBack = typeof GiveBack.Type
 
 /**
- * Gives a running attempt back through the fence. The run counts one more
- * give-back and no lost attempt, and is queued again with no holder.
+ * Gives a running attempt back through the fence. An attempt that still
+ * waits for answers is paused with the reason `released` instead
+ * (`recordPause`), and no `run.released` is appended. Otherwise the
+ * run counts one more give-back and no lost attempt, and is queued again with no holder.
  * `run.released` carries the active time and the usage of the attempt, and
  * the task adds the active time. A result that the run kept while a
  * redirect of it has not reached the agent is dropped, and `result_dropped`
@@ -44,6 +47,15 @@ export const giveBack = runnerInput(GiveBack, (back) =>
     return yield* withAttempt(back.run, back.attempt, (context, run) =>
       Effect.gen(function* () {
         const { tx, task, save, append } = context
+        if (yield* stillWaits(context, run)) {
+          return yield* recordPause(context, {
+            run: run.id,
+            attempt: back.attempt,
+            runner: String(run.holder),
+            activeMs: back.activeMs,
+            ending: { type: 'run.paused', reason: 'released' },
+          })
+        }
         // Why: the result was kept before an owner redirected the run, and
         // the next attempt must not end with it.
         const dropped =
