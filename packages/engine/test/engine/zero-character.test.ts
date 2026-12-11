@@ -23,6 +23,7 @@ import {
   deletedTranscripts,
   transcriptDeleted,
 } from '../../src/store/transcripts.ts'
+import { testTransactionClock } from '../helpers/clock.ts'
 import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
 import { call, claim, claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
@@ -585,6 +586,121 @@ describe('a zero character in text that enters the engine', () => {
           )
         }),
       ),
+  )
+
+  it.effect(
+    'answers a read or a change of the store before it asks the database anything',
+    () => {
+      // A connection and a database that fail the test when a statement
+      // runs on them.
+      const none = { query: () => Effect.die(new Error('a statement ran')) }
+      const nothing = Database.of({
+        ...none,
+        transaction: () => Effect.die(new Error('a transaction began')),
+      })
+      return Effect.gen(function* () {
+        const task = 'tsk_absent'
+        const cursor = 'e1.00000000'
+        const files = yield* fixtureFiles
+        const digest = `sha256:${'0'.repeat(64)}`
+        const refused = [
+          [
+            'remove: task',
+            removePayload(zero, cursor, 'r', alice),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'remove: cursor',
+            removePayload(task, zero, 'r', alice),
+            'CursorError',
+            {},
+          ],
+          [
+            'remove: reason',
+            removePayload(task, cursor, zero, alice),
+            'UnstorableTextError',
+            { input: 'reason' },
+          ],
+          [
+            'remove: actor',
+            removePayload(task, cursor, 'r', nameless),
+            'UnstorableTextError',
+            { input: 'actor' },
+          ],
+          [
+            'apply: actor',
+            applyDefinition(files, nameless),
+            'UnstorableTextError',
+            { input: 'actor' },
+          ],
+          [
+            'apply: project',
+            applyDefinition(files, alice, { project: zero }),
+            'NotFoundError',
+            { what: 'project', id: zero },
+          ],
+          [
+            'read',
+            readThread(none, zero),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'read: cursor',
+            readThread(none, task, { after: zero }),
+            'CursorError',
+            {},
+          ],
+          [
+            'head',
+            threadHead(none, zero),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'verify',
+            verifyThread(none, zero),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'verify: cursor',
+            verifyThread(none, task, { cursor: zero, hash: '0' }),
+            'CursorError',
+            {},
+          ],
+          [
+            'content: task',
+            readContent(none, zero, digest),
+            'NotFoundError',
+            { what: 'content', id: digest },
+          ],
+          [
+            'content: digest',
+            readContent(none, task, zero),
+            'NotFoundError',
+            { what: 'content', id: zero },
+          ],
+        ] as const
+        for (const [way, call, tag, fields] of refused) {
+          assert.deepInclude(
+            yield* refusalOf(call),
+            { _tag: tag, ...fields },
+            way,
+          )
+        }
+        assert.isUndefined(yield* activeDefinition(none, zero))
+        yield* transcriptDeleted(zero, 1)
+        assert.deepStrictEqual(
+          yield* deletedTranscripts([{ run: zero, attempt: 1 }]),
+          [],
+        )
+      }).pipe(
+        Effect.provideService(Database, nothing),
+        Effect.provide(testTransactionClock),
+      )
+    },
   )
 
   it.effect(

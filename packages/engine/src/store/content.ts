@@ -14,6 +14,7 @@ import { holdsZero } from '../definition/words.ts'
 import type { DatabaseError, NoAnswerError, Statements } from './database.ts'
 import { defaults } from './defaults.ts'
 import { newSalt } from './hash.ts'
+import { Name, storeInput } from './input.ts'
 import { NotFoundError } from './not-found.ts'
 
 /** A reference to stored content: its digest and its size in UTF-8 bytes. */
@@ -158,32 +159,47 @@ function referencedIn(
  * event of that task refers to is a `NotFoundError`, also when another task
  * holds the same text.
  */
-export const readContent = Effect.fnUntraced(function* (
-  on: Statements,
-  task: string,
-  digest: string,
-): Effect.fn.Return<string, NotFoundError | DatabaseError | NoAnswerError> {
-  // Why no query for a text with a zero character: the database refuses
-  // it, and it names no task and no content.
-  const [row] =
-    holdsZero(task) || holdsZero(digest)
-      ? []
-      : yield* on.query(
-          `select text from contents
+export const readContent = storeInput(
+  Schema.Struct({ task: Name.task, content: Name.content }),
+  (_on: Statements, task: string, digest: string) => ({
+    task,
+    content: digest,
+  }),
+  Effect.fnUntraced(function* (
+    {
+      task,
+      content: digest,
+    }: { readonly task: string; readonly content: string },
+    on: Statements,
+  ): Effect.fn.Return<string, NotFoundError | DatabaseError | NoAnswerError> {
+    // Why no query for a text with a zero character: the database refuses
+    // it, and it names no task and no content.
+    const [row] =
+      holdsZero(task) || holdsZero(digest)
+        ? []
+        : yield* on.query(
+            `select text from contents
             where task = $1 and digest = $2
               and exists (select 1 from event_contents
                            where task = $1 and digest = $2)`,
-          [task, digest],
-        )
-  if (row === undefined) {
-    return yield* new NotFoundError({
+            [task, digest],
+          )
+    if (row === undefined) return yield* noContent(task, digest)
+    return String(row.text)
+  }),
+  // A text with a zero character names no task and no content, so no event
+  // of the task refers to the content.
+  (_fault, _on, task, digest) => noContent(task, digest),
+)
+
+const noContent = (task: string, digest: string) =>
+  Effect.fail(
+    new NotFoundError({
       what: 'content',
       id: digest,
       message: `no event of the task ${task} refers to the content ${digest}`,
-    })
-  }
-  return String(row.text)
-})
+    }),
+  )
 
 /**
  * The one step that deletes the contents of `digests` of a task that no event

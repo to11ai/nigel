@@ -102,6 +102,16 @@ describe('the raw transcripts that are not wanted', () => {
             [{ run, attempt: 1 }],
           )
           assert.deepStrictEqual(yield* deletedTranscripts([]), [])
+          // A run with a zero character names nothing, and the other
+          // attempts of the list are still answered.
+          assert.deepStrictEqual(
+            yield* deletedTranscripts([
+              { run: 'a\u0000b', attempt: 1 },
+              { run, attempt: 1 },
+              { run: 'c\u0000d', attempt: 2 },
+            ]),
+            [{ run, attempt: 1 }],
+          )
         }),
       ),
   )

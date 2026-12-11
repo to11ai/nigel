@@ -3,7 +3,7 @@
 // the chain stays whole, and every copy that the state of the task keeps is
 // emptied (see What the thread proves in docs/design/tasks-and-process.md).
 
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Schema } from 'effect'
 import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
@@ -22,6 +22,7 @@ import {
   eventTypes,
   type PayloadOf,
 } from './event-types.ts'
+import { InputActor, Name, storeInput, Text } from './input.ts'
 import type { NotFoundError } from './not-found.ts'
 import {
   allowingRemoval,
@@ -74,9 +75,27 @@ type Members = Readonly<Record<string, unknown>>
  * deleted, and with every other event of the task that holds the same
  * content. An unknown cursor and a payload that was removed before change
  * nothing. A reason with a zero character, and an actor whose id or name
- * holds one, are refused first, and nothing is written.
+ * holds one, are refused first, and nothing is written. A cursor with one
+ * is a `CursorError`, as any cursor that the thread did not give.
  */
-export function removePayload(
+export const removePayload = storeInput(
+  Schema.Struct({
+    task: Name.task,
+    reason: Text,
+    actor: InputActor,
+    cursor: Text,
+  }),
+  (task: string, cursor: string, reason: string, actor: Actor) => ({
+    task,
+    reason,
+    actor,
+    cursor,
+  }),
+  ({ task, cursor, reason, actor }) => remove(task, cursor, reason, actor),
+)
+
+// The removal, once its input is decoded.
+function remove(
   task: string,
   cursor: string,
   reason: string,

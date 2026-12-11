@@ -90,15 +90,10 @@ const byHand: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/runs/heartbeat.ts': ['heartbeat'],
   'src/runs/leases.ts': ['runnerGone'],
   'src/runs/tool-call.ts': ['callTool'],
-  'src/store/content.ts': ['readContent'],
-  'src/store/removal.ts': ['removePayload'],
-  'src/store/snapshots.ts': ['applyDefinition'],
-  'src/store/thread.ts': ['readThread', 'verifyThread'],
-  'src/store/transcripts.ts': ['transcriptDeleted', 'deletedTranscripts'],
 }
 
-// The two lists as one, without the names of `without`.
-function listed(without: ReadonlyArray<string> = []): Listed {
+// The two lists as one.
+function listed(): Listed {
   const all: Record<string, Record<string, string>> = {}
   for (const [path, names] of Object.entries(noText)) {
     all[path] = { ...names }
@@ -107,9 +102,6 @@ function listed(without: ReadonlyArray<string> = []): Listed {
     for (const name of names) {
       all[path] = { ...all[path], [name]: 'still checks by hand' }
     }
-  }
-  for (const names of Object.values(all)) {
-    for (const name of without) delete names[name]
   }
   return all
 }
@@ -133,12 +125,15 @@ test('no function is on both lists', () => {
   expect(twice).toEqual([])
 })
 
-test('the guard names a way in that is taken off its list', async () => {
+test('the guard names a way in whose declaration is taken out', async () => {
   const { exported, files } = await source
-  const problems = waysInProblems(
-    waysInAmong(exported, files),
-    listed(['transcriptDeleted', 'deletedTranscripts']),
+  const taken = ['transcriptDeleted', 'deletedTranscripts']
+  const undeclared = exported.map((way) =>
+    way.path === 'src/store/transcripts.ts' && taken.includes(way.name)
+      ? { ...way, value: () => Effect.void }
+      : way,
   )
+  const problems = waysInProblems(waysInAmong(undeclared, files), listed())
   expect(problems).toHaveLength(2)
   expect(problems[0]).toMatch(
     /^src\/store\/transcripts\.ts exports transcriptDeleted, which is a way into the engine: declare it with ownerInput, runnerInput or storeInput, or list it /,

@@ -6,6 +6,7 @@
 import { Effect, Result, Schema, type SchemaAST, SchemaIssue } from 'effect'
 import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { tokenOf, zeroCharacterAt } from './canonical.ts'
+import { type CursorError, foreignCursor } from './cursor.ts'
 import { Actor } from './event.ts'
 import { NotFoundError } from './not-found.ts'
 import { UnstorableTextError } from './unstorable.ts'
@@ -331,7 +332,8 @@ type Beside<Args extends ReadonlyArray<unknown>> = {
  * keeps its arguments: `given` names the texts among them, and the body
  * gets what was decoded and then the arguments that are no text. Such a
  * function may answer every fault itself with `own`, and the kind then
- * answers none.
+ * answers none. `own` gets the fault and the arguments as the caller gave
+ * them, so that its answer can name what the caller handed in.
  */
 export interface KindOfCaller<
   Input extends PropertyKey,
@@ -374,7 +376,10 @@ export interface KindOfCaller<
       input: Schema.Struct<F>['Type'],
       ...args: Beside<Args>
     ) => Effect.Effect<A, E, R>,
-    own: (fault: RefusedText | NamesNothing) => Effect.Effect<A2, E2, R2>,
+    own: (
+      fault: RefusedText | NamesNothing,
+      ...args: Args
+    ) => Effect.Effect<A2, E2, R2>,
   ): WayIn<Args, A | A2, E | E2, R | R2, Schema.Struct<F>>
 }
 
@@ -439,6 +444,7 @@ type Body = (
 type Given = (...args: ReadonlyArray<unknown>) => unknown
 type Own = (
   fault: RefusedText | NamesNothing,
+  ...args: ReadonlyArray<unknown>
 ) => Effect.Effect<unknown, unknown, unknown>
 
 const notThere = ({ what, id }: NamesNothing): NotFoundError =>
@@ -523,7 +529,7 @@ export const kindOfCaller = <
                 `an input does not fit its schema at ${pointerOf(fault.path)}: ${fault.message}`,
               ),
             )
-          : (own ?? answer)(fault)
+          : (own ?? answer)(fault, ...args)
       })
     return Object.assign(way, { input: schema })
   }
@@ -542,20 +548,29 @@ const storeWords = {
   actor: 'the id or the name of the actor',
 } as const satisfies Record<UnstorableTextError['input'], string>
 
+const StoreInput = Schema.Literals([
+  ...UnstorableTextError.fields.input.literals,
+  'cursor',
+])
+
 /**
  * Declares a read or a change of the store. A `Text` with a zero character
  * is refused with `UnstorableTextError`, by the name of its member, and a
- * `Name` with one is answered with `NotFoundError`.
+ * `Name` with one is answered with `NotFoundError`. A `cursor` with one is
+ * a `CursorError`, as is every cursor that the thread of its task did not
+ * give.
  */
 export const storeInput = kindOfCaller<
-  UnstorableTextError['input'],
+  typeof StoreInput.Type,
   never,
-  UnstorableTextError
+  UnstorableTextError | CursorError
 >({
-  isInput: Schema.is(UnstorableTextError.fields.input),
+  isInput: Schema.is(StoreInput),
   refuse: (input) =>
-    new UnstorableTextError({
-      input,
-      message: `${storeWords[input]} ${zeroRefused}`,
-    }),
+    input === 'cursor'
+      ? foreignCursor()
+      : new UnstorableTextError({
+          input,
+          message: `${storeWords[input]} ${zeroRefused}`,
+        }),
 })

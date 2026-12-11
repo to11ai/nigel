@@ -3,7 +3,7 @@
 // keeps the snapshot that it started with (see Definition files in
 // docs/design/definitions.md and Upgrades in docs/design/implementation.md).
 
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Schema } from 'effect'
 import {
   type Definition,
   type DefinitionFiles,
@@ -25,6 +25,7 @@ import { defaults } from './defaults.ts'
 import type { Actor } from './event.ts'
 import { sha256 } from './hash.ts'
 import { isId, newId } from './ids.ts'
+import { InputActor, Name, storeInput } from './input.ts'
 import { NotFoundError } from './not-found.ts'
 import { recentlyUsed } from './recent.ts'
 import { TransactionClock } from './transaction-clock.ts'
@@ -119,57 +120,60 @@ export interface Applied {
  * holds a zero character is refused before the files are checked, and a
  * project that a text with one names is not there.
  */
-export const applyDefinition = Effect.fnUntraced(function* (
-  files: DefinitionFiles,
-  actor: Actor,
-  options: ApplyOptions = {},
-): Effect.fn.Return<
-  ApplyReply,
-  | UnstorableTextError
-  | CanonicalError
-  | NotFoundError
-  | DatabaseError
-  | NoAnswerError,
-  Database | TransactionClock
-> {
-  if (actorHoldsZero(actor)) {
-    return yield* new UnstorableTextError({
-      input: 'actor',
-      message: `the id or the name of the actor ${zeroRefused}`,
-    })
-  }
-  // The whole check: every file, and how the files fit together.
-  const { definition, problems } = validateDefinition(files)
-  if (definition === undefined) return { applied: false, problems }
-  const name = definition.project.name
-  const database = yield* Database
-  const clock = yield* TransactionClock
-  return yield* apply(
-    database,
-    clock,
-    files,
-    definition,
-    problems,
+export const applyDefinition = storeInput(
+  Schema.Struct({ actor: InputActor, project: Schema.optional(Name.project) }),
+  (_files: DefinitionFiles, actor: Actor, options: ApplyOptions = {}) => ({
     actor,
-    options,
-  ).pipe(
-    // Why: each apply locks its own project, so two applies that give two
-    // projects one free name both pass the check of the name. The second
-    // one then breaks the constraint of the name when it writes, and its
-    // transaction has rolled back by here.
-    Effect.catchIf(
-      (error) =>
-        error._tag === 'DatabaseError' &&
-        error.code === '23505' &&
-        error.constraint === 'projects_name_key',
-      () =>
-        Effect.succeed({
-          applied: false,
-          problems: [...problems, nameTaken(files, name)],
-        } satisfies ApplyReply),
-    ),
-  )
-})
+    project: options.project,
+  }),
+  Effect.fnUntraced(function* (
+    { actor, project }: { readonly actor: Actor } & ApplyOptions,
+    files: DefinitionFiles,
+    _actor: Actor,
+    options: ApplyOptions = {},
+  ): Effect.fn.Return<
+    ApplyReply,
+    | UnstorableTextError
+    | CanonicalError
+    | NotFoundError
+    | DatabaseError
+    | NoAnswerError,
+    Database | TransactionClock
+  > {
+    if (actorHoldsZero(actor)) {
+      return yield* new UnstorableTextError({
+        input: 'actor',
+        message: `the id or the name of the actor ${zeroRefused}`,
+      })
+    }
+    // The whole check: every file, and how the files fit together.
+    const { definition, problems } = validateDefinition(files)
+    if (definition === undefined) return { applied: false, problems }
+    const name = definition.project.name
+    const database = yield* Database
+    const clock = yield* TransactionClock
+    return yield* apply(database, clock, files, definition, problems, actor, {
+      ...options,
+      project,
+    }).pipe(
+      // Why: each apply locks its own project, so two applies that give two
+      // projects one free name both pass the check of the name. The second
+      // one then breaks the constraint of the name when it writes, and its
+      // transaction has rolled back by here.
+      Effect.catchIf(
+        (error) =>
+          error._tag === 'DatabaseError' &&
+          error.code === '23505' &&
+          error.constraint === 'projects_name_key',
+        () =>
+          Effect.succeed({
+            applied: false,
+            problems: [...problems, nameTaken(files, name)],
+          } satisfies ApplyReply),
+      ),
+    )
+  }),
+)
 
 // The transaction of an apply, under the lock of its project.
 const apply = (
@@ -437,18 +441,24 @@ const parsed = recentlyUsed<
 >(32)
 
 /** The active snapshot of a project that its id or its name names. */
-export const activeDefinition = Effect.fnUntraced(function* (
-  on: Statements,
-  project: string,
-) {
-  // Why no query for a text with a zero character: the database refuses
-  // it, and it names no project.
-  const [row] = holdsZero(project)
-    ? []
-    : yield* on.query(
-        `select id, active_version from projects where id = $1 or name = $1`,
-        [project],
-      )
-  if (row === undefined || row.active_version === null) return undefined
-  return yield* loadDefinition(on, String(row.id), Number(row.active_version))
-})
+export const activeDefinition = storeInput(
+  Schema.Struct({ project: Name.project }),
+  (_on: Statements, project: string) => ({ project }),
+  Effect.fnUntraced(function* (
+    { project }: { readonly project: string },
+    on: Statements,
+  ) {
+    // Why no query for a text with a zero character: the database refuses
+    // it, and it names no project.
+    const [row] = holdsZero(project)
+      ? []
+      : yield* on.query(
+          `select id, active_version from projects where id = $1 or name = $1`,
+          [project],
+        )
+    if (row === undefined || row.active_version === null) return undefined
+    return yield* loadDefinition(on, String(row.id), Number(row.active_version))
+  }),
+  // A text with a zero character names no project, so it has none.
+  () => Effect.undefined,
+)
