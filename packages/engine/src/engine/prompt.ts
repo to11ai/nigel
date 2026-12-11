@@ -27,13 +27,56 @@ export interface PromptEvent {
 }
 
 /**
- * A part of a prompt: its heading, its texts in their order, and the events
- * of the thread whose text it holds.
+ * An entry of a part of a prompt: its texts in their order, and the events
+ * of the thread whose text they hold.
  */
-export interface PromptPart {
-  readonly heading: string
+export interface PromptEntry {
   readonly texts: ReadonlyArray<PromptText>
   readonly events: ReadonlyArray<PromptEvent>
+  /** An update of an agent, which a prompt above its limit leaves out. */
+  readonly update?: true
+  /**
+   * The result of a stage that no person wrote, which a prompt above its
+   * limit shortens: its stage and its place among the texts.
+   */
+  readonly result?: { readonly stage: string; readonly at: number }
+}
+
+/** A part of a prompt: its heading and its entries in their order. */
+export interface PromptPart {
+  readonly heading: string
+  readonly entries: ReadonlyArray<PromptEntry>
+  /**
+   * The updates that are older than every update among the entries and
+   * that were not read, because the prompt has no room for them.
+   */
+  readonly olderUpdates?: number
+}
+
+/** The limits of a prompt. A test sets them small. */
+export interface PromptLimits {
+  /** The characters of a prompt with its marks, above which it is cut. */
+  readonly chars: number
+  /** The first characters that a shortened result keeps. */
+  readonly resultChars: number
+  /**
+   * The bytes of a prompt in UTF-8 above which the thread cannot record
+   * it: those of one stored content.
+   */
+  readonly bytes: number
+  /**
+   * The bytes of the payload of `run.spec` above which the thread cannot
+   * record the events of a prompt: those of the payload of one event.
+   */
+  readonly specBytes: number
+}
+
+/** The limits of a prompt as the default numbers give them. */
+export const promptLimits: PromptLimits = {
+  chars: defaults.prompt.chars,
+  resultChars: defaults.prompt.resultChars,
+  bytes: defaults.content.bytes,
+  specBytes: defaults.thread.payload,
 }
 
 /** A prompt and the cursors of the events whose text it holds. */
@@ -156,23 +199,27 @@ const earlierAttempts = Effect.fnUntraced(function* (
   )
   return {
     heading: 'Earlier attempts',
-    texts: [
-      person(earlier),
-      ...(left > 0
-        ? [
-            person(
-              `(${left} older ${left === 1 ? 'call was' : 'calls were'} left out)`,
-            ),
-          ]
-        : []),
-      ...(texts.length === 0 ? [person('(none)')] : texts),
+    entries: [
+      {
+        texts: [
+          person(earlier),
+          ...(left > 0
+            ? [
+                person(
+                  `(${left} older ${left === 1 ? 'call was' : 'calls were'} left out)`,
+                ),
+              ]
+            : []),
+          ...(texts.length === 0 ? [person('(none)')] : texts),
+        ],
+        events: calls
+          .filter((call) => call.removed !== true)
+          .map((call) => ({
+            position: Number(call.position),
+            cursor: String(call.cursor),
+          })),
+      },
     ],
-    events: calls
-      .filter((call) => call.removed !== true)
-      .map((call) => ({
-        position: Number(call.position),
-        cursor: String(call.cursor),
-      })),
   } satisfies PromptPart
 })
 
@@ -349,22 +396,51 @@ const recordNone =
  * line that names who wrote them; an update and a follow-up have the level
  * `agent`. An entry whose payload a removal
  * emptied stands as a line that says so, with the actor, the gate or the
- * stage that the removal kept, and its event is not listed.
+ * stage that the removal kept, and its event is not listed. It reads the
+ * newest updates whose texts can fit in `limits.chars` characters and
+ * counts the older ones. Why: a stage can hold more updates than a prompt,
+ * and the claim reads them under the lock of its task.
  */
 const threadParts = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
   run: string,
+  limits: PromptLimits,
 ) {
+  // The updates of the runs of the stage of the run, read as `e`.
+  const ofStage = `e.type = 'update.posted' and e.run in (
+           select r.id from runs r join runs own on own.id = $2
+            where r.task = $1 and r.stage = own.stage)`
+  // The updates whose later updates take fewer characters than a prompt
+  // holds. Why one more for each update: an update whose text a removal
+  // emptied still stands as a line, so the number of the updates that are
+  // read is bounded as well.
   const read = yield* structured(
     tx,
     task,
     `e.type in ('gate.answered', 'comment.added', 'follow_up.added')
-     or (e.type = 'update.posted' and e.run in (
-           select r.id from runs r join runs own on own.id = $2
-            where r.task = $1 and r.stage = own.stage))`,
-    [run],
+     or (${ofStage} and e.position in (
+           select position from (
+             select e.position,
+                    coalesce(
+                      sum(coalesce(char_length(e.payload ->> 'text'), 0) + 1)
+                        over (order by e.position desc
+                              rows between unbounded preceding
+                                       and 1 preceding),
+                      0) as later
+               from events e
+              where e.task = $1 and ${ofStage}) as updates
+            where later < $3))`,
+    [run, limits.chars],
   )
+  const [counted] = yield* tx.query(
+    `select count(*) as updates from events e
+      where e.task = $1 and ${ofStage}`,
+    [task, run],
+  )
+  const older =
+    Number(counted?.updates ?? 0) -
+    read.filter(({ event }) => event.type === 'update.posted').length
   const removals = new Map(
     read
       .filter(({ event }) => event.type === 'payload.removed')
@@ -383,23 +459,22 @@ const threadParts = Effect.fnUntraced(function* (
       emptied.some((copy) => isObject(copy) && copy.what === 'gate_answer')
     )
   }
-  const notes = {
-    texts: [] as Array<PromptText>,
-    events: [] as Array<PromptEvent>,
-  }
-  const followUps = {
-    texts: [] as Array<PromptText>,
-    events: [] as Array<PromptEvent>,
-  }
+  const notes: Array<PromptEntry> = []
+  const followUps: Array<PromptEntry> = []
   for (const placed of read) {
     const { event } = placed
     const payload = membersOf(event)
     const name = nameOf(event.actor)
     const removed = wasRemoved(event)
-    const held = (to: typeof notes, texts: ReadonlyArray<PromptText>) => {
-      to.texts.push(...texts)
-      to.events.push(placedEvent(placed))
-    }
+    const held = (texts: ReadonlyArray<PromptText>): PromptEntry => ({
+      texts,
+      events: [placedEvent(placed)],
+    })
+    // The line of an entry whose payload a removal emptied.
+    const gone = (text: PromptText): PromptEntry => ({
+      texts: [text],
+      events: [],
+    })
     // A line that names the actor of an event of a person. Why the level of
     // the event: its writer can choose the name.
     const named = (text: string): PromptText => ({ text, trust: event.trust })
@@ -408,64 +483,73 @@ const threadParts = Effect.fnUntraced(function* (
         if (payload.state !== 'approved' && payload.state !== 'rejected') break
         const decided = `${name} ${payload.state} the gate ${String(payload.gate)}`
         if (!removed && typeof payload.note === 'string') {
-          held(notes, [
-            named(`${decided} with a note:`),
-            { text: payload.note, trust: event.trust },
-          ])
+          notes.push(
+            held([
+              named(`${decided} with a note:`),
+              { text: payload.note, trust: event.trust },
+            ]),
+          )
         } else if (removed && noteRemoved(event)) {
-          notes.texts.push(named(`${decided}. (The note was removed.)`))
+          notes.push(gone(named(`${decided}. (The note was removed.)`)))
         }
         break
       }
       case 'comment.added':
-        if (removed)
-          notes.texts.push(named(`(a comment from ${name} was removed)`))
-        else {
-          held(notes, retoldComment(name, String(payload.text), event.trust))
-        }
+        notes.push(
+          removed
+            ? gone(named(`(a comment from ${name} was removed)`))
+            : held(retoldComment(name, String(payload.text), event.trust)),
+        )
         break
       // Why the level `person` for its line: the control plane takes the
       // name of the agent from the definition.
       case 'update.posted':
-        if (removed)
-          notes.texts.push(person(`(an update from ${name} was removed)`))
-        else {
-          held(notes, [
-            person(`Update from ${name}:`),
-            { text: String(payload.text), trust: 'agent' },
-          ])
-        }
+        notes.push({
+          ...(removed
+            ? gone(person(`(an update from ${name} was removed)`))
+            : held([
+                person(`Update from ${name}:`),
+                { text: String(payload.text), trust: 'agent' },
+              ])),
+          update: true,
+        })
         break
       case 'follow_up.added': {
         const stage = String(payload.stage)
-        if (removed) {
-          followUps.texts.push(
-            person(`(a follow-up from ${stage} was removed)`),
-          )
-        } else {
-          held(followUps, [
-            person(`Follow-up from ${stage}:`),
-            {
-              text: `${String(payload.key)}: ${String(payload.title)}`,
-              trust: 'agent',
-            },
-          ])
-        }
+        followUps.push(
+          removed
+            ? gone(person(`(a follow-up from ${stage} was removed)`))
+            : held([
+                person(`Follow-up from ${stage}:`),
+                {
+                  text: `${String(payload.key)}: ${String(payload.title)}`,
+                  trust: 'agent',
+                },
+              ]),
+        )
         break
       }
     }
   }
   return [
-    ...(notes.texts.length === 0
+    ...(notes.length === 0 && older === 0
       ? []
-      : [{ heading: 'Decisions and notes', ...notes }]),
-    ...(followUps.texts.length === 0
+      : [
+          {
+            heading: 'Decisions and notes',
+            entries: notes,
+            ...(older === 0 ? {} : { olderUpdates: older }),
+          },
+        ]),
+    ...(followUps.length === 0
       ? []
       : [
           {
             heading: 'Follow-ups',
-            texts: [...followUps.texts, person(recordNone)],
-            events: followUps.events,
+            entries: [
+              ...followUps,
+              { texts: [person(recordNone)], events: [] },
+            ],
           },
         ]),
   ] satisfies ReadonlyArray<PromptPart>
@@ -496,6 +580,7 @@ export const promptParts = Effect.fnUntraced(function* (
     readonly result: unknown
   },
   run: string,
+  limits: PromptLimits = promptLimits,
 ) {
   const removed = state.emptied.filter(isDecidable)
   if (removed.some((copy) => copy.decided !== true)) {
@@ -527,17 +612,18 @@ export const promptParts = Effect.fnUntraced(function* (
         where e.task = $1 and e.type = 'run.ended' and r.state = 'succeeded'
           and r.stage = any($2)
         order by r.stage, e.position desc)
-     select position, cursor from ended
+     select stage, position, cursor from ended
      union all
-     select e.position, e.cursor
+     select ended.stage, e.position, e.cursor
        from events e
        join ended on ended.run = e.run
        join tasks t on t.id = e.task
       where e.task = $1 and e.type = 'result.submitted'
         and e.payload -> 'result' = t.results -> ended.stage
      union all
-     select position, cursor
-       from (select distinct on (payload ->> 'gate') position, cursor, removed
+     select gate as stage, position, cursor
+       from (select distinct on (payload ->> 'gate')
+                    payload ->> 'gate' as gate, position, cursor, removed
                from events
               where task = $1 and type = 'gate.answered'
                 and payload ->> 'gate' = any($2)
@@ -549,69 +635,89 @@ export const promptParts = Effect.fnUntraced(function* (
     position: Number(row.position),
     cursor: String(row.cursor),
   })
-  const results: Array<PromptText> = []
-  const resultEvents = ofResults.map(rowEvent)
+  // An entry for each stage: its heading, its result and, for a failed
+  // action, the end of its output.
+  const results: Array<PromptEntry> = []
   for (const name of names) {
     if (Object.hasOwn(state.results, name)) {
       const result = byStage(state.results, name)
-      results.push(person(`## ${name}`), {
-        text: JSON.stringify(result, null, 2),
-        trust: byStage(texts.results, name) ?? 'external',
-      })
       const failed =
         graph.stage(name)?.stage.kind === 'run' &&
         isObject(result) &&
         result.ok === false
       const output = failed ? yield* outputEnd(tx, task.id, name) : undefined
-      if (output !== undefined) {
-        results.push(...output.texts)
-        resultEvents.push(...output.events)
-      }
+      const trust = byStage(texts.results, name) ?? 'external'
+      results.push({
+        texts: [
+          person(`## ${name}`),
+          { text: JSON.stringify(result, null, 2), trust },
+          ...(output?.texts ?? []),
+        ],
+        events: [
+          ...ofResults.filter((row) => row.stage === name).map(rowEvent),
+          ...(output?.events ?? []),
+        ],
+        // Why none at the level `person`: a person wrote that result, such
+        // as the payload at a signal gate, and the cut leaves the text of a
+        // person whole.
+        ...(trust === 'person' ? {} : { result: { stage: name, at: 1 } }),
+      })
     } else if (removedResults.has(name)) {
-      results.push(
-        person(`## ${name}`),
-        person(`(the result of ${name} was removed)`),
-      )
+      results.push({
+        texts: [
+          person(`## ${name}`),
+          person(`(the result of ${name} was removed)`),
+        ],
+        events: [],
+      })
     }
   }
   const earlierPart = yield* earlierAttempts(tx, task, run)
   return [
     {
       heading: 'Task',
-      texts: [
-        isRemoved('title')
-          ? person('(the title was removed)')
-          : { text: task.title, trust: texts.title },
-        isRemoved('body')
-          ? person('(the body was removed)')
-          : { text: task.inputs.body, trust: texts.body },
+      entries: [
+        {
+          texts: [
+            isRemoved('title')
+              ? person('(the title was removed)')
+              : { text: task.title, trust: texts.title },
+            isRemoved('body')
+              ? person('(the body was removed)')
+              : { text: task.inputs.body, trust: texts.body },
+          ],
+          // Why both: a removal of task.created takes the title and the
+          // body together.
+          events:
+            created === undefined || isRemoved('title') || isRemoved('body')
+              ? []
+              : [rowEvent(created)],
+        },
       ],
-      // Why both: a removal of task.created takes the title and the body
-      // together.
-      events:
-        created === undefined || isRemoved('title') || isRemoved('body')
-          ? []
-          : [rowEvent(created)],
     },
     {
       heading: `Stage: ${stage.name}`,
-      texts: [person(stage.prompt)],
-      events: [],
+      entries: [{ texts: [person(stage.prompt)], events: [] }],
     },
     ...(earlierPart === undefined ? [] : [earlierPart]),
     {
       heading: 'Earlier results',
-      texts: results,
-      events: resultEvents,
+      entries: results,
     },
-    ...(yield* threadParts(tx, task.id, run)),
+    ...(yield* threadParts(tx, task.id, run, limits)),
     {
       heading: 'How to finish',
-      texts: [
-        person(finish),
-        person(`\`\`\`json\n${JSON.stringify(stage.result, null, 2)}\n\`\`\``),
+      entries: [
+        {
+          texts: [
+            person(finish),
+            person(
+              `\`\`\`json\n${JSON.stringify(stage.result, null, 2)}\n\`\`\``,
+            ),
+          ],
+          events: [],
+        },
       ],
-      events: [],
     },
   ] satisfies ReadonlyArray<PromptPart>
 })
@@ -653,22 +759,174 @@ export const retoldComment = (
 export const messageOf = (texts: ReadonlyArray<PromptText>) =>
   Effect.sync(() => texts.map(shownWith(newToken())).join('\n\n'))
 
+// The characters of a text, counted as code points.
+const charsOf = (text: string) => {
+  let count = 0
+  for (const _ of text) count += 1
+  return count
+}
+
+// The line that stands for the updates that a prompt leaves out.
+const leftOut = (count: number): PromptEntry => ({
+  texts: [
+    person(
+      `(${count} older ${count === 1 ? 'update' : 'updates'} of this stage ${count === 1 ? 'was' : 'were'} left out)`,
+    ),
+  ],
+  events: [],
+})
+
+// The first characters of a text, counted as code points.
+const firstChars = (text: string, count: number) => {
+  let end = 0
+  let taken = 0
+  for (const char of text) {
+    if (taken === count) break
+    end += char.length
+    taken += 1
+  }
+  return text.slice(0, end)
+}
+
+// The entry of a result of `length` characters with the result shortened:
+// its first characters, then a line that names its whole length.
+const shortened = (
+  entry: PromptEntry,
+  { stage, at }: NonNullable<PromptEntry['result']>,
+  length: number,
+  resultChars: number,
+): PromptEntry => ({
+  ...entry,
+  texts: entry.texts.flatMap((text, index) =>
+    index === at
+      ? [
+          { ...text, text: firstChars(text.text, resultChars) },
+          person(
+            `(the result of ${stage} has ${length} characters, and these are its first ${resultChars}; \`get_task\` returns it whole)`,
+          ),
+        ]
+      : [text],
+  ),
+})
+
 /**
- * The prompt of its parts. Each text below the level `person` stands
- * between marks with a token made for this prompt.
+ * The parts as a prompt of at most `limits.chars` characters holds them. A
+ * prompt above that is cut in two steps, which stop as soon as it fits.
+ * The first leaves out updates, the oldest first. One line, the first of
+ * their part, then says how many were left out, the updates that were not
+ * read among them. Why the first: an update that was not read has no place
+ * among the entries. A step that would not make the prompt smaller leaves
+ * out nothing. Why: the line can be longer than the one update that it
+ * stands for. The second shortens the results that no person wrote,
+ * the longest first, and of two of one length the one that the definition
+ * names first. A result
+ * keeps its first `limits.resultChars` characters, and a line after them
+ * names its whole length. A result that this would not make smaller stays
+ * whole. Nothing else is cut, so a prompt can stay above the limit. `shown`
+ * gives a text as the prompt shows it.
  */
-export const promptOf = (parts: ReadonlyArray<PromptPart>) =>
+const fitted = (
+  parts: ReadonlyArray<PromptPart>,
+  shown: (text: PromptText) => string,
+  limits: PromptLimits,
+): ReadonlyArray<PromptPart> => {
+  // The characters that texts take, each with the blank line before it.
+  // Why the marks alone are shown: the text itself is not copied.
+  const sizeOf = (texts: ReadonlyArray<PromptText>) =>
+    texts.reduce(
+      (sum, text) =>
+        sum + charsOf(text.text) + charsOf(shown({ ...text, text: '' })) + 2,
+      0,
+    )
+  const lineSize = (count: number) =>
+    count === 0 ? 0 : sizeOf(leftOut(count).texts)
+  // Why two less: no blank line stands before the first heading.
+  let size = -2
+  for (const { heading, entries, olderUpdates = 0 } of parts) {
+    size += sizeOf([person(`# ${heading}`)]) + lineSize(olderUpdates)
+    for (const { texts } of entries) size += sizeOf(texts)
+  }
+  // A part with the line for the updates that it leaves out.
+  const withLine = (
+    heading: string,
+    kept: ReadonlyArray<PromptEntry>,
+    left: number,
+  ) => ({ heading, entries: left === 0 ? kept : [leftOut(left), ...kept] })
+  const whole = size
+  let withoutUpdates = parts.map(({ heading, entries, olderUpdates = 0 }) => {
+    let left = olderUpdates
+    const kept = entries.filter((entry) => {
+      if (entry.update !== true || size <= limits.chars) return true
+      size += lineSize(left + 1) - lineSize(left) - sizeOf(entry.texts)
+      left += 1
+      return false
+    })
+    return withLine(heading, kept, left)
+  })
+  if (size >= whole) {
+    size = whole
+    withoutUpdates = parts.map(({ heading, entries, olderUpdates = 0 }) =>
+      withLine(heading, entries, olderUpdates),
+    )
+  }
+  if (size <= limits.chars) return withoutUpdates
+  // Why `sort` alone: it keeps the order of results of one length.
+  const longestFirst = withoutUpdates
+    .flatMap(({ entries }) => entries)
+    .flatMap((entry) =>
+      entry.result === undefined
+        ? []
+        : [
+            {
+              entry,
+              result: entry.result,
+              length: charsOf(entry.texts[entry.result.at]?.text ?? ''),
+            },
+          ],
+    )
+    .sort((one, other) => other.length - one.length)
+  const cut = new Map<PromptEntry, PromptEntry>()
+  for (const { entry, result, length } of longestFirst) {
+    if (size <= limits.chars) break
+    const short = shortened(entry, result, length, limits.resultChars)
+    const saved = sizeOf(entry.texts) - sizeOf(short.texts)
+    if (saved <= 0) continue
+    size -= saved
+    cut.set(entry, short)
+  }
+  return withoutUpdates.map(({ heading, entries }) => ({
+    heading,
+    entries: entries.map((entry) => cut.get(entry) ?? entry),
+  }))
+}
+
+/**
+ * The prompt of its parts, cut to its limits. Each text below the level
+ * `person` stands between marks with a token made for this prompt. It lists
+ * the events of the entries that it holds, those of a shortened result
+ * among them, and none of an update that it left out.
+ */
+export const promptOf = (
+  parts: ReadonlyArray<PromptPart>,
+  limits: PromptLimits = promptLimits,
+) =>
   Effect.sync((): Prompt => {
     const shown = shownWith(newToken())
-    const text = parts
-      .map(({ heading, texts }) =>
-        [`# ${heading}`, ...texts.map(shown)].join('\n\n'),
+    const kept = fitted(parts, shown, limits)
+    const text = kept
+      .map(({ heading, entries }) =>
+        [
+          `# ${heading}`,
+          ...entries.flatMap(({ texts }) => texts.map(shown)),
+        ].join('\n\n'),
       )
       .join('\n\n')
     const events = new Map<number, string>()
-    for (const part of parts) {
-      for (const { position, cursor } of part.events) {
-        events.set(position, cursor)
+    for (const { entries } of kept) {
+      for (const entry of entries) {
+        for (const { position, cursor } of entry.events) {
+          events.set(position, cursor)
+        }
       }
     }
     return {

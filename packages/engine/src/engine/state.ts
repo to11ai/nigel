@@ -16,6 +16,7 @@ export type DecisionReason =
   | 'max_visits'
   | 'expression_error'
   | 'removed_content'
+  | 'prompt_too_large'
   | 'gate_expired'
   | 'budget_time'
   | 'needed_task_cancelled'

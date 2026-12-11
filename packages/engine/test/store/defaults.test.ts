@@ -238,6 +238,18 @@ test('the end of the output of a failed action in a prompt is the one of the tab
   )
 })
 
+test('the limit of a prompt and what a shortened result keeps are the ones of the table of default numbers', () => {
+  const { chars, resultChars } = defaults.prompt
+  expect(defaultOf('Text given to a fresh session')).toMatch(
+    new RegExp(`^${chars.toLocaleString('en-US')} characters with its marks,`),
+  )
+  expect(
+    defaultOf('What a result keeps that a prompt above its limit shortens'),
+  ).toMatch(
+    new RegExp(`^its first ${resultChars.toLocaleString('en-US')} characters,`),
+  )
+})
+
 test('one comment is the one of the table of default numbers', () => {
   expect(defaultOf('One comment')).toBe(
     `${defaults.comment.textBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
