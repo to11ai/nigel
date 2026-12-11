@@ -332,6 +332,21 @@ describe('the type of a join', () => {
     ).toEqual([])
   })
 
+  test.each([
+    '(true ? {"a": result.steps} : {"b": result.other})[task.labels[0]]',
+    '[{"a": result.steps}, {"b": result.other}][task.visits.plan][task.labels[0]]',
+  ])(
+    'the values of several maps read at a key that is not written are joined: %s',
+    async (read) => {
+      const problems = await passes(`${read}.all(t, t != null && t.url > 3)`)
+      expect(problems.map(({ code }) => code)).toEqual(['type_mismatch'])
+      expect(problems[0]?.message).toMatch(/"url" is a text/u)
+      expect(
+        await found(`${read}.all(t, t != null && has(t.file) && t.file != "")`),
+      ).toEqual([])
+    },
+  )
+
   test('the values of maps in a map, each read at a key that is not written, are joined', async () => {
     const map = '{"a": {"x": result.steps, "y": result.other}}'
     const read = `${map}[task.labels[0]][task.labels[1]]`

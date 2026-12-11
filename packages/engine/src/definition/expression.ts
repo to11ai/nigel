@@ -537,6 +537,23 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     text: string | undefined,
   ): Values => {
     const found: Array<Value> = []
+    // A key that is not written reads the values of every map here. Why a
+    // join of its own: where there are several maps, such as the sides of
+    // `? :`, their values meet at this read, and each map joins only its
+    // own values.
+    const maps = values.filter(
+      (value): value is Extract<Value, { readonly kind: 'map' }> =>
+        value.kind === 'map',
+    )
+    const across = step.kind === 'index' && maps.length > 1
+    if (across) {
+      const id = forms++
+      const given = maps.flatMap((map) =>
+        map.entries.map(([, each]) => [each, undefined] as const),
+      )
+      join(id, given)
+      found.push(...given.flatMap(([each]) => sideOf(each, id, undefined)))
+    }
     for (const value of values) {
       switch (value.kind) {
         case 'chain': {
@@ -584,7 +601,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           break
         case 'map': {
           // A macro walks the keys, which no read gives.
-          if (step.kind === 'each') break
+          if (step.kind === 'each' || across) break
           const named =
             step.kind === 'field'
               ? value.entries.find(([key]) => key === step.name)
