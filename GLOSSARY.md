@@ -176,11 +176,19 @@ _Avoid_: closed, stopped
 Said of an attempt: the engine knows that nothing of it still executes, because its runner reported or confirmed its end, its lease ran out, or its runner is gone. An attempt that a move or a cancel ended is not over yet.
 _Avoid_: done, finished
 
+**Succeeded**:
+Said of a run: it handed in a result that the engine took, whatever the result says. Whether its stage passed is the verdict.
+_Avoid_: passed, for a run
+
+**Failed**:
+Said of a run: it ended without a result. Its stage gets no verdict, and the task needs a decision.
+_Avoid_: failed, for a command that exited with another code than 0, or for a stage that did not pass
+
 **Lost attempt**:
 An attempt that the engine ended because its lease ran out or its runner was gone.
 
 **Give-back**:
-A runner that stops hands a run back before the run has ended. The run is queued again, and no lost attempt is counted.
+A runner hands a run back before the run has ended: when the runner stops, and when it cannot carry out a redirect in the session of the run. The run is queued again, and no lost attempt is counted.
 _Avoid_: release, except in the name of the event
 
 **Session**:
@@ -190,12 +198,27 @@ One conversation of a harness with its model, with everything that the agent rea
 What a harness sent its adapter, before the translation into events, kept as one object for each attempt.
 _Avoid_: log
 
+**Output**:
+What the commands of an attempt wrote to their output and their error output.
+_Avoid_: log, for output; output, for the result of a stage
+
+**Result file**:
+The file into which the command of an action writes its result as a JSON object.
+
 **Turn**:
 One stretch of work of an agent in its session: from a message to the agent until the agent stops and hands control back.
 _Avoid_: round, which belongs to a loop
 
 **Steering message**:
 A text that the engine writes for a live attempt, with answers, a comment or a redirect. Its runner hands it to the session.
+
+**Comment**:
+A text that a person writes on a task. It closes no question and no gate.
+_Avoid_: note, message
+
+**Redirect**:
+A new instruction of an owner for the agent of a run. It interrupts the turn, and the agent goes on in the same session with the instruction.
+_Avoid_: steer, interrupt, for the instruction
 
 **Reminder**:
 The message that a runner sends once when a turn ended without a result and without a question.
