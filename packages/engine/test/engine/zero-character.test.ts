@@ -17,6 +17,7 @@ import { runnerGone } from '../../src/runs/leases.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
@@ -336,6 +337,84 @@ describe('a zero character in text that enters the engine', () => {
           })
           const { errors } = refused as Rejected
           assert.strictEqual(errors[0]?.path, '/plan')
+          assert.match(String(errors[0]?.message), /zero character/u)
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a JSON value of an owner for the character, also when it is too large',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles(yield* fixtureFiles)
+          const { id: task } = yield* createTask(newTask(project))
+          yield* report(yield* claimed, {
+            state: 'failed',
+            reason: 'setup_failed',
+          })
+          const before = yield* countOf(task)
+          // A text that is as long as one result may be, so that the value
+          // around it is too large.
+          const large = 'x'.repeat(defaults.run.resultBytes)
+          const signal = (text: string) =>
+            refusalOf(
+              signalGate({
+                task,
+                gate: 'merged',
+                digest: 'sha256:0',
+                payload: { text },
+                ...who,
+                board: 'api',
+                shown: 'client',
+              }),
+            )
+          const byHand = (plan: string) =>
+            refusalOf(
+              handInResult({
+                task,
+                stage: 'plan',
+                result: { plan },
+                comment: 'Found in the CI log of the branch.',
+                actor: alice,
+              }),
+            )
+          // Why the value alone first: it shows that the size is a fault of
+          // its own, which the character then answers before.
+          const payloadSize = yield* signal(large)
+          assert.deepInclude(payloadSize, {
+            _tag: 'TaskRefusedError',
+            input: 'payload',
+          })
+          assert.match(String((payloadSize as Error).message), /larger than/u)
+          const payloadBoth = yield* signal(`${large}${zero}`)
+          assert.deepInclude(payloadBoth, {
+            _tag: 'TaskRefusedError',
+            input: 'payload',
+          })
+          assert.match(
+            String((payloadBoth as Error).message),
+            /the text at \/text holds a zero character/u,
+          )
+          const resultSize = yield* byHand(large)
+          assert.deepInclude(resultSize, {
+            _tag: 'TaskRefusedError',
+            input: 'result',
+          })
+          const [size] = (resultSize as Rejected).errors
+          assert.strictEqual(size?.path, '/')
+          assert.match(String(size?.message), /larger than/u)
+          const resultBoth = yield* byHand(`${large}${zero}`)
+          assert.deepInclude(resultBoth, {
+            _tag: 'TaskRefusedError',
+            input: 'result',
+          })
+          const { errors } = resultBoth as Rejected
+          assert.deepStrictEqual(
+            errors.map(({ path }) => path),
+            ['/plan'],
+          )
           assert.match(String(errors[0]?.message), /zero character/u)
           assert.strictEqual(yield* countOf(task), before)
         }),
