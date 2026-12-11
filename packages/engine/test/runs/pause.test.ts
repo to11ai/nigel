@@ -599,6 +599,52 @@ describe('an answer that crosses the report of a pause', () => {
   )
 })
 
+describe('a waiting run that kept a valid result', () => {
+  // A task whose run asked and then handed in a valid result, with its
+  // question still open.
+  const kept = Effect.gen(function* () {
+    const { task, attempt } = yield* asking('Which port?')
+    assert.deepInclude(
+      yield* call(attempt, 'submit_result', {
+        result: { plan: 'Listen on 8080.' },
+      }),
+      { ok: true },
+    )
+    return { task, attempt }
+  })
+
+  it.effect('is not paused by a report of the runner', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { attempt } = yield* kept
+        assert.deepInclude(
+          yield* Effect.flip(
+            pauseAttempt({ ...attempt, activeMs: 0, reason: 'warm_period' }),
+          ),
+          { _tag: 'PauseRefusedError', why: 'not_waiting' },
+        )
+      }),
+    ),
+  )
+
+  it.effect('succeeds with its result when its lease runs out', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* kept
+        const from = yield* countOf(task)
+        yield* passing('2 minutes')
+        const [expired] = yield* writtenFrom(task, from)
+        assert.deepInclude(expired, { type: 'run.lease_expired' })
+        assert.deepInclude(expired?.payload, { outcome: 'succeeded' })
+        assert.deepInclude(yield* runRowOf(attempt.run), {
+          state: 'succeeded',
+          lost_attempts: 0,
+        })
+      }),
+    ),
+  )
+})
+
 describe('a move and a cancel', () => {
   for (const [named, end] of [
     ['a move', (task: string) => moveTask({ task, stage: 'plan', ...byAlice })],

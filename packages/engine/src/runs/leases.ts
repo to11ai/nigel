@@ -215,7 +215,7 @@ const endLease = Effect.fnUntraced(function* (
             state = case when $6 then 'succeeded'
                          when $4 and lost_attempts + 1 < $5 then 'queued'
                          else 'failed' end
-      where id = $1 and attempt = $2 and state = 'running'
+      where id = $1 and attempt = $2 and state in ('running', 'waiting')
         and ${condition}
       returning state, reported_ms, usage`,
     [id, attempt, bound, repeatable, defaults.lease.lostAttempts, kept],

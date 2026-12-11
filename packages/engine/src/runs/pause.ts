@@ -62,18 +62,20 @@ export const pauseAttempt = runnerInput(AttemptPause, (pause) =>
 )
 
 /**
- * Whether the live attempt of the run still waits: its run waits, or it
- * runs again while the message of the answers that ended the wait is not
- * confirmed and it keeps no valid result. Why the second case: an answer
- * can cross the end of the warm period, and the attempt did no work since
- * it waited.
+ * Whether the live attempt of the run still waits: it keeps no valid result,
+ * and its run waits, or runs again while the message of the answers that
+ * ended the wait is not confirmed. Why a result rules it out: a result wins
+ * over a question, so a run that kept one ends with it. Why the second
+ * case: an answer can cross the end of the warm period, and the attempt did
+ * no work since it waited.
  */
 export const stillWaits = Effect.fnUntraced(function* (
   context: TaskContext,
   run: LockedRun,
 ) {
+  if (run.result !== null) return false
   if (run.state === 'waiting') return true
-  if (run.state !== 'running' || run.result !== null) return false
+  if (run.state !== 'running') return false
   const [unconfirmed] = yield* context.tx.query(
     `select 1 from steering
       where run = $1 and kind = 'answers' and delivered_at is null
