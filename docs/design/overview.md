@@ -23,7 +23,7 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 - Scorers, benchmarks and self-improvement.
 - Plug-ins for other automation tools. A step without a model runs a command in the first version, or from 0.3 calls one tool of a connector.
 - Sandbox providers beyond local and Docker. The warm pool and one provider with snapshots come with 0.4. Hosted services (E2B, Daytona, Vercel Sandbox, Unikraft Cloud) and Kubernetes follow, and so does a hosted agent service such as Claude Managed Agents (see [Where a run executes](runs-and-sandboxes.md#where-a-run-executes)).
-- What 0.4 adds for speed and scale: kept sandboxes, worktrees, stages that share a session, stages that run at the same time, processes inside a process, packs, and plug-ins from packages (see [Milestones](../roadmap.md#milestones)).
+- What 0.4 adds for speed and scale: kept sandboxes, worktrees, stages that share a session, stages that run at the same time, processes inside a process, and packs (see [Milestones](../roadmap.md#milestones)).
 - Connectors for outside systems other than GitHub and Slack. Generic webhooks come next.
 - A second implementation of the Access part of a connector. GitHub is the only one, so the signature of that part stays open until a second code host has been sketched against its duties.
 - Tool servers that take only the sign-in of a person. A connector can keep and renew a grant for a tool server (see [Plug-in interfaces](plug-ins.md#plug-in-interfaces)).

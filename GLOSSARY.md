@@ -212,6 +212,37 @@ The process that forwards the model requests of a harness and holds the model cr
 **Proxy**:
 The process on a runner that all outbound traffic of a sandbox passes. It refuses hosts that are not allowed, and it adds credentials outside the sandbox.
 
+### Plug-ins
+
+**Plug-in**:
+A part of nigel that can be exchanged and that a definition names by its name: a harness adapter, a sandbox provider, a connector or a board. Every plug-in lives in the repository of nigel.
+_Avoid_: extension, integration
+
+**Adapter**:
+The plug-in that drives one kind of harness.
+_Avoid_: driver
+
+**Sandbox provider**:
+The plug-in that creates the sandboxes of one kind, for example a folder on the runner or a container.
+_Avoid_: provider alone, where the model provider could be meant
+
+**Model provider**:
+The company whose service answers the model requests of a harness.
+
+**Capability**:
+What a plug-in declares that it can do. It is true only when it works.
+
+**Fake**:
+An adapter or a sandbox provider that does what a script says, with no model and no real process.
+
+**ACP wrapper**:
+The program that makes one harness speak the Agent Client Protocol.
+_Avoid_: wrapper alone
+
+**Process guard**:
+The small process under which the `local` provider starts each process of a run. It ends them when the runner is gone.
+_Avoid_: guard alone, which is a part of an expression
+
 ### People and outside systems
 
 **Connector**:
