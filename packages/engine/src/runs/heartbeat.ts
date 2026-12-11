@@ -2,24 +2,28 @@
 // Heartbeat and steering messages in
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { DateTime, Effect } from 'effect'
+import { DateTime, Effect, Schema } from 'effect'
 import { holdsZero } from '../definition/words.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { Name } from '../store/input.ts'
 import { NotFoundError } from '../store/not-found.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { AttemptRefusedError, RunnerInputError } from './errors.ts'
 import { checkAttempt, type LockedRun } from './fence.ts'
+import { runnerInput } from './input.ts'
+
+const AttemptBeat = Schema.Struct({
+  run: Name.run,
+  attempt: Schema.Number,
+  /** The active time of the attempt so far, in milliseconds. */
+  activeMs: Schema.Number,
+  /** The ids of the steering messages that the runner carried out. */
+  confirmed: Schema.optional(Schema.Array(Schema.Number)),
+})
 
 /** An attempt that a heartbeat names. */
-export interface AttemptBeat {
-  readonly run: string
-  readonly attempt: number
-  /** The active time of the attempt so far, in milliseconds. */
-  readonly activeMs: number
-  /** The ids of the steering messages that the runner carried out. */
-  readonly confirmed?: ReadonlyArray<number>
-}
+export type AttemptBeat = typeof AttemptBeat.Type
 
 /** A steering message that a heartbeat answers for a live attempt. */
 export interface SteeringMessage {
@@ -29,10 +33,12 @@ export interface SteeringMessage {
   readonly text: string
 }
 
-export interface Heartbeat {
+const Heartbeat = Schema.Struct({
   /** Each attempt that the runner holds. */
-  readonly attempts: ReadonlyArray<AttemptBeat>
-}
+  attempts: Schema.Array(AttemptBeat),
+})
+
+export type Heartbeat = typeof Heartbeat.Type
 
 /**
  * What a heartbeat answers for an attempt: alive, or not alive with the
@@ -66,7 +72,7 @@ export type Liveness =
  * there and an attempt that never started fail the whole heartbeat before it
  * renews anything.
  */
-export const heartbeat = (beat: Heartbeat) =>
+export const heartbeat = runnerInput(Heartbeat, (beat) =>
   Effect.gen(function* () {
     for (const { activeMs, confirmed = [] } of beat.attempts) {
       if (!Number.isSafeInteger(activeMs) || activeMs < 0) {
@@ -146,7 +152,8 @@ export const heartbeat = (beat: Heartbeat) =>
       )
     }
     return beat.attempts.map((one) => answers.get(one) as Liveness)
-  })
+  }),
+)
 
 // Marks the messages of the run that the runner confirmed, that were handed
 // and that are not delivered yet, and appends `steering.delivered` with their

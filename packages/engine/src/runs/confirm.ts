@@ -2,22 +2,26 @@
 // runner confirms the end in
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import { readState } from '../engine/state.ts'
 import { walk } from '../engine/walk.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf } from '../store/event-types.ts'
+import { Name } from '../store/input.ts'
 import { NotFoundError } from '../store/not-found.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { RunnerInputError } from './errors.ts'
 import { liveAttempt, lockRun, taskOfRun } from './fence.ts'
+import { runnerInput } from './input.ts'
 
-export interface AttemptOver {
-  readonly run: string
-  readonly attempt: number
+const AttemptOver = Schema.Struct({
+  run: Name.run,
+  attempt: Schema.Number,
   /** The active time of the whole attempt in milliseconds. */
-  readonly activeMs: number
-}
+  activeMs: Schema.Number,
+})
+
+export type AttemptOver = typeof AttemptOver.Type
 
 /** What a confirmation answers. */
 export interface OverReply {
@@ -40,7 +44,7 @@ export interface OverReply {
  * time that does not fit is a `RunnerInputError`, and a run that is not
  * there or an attempt that never started a `NotFoundError`.
  */
-export const confirmOver = (over: AttemptOver) =>
+export const confirmOver = runnerInput(AttemptOver, (over) =>
   Effect.gen(function* () {
     if (!Number.isSafeInteger(over.activeMs) || over.activeMs < 0) {
       return yield* new RunnerInputError({
@@ -99,7 +103,8 @@ export const confirmOver = (over: AttemptOver) =>
         return { held: confirmed !== undefined, keep } satisfies OverReply
       }),
     )
-  })
+  }),
+)
 
 /**
  * Makes an attempt that a change ended over, in the change of its task: the
