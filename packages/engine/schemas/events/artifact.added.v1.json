@@ -54,6 +54,46 @@
         "document"
       ],
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The title of the artifact."
+        },
+        "path": {
+          "type": "string",
+          "description": "The name of the file among the files of its task: a path relative to the workspace."
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The SHA-256 of the bytes of the file, in hex."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The bytes of the file."
+        },
+        "stage": {
+          "type": "string",
+          "description": "The stage that kept the file."
+        },
+        "replaces": {
+          "type": "string",
+          "pattern": "^e[0-9a-z]+\\.[0-9a-f]{8}$",
+          "description": "The cursor of the file of the same path that this file takes the place of. Left out for the first file of a path."
+        }
+      },
+      "required": [
+        "path",
+        "digest",
+        "size",
+        "stage"
+      ],
+      "additionalProperties": false
     }
   ]
 }

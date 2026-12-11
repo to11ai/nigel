@@ -137,12 +137,12 @@ describe('the registry of event types', () => {
     ).toBe(true)
   })
 
-  test('holds artifact.added: a link that can have a title, or a document that has one', () => {
+  test('holds artifact.added: a link that can have a title, a document that has one, or a file', () => {
     const { payload, ...entry } = eventTypes['artifact.added']
     expect(entry).toEqual({
       class: 'process',
       v: 1,
-      content: ['title', 'url', 'document'],
+      content: ['title', 'url', 'document', 'path', 'digest'],
       references: ['document'],
       endsAttempt: false,
     })
@@ -176,6 +176,25 @@ describe('the registry of event types', () => {
     expect(fits({ title: 'Plan' })).toBe(false)
     expect(fits({ document: { digest: 'x', size: 0 } })).toBe(false)
     expect(fits({ document: { ...document, size: -1 } })).toBe(false)
+    const file = {
+      path: 'out/report.pdf',
+      digest: document.digest,
+      size: 7,
+      stage: 'implement',
+    }
+    expect(fits(file)).toBe(true)
+    expect(fits({ ...file, title: 'Report', replaces: 'e1a.0123abcd' })).toBe(
+      true,
+    )
+    for (const wrong of [
+      { ...file, digest: 'x' },
+      { ...file, size: -1 },
+      { ...file, size: 1.5 },
+      { ...file, replaces: 'out/report.pdf' },
+      { path: file.path, digest: file.digest, size: 7 },
+    ]) {
+      expect(fits(wrong), JSON.stringify(wrong)).toBe(false)
+    }
   })
 
   test('holds run.started, whose one member names the runner', () => {

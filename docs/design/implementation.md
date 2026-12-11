@@ -264,6 +264,8 @@ type DecisionReason =
 
 `condition.evaluated` names the key of the stage that holds its expression: `when`, `passes` or `stops`, or `with` together with the variable, for a value of `with` that a claim cannot work out. An event with `with` holds the fault and no value, because it is written for a fault only (see [The event contract](tasks-and-process.md#the-event-contract)).
 
+`artifact.added` has three forms, and never two of them in one event: a link (`url`), a document (`document`, a reference to stored content) and a file. A link can have a `title`, and a document has one. A file has `path`, `digest`, `size` and `stage`, an optional `title`, and `replaces` when it takes the place of the file of its path. `path` is the name of the file among the files of its task, `digest` the SHA-256 of its bytes in hex, `size` its bytes, `stage` the stage that kept it, and `replaces` the cursor of the file that it takes the place of. The title, the URL, the reference, the path and the digest are content, and a removal empties them. The size, the stage and `replaces` are structure, so the removal event keeps them (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
+
 The reason of a failed run comes from the closed list after `run_failed:`, which the code holds in one place ([`src/runs/reasons.ts`](../../packages/engine/src/runs/reasons.ts)). The runner API refuses another reason, and nothing is written. The payload schema of `run.ended` holds a pattern for a reason and no list, so a later release adds a reason without a new version of the event. **Why.** The reason never comes from text that a model wrote, and a decision of a person reads it. A run that succeeded has no reason, except a result by hand, which has the reason `by_hand` (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
 An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false. An expression that passes one of its limits fails in the same way.
@@ -326,7 +328,10 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | A queued run that no runner can execute: the task needs a decision after (from 0.2) | 30 min |
 | Open questions of one run | 30 |
 | Artifacts of one run | 20 |
-| One file that an agent attaches | 10 MB |
+| One file of a task | 100 MB |
+| The files of one task together | 1 GB |
+| The paths of one task | 200 |
+| The path of one file | 500 bytes, counted as the bytes of its UTF-8 form |
 | Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
 | One tool call event | 16 KB; longer arguments are cut, and a mark says so |
 | Events in one batch of a runner | 500 |

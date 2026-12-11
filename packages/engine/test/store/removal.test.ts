@@ -5,6 +5,7 @@ import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
+import { callTool } from '../../src/runs/tool-call.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import {
   Database,
@@ -1335,6 +1336,54 @@ describe('a removal of follow_up.added', () => {
           assert.deepInclude(thread.at(-1), {
             type: 'follow_up.added',
             payload: { ...followUp, stage: 'plan' },
+          })
+        }),
+      ),
+  )
+})
+
+describe('a removal of artifact.added with a file', () => {
+  it.effect(
+    'leaves its path, its title and its digest in no table, and keeps its size, its stage and the file that it replaced',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const path = 'out/[REDACTED:sk-secret].txt'
+          const title = 'The key [REDACTED:sk-secret]'
+          const digest = 'd1ce'.repeat(16)
+          const { task } = yield* createProjectAndTask
+          const attempt = yield* claimed
+          const attach = (id: string, file: { digest: string; size: number }) =>
+            callTool({
+              ...attempt,
+              id,
+              tool: 'add_artifact',
+              arguments: { path, title },
+              file,
+            })
+          yield* attach('first', { digest: 'a'.repeat(64), size: 1 })
+          yield* attach('second', { digest, size: 7 })
+          const thread = yield* readThread(yield* Database, task)
+          const [first, second] = thread.filter(
+            ({ type }) => type === 'artifact.added',
+          )
+          for (const text of [path, title, digest]) {
+            assert.include(yield* tablesHolding(owner, text), 'events', text)
+          }
+          yield* removePayload(task, second?.cursor ?? '', 'A secret.', alice)
+          assert.deepStrictEqual(yield* tablesHolding(owner, digest), [])
+          // The file that it replaced holds the same path and title.
+          yield* removePayload(task, first?.cursor ?? '', 'A secret.', alice)
+          for (const text of [path, title]) {
+            assert.deepStrictEqual(yield* tablesHolding(owner, text), [], text)
+          }
+          const removed = withStructure(
+            yield* readThread(yield* Database, task),
+          ).find(({ cursor }) => cursor === second?.cursor)
+          assert.deepInclude(removed?.payload, {
+            size: 7,
+            stage: 'plan',
+            replaces: first?.cursor,
           })
         }),
       ),

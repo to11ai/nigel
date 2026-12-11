@@ -31,6 +31,7 @@ export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
       'key',
       'events',
       'id',
+      'file',
       'confirmed',
     ]),
     event: Schema.optionalKey(Schema.Int),

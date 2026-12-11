@@ -1,12 +1,14 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
+import { engine } from '../../src/engine/enter.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { withTask } from '../../src/store/with-task.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -802,6 +804,377 @@ describe('add_artifact', () => {
   )
 })
 
+// The files of these tests: the digest of the bytes of a file, made of a
+// number, and the sizes in bytes.
+const digestOf = (n: number) => n.toString(16).padStart(64, '0')
+const MB = 1024 * 1024
+
+let attached = 0
+
+// Calls `add_artifact` as the runner does: with the file that it read for
+// the path of the agent, when it read one.
+const attach = (
+  of: { readonly run: string; readonly attempt: number },
+  args: unknown,
+  file?: { readonly digest: string; readonly size: number },
+) =>
+  callTool({
+    run: of.run,
+    attempt: of.attempt,
+    id: `attach-${++attached}`,
+    tool: 'add_artifact',
+    arguments: args,
+    ...(file === undefined ? {} : { file }),
+  })
+
+// Appends a file for each path, as the files that the stage `plan` declares:
+// with no run, by the engine.
+const declaredFiles = (
+  task: string,
+  files: ReadonlyArray<{
+    readonly path: string
+    readonly digest: string
+    readonly size: number
+  }>,
+) =>
+  withTask(task, ({ append }) =>
+    Effect.forEach(files, (file) =>
+      append({
+        type: 'artifact.added',
+        payload: { ...file, stage: 'plan' },
+        actor: engine,
+        trust: 'agent',
+      }),
+    ),
+  )
+
+const attachedOk = { ok: true, message: 'The artifact is attached.' } as const
+
+describe('add_artifact with a path', () => {
+  it.effect(
+    'appends artifact.added with the file that the runner read, and a later file of its path names the file that it replaces',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const from = yield* countOf(task)
+          const pdf = { digest: digestOf(1), size: 1234 }
+          const video = { digest: digestOf(2), size: 100 * MB }
+          const newer = { digest: digestOf(3), size: 99 }
+          for (const [args, file] of [
+            [{ path: 'out/report.pdf', title: 'The report' }, pdf],
+            [{ path: 'out/video.mp4' }, video],
+            [{ path: 'out/report.pdf' }, newer],
+          ] as const) {
+            assert.deepStrictEqual(
+              yield* attach(attempt, args, file),
+              attachedOk,
+            )
+          }
+          const written = yield* writtenFrom(task, from)
+          const [first] = (yield* readThread(yield* Database, task)).slice(from)
+          const ofRun = {
+            type: 'artifact.added',
+            actor: builder,
+            trust: 'agent',
+            run: attempt.run,
+            attempt: 1,
+          } as const
+          assert.deepStrictEqual(written, [
+            {
+              ...ofRun,
+              payload: {
+                title: 'The report',
+                path: 'out/report.pdf',
+                ...pdf,
+                stage: 'implement',
+              },
+            },
+            {
+              ...ofRun,
+              payload: { path: 'out/video.mp4', ...video, stage: 'implement' },
+            },
+            {
+              ...ofRun,
+              payload: {
+                path: 'out/report.pdf',
+                ...newer,
+                stage: 'implement',
+                replaces: first?.cursor,
+              },
+            },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a path that breaks a rule, a path for which the runner read no file and a file above 100 MB, and appends nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          const file = { digest: digestOf(1), size: 1 }
+          const rules = [
+            [
+              ['/etc/passwd', '/'],
+              'The path is relative to the workspace: it does not start with /.',
+            ],
+            [['..', 'out/../secret', '../out'], 'The path holds no part `..`.'],
+            [['.', './out', 'out/./a'], 'The path holds no part `.`.'],
+            [
+              ['', 'out//a', 'out/'],
+              'The path holds no empty part: no two / in a row and no / at its end.',
+            ],
+          ] as const
+          for (const [paths, message] of rules) {
+            for (const path of paths) {
+              assert.deepStrictEqual(
+                yield* attach(attempt, { path }, file),
+                { ok: false, fault: 'arguments', message },
+                path,
+              )
+            }
+          }
+          // 251 characters, and 501 bytes.
+          assert.deepStrictEqual(
+            yield* attach(attempt, { path: `${'é'.repeat(250)}a` }, file),
+            {
+              ok: false,
+              fault: 'limit',
+              message:
+                'A path holds at most 500 bytes, counted in its UTF-8 form.',
+            },
+          )
+          assert.deepStrictEqual(
+            yield* attach(attempt, { path: 'out/missing.pdf' }),
+            {
+              ok: false,
+              fault: 'arguments',
+              message:
+                'The runner read no file at the path. Name a regular file that you made in the workspace.',
+            },
+          )
+          assert.deepStrictEqual(
+            yield* attach(
+              attempt,
+              { path: 'out/large.bin' },
+              { digest: digestOf(2), size: 100 * MB + 1 },
+            ),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'One file holds at most 100 MB.',
+            },
+          )
+          // A link and a path, and neither.
+          for (const args of [
+            { url: 'https://acme.example/a', path: 'out/a' },
+            { title: 'A file' },
+          ]) {
+            assert.deepStrictEqual(yield* attach(attempt, args, file), {
+              ok: false,
+              fault: 'arguments',
+              message:
+                'add_artifact takes url, which holds a link, or path, which names a file that you made in the workspace, and an optional title',
+            })
+          }
+          assert.strictEqual(yield* countOf(task), before)
+          // 500 bytes are taken.
+          assert.deepStrictEqual(
+            yield* attach(attempt, { path: 'é'.repeat(250) }, file),
+            attachedOk,
+          )
+        }),
+      ),
+  )
+
+  it.effect('counts a file among the artifacts of its run', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* claimedImplement
+        for (let n = 1; n <= 19; n++) {
+          yield* call(attempt, 'add_artifact', {
+            url: `https://acme.example/${n}`,
+          })
+        }
+        const file = { digest: digestOf(1), size: 1 }
+        assert.deepStrictEqual(
+          yield* attach(attempt, { path: 'a' }, file),
+          attachedOk,
+        )
+        const full = yield* countOf(task)
+        assert.deepStrictEqual(yield* attach(attempt, { path: 'b' }, file), {
+          ok: false,
+          fault: 'limit',
+          message: 'A run attaches at most 20 artifacts.',
+        })
+        assert.strictEqual(yield* countOf(task), full)
+      }),
+    ),
+  )
+
+  it.effect(
+    'refuses a new path above 200 paths of the task, and still replaces a taken path',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const kept = yield* declaredFiles(
+            task,
+            Array.from({ length: 200 }, (_, n) => ({
+              path: `p${n + 1}`,
+              digest: digestOf(n + 1),
+              size: 1,
+            })),
+          )
+          const file = { digest: digestOf(1000), size: 1 }
+          const full = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* attach(attempt, { path: 'p201' }, file),
+            {
+              ok: false,
+              fault: 'limit',
+              message:
+                'A task holds at most 200 paths. Put a file under a path that it holds, or pack files into one.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), full)
+          assert.deepStrictEqual(
+            yield* attach(attempt, { path: 'p7' }, file),
+            attachedOk,
+          )
+          const thread = yield* readThread(yield* Database, task)
+          assert.deepInclude(thread.at(-1)?.payload, {
+            path: 'p7',
+            replaces: kept[6]?.cursor,
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a file above 1 GB of the task, and counts a replaced file and each digest once, and no removed file',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          // 1000 MB in ten files.
+          const kept = yield* declaredFiles(
+            task,
+            Array.from({ length: 10 }, (_, n) => ({
+              path: `f${n + 1}`,
+              digest: digestOf(n + 1),
+              size: 100 * MB,
+            })),
+          )
+          const over = {
+            ok: false,
+            fault: 'limit',
+            message:
+              'The files of a task hold at most 1 GB together. Attach a smaller file, or ask an owner to remove a file.',
+          } as const
+          // The file that it would replace still counts.
+          assert.deepStrictEqual(
+            yield* attach(
+              attempt,
+              { path: 'f1' },
+              { digest: digestOf(11), size: 24 * MB + 1 },
+            ),
+            over,
+          )
+          // Exactly 1 GB.
+          assert.deepStrictEqual(
+            yield* attach(
+              attempt,
+              { path: 'f1' },
+              { digest: digestOf(11), size: 24 * MB },
+            ),
+            attachedOk,
+          )
+          // The same bytes under another path count once.
+          assert.deepStrictEqual(
+            yield* attach(
+              attempt,
+              { path: 'copy' },
+              { digest: digestOf(2), size: 100 * MB },
+            ),
+            attachedOk,
+          )
+          const one = { digest: digestOf(12), size: 1 }
+          assert.deepStrictEqual(
+            yield* attach(attempt, { path: 'more' }, one),
+            over,
+          )
+          yield* removePayload(task, kept[2]?.cursor ?? '', 'Too large.', alice)
+          assert.deepStrictEqual(
+            yield* attach(attempt, { path: 'more' }, one),
+            attachedOk,
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'names no file in the place of a file whose newest event was removed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const cursorOfNewest = Effect.map(
+            readThread(yield* Database, task),
+            (thread) => thread.at(-1)?.cursor ?? '',
+          )
+          const payloadOfNewest = Effect.map(
+            readThread(yield* Database, task),
+            (thread) => thread.at(-1)?.payload,
+          )
+          const file = (n: number) => ({ digest: digestOf(n), size: 1 })
+          yield* attach(attempt, { path: 'out/a' }, file(1))
+          const first = yield* cursorOfNewest
+          yield* attach(attempt, { path: 'out/a' }, file(2))
+          assert.deepInclude(yield* payloadOfNewest, { replaces: first })
+          yield* removePayload(task, yield* cursorOfNewest, 'Wrong.', alice)
+          yield* attach(attempt, { path: 'out/a' }, file(3))
+          const third = yield* payloadOfNewest
+          assert.deepStrictEqual(third, {
+            path: 'out/a',
+            ...file(3),
+            stage: 'implement',
+          })
+          const thirdCursor = yield* cursorOfNewest
+          yield* attach(attempt, { path: 'out/a' }, file(4))
+          assert.deepInclude(yield* payloadOfNewest, { replaces: thirdCursor })
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a file of the runner whose digest or size has another form',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          for (const file of [
+            { digest: 'abc', size: 1 },
+            { digest: digestOf(1).toUpperCase().replace('0', 'A'), size: 1 },
+            { digest: digestOf(1), size: -1 },
+            { digest: digestOf(1), size: 1.5 },
+          ]) {
+            assert.deepInclude(
+              yield* Effect.flip(attach(attempt, { path: 'a' }, file)),
+              { _tag: 'RunnerInputError', input: 'file' },
+              JSON.stringify(file),
+            )
+          }
+          assert.strictEqual(yield* countOf(task), before)
+        }),
+      ),
+  )
+})
+
 describe('add_follow_up', () => {
   const followUp = {
     key: 'flaky-login-test',
@@ -1015,7 +1388,7 @@ describe('the engine tools', () => {
                 { url: 'https://a.example', file: 'x' },
               ],
               message:
-                'add_artifact takes url, which holds the link, and an optional title',
+                'add_artifact takes url, which holds a link, or path, which names a file that you made in the workspace, and an optional title',
             },
             {
               tool: 'add_follow_up',

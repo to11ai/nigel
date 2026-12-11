@@ -214,6 +214,18 @@ test('what the engine tools take is limited as the table of default numbers says
   )
 })
 
+test('the files of a task are limited as the table of default numbers says', () => {
+  const { fileBytes, taskFileBytes, paths, pathBytes } = defaults.tools
+  expect(defaultOf('One file of a task')).toBe(`${fileBytes / 1024 ** 2} MB`)
+  expect(defaultOf('The files of one task together')).toBe(
+    `${taskFileBytes / 1024 ** 3} GB`,
+  )
+  expect(defaultOf('The paths of one task')).toBe(`${paths}`)
+  expect(defaultOf('The path of one file')).toBe(
+    `${pathBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
+})
+
 test('the open tool calls of a prompt are the ones of the table of default numbers', () => {
   const { callChars, openCalls } = defaults.prompt
   expect(

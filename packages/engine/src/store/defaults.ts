@@ -72,11 +72,17 @@ export const defaults = {
   // text of one update in UTF-8, the artifacts that the tool attaches for
   // one run, the follow-ups of one task, the bytes of the key of one
   // follow-up and of its title in UTF-8, the questions that one run has
-  // open, and the bytes of the text of one question in UTF-8.
+  // open, and the bytes of the text of one question in UTF-8. Then the bytes
+  // of one file of a task, the bytes of the files of one task together, the
+  // paths of one task, and the bytes of one path in UTF-8.
   tools: {
     updates: 200,
     updateBytes: 64 * 1024,
     artifacts: 20,
+    fileBytes: 100 * 1024 * 1024,
+    taskFileBytes: 1024 * 1024 * 1024,
+    paths: 200,
+    pathBytes: 500,
     followUps: 50,
     keyBytes: 200,
     titleBytes: 500,
