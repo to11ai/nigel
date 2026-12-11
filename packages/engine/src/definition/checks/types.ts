@@ -267,13 +267,28 @@ function sideValues(
     : undefined
 }
 
-// The kind of a value in words, for a type of which something is known.
-const kindWords: Partial<Record<ValueShape['type'], string>> = {
-  text: 'a text',
-  integer: 'a whole number',
-  boolean: 'true or false',
-  list: 'a list',
-  object: 'a map',
+// The kind of a value in words, for a type of which something is known,
+// and the kind that it compares as: a whole number and a number with or
+// without a fraction are one.
+function kindOf(
+  shape: ValueShape,
+): { readonly words: string; readonly sort: string } | undefined {
+  switch (shape.type) {
+    case 'text':
+      return { words: 'a text', sort: 'text' }
+    case 'integer':
+      return { words: 'a whole number', sort: 'number' }
+    case 'boolean':
+      return { words: 'true or false', sort: 'boolean' }
+    case 'list':
+      return { words: 'a list', sort: 'list' }
+    case 'object':
+      return { words: 'a map', sort: 'map' }
+    default:
+      return shape.number === true
+        ? { words: 'a number', sort: 'number' }
+        : undefined
+  }
 }
 
 // A read below a join of lists or maps of a value whose type differs
@@ -321,12 +336,12 @@ function joinFaults(
             shape === undefined ? undefined : shapeAfter(shape, step),
           )
         }
-        const words = each.map((shape) =>
-          shape === undefined ? undefined : kindWords[shape.type],
+        const kinds = each.map((shape) =>
+          shape === undefined ? undefined : kindOf(shape),
         )
-        const first = words.findIndex((word) => word !== undefined)
-        const other = words.findIndex(
-          (word) => word !== undefined && word !== words[first],
+        const first = kinds.findIndex((kind) => kind !== undefined)
+        const other = kinds.findIndex(
+          (kind) => kind !== undefined && kind.sort !== kinds[first]?.sort,
         )
         if (first === -1 || other === -1) continue
         const name = writtenBelow(rest.slice(0, index)).replace(
@@ -338,7 +353,7 @@ function joinFaults(
           return text === undefined ? 'one side' : quoted(text)
         }
         messages.add(
-          `${name === '' ? 'the values are' : `the field ${quoted(name)} is`} ${words[first]} in ${sideOf(first)} and ${words[other]} in ${sideOf(other)}, so the values that this joins have no one type`,
+          `${name === '' ? 'the values are' : `the field ${quoted(name)} is`} ${kinds[first]?.words} in ${sideOf(first)} and ${kinds[other]?.words} in ${sideOf(other)}, so the values that this joins have no one type`,
         )
         break
       }
@@ -396,24 +411,49 @@ function sideRoots(
       agreedAt.set(key, { ...side, shape })
     }
   }
-  // One shape for each variable, with the value of every side below it
-  // replaced. Why one: a root reads one chain, which passes only its own
-  // side, and one shape is one type that the checker registers once.
-  const byVariable = new Map<
-    string,
-    { readonly places: Set<number>; readonly placed: Array<Placed> }
+  // The sides of each root, by its place.
+  const byPlace = new Map<
+    number,
+    { readonly variable: string; readonly placed: Map<string, Placed> }
   >()
   for (const { variable, variableAt, steps, shape } of agreedAt.values()) {
-    const at = byVariable.get(variable) ?? { places: new Set(), placed: [] }
-    at.places.add(variableAt)
-    at.placed.push({ steps, shape })
-    byVariable.set(variable, at)
+    const at = byPlace.get(variableAt) ?? { variable, placed: new Map() }
+    const key = stepsKey(steps)
+    if (!at.placed.has(key)) at.placed.set(key, { steps, shape })
+    byPlace.set(variableAt, at)
   }
-  return [...byVariable].flatMap(([variable, { places, placed }]) => {
+  // As few shapes as fit for each variable, with the value of every side
+  // below it replaced: the roots share one shape unless two of them give
+  // one place two shapes, as two joins that read the same value do. Why
+  // share: a root reads one chain, which passes only its own side, and one
+  // shape is one type that the checker registers once.
+  const groups = new Map<
+    string,
+    Array<{ places: Array<number>; placed: Map<string, Placed> }>
+  >()
+  for (const [at, { variable, placed }] of byPlace) {
+    const list = groups.get(variable) ?? []
+    groups.set(variable, list)
+    const fits = list.find((group) =>
+      [...placed].every(([key, { shape }]) => {
+        const other = group.placed.get(key)
+        return other === undefined || other.shape === shape
+      }),
+    )
+    if (fits === undefined) {
+      list.push({ places: [at], placed: new Map(placed) })
+      continue
+    }
+    fits.places.push(at)
+    for (const [key, each] of placed) fits.placed.set(key, each)
+  }
+  return [...groups].flatMap(([variable, list]) => {
     const part = parts.get(variable)
     if (part === undefined) return []
-    const shape = put(part, placed)
-    return [...places].map((at) => ({ at, variable, shape }))
+    return list.flatMap(({ places, placed }) => {
+      const shape = put(part, [...placed.values()])
+      return places.map((at) => ({ at, variable, shape }))
+    })
   })
 }
 

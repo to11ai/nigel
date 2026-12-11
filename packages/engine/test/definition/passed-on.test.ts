@@ -33,7 +33,7 @@ function result(otherUrl: unknown = integer) {
   const list = (items: unknown) => ({ type: 'array', maxItems: 20, items })
   return {
     type: 'object',
-    required: ['plan', 'total', 'steps', 'other'],
+    required: ['plan', 'total', 'steps', 'other', 'scores'],
     properties: {
       plan: text,
       total: integer,
@@ -46,6 +46,11 @@ function result(otherUrl: unknown = integer) {
         type: 'object',
         required: ['url', 'file', 'count', 'inner'],
         properties: { url: otherUrl, file: text, count: integer, inner },
+      }),
+      scores: list({
+        type: 'object',
+        required: ['url'],
+        properties: { url: { type: 'number' } },
       }),
     },
   }
@@ -285,6 +290,46 @@ describe('the type of a join', () => {
         'cel.bind(x, result, (x.other + x.other).all(t, t.count > 0) && x.total == "a")',
       ),
     ).toEqual([error('type_mismatch')])
+  })
+
+  test.each([
+    '(result.steps + result.other).all(t, t != null && has(t.file) && t.file != "") && (result.steps + result.steps).all(t, t != null && t.url > 3)',
+    '(result.steps + result.steps).all(t, t != null && t.url > 3) && (result.steps + result.other).all(t, t != null && has(t.file) && t.file != "")',
+  ])(
+    'two joins of the same value each keep the type that their own sides agree on: %s',
+    async (expression) => {
+      const problems = await passes(expression)
+      expect(problems.map(({ code }) => code)).toEqual(['type_mismatch'])
+      expect(problems[0]?.message).toMatch(/string > int/u)
+    },
+  )
+
+  test('a number and a text are named as such', async () => {
+    const problems = await passes(
+      '(result.steps + result.scores).all(t, t != null && t.url > 3)',
+    )
+    expect(problems.map(({ code, message }) => `${code} ${message}`)).toEqual([
+      'type_mismatch the field "url" is a text in "result.steps" and a number in "result.scores", so the values that this joins have no one type',
+    ])
+  })
+
+  test('a number and a whole number have one type', async () => {
+    expect(
+      await found('(result.other + result.scores).all(t, t.url > 3)'),
+    ).toEqual([])
+  })
+
+  test('the values of a map read at a key that is not written are joined', async () => {
+    const problems = await passes(
+      '{"a": result.steps, "b": result.other}[task.labels[0]].all(t, t != null && t.url > 3)',
+    )
+    expect(problems.map(({ code }) => code)).toEqual(['type_mismatch'])
+    expect(problems[0]?.message).toMatch(/"url" is a text/u)
+    expect(
+      await found(
+        '{"a": result.steps, "b": result.other}[task.labels[0]].all(t, t != null && has(t.file) && t.file != "")',
+      ),
+    ).toEqual([])
   })
 
   test('a field whose types differ and that nothing reads is none', async () => {
