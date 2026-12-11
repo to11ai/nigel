@@ -133,6 +133,13 @@ const questionNumber = Schema.Int.check(
     'The number of the question within its task, counted from 1 over all its runs.',
 })
 
+const asOwner = Schema.optionalKey(
+  Schema.Literal(true).annotate({
+    description:
+      'Present only when a person closed a question addressed to other people.',
+  }),
+)
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -789,6 +796,14 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The question, in the words of the agent.',
       }),
+      to: Schema.optionalKey(
+        Schema.Array(Schema.String)
+          .check(Schema.isMinLength(1), Schema.isUnique())
+          .annotate({
+            description:
+              'The people asked, in order. Left out for a question for anyone.',
+          }),
+      ),
     }),
     content: ['text'],
     endsAttempt: false,
@@ -801,6 +816,7 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The answer, in the words of the person.',
       }),
+      as_owner: asOwner,
     }),
     content: ['text'],
     endsAttempt: false,
@@ -813,6 +829,7 @@ export const eventTypes = {
       reason: Schema.Literals(['person']).annotate({
         description: 'Why the question was skipped: a person skipped it.',
       }),
+      as_owner: asOwner,
     }),
     content: [],
     endsAttempt: false,

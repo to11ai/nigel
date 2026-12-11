@@ -19,7 +19,7 @@ import {
 import { driftOf } from '../helpers/fold.ts'
 import { report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
-import { alice, withStore } from '../helpers/store.ts'
+import { alice, testPeople, withStore } from '../helpers/store.ts'
 
 // The loop `build` of the fixture with another `max`, and a stage after it.
 // `when` and `stops` of `check` come from each test.
@@ -483,7 +483,7 @@ describe('an upgrade', () => {
         })
         yield* test.pipe(
           Effect.provideService(Database, database.app),
-          Effect.provide(testTransactionClock),
+          Effect.provide([testTransactionClock, testPeople]),
         )
       }),
   )

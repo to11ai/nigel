@@ -87,7 +87,11 @@ export const answerQuestion = ownerInput(QuestionAnswer, (input) =>
       }
       yield* context.append({
         type: 'question.answered',
-        payload: { number: question.number, text: input.text },
+        payload: {
+          number: question.number,
+          text: input.text,
+          ...asOwner(question, input.actor),
+        },
         actor: input.actor,
         trust: trustOf[input.writer],
       })
@@ -116,7 +120,11 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
       if (question.state !== 'open') return notOpen(question)
       yield* context.append({
         type: 'question.skipped',
-        payload: { number: question.number, reason: 'person' },
+        payload: {
+          number: question.number,
+          reason: 'person',
+          ...asOwner(question, input.actor),
+        },
         actor: input.actor,
       })
       yield* closeQuestion(context, question, 'skipped', input)
@@ -128,9 +136,16 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
 interface Question {
   readonly number: number
   readonly run: string
+  readonly asked: ReadonlyArray<string> | null
   readonly state: 'open' | 'answered' | 'skipped' | 'closed'
   readonly by: Actor | null
 }
+
+// In 0.1 every user is an owner. Only a question for others needs the mark.
+const asOwner = ({ asked }: Question, actor: Actor) =>
+  asked !== null && !asked.includes(actor.name ?? actor.id)
+    ? { as_owner: true as const }
+    : {}
 
 // The question of the task with the number, or the refusal of the input
 // `question` when the task has none.
@@ -143,7 +158,7 @@ const readQuestion = Effect.fnUntraced(function* (
   const [row] =
     Number.isSafeInteger(number) && number >= 1 && number <= 2 ** 31 - 1
       ? yield* context.tx.query(
-          `select number, run, state, closed_by from questions
+          `select number, run, state, closed_by, asked from questions
             where task = $1 and number = $2`,
           [context.task.id, number],
         )
@@ -157,6 +172,7 @@ const readQuestion = Effect.fnUntraced(function* (
   return {
     number: Number(row.number),
     run: String(row.run),
+    asked: row.asked as ReadonlyArray<string> | null,
     state: row.state as Question['state'],
     by: (row.closed_by as Actor | null) ?? null,
   } satisfies Question

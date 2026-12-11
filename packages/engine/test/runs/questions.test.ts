@@ -3,9 +3,11 @@ import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { AskablePeople } from '../../src/engine/people.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { call, claimed, submit } from '../helpers/runner.ts'
@@ -136,7 +138,7 @@ describe('ask', () => {
             ok: false as const,
             fault: 'arguments' as const,
             message:
-              'ask takes questions, a list of one or more questions, each an object with a text',
+              'ask takes questions, a list of one or more questions, each with text and optionally to, a list of names without repeats',
           }
           for (const args of [
             undefined,
@@ -345,6 +347,155 @@ describe('ask', () => {
             message:
               'Asked as question 31. End your turn now. The answers come in your next turn.',
           })
+        }),
+      ),
+  )
+})
+
+describe('whom a question is for', () => {
+  it.effect(
+    'refuses the whole call when the names make one event too large',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedPlan
+          const before = yield* countOf(task)
+          const name = 'x'.repeat(defaults.thread.payload)
+          const reply = yield* call(attempt, 'ask', {
+            questions: [
+              { text: 'Which port?' },
+              { text: 'Which host?', to: [name] },
+            ],
+          }).pipe(Effect.provide(AskablePeople.layer([name])))
+          assert.deepInclude(reply, { ok: false, fault: 'limit' })
+          assert.strictEqual(yield* countOf(task), before)
+          assert.deepStrictEqual(yield* statesOf(task, attempt.run), {
+            task: 'open',
+            run: 'running',
+          })
+        }),
+      ),
+  )
+
+  it.effect('names the place of a zero character in a recipient', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { attempt } = yield* claimedPlan
+        const reply = yield* call(attempt, 'ask', {
+          questions: [{ text: 'Which port?', to: ['alice', 'b\u0000ob'] }],
+        })
+        assert.isFalse(reply.ok)
+        if (!reply.ok) assert.include(reply.message, 'questions[0].to[1]')
+      }),
+    ),
+  )
+
+  it.effect(
+    'is held by question.asked, the row of the question and the fold, and a question without to names nobody',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedPlan
+          const from = yield* countOf(task)
+          assert.deepInclude(
+            yield* call(attempt, 'ask', {
+              questions: [
+                { text: 'Which port?', to: ['bob', 'alice'] },
+                { text: 'May it?' },
+              ],
+            }),
+            { ok: true, questions: [1, 2] },
+          )
+          assert.deepStrictEqual(
+            (yield* writtenFrom(task, from)).map(({ payload }) => payload),
+            [
+              { number: 1, text: 'Which port?', to: ['bob', 'alice'] },
+              { number: 2, text: 'May it?' },
+            ],
+          )
+          assert.deepStrictEqual(
+            yield* owner.query(
+              'select number, asked from questions where task = $1 order by number',
+              [task],
+            ),
+            [
+              { number: 1, asked: ['bob', 'alice'] },
+              { number: 2, asked: null },
+            ],
+          )
+          assert.deepStrictEqual((yield* foldTask(owner, task)).questions, {
+            1: { run: attempt.run, state: 'open', to: ['bob', 'alice'] },
+            2: { run: attempt.run, state: 'open' },
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a call whole with cannot_be_asked for a name that is none of the people, after the checks of the arguments and of a kept result, and appends nothing',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedPlan
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* call(attempt, 'ask', {
+              questions: [
+                { text: 'Which port?', to: ['alice'] },
+                { text: 'May it?', to: ['bob', 'carol'] },
+              ],
+            }),
+            {
+              ok: false,
+              fault: 'cannot_be_asked',
+              message:
+                'questions[1].to names carol, who cannot be asked. Name only people who can comment on the task, or leave out to.',
+            },
+          )
+          // A repeat is a fault of the arguments, which is checked first.
+          assert.deepStrictEqual(
+            yield* call(attempt, 'ask', {
+              questions: [
+                { text: 'Which port?', to: ['carol'] },
+                { text: 'May it?', to: ['bob', 'bob'] },
+              ],
+            }),
+            {
+              ok: false,
+              fault: 'arguments',
+              message:
+                'questions[1].to names bob twice. Name each person once.',
+            },
+          )
+          assert.deepStrictEqual(
+            yield* call(attempt, 'ask', {
+              questions: [{ text: 'Which port?', to: [] }],
+            }),
+            {
+              ok: false,
+              fault: 'arguments',
+              message:
+                'questions[0].to names nobody. Leave out to for a question for anyone.',
+            },
+          )
+          assert.deepInclude(
+            yield* call(attempt, 'ask', {
+              questions: [{ text: 'Which port?', to: 'alice' }],
+            }),
+            { ok: false, fault: 'arguments' },
+          )
+          assert.strictEqual(yield* countOf(task), before)
+          assert.deepStrictEqual(yield* statesOf(task, attempt.run), {
+            task: 'open',
+            run: 'running',
+          })
+          yield* submit(attempt, { plan: 'Add GET /health.' })
+          assert.deepInclude(
+            yield* call(attempt, 'ask', {
+              questions: [{ text: 'Which port?', to: ['carol'] }],
+            }),
+            { ok: false, fault: 'result_kept' },
+          )
         }),
       ),
   )
