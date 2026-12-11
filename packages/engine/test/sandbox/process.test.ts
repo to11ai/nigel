@@ -36,6 +36,26 @@ it.effect(
     }),
 )
 
+it.effect('records input for a default command until its end is observed', () =>
+  Effect.gen(function* () {
+    const provider = yield* fakeSandboxProvider({ name: 'fake' })
+    const box = yield* provider.create({ id: 'run' })
+    const process = yield* box.spawn(['check'], { env: {} })
+    yield* Stream.run(Stream.make(bytes('one'), bytes('two')), process.stdin)
+    assert.deepStrictEqual(yield* process.end, { kind: 'exited', code: 0 })
+    assert.deepStrictEqual(provider.record[0]?.commands[0]?.input, [
+      bytes('one'),
+      bytes('two'),
+    ])
+    const other = yield* box.spawn(['other'], { env: {} })
+    yield* other.end
+    const error = yield* Effect.flip(
+      Stream.run(Stream.make(bytes('late')), other.stdin),
+    )
+    assert.strictEqual(error.reason, 'ended')
+  }),
+)
+
 it.effect(
   'sends bytes to stdin and keeps each read even across a split character',
   () =>

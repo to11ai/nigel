@@ -246,11 +246,13 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
       const input: Uint8Array[] = []
       commands.push({ ...request, input })
       const answer = options.answer?.(request) ?? {}
+      let closed = answer.end?.kind === 'not_started'
       const run = Effect.gen(function* () {
         if (answer.takes !== undefined) {
           yield* Effect.sleep(answer.takes).pipe(
             Effect.provideService(Clock.Clock, clock),
           )
+          closed = true
         }
         const path = request.env.NIGEL_RESULT_FILE
         if (path !== undefined && answer.end?.kind !== 'not_started') {
@@ -261,18 +263,22 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
       // The sandbox owns every command, even one started in a separate scope.
       const fiber = yield* Effect.acquireRelease(
         Effect.forkIn(run, scope, { startImmediately: true }),
-        Fiber.interrupt,
+        (running) => {
+          closed = true
+          return Fiber.interrupt(running)
+        },
       )
       const end = Effect.gen(function* () {
         const exit = yield* Fiber.await(fiber)
+        // Why wait for observation: an untimed command finishes inside spawn.
+        closed = true
         if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
           return { kind: 'signaled' as const, signal: 'SIGKILL' }
         }
         return yield* exit
       })
-      let closed = false
       const write = Effect.fnUntraced(function* (chunk: Uint8Array) {
-        if (closed || fiber.pollUnsafe()) {
+        if (closed || entry.ended) {
           return yield* new SandboxError({
             reason: 'ended',
             message: 'The input of the command has ended.',
