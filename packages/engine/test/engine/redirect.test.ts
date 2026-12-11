@@ -10,7 +10,7 @@ import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, claimOf, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { claimed, passing, submit } from '../helpers/runner.ts'
+import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
@@ -284,6 +284,139 @@ describe('a redirect whose attempt ended before the runner carried it out', () =
             (yield* rowsOf(owner, task)).map(({ text }) => text),
             [''],
           )
+        }),
+      ),
+  )
+})
+
+describe('a run while its redirect has not reached the agent', () => {
+  it.effect(
+    'is refused ask with redirect_pending before every other check, and may ask once the runner confirmed it',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* running
+          const { run } = attempt
+          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          const before = yield* countOf(owner, task)
+          // Arguments that do not fit are refused for the redirect alone.
+          for (const args of [
+            { questions: [] },
+            { questions: [{ text: 'Which port?' }] },
+          ]) {
+            assert.deepInclude(yield* call(attempt, 'ask', args), {
+              ok: false,
+              fault: 'redirect_pending',
+            })
+          }
+          assert.deepStrictEqual(yield* countOf(owner, task), before)
+          yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
+          yield* heartbeat({
+            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
+          })
+          assert.deepInclude(
+            yield* call(attempt, 'ask', {
+              questions: [{ text: 'Which port?' }],
+            }),
+            { ok: true },
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps its attempt alive when the runner reports its end with a result kept before the redirect',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* running
+          const { run } = attempt
+          assert.deepInclude(
+            yield* submit(attempt, { plan: 'Add GET /health.' }),
+            { ok: true },
+          )
+          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          assert.deepInclude(
+            yield* Effect.flip(report(attempt, { state: 'succeeded' })),
+            { _tag: 'RedirectPendingError' },
+          )
+          const types = (yield* threadOf(task)).map(({ type }) => type)
+          assert.notInclude(types, 'run.ended')
+          assert.deepInclude(
+            (yield* heartbeat({
+              attempts: [{ run, attempt: 1, activeMs: 0 }],
+            }))[0],
+            { alive: true },
+          )
+          yield* heartbeat({
+            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
+          })
+          yield* report(attempt, { state: 'succeeded' })
+          const ended = (yield* threadOf(task)).findLast(
+            ({ type }) => type === 'run.ended',
+          )
+          assert.deepInclude(ended?.payload, {
+            state: 'succeeded',
+            result: { plan: 'Add GET /health.' },
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'is taken by the check of the leases as a run without a result, and its next attempt reads the redirect',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* running
+          yield* submit(attempt, { plan: 'Add GET /health.' })
+          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* passing(defaults.lease.leaseMs + defaults.lease.checkMs)
+          const expired = (yield* threadOf(task)).findLast(
+            ({ type }) => type === 'run.lease_expired',
+          )
+          assert.deepInclude(expired?.payload, { outcome: 'queued' })
+          const [kept] = yield* (yield* Database).query(
+            'select result from runs where id = $1',
+            [attempt.run],
+          )
+          assert.isNull(kept?.result)
+          const second = yield* claimOf(task)
+          assert.deepStrictEqual([second.run, second.attempt], [attempt.run, 2])
+          assert.include(
+            second.spec.kind === 'agent' ? second.spec.prompt : '',
+            'Redirect from alice:\n\nUse port 8080.',
+          )
+          // The result kept before the redirect is gone: the run may ask,
+          // and an end without a new result fails it.
+          assert.deepInclude(
+            yield* call(second, 'ask', {
+              questions: [{ text: 'Which port?' }],
+            }),
+            { ok: true },
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'that kept a result succeeds with it after a lost lease once the runner confirmed the redirect',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* running
+          const { run } = attempt
+          yield* submit(attempt, { plan: 'Add GET /health.' })
+          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
+          yield* heartbeat({
+            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
+          })
+          yield* passing(defaults.lease.leaseMs + defaults.lease.checkMs)
+          const expired = (yield* threadOf(task)).findLast(
+            ({ type }) => type === 'run.lease_expired',
+          )
+          assert.deepInclude(expired?.payload, { outcome: 'succeeded' })
         }),
       ),
   )

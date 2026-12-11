@@ -19,7 +19,12 @@ import {
   schemaErrors,
 } from './end.ts'
 import { RunnerInputError } from './errors.ts'
-import { checkAttempt, type LockedRun, taskOfRun } from './fence.ts'
+import {
+  checkAttempt,
+  type LockedRun,
+  redirectPending,
+  taskOfRun,
+} from './fence.ts'
 import { runnerInput } from './input.ts'
 
 // Why the id first: a call whose id holds a zero character is refused by
@@ -97,6 +102,21 @@ export const callTool = runnerInput(ToolCall, (call) =>
                 : 'an action run calls no engine tool',
           } satisfies ToolReply
         }
+        // Why before every check of the tool: the agent works on an instruction
+        // that an owner just replaced. A result would carry the task on with
+        // that work, a question would ask about it, and a refused result
+        // would count.
+        if (
+          (call.tool === 'submit_result' || call.tool === 'ask') &&
+          (yield* redirectPending(context, run.id))
+        ) {
+          return {
+            ok: false,
+            fault: 'redirect_pending',
+            message:
+              'An owner redirected you, and the new instruction has not reached you yet. End your turn now. It comes in your next turn, and nothing is taken before.',
+          } satisfies ToolReply
+        }
         if (tool !== undefined) {
           const declared = yield* declaredStage(context, run.stage)
           const { reply, appended } = yield* tool(
@@ -117,16 +137,6 @@ export const callTool = runnerInput(ToolCall, (call) =>
           if (appended) yield* keepReply(context, run.id, call.id, reply, null)
           return reply satisfies ToolReply
         }
-        // Why before every other check: the agent works on an instruction
-        // that an owner just replaced, and a refused result would count.
-        if (yield* redirectPending(context, run.id)) {
-          return {
-            ok: false,
-            fault: 'redirect_pending',
-            message:
-              'An owner redirected you, and the new instruction has not reached you yet. End your turn now. It comes in your next turn, and no result is taken before.',
-          } satisfies ToolReply
-        }
         const args = call.arguments
         if (
           !isObject(args) ||
@@ -145,23 +155,6 @@ export const callTool = runnerInput(ToolCall, (call) =>
     )
   }),
 )
-
-// Whether the run has a steering message of the kind `redirect` that the
-// runner has not confirmed. Why not one that a removal emptied: no
-// heartbeat hands it any more, so no runner would confirm it.
-const redirectPending = Effect.fnUntraced(function* (
-  context: TaskContext,
-  run: string,
-) {
-  const [pending] = yield* context.tx.query(
-    `select 1 from steering
-      where run = $1 and kind = 'redirect' and delivered_at is null
-        and text <> ''
-      limit 1`,
-    [run],
-  )
-  return pending !== undefined
-})
 
 // Checks the result in the order of the design: its form, then its schema,
 // or an object without fields when the stage declares none. A valid result

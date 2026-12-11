@@ -274,9 +274,14 @@ export function foldEvents(
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
         if (run === undefined || event.run === undefined) break
-        // A run that fails is ended by the run.ended after it.
+        // A run that fails is ended by the run.ended after it. A run that
+        // does not succeed keeps no result: an agent run that kept one
+        // succeeds unless a redirect had not reached it.
         runs.set(event.run, {
           ...run,
+          ...(payload.outcome === 'succeeded'
+            ? {}
+            : { result: null, hasResult: false }),
           state: payload.outcome === 'queued' ? 'queued' : run.state,
           holder: null,
           lostAttempts:
