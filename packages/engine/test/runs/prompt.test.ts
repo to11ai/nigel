@@ -1542,12 +1542,14 @@ describe('a prompt above its limit', () => {
       ),
   )
 
-  // The results of `plan` and of `test`. The one of `test` is the longest,
-  // and `plan` stands before it in the definition. Each emoji is one
-  // character and two UTF-16 units. The keys of each result stand in the
-  // order in which the database gives them.
+  // The results of `plan`, of `test` and of `lint`. The one of `test` is
+  // the longest, and the one of `plan`, which a person approves, is longer
+  // than the one of `lint`. Each emoji is one character and two UTF-16
+  // units. The keys of each result stand in the order in which the database
+  // gives them.
   const longPlan = { plan: '😀'.repeat(3000) }
   const longTest = { ok: true, log: 'y'.repeat(4000), exit_code: 0 }
+  const longLint = { ok: true, log: 'z'.repeat(2500), exit_code: 0 }
   const lintResult = { ok: true, warnings: 0, exit_code: 0 }
 
   // A task at `review` whose first run of the stage posted an update and
@@ -1558,7 +1560,7 @@ describe('a prompt above its limit', () => {
       yield* succeed(task, longPlan)
       yield* approve(task, 'approval')
       yield* succeed(task, longTest)
-      yield* succeed(task, lintResult)
+      yield* succeed(task, longLint)
       const first = yield* claimOf(task)
       yield* call(first, 'post_update', { text: posted[0] })
       yield* report(first, { state: 'failed', reason: 'setup_failed' })
@@ -1600,7 +1602,7 @@ describe('a prompt above its limit', () => {
     })
 
   it.effect(
-    'shortens the results of a prompt that is above its limit without its updates, the longest first, and cuts nothing else',
+    'shortens the results of a prompt that is above its limit without its updates, the longest first, and cuts neither an approved subject nor anything else',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -1610,7 +1612,7 @@ describe('a prompt above its limit', () => {
           assert.includeDeepMembers(results, [
             { level: 'agent', text: jsonOf(longPlan) },
             { level: 'external', text: jsonOf(longTest) },
-            { level: 'external', text: jsonOf(lintResult) },
+            { level: 'external', text: jsonOf(longLint) },
           ])
           assert.deepStrictEqual(notesOf(whole), [
             ...update(posted[0]),
@@ -1666,10 +1668,10 @@ describe('a prompt above its limit', () => {
               .map((event) => event.cursor),
           )
 
-          // One character less than that: the next longest result is
-          // shortened as well. The short result of `lint` and the answer
-          // at the gate stay whole.
-          const both = shortening(results, { test: longTest, plan: longPlan })
+          // One character less than that: the result of `lint` is
+          // shortened as well. The plan is longer and stays whole, because
+          // a person approved it, and so does the answer at the gate.
+          const both = shortening(results, { test: longTest, lint: longLint })
           const two = yield* claimWith(yield* reviewRetried(project), {
             chars: chars(textOf(one)) - 1,
           })
@@ -1682,6 +1684,10 @@ describe('a prompt above its limit', () => {
             chars: 1,
           })
           assert.strictEqual(plain(textOf(none)), plain(textOf(two)))
+          assert.deepInclude(resultsIn(none), {
+            level: 'agent',
+            text: jsonOf(longPlan),
+          })
           assert.deepStrictEqual(notesOf(none).slice(1), comment)
         }),
       ),
@@ -1739,19 +1745,86 @@ describe('a prompt above its limit', () => {
       withStore(() =>
         Effect.gen(function* () {
           const { project } = yield* applyProcess(process)
-          // The result has 2,015 characters: the line that names its
-          // length takes more than the 15 that the cut would save.
+          // The result of `test` has 2,015 characters: the line that names
+          // its length takes more than the 15 that the cut would save.
           const { id: task } = yield* createTask(newTask(project))
-          const barely = { plan: 'p'.repeat(2000) }
-          yield* succeed(task, barely)
+          const barely = { ok: true, log: 'p'.repeat(1968), exit_code: 0 }
+          assert.lengthOf(jsonOf(barely), 2015)
+          yield* succeed(task, { plan: 'Add GET /health.' })
           yield* approve(task, 'approval')
-          yield* succeed(task, lintResult)
+          yield* succeed(task, barely)
           yield* succeed(task, lintResult)
           const review = yield* claimWith(task, { chars: 1 })
           assert.deepInclude(resultsIn(review), {
-            level: 'agent',
+            level: 'external',
             text: jsonOf(barely),
           })
+        }),
+      ),
+  )
+
+  it.effect(
+    'leaves whole the result that holds the field that a person approved, and shortens a newer result of that stage that nobody approved',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result:
+        type: object
+        required: [plan]
+        properties:
+          plan: { type: string }
+          steps: { type: integer }
+    approval:
+      needs: plan
+      approval: { who: approver, timeout: 72h, subject: task.results.plan.plan }
+    implement:
+      needs: approval
+      agent: builder
+      prompt: Implement the plan.
+`)
+          const approved = { plan: 'a'.repeat(3000), steps: 2 }
+          // A task whose plan a person approved, with `implement` queued.
+          const atImplement = Effect.gen(function* () {
+            const { id: task } = yield* createTask(newTask(project))
+            yield* succeed(task, approved)
+            yield* approve(task, 'approval')
+            return task
+          })
+          const first = yield* claimWith(yield* atImplement, { chars: 1 })
+          assert.deepInclude(resultsIn(first), {
+            level: 'agent',
+            text: jsonOf(approved),
+          })
+
+          // An owner moves a second task back to the plan and, when the
+          // gate has opened again for the new plan, on to `implement`.
+          // That closes the gate without an answer.
+          const task = yield* atImplement
+          const move = (stage: string, comment?: string) =>
+            moveTask({
+              task,
+              stage,
+              writer: 'person',
+              actor: alice,
+              ...(comment === undefined ? {} : { comment }),
+            })
+          yield* move('plan')
+          const newer = { plan: 'b'.repeat(3000), steps: 3 }
+          yield* succeed(task, newer)
+          yield* move('implement', 'Go on without me.')
+          const second = yield* claimWith(task, { chars: 1 })
+          assert.includeDeepMembers(
+            resultsIn(second),
+            shortening([{ level: 'agent', text: jsonOf(newer) }], {
+              plan: newer,
+            }),
+          )
         }),
       ),
   )
