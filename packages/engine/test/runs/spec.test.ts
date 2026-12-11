@@ -168,6 +168,7 @@ describe('the spec of a run', () => {
           const reply = yield* claimed
           assert.deepStrictEqual(reply.spec, {
             kind: 'action',
+            files: [],
             command: 'npm test',
             repeatable: true,
             couldNotRun: 75,
@@ -228,6 +229,7 @@ describe('the spec of a run', () => {
           assert.include(prompt, '\n# Stage: plan\n\nWrite a short plan.\n')
           assert.deepStrictEqual(reply.spec, {
             kind: 'agent',
+            files: [],
             agent: 'planner',
             prompt,
             instructions: 'You plan changes for the acme/api repository.\n',
@@ -286,7 +288,7 @@ describe('the spec of a run', () => {
 
 describe('a definition that passes its check', () => {
   it.effect.each(['action', 'agent'] as const)(
-    'of an %s stage gets its run claimed when its run.spec is 17 bytes below one event, and an agent stage the room of its prompt below that',
+    'of an %s stage leaves room for 200 files and the prompt within 17 bytes of one event',
     (kind) =>
       withStore(() =>
         Effect.gen(function* () {
@@ -354,11 +356,15 @@ describe('a definition that passes its check', () => {
             kind === 'agent' ? 21 - 11 + (1 * 21 + 100 + 50) * (21 + 3) : 0
           const none = yield* recorded('none', 0, 2)
           const each = (yield* recorded('one', 1, 2)) - none
-          const gap = limit - 17 - prompt - none
+          // The list reference takes 102 bytes including its comma. An
+          // action also needs the events key and brackets, but no comma
+          // before its first cursor.
+          const files = 102 + 200 * 24 + (kind === 'action' ? 11 : 0)
+          const gap = limit - 17 - prompt - files - none
           const count = Math.floor(gap / each)
           assert.strictEqual(
             yield* recorded('full', count, 2 + gap - count * each),
-            limit - 17 - prompt,
+            limit - 17 - prompt - files,
           )
           // 64 bytes more, and the check refuses the stage: it stops close
           // to where the claim still fits. The rest is the number of the
@@ -395,7 +401,7 @@ describe('a definition that passes its check', () => {
       run: npm test
       environment: big-env
       env:
-        B: ${quotes(1046)}
+        B: ${quotes(1041)}
 `,
           )
           const { project } = yield* applyFiles({
@@ -415,7 +421,7 @@ describe('a definition that passes its check', () => {
             [values.values?.A, values.values?.B].map((held) =>
               isObject(held) ? held.size : held,
             ),
-            [1000 * 512, 1046 * 512],
+            [1000 * 512, 1041 * 512],
           )
           assert.isAtMost(
             Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8'),
@@ -663,6 +669,7 @@ describe('run.spec', () => {
       class: 'process',
       v: 1,
       content: ['values'],
+      references: ['files'],
       endsAttempt: false,
     })
   })

@@ -44,6 +44,7 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 **Runs and leases**
 
 - Entering a stage queues a run. The run names an environment.
+- **The files of the task (from 0.1).** Each claim gives the runner the list of files the task holds at that instant, for an action as for an agent, also on a later attempt or another entry of the stage that kept a file. Only the newest file of each path counts. Removing it brings no older file back. A file kept after the claim waits for the next claim. The runner puts the files in the folder named by `NIGEL_FILES` before `start`. A change there reaches no later attempt unless the stage keeps the file again. From 0.3 a stage with `reads` gets only files of stages it reads.
 - A runner announces which sandbox providers it has. It claims the queued run of the oldest task that it can execute. The ids of tasks sort by time.
   - A continuation therefore comes before the first run of a newer task: an answer, a raised budget and a stage that is entered again do not wait behind new work. The runner that holds the kept sandbox of a continuation has the first claim, and it reuses that sandbox whenever it claims the continuation.
   - **Why.** With the oldest run first, a runner serves all open tasks in turn. Under a backlog every task then finishes late, and all of them at about the same time. With the oldest task first, tasks finish one after another. The cost is that a new task starts late under a backlog.
