@@ -4,6 +4,8 @@
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
+import { pathFault } from '../definition/file-path.ts'
+import type { ReadFile } from '../runs/input.ts'
 import {
   type CanonicalError,
   canonical,
@@ -16,6 +18,7 @@ import { linkPattern, type PayloadOf } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
+import { checkFiles } from './file-limits.ts'
 import { structured } from './prompt.ts'
 import { byStage, readState } from './state.ts'
 import { toolArguments } from './tool-arguments.ts'
@@ -30,6 +33,8 @@ export interface ToolRun {
   readonly actor: Actor
   /** The valid result that the run keeps, or null. */
   readonly result: unknown
+  /** The people whom `ask` can name, read before the lock. */
+  readonly people: ReadonlySet<string> | undefined
   /** The file that the runner read for the path of the call, if it read one. */
   readonly file?: ReadFile
 }
@@ -67,7 +72,7 @@ export type EngineToolReply =
   | { readonly ok: true; readonly task: TaskView }
   | {
       readonly ok: false
-      readonly fault: 'arguments' | 'limit' | 'result_kept'
+      readonly fault: 'arguments' | 'limit' | 'result_kept' | 'cannot_be_asked'
       readonly message: string
     }
 
@@ -207,139 +212,12 @@ const postUpdate = toolArguments(
   }),
 )
 
-/** A file that the runner read: the SHA-256 of its bytes in hex, and its size. */
-interface ReadFile {
-  readonly digest: string
-  readonly size: number
+const { paths, fileBytes, taskFileBytes } = defaults.tools
+const fileLimit = {
+  too_large: `One file holds at most ${fileBytes / 1024 ** 2} MB.`,
+  paths: `A task holds at most ${paths} paths. Put a file under a path that it holds, or pack files into one.`,
+  task_size: `The files of a task hold at most ${taskFileBytes / 1024 ** 3} GB together. Attach a smaller file, or ask an owner to remove a file.`,
 }
-
-// The refusal for the first rule that a path breaks, or nothing. Why no `.`
-// either: a path names one file among the files of its task, and `out/./a`
-// would name the file of `out/a` a second time.
-const pathFault = (path: string) => {
-  // Why `\`: a runner that reads it as a separator would read `..\a` outside
-  // the workspace. Why control characters: no file name needs one. White
-  // space and quotes stay, because a file name holds them, and a board
-  // shows a path as text.
-  if (/[\\\p{Cc}]/u.test(path)) {
-    return refused(
-      'arguments',
-      'The path holds no \\ and no control character.',
-    )
-  }
-  // Why: a runner that resolves the path as Windows does would read `C:/a`
-  // outside the workspace, as it would read `/a`.
-  if (/^[A-Za-z]:/u.test(path)) {
-    return refused(
-      'arguments',
-      'The path does not start with a drive letter and a colon, such as C:.',
-    )
-  }
-  if (path.startsWith('/')) {
-    return refused(
-      'arguments',
-      'The path is relative to the workspace: it does not start with /.',
-    )
-  }
-  const parts = path.split('/')
-  if (parts.includes('..')) {
-    return refused('arguments', 'The path holds no part `..`.')
-  }
-  if (parts.includes('.')) {
-    return refused('arguments', 'The path holds no part `.`.')
-  }
-  if (parts.includes('')) {
-    return refused(
-      'arguments',
-      'The path holds no empty part: no two / in a row and no / at its end.',
-    )
-  }
-  const { pathBytes } = defaults.tools
-  return bytes(path) > pathBytes
-    ? refused(
-        'limit',
-        `A path holds at most ${pathBytes} bytes, counted in its UTF-8 form.`,
-      )
-    : undefined
-}
-
-// The payload of a file that the runner read for the path, or a refusal
-// when the task holds its most paths or files. The file names the file of
-// its path that it takes the place of. That is the newest file of the path
-// whose event was not removed, unless a removed event took its place: a
-// file whose newest event was removed has no older file in its place. A
-// path is taken while an event that was not removed names it.
-const filePayload = Effect.fnUntraced(function* (
-  context: TaskContext,
-  run: ToolRun,
-  path: string,
-  file: ReadFile,
-) {
-  const { tx, task } = context
-  const { paths, taskFileBytes } = defaults.tools
-  const [newest] = yield* tx.query(
-    `select cursor from events
-      where task = $1 and type = 'artifact.added' and payload ->> 'path' = $2
-      order by position desc limit 1`,
-    [task.id, path],
-  )
-  let replaces: string | undefined
-  if (newest === undefined) {
-    // Why a removed file counts no more: no later run is handed it, so its
-    // path is listed nowhere.
-    const [counted] = yield* tx.query(
-      `select count(distinct payload ->> 'path')::int as n from events
-        where task = $1 and type = 'artifact.added' and payload ? 'path'`,
-      [task.id],
-    )
-    if (Number(counted?.n) >= paths) {
-      return refused(
-        'limit',
-        `A task holds at most ${paths} paths. Put a file under a path that it holds, or pack files into one.`,
-      )
-    }
-  } else {
-    // Why the removal events: a removed event keeps `replaces` only in the
-    // structure that its removal holds, which a later removal of that
-    // removal holds in turn. A cursor names one event, so a `replaces` of
-    // another type never holds it.
-    const [taken] = yield* tx.query(
-      `select 1 from events
-        where task = $1 and type = 'payload.removed'
-          and jsonb_path_exists(payload, '$.**.replaces ? (@ == $c)',
-                                jsonb_build_object('c', $2::text))
-        limit 1`,
-      [task.id, newest.cursor],
-    )
-    if (taken === undefined) replaces = String(newest.cursor)
-  }
-  // Why every file that was not removed, a replaced one too: the store
-  // still holds it. Why each digest once: the store holds its bytes once.
-  const [held] = yield* tx.query(
-    `select coalesce(sum(size), 0)::bigint as bytes,
-            coalesce(bool_or(digest = $2), false) as kept
-       from (select payload ->> 'digest' as digest,
-                    max((payload ->> 'size')::bigint) as size
-               from events
-              where task = $1 and type = 'artifact.added'
-                and payload ? 'digest'
-              group by 1) files`,
-    [task.id, file.digest],
-  )
-  if (held?.kept !== true && Number(held?.bytes) + file.size > taskFileBytes) {
-    return refused(
-      'limit',
-      `The files of a task hold at most ${taskFileBytes / 1024 ** 3} GB together. Attach a smaller file, or ask an owner to remove a file.`,
-    )
-  }
-  return {
-    path,
-    digest: file.digest,
-    size: file.size,
-    stage: run.stage,
-    ...(replaces === undefined ? {} : { replaces }),
-  }
-})
 
 const artifactSentence =
   'add_artifact takes url, which holds a link, or path, which names a file that you made in the workspace, and an optional title'
@@ -359,7 +237,7 @@ const addArtifact = toolArguments(
   artifactSentence,
   Effect.fnUntraced(function* (context, run, args) {
     const { url, path, title } = mended(args)
-    const { artifacts, fileBytes } = defaults.tools
+    const { artifacts } = defaults.tools
     if ((yield* countOfRun(context, run.id, 'artifact.added')) >= artifacts) {
       return refused('limit', `A run attaches at most ${artifacts} artifacts.`)
     }
@@ -375,22 +253,25 @@ const addArtifact = toolArguments(
       payload = { ...titled, url }
     } else if (path !== undefined && url === undefined) {
       const fault = pathFault(path)
-      if (fault !== undefined) return fault
+      if (fault !== undefined)
+        return refused(fault.limit ? 'limit' : 'arguments', fault.message)
       if (run.file === undefined) {
         return refused(
           'arguments',
           'The runner read no file at the path. Name a regular file that you made in the workspace.',
         )
       }
-      if (run.file.size > fileBytes) {
-        return refused(
-          'limit',
-          `One file holds at most ${fileBytes / 1024 ** 2} MB.`,
-        )
+      const file = { path, ...run.file }
+      const checked = yield* checkFiles(context, [file])
+      const limit = checked.faults.get(path)
+      if (limit !== undefined) return refused('limit', fileLimit[limit])
+      const replaces = checked.replaces.get(path)
+      payload = {
+        ...titled,
+        ...file,
+        stage: run.stage,
+        ...(replaces === undefined ? {} : { replaces }),
       }
-      const file = yield* filePayload(context, run, path, run.file)
-      if ('reply' in file) return file
-      payload = { ...titled, ...file }
     } else {
       return refused('arguments', artifactSentence)
     }
@@ -573,15 +454,17 @@ const remember = toolArguments(
  */
 const ask = toolArguments(
   Schema.Struct({
-    questions: Schema.Array(Schema.Struct({ text: Text })).check(
-      Schema.isMinLength(1),
-    ),
+    questions: Schema.Array(
+      Schema.Struct({ text: Text, to: Schema.optionalKey(Schema.Array(Text)) }),
+    ).check(Schema.isMinLength(1)),
   }),
-  'ask takes questions, a list of one or more questions, each an object with a text',
+  'ask takes questions, a list of one or more questions, each with text and optionally to, a list of names without repeats',
   Effect.fnUntraced(function* (context, run, args) {
-    const asked = args.questions.map((question) => question.text)
-    const questions = asked.map((text) => text.toWellFormed())
-    const empty = questions.indexOf('')
+    const questions = args.questions.map(({ text, to }) => ({
+      text: text.toWellFormed(),
+      to: to?.map((name) => name.toWellFormed()),
+    }))
+    const empty = questions.findIndex(({ text }) => text === '')
     if (empty >= 0) {
       return refused(
         'arguments',
@@ -589,12 +472,29 @@ const ask = toolArguments(
       )
     }
     const { questionBytes } = defaults.tools
-    const long = questions.findIndex((text) => bytes(text) > questionBytes)
+    const long = questions.findIndex(({ text }) => bytes(text) > questionBytes)
     if (long >= 0) {
       return refused(
         'limit',
         `A question holds at most ${questionBytes / 1024} KB of text, and questions[${long}] holds more. Shorten it.`,
       )
+    }
+    for (const [index, { to }] of questions.entries()) {
+      if (to === undefined) continue
+      if (to.length === 0)
+        return refused(
+          'arguments',
+          `questions[${index}].to names nobody. Leave out to for a question for anyone.`,
+        )
+      const seen = new Set<string>()
+      for (const name of to) {
+        if (seen.has(name))
+          return refused(
+            'arguments',
+            `questions[${index}].to names ${name} twice. Name each person once.`,
+          )
+        seen.add(name)
+      }
     }
     // Why: a result wins over a question, so the question would be skipped at
     // once.
@@ -603,6 +503,14 @@ const ask = toolArguments(
         'result_kept',
         'The run keeps a valid result, and a result wins over a question. End your turn, or hand in another result.',
       )
+    }
+    for (const [index, { to }] of questions.entries()) {
+      const unknown = to?.find((name) => !run.people?.has(name))
+      if (unknown !== undefined)
+        return refused(
+          'cannot_be_asked',
+          `questions[${index}].to names ${unknown}, who cannot be asked. Name only people who can comment on the task, or leave out to.`,
+        )
     }
     const { tx, task, append, save } = context
     // Why a limit for the open questions of a run and none for a call or a
@@ -625,17 +533,28 @@ const ask = toolArguments(
       'select coalesce(max(number), 0)::int as n from questions where task = $1',
       [task.id],
     )
+    const payloads = questions.map(({ text, to }, index) => ({
+      number: Number(last?.n) + index + 1,
+      text,
+      ...(to === undefined ? {} : { to }),
+    }))
+    // Why before the first insert: the names together can exceed one event.
+    for (const payload of payloads) {
+      if (payload.to === undefined) continue
+      const over = yield* tooLarge(payload)
+      if (over) return over
+    }
     const numbers: Array<number> = []
-    for (const text of questions) {
-      const number = Number(last?.n) + numbers.length + 1
+    for (const payload of payloads) {
+      const { number, text, to } = payload
       yield* tx.query(
-        `insert into questions (task, number, run, text, state)
-       values ($1, $2, $3, $4, 'open')`,
-        [task.id, number, run.id, text],
+        `insert into questions (task, number, run, text, state, asked)
+       values ($1, $2, $3, $4, 'open', $5)`,
+        [task.id, number, run.id, text, to ?? null],
       )
       yield* append({
         type: 'question.asked',
-        payload: { number, text },
+        payload,
         actor: run.actor,
         trust: 'agent',
         run: run.id,

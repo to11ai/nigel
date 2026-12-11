@@ -1,12 +1,14 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
+import type { EventType } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
@@ -16,6 +18,18 @@ import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
+
+const confirmRedirect = (run: string) =>
+  heartbeat({
+    attempts: [
+      {
+        run,
+        attempt: 1,
+        activeMs: 0,
+        confirmed: [{ id: 1, way: 'next_turn' }],
+      },
+    ],
+  })
 
 // The steering rows of the task, read as the owner, in the order of their
 // runs and numbers.
@@ -60,6 +74,20 @@ const running = Effect.gen(function* () {
   const attempt = yield* claimed
   return { task, attempt }
 })
+
+const redirected = Effect.gen(function* () {
+  const { task, attempt } = yield* running
+  yield* submit(attempt, { plan: 'Add GET /health.' })
+  yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+  return { task, attempt }
+})
+
+// The runner receives the first message of attempt 1 and confirms it.
+const confirmed = (run: string) =>
+  Effect.andThen(
+    heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] }),
+    confirmRedirect(run),
+  )
 
 describe('a redirect', () => {
   it.effect(
@@ -193,9 +221,7 @@ describe('a result while a redirect has not reached the agent', () => {
           )
           assert.deepStrictEqual(yield* countOf(owner, task), beforeHanded)
           assert.deepStrictEqual(before.rows, beforeHanded.rows)
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmRedirect(run)
           assert.deepInclude(
             yield* submit(attempt, { plan: 'Add GET /health.' }),
             { ok: true },
@@ -312,10 +338,7 @@ describe('a run while its redirect has not reached the agent', () => {
             })
           }
           assert.deepStrictEqual(yield* countOf(owner, task), before)
-          yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
+          yield* confirmed(run)
           assert.deepInclude(
             yield* call(attempt, 'ask', {
               questions: [{ text: 'Which port?' }],
@@ -325,183 +348,265 @@ describe('a run while its redirect has not reached the agent', () => {
         }),
       ),
   )
+})
 
+const lastOf = (task: string, type: EventType) =>
+  Effect.map(threadOf(task), (thread) =>
+    thread.findLast((event) => event.type === type),
+  )
+
+const foldedRun = (task: string, run: string) =>
+  Effect.map(
+    Effect.flatMap(Database, (db) => foldTask(db, task)),
+    (folded) => folded.runs[run],
+  )
+
+describe('a redirect of a run that kept a result', () => {
   it.effect(
-    'keeps its attempt alive when the runner reports its end with a result kept before the redirect',
+    'drops the result in its own change, and a valid result after the confirmation ends the run',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const { task, attempt } = yield* running
           const { run } = attempt
+          const first = { plan: 'Add GET /health.' }
+          yield* submit(attempt, first)
+          assert.deepStrictEqual((yield* foldedRun(task, run))?.result, first)
+          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          assert.deepInclude((yield* threadOf(task)).at(-1), {
+            type: 'redirect.requested',
+            payload: { text: 'Use port 8080.', result_dropped: true },
+          })
+          assert.deepInclude(yield* foldedRun(task, run), {
+            state: 'running',
+            result: null,
+          })
+          yield* confirmed(run)
           assert.deepInclude(
-            yield* submit(attempt, { plan: 'Add GET /health.' }),
+            yield* submit(attempt, { plan: 'Serve GET /health on 8080.' }),
             { ok: true },
           )
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
-          assert.deepInclude(
-            yield* Effect.flip(report(attempt, { state: 'succeeded' })),
-            { _tag: 'RedirectPendingError' },
+          assert.deepStrictEqual(
+            yield* report(attempt, { state: 'succeeded' }),
+            { queued: false },
           )
-          const types = (yield* threadOf(task)).map(({ type }) => type)
-          assert.notInclude(types, 'run.ended')
-          assert.deepInclude(
-            (yield* heartbeat({
-              attempts: [{ run, attempt: 1, activeMs: 0 }],
-            }))[0],
-            { alive: true },
-          )
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
-          yield* report(attempt, { state: 'succeeded' })
-          const ended = (yield* threadOf(task)).findLast(
-            ({ type }) => type === 'run.ended',
-          )
-          assert.deepInclude(ended?.payload, {
+          assert.deepInclude((yield* lastOf(task, 'run.ended'))?.payload, {
             state: 'succeeded',
-            result: { plan: 'Add GET /health.' },
+            result: { plan: 'Serve GET /health on 8080.' },
           })
         }),
       ),
   )
 
   it.effect(
-    'is taken by the check of the leases as a run without a result, and its next attempt reads the redirect',
+    'still counts the dropped result towards the limit without telling the agent it was kept',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const { task, attempt } = yield* running
-          yield* submit(attempt, { plan: 'Add GET /health.' })
+          const limit = defaults.run.validResults
+          for (let i = 1; i <= limit; i += 1) {
+            yield* submit(attempt, { plan: `Plan ${i}.` })
+          }
           yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* confirmed(attempt.run)
+          assert.deepStrictEqual(
+            yield* submit(attempt, { plan: 'Use 8080.' }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: `A run hands in at most ${limit} valid results. End your turn.`,
+            },
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'leaves the run without a result once the runner confirmed it, so an end without a new one fails the run',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* redirected
+          yield* confirmed(attempt.run)
+          assert.deepStrictEqual(
+            yield* report(attempt, { state: 'succeeded' }),
+            { queued: false },
+          )
+          assert.deepInclude((yield* lastOf(task, 'run.ended'))?.payload, {
+            state: 'failed',
+            reason: 'no_result',
+          })
+        }),
+      ),
+  )
+})
+
+describe('a reported end that crosses a redirect', () => {
+  it.effect(
+    'is taken as a give-back, and the next attempt reads the redirect',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* redirected
+          const { run } = attempt
+          // The runner had not learned of the redirect when the turn ended.
+          assert.deepStrictEqual(
+            yield* report(attempt, { state: 'succeeded' }, 1500),
+            { queued: true },
+          )
+          const thread = yield* threadOf(task)
+          assert.notInclude(
+            thread.map(({ type }) => type),
+            'run.ended',
+          )
+          const last = thread.at(-1)
+          assert.strictEqual(last?.type, 'run.released')
+          assert.deepInclude(last?.payload, {
+            runner: 'runner-1',
+            give_backs: 1,
+            active_ms: 1500,
+          })
+          assert.notProperty(last?.payload, 'result_dropped')
+          const folded = yield* foldTask(yield* Database, task)
+          assert.deepInclude(folded.runs[run], {
+            state: 'queued',
+            holder: null,
+            result: null,
+            giveBacks: 1,
+            lostAttempts: 0,
+            activeMs: 1500,
+          })
+          assert.strictEqual(folded.activeMs, 1500)
+          const second = yield* claimOf(task)
+          assert.deepStrictEqual([second.run, second.attempt], [run, 2])
+          assert.include(
+            second.spec.kind === 'agent' ? second.spec.prompt : '',
+            '# Decisions and notes\n\nRedirect from alice:\n\nUse port 8080.',
+          )
+          // No redirect is open now: an end without a result fails the run.
+          assert.deepStrictEqual(
+            yield* report(second, { state: 'succeeded' }),
+            { queued: false },
+          )
+          assert.deepInclude((yield* lastOf(task, 'run.ended'))?.payload, {
+            state: 'failed',
+            reason: 'no_result',
+          })
+        }),
+      ),
+  )
+
+  it.effect('counts towards the limit of the give-backs', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* running
+        let current: { readonly run: string; readonly attempt: number } =
+          attempt
+        for (let i = 1; i <= defaults.lease.giveBacks; i += 1) {
+          yield* redirectTask({ task, text: `Try ${i}.`, ...by })
+          assert.deepStrictEqual(
+            yield* report(current, { state: 'succeeded' }),
+            { queued: true },
+          )
+          current = yield* claimOf(task)
+        }
+        yield* redirectTask({ task, text: 'Stop.', ...by })
+        assert.deepStrictEqual(yield* report(current, { state: 'succeeded' }), {
+          queued: false,
+        })
+        assert.deepInclude((yield* lastOf(task, 'run.released'))?.payload, {
+          give_backs: defaults.lease.giveBacks + 1,
+        })
+        assert.deepInclude((yield* lastOf(task, 'run.ended'))?.payload, {
+          state: 'failed',
+          reason: 'release_limit',
+        })
+      }),
+    ),
+  )
+})
+
+describe('a lost lease of a redirected run', () => {
+  it.effect(
+    'counts a lost attempt and queues the run again, and the next attempt reads the redirect',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* redirected
+          assert.isNull((yield* foldedRun(task, attempt.run))?.result)
           yield* passing(defaults.lease.leaseMs + defaults.lease.checkMs)
-          const expired = (yield* threadOf(task)).findLast(
-            ({ type }) => type === 'run.lease_expired',
+          assert.deepInclude(
+            (yield* lastOf(task, 'run.lease_expired'))?.payload,
+            { outcome: 'queued' },
           )
-          assert.deepInclude(expired?.payload, { outcome: 'queued' })
-          const [kept] = yield* (yield* Database).query(
-            'select result from runs where id = $1',
-            [attempt.run],
-          )
-          assert.isNull(kept?.result)
+          assert.deepInclude(yield* foldedRun(task, attempt.run), {
+            state: 'queued',
+            lostAttempts: 1,
+            result: null,
+          })
           const second = yield* claimOf(task)
           assert.deepStrictEqual([second.run, second.attempt], [attempt.run, 2])
           assert.include(
             second.spec.kind === 'agent' ? second.spec.prompt : '',
             'Redirect from alice:\n\nUse port 8080.',
           )
-          // The result kept before the redirect is gone: the run may ask,
-          // and an end without a new result fails it.
-          assert.deepInclude(
-            yield* call(second, 'ask', {
-              questions: [{ text: 'Which port?' }],
-            }),
-            { ok: true },
-          )
-        }),
-      ),
-  )
-
-  it.effect(
-    'that kept a result succeeds with it after a lost lease once the runner confirmed the redirect',
-    () =>
-      withStore(() =>
-        Effect.gen(function* () {
-          const { task, attempt } = yield* running
-          const { run } = attempt
-          yield* submit(attempt, { plan: 'Add GET /health.' })
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
-          yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
-          yield* passing(defaults.lease.leaseMs + defaults.lease.checkMs)
-          const expired = (yield* threadOf(task)).findLast(
-            ({ type }) => type === 'run.lease_expired',
-          )
-          assert.deepInclude(expired?.payload, { outcome: 'succeeded' })
         }),
       ),
   )
 })
 
-describe('a run queued again while its redirect has not reached the agent', () => {
+describe('a run queued again after a redirect', () => {
   // Hands in a result in attempt 1, redirects, lets `end` queue the run
-  // again, claims attempt 2 and checks that the result is gone: the event
-  // that queued it says so, the run may ask, and an end without a new
-  // result fails it. With `confirmed`, the runner confirmed the redirect
-  // first, and the result stays.
+  // again and claims attempt 2. The event that queued it says nothing of a
+  // result, the run may ask, and an end without a new result fails it.
   const queuedAgain = (
     end: (attempt: {
       readonly run: string
       readonly attempt: number
     }) => Effect.Effect<unknown, unknown, Database | TransactionClock>,
     type: 'run.released' | 'run.retried',
-    confirmed = false,
   ) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { task, attempt } = yield* running
-        const { run } = attempt
-        yield* submit(attempt, { plan: 'Add GET /health.' })
-        yield* redirectTask({ task, text: 'Use port 8080.', ...by })
-        if (confirmed) {
-          yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
-          yield* heartbeat({
-            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
-          })
-        }
+        const { task, attempt } = yield* redirected
         yield* end(attempt)
-        const queued = (yield* threadOf(task)).findLast(
-          (event) => event.type === type,
+        assert.notProperty(
+          (yield* lastOf(task, type))?.payload,
+          'result_dropped',
         )
         const second = yield* claimOf(task)
-        assert.deepStrictEqual([second.run, second.attempt], [run, 2])
-        if (confirmed) {
-          assert.notProperty(queued?.payload, 'result_dropped')
-          yield* report(second, { state: 'succeeded' })
-          const ended = (yield* threadOf(task)).findLast(
-            (event) => event.type === 'run.ended',
-          )
-          assert.deepInclude(ended?.payload, {
-            state: 'succeeded',
-            result: { plan: 'Add GET /health.' },
-          })
-          return
-        }
-        assert.deepInclude(queued?.payload, { result_dropped: true })
+        assert.deepStrictEqual([second.run, second.attempt], [attempt.run, 2])
         assert.deepInclude(
           yield* call(second, 'ask', { questions: [{ text: 'Which port?' }] }),
           { ok: true },
         )
         yield* report(second, { state: 'succeeded' })
-        const ended = (yield* threadOf(task)).findLast(
-          (event) => event.type === 'run.ended',
-        )
-        assert.deepInclude(ended?.payload, {
+        assert.deepInclude((yield* lastOf(task, 'run.ended'))?.payload, {
           state: 'failed',
           reason: 'no_result',
         })
       }),
     )
 
-  const back = ({ run, attempt }: { run: string; attempt: number }) =>
-    giveBack({ run, attempt, activeMs: 0 })
-  const couldNotRun = (attempt: { run: string; attempt: number }) =>
-    Effect.andThen(
-      report(attempt, { state: 'failed', reason: 'could_not_run' }),
-      passing(defaults.couldNotRun.firstPauseMs),
-    )
-
   it.effect('keeps no result after a give-back', () =>
-    queuedAgain(back, 'run.released'),
+    queuedAgain(
+      ({ run, attempt }) => giveBack({ run, attempt, activeMs: 0 }),
+      'run.released',
+    ),
   )
 
   it.effect('keeps no result after a run that could not run', () =>
-    queuedAgain(couldNotRun, 'run.retried'),
-  )
-
-  it.effect(
-    'keeps its result after a give-back once the runner confirmed the redirect',
-    () => queuedAgain(back, 'run.released', true),
+    queuedAgain(
+      Effect.fnUntraced(function* (attempt) {
+        const reply = yield* report(attempt, {
+          state: 'failed',
+          reason: 'could_not_run',
+        })
+        assert.deepStrictEqual(reply, { queued: true })
+        yield* passing(defaults.couldNotRun.firstPauseMs)
+      }),
+      'run.retried',
+    ),
   )
 })

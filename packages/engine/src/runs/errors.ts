@@ -28,6 +28,7 @@ export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
       'reason',
       'active_ms',
       'result',
+      'outcome',
       'key',
       'events',
       'id',
@@ -40,11 +41,10 @@ export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
 ) {}
 
 /**
- * A reported end of an agent run that would take the result that the run
- * kept, while a redirect of the run has not reached the agent. The attempt
- * stays alive, and nothing was written.
+ * A report of a pause for an attempt that does not wait for answers. The
+ * attempt stays alive, and nothing was written.
  */
-export class RedirectPendingError extends Schema.TaggedError<RedirectPendingError>()(
-  'RedirectPendingError',
-  { message: Schema.String },
+export class PauseRefusedError extends Schema.TaggedError<PauseRefusedError>()(
+  'PauseRefusedError',
+  { why: Schema.Literal('not_waiting'), message: Schema.String },
 ) {}

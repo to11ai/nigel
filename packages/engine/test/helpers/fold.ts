@@ -138,7 +138,7 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
   )
   // Why not the text: the fold reads a removed event by its structure.
   const questions = yield* on.query(
-    'select number, run, state, closed_by from questions where task = $1',
+    'select number, run, state, closed_by, asked from questions where task = $1',
     [task],
   )
   return {
@@ -204,6 +204,7 @@ const rowsOf = Effect.fnUntraced(function* (on: Statements, task: string) {
         {
           run: question.run,
           state: question.state,
+          ...(question.asked === null ? {} : { to: question.asked }),
           ...(question.closed_by === null ? {} : { by: question.closed_by }),
         },
       ]),

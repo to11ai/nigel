@@ -9,15 +9,20 @@
       "description": "The number of the question within its task, counted from 1 over all its runs."
     },
     "reason": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "person"
-          ]
-        }
+      "type": "string",
+      "enum": [
+        "person",
+        "result",
+        "run_ended"
       ],
-      "description": "Why the question was skipped: a person skipped it."
+      "description": "A person skipped the question, the agent handed in a valid result, or the run ended."
+    },
+    "as_owner": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "Present only when a person closed a question addressed to other people."
     }
   },
   "required": [

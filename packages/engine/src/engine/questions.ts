@@ -8,10 +8,18 @@ import type { Actor, Trust } from '../store/event.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
+import { finishWait } from './end-questions.ts'
+import { endAtTaskLimit, taskTimeUsedUp } from './end-run.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
 import { postComment, refuseEnded } from './move.ts'
-import { messageOf, type PromptText } from './prompt.ts'
+import {
+  messageOf,
+  type PromptText,
+  retoldAnswer,
+  retoldQuestion,
+  retoldSkip,
+} from './prompt.ts'
 
 /** A skip of a question of a task, by its number. */
 export const QuestionSkip = Schema.Struct({
@@ -87,7 +95,11 @@ export const answerQuestion = ownerInput(QuestionAnswer, (input) =>
       }
       yield* context.append({
         type: 'question.answered',
-        payload: { number: question.number, text: input.text },
+        payload: {
+          number: question.number,
+          text: input.text,
+          ...asOwner(question, input.actor),
+        },
         actor: input.actor,
         trust: trustOf[input.writer],
       })
@@ -116,7 +128,11 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
       if (question.state !== 'open') return notOpen(question)
       yield* context.append({
         type: 'question.skipped',
-        payload: { number: question.number, reason: 'person' },
+        payload: {
+          number: question.number,
+          reason: 'person',
+          ...asOwner(question, input.actor),
+        },
         actor: input.actor,
       })
       yield* closeQuestion(context, question, 'skipped', input)
@@ -128,9 +144,16 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
 interface Question {
   readonly number: number
   readonly run: string
+  readonly asked: ReadonlyArray<string> | null
   readonly state: 'open' | 'answered' | 'skipped' | 'closed'
   readonly by: Actor | null
 }
+
+// In 0.1 every user is an owner. Only a question for others needs the mark.
+const asOwner = ({ asked }: Question, actor: Actor) =>
+  asked !== null && !asked.includes(actor.name ?? actor.id)
+    ? { as_owner: true as const }
+    : {}
 
 // The question of the task with the number, or the refusal of the input
 // `question` when the task has none.
@@ -143,7 +166,7 @@ const readQuestion = Effect.fnUntraced(function* (
   const [row] =
     Number.isSafeInteger(number) && number >= 1 && number <= 2 ** 31 - 1
       ? yield* context.tx.query(
-          `select number, run, state, closed_by from questions
+          `select number, run, state, closed_by, asked from questions
             where task = $1 and number = $2`,
           [context.task.id, number],
         )
@@ -157,6 +180,7 @@ const readQuestion = Effect.fnUntraced(function* (
   return {
     number: Number(row.number),
     run: String(row.run),
+    asked: row.asked as ReadonlyArray<string> | null,
     state: row.state as Question['state'],
     by: (row.closed_by as Actor | null) ?? null,
   } satisfies Question
@@ -195,48 +219,40 @@ const closeQuestion = Effect.fnUntraced(function* (
  * Ends the wait of a run when none of its questions is open, in the change
  * that closed the last one, with no event of its own. A waiting run is
  * running again and gets one steering message of the kind `answers` with
- * every question of the run that closed since it began to wait. The task is
- * open when it has no open question and no open gate any more.
+ * every question of the run that closed since it began to wait. A paused
+ * run is queued again for its next attempt and gets no message, because
+ * the prompt of that attempt holds every question and every answer. The
+ * task is open when it has no open question and no open gate any more. A
+ * run that is queued again while its task has no time left fails with
+ * `budget_time`.
  */
 const endWait = Effect.fnUntraced(function* (
   context: TaskContext,
   run: string,
 ) {
   const { tx, task } = context
-  // Why only the questions of a waiting run count for the task: a move or
-  // the end of a run leaves its questions open, and no one waits for them.
   const [open] = yield* tx.query(
-    `select count(*) filter (where q.run = $2)::int as of_run,
-            count(*) filter (where r.state = 'waiting')::int as of_task
-       from questions q join runs r on r.task = q.task and r.id = q.run
-      where q.task = $1 and q.state = 'open'`,
+    `select 1 from questions
+      where task = $1 and run = $2 and state = 'open' limit 1`,
     [task.id, run],
   )
-  if (Number(open?.of_run) > 0) return
-  const waiting = yield* tx.query(
-    `update runs set state = 'running'
-      where task = $1 and id = $2 and state = 'waiting'
-     returning id`,
+  if (open !== undefined) return
+  const [ended] = yield* tx.query(
+    `update runs
+        set state = case state when 'waiting' then 'running' else 'queued' end
+      where task = $1 and id = $2 and state in ('waiting', 'paused')
+     returning state, attempt`,
     [task.id, run],
   )
-  if (waiting.length > 0) yield* tellAnswers(context, run)
-  // Why for every run: a run that does not wait gets no message, and a
-  // later wait of it holds only what closed since that wait began.
-  yield* tx.query(
-    `update questions set told = true
-      where task = $1 and run = $2 and not told`,
-    [task.id, run],
-  )
-  const gates = yield* tx.query(
-    `select 1 from gates where task = $1 and state = 'open'`,
-    [task.id],
-  )
-  if (
-    task.state === 'waiting' &&
-    Number(open?.of_task) === 0 &&
-    gates.length === 0
-  ) {
-    yield* context.save({ state: 'open' })
+  if (ended?.state === 'running') yield* tellAnswers(context, run)
+  yield* finishWait(context, run)
+  if (ended?.state === 'queued' && (yield* taskTimeUsedUp(context))) {
+    yield* endAtTaskLimit(context, {
+      run,
+      attempt: Number(ended.attempt),
+      activeMs: 0,
+      afterEnd: true,
+    })
   }
 })
 
@@ -250,7 +266,7 @@ const tellAnswers = Effect.fnUntraced(function* (
 ) {
   const { tx, task } = context
   const questions = yield* tx.query(
-    `select number, text, state, answer, closed_by from questions
+    `select number, text, asked, state, answer, closed_by from questions
       where task = $1 and run = $2 and not told
       order by number`,
     [task.id, run],
@@ -285,34 +301,31 @@ const tellAnswers = Effect.fnUntraced(function* (
   for (const question of questions) {
     const number = Number(question.number)
     const by = question.closed_by as Actor
-    const name = by.name ?? by.id
-    const asked = events.get(`question.asked:${number}`)
-    texts.push(person(`Question ${number}:`))
-    if (question.text === '' || asked === undefined) {
-      texts.push(person('(The text of this question was removed.)'))
-    } else {
-      texts.push({ text: String(question.text), trust: 'agent' })
-      named.push(asked.position)
-    }
+    const asked =
+      question.text === '' ? undefined : events.get(`question.asked:${number}`)
+    texts.push(
+      ...retoldQuestion(number, asked && String(question.text), question.asked),
+    )
+    if (asked !== undefined) named.push(asked.position)
     if (question.state === 'skipped') {
       const skipped = events.get(`question.skipped:${number}`)
-      texts.push({
-        text: `Skipped by ${name}.`,
-        trust: skipped?.trust ?? 'external',
-      })
+      texts.push(retoldSkip(by, skipped?.trust ?? 'external'))
       continue
     }
-    const answered = events.get(`question.answered:${number}`)
-    // Why `external` for a removed answer: its level went with its payload,
-    // and the line that names the person needs one.
-    const trust = answered?.trust ?? 'external'
-    texts.push({ text: `Answer from ${name}:`, trust })
-    if (question.answer === '' || answered === undefined) {
-      texts.push(person('(This answer was removed.)'))
-    } else {
-      texts.push({ text: String(question.answer), trust })
-      named.push(answered.position)
-    }
+    const answered =
+      question.answer === ''
+        ? undefined
+        : events.get(`question.answered:${number}`)
+    // Why `external` for a removed answer: this read has no event to give
+    // the level of the name, and the writer can choose the name.
+    texts.push(
+      ...retoldAnswer(
+        by,
+        answered?.trust ?? 'external',
+        answered && String(question.answer),
+      ),
+    )
+    if (answered !== undefined) named.push(answered.position)
   }
   yield* tx.query(
     `insert into steering (task, run, number, kind, text, events)

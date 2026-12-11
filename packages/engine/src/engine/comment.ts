@@ -21,8 +21,8 @@ export type TaskComment = typeof TaskComment.Type
 
 /**
  * Appends `comment.added` with the text, the actor and the level of the
- * writer, in one change. A run of the task that is running or waiting gets
- * it as a steering message, and the reply is `run`; otherwise the reply is
+ * writer, in one change. A running or waiting agent run gets the comment
+ * as a steering message, and the reply is `run`; otherwise the reply is
  * `thread`, and the next prompt holds it. It closes no question and no gate,
  * and it changes no state. An empty text, one of white space only and one
  * above its limit are refused with the input `text`, and so is a task that
