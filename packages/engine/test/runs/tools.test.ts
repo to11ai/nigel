@@ -938,6 +938,10 @@ describe('add_artifact with a path', () => {
               ],
               'The path holds no \\ and no control character.',
             ],
+            [
+              ['C:/Users/admin/.ssh/id_rsa', 'c:', 'D:secret'],
+              'The path does not start with a drive letter and a colon, such as C:.',
+            ],
           ] as const
           for (const [paths, message] of rules) {
             for (const path of paths) {
@@ -992,10 +996,13 @@ describe('add_artifact with a path', () => {
             })
           }
           assert.strictEqual(yield* countOf(task), before)
-          // 500 bytes are taken, and so are white space and quotes.
+          // 500 bytes are taken, and so are white space, quotes and a colon
+          // after more than one letter or in a later part.
           for (const path of [
             'é'.repeat(250),
             `out/My "final" report's <draft>.pdf`,
+            'notes/C:old.txt',
+            'CD:a',
           ]) {
             assert.deepStrictEqual(
               yield* attach(attempt, { path }, file),

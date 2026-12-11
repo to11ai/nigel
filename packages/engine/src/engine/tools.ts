@@ -227,6 +227,14 @@ const pathFault = (path: string) => {
       'The path holds no \\ and no control character.',
     )
   }
+  // Why: a runner that resolves the path as Windows does would read `C:/a`
+  // outside the workspace, as it would read `/a`.
+  if (/^[A-Za-z]:/u.test(path)) {
+    return refused(
+      'arguments',
+      'The path does not start with a drive letter and a colon, such as C:.',
+    )
+  }
   if (path.startsWith('/')) {
     return refused(
       'arguments',
