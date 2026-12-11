@@ -219,9 +219,16 @@ const noStage: RunStageKeys = {
   ...widestLimit(0),
 }
 
+// The most that the versions of a harness take in `run.spec`: as many as a
+// claim can name, each as long as a claim allows, of control characters,
+// which take 6 bytes each in the event and 1 in UTF-8.
+const largestVersions = Array.from({ length: defaults.harness.versions }, () =>
+  '\u0001'.repeat(defaults.harness.versionBytes),
+)
+
 // What an agent gives its run without its skills, as far as it was read,
 // to measure the part of an agent alone. The runner names the versions of
-// the harness at the claim, so they are not counted.
+// the harness at the claim, so they count as the most that it can name.
 const agentKeys = (name: string, agent: Partly<Agent>): RunStageKeys => {
   const { type = '', model, auth } = agent.harness ?? {}
   return {
@@ -242,7 +249,7 @@ const agentKeys = (name: string, agent: Partly<Agent>): RunStageKeys => {
       },
       { prompt: '', result: {} },
       [],
-      undefined,
+      largestVersions,
     ),
     ...widestLimit(0),
   }
