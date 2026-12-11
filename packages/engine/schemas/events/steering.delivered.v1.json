@@ -2,19 +2,47 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
-    "ids": {
+    "messages": {
       "type": "array",
       "items": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 9007199254740991,
-        "description": "The id of a steering message, its number within its run."
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "The id of a steering message, its number within its run."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "answers",
+              "comment",
+              "redirect"
+            ],
+            "description": "What the message carried: the answers of a wait, a comment or a redirect."
+          },
+          "way": {
+            "type": "string",
+            "enum": [
+              "during_turn",
+              "next_turn"
+            ],
+            "description": "How the message arrived: it joined the running turn, or it started the next one."
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "way"
+        ],
+        "additionalProperties": false
       },
-      "description": "The ids of the steering messages that the runner confirmed, in their order."
+      "description": "The steering messages that the runner confirmed, in the order of their ids."
     }
   },
   "required": [
-    "ids"
+    "messages"
   ],
   "additionalProperties": false
 }
