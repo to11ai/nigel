@@ -3,7 +3,6 @@
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
-import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { type EngineToolReply, engineTools } from '../engine/tools.ts'
@@ -72,12 +71,6 @@ export const callTool = runnerInput(ToolCall, (call) =>
       return yield* new RunnerInputError({
         input: 'id',
         message: 'a tool call has an id, which is not empty',
-      })
-    }
-    if (holdsZero(call.id)) {
-      return yield* new RunnerInputError({
-        input: 'id',
-        message: `the id of a tool call ${zeroRefused}`,
       })
     }
     const task = yield* taskOfRun(call.run)

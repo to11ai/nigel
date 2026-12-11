@@ -25,7 +25,6 @@ import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
 import { addComment } from './move.ts'
 import { byStage, type ProcessState, readState } from './state.ts'
-import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** A retry of the stage at which a task needs a decision. */
@@ -63,7 +62,6 @@ export const retryTask = ownerInput(TaskRetry, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
-      yield* refuseZero(input)
       const reason = yield* decisionReason(context)
       if (reason === 'engine_fault') return yield* armFailed(context, input)
       if (!reason?.startsWith('run_failed:')) {
@@ -99,7 +97,6 @@ export const handInResult = ownerInput(TaskResult, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, at, append, save } = context
-      yield* refuseZero(input)
       const reason = yield* decisionReason(context)
       if (!reason?.startsWith('run_failed:')) {
         return yield* refuseState(context, reason, 'a result by hand')

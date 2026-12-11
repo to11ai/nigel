@@ -2,7 +2,7 @@
 // in docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect, Exit, Schema } from 'effect'
-import { holdsZero, zeroHolder, zeroRefused } from '../definition/words.ts'
+import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import { graphOf } from '../engine/graph.ts'
 import {
   canonical,
@@ -84,12 +84,6 @@ const checkBatch = Effect.fnUntraced(function* (batch: Batch) {
     return yield* new RunnerInputError({
       input: 'key',
       message: `the key of a batch has at most ${keyBytes} bytes`,
-    })
-  }
-  if (holdsZero(batch.key)) {
-    return yield* new RunnerInputError({
-      input: 'key',
-      message: `the key of a batch ${zeroRefused}`,
     })
   }
   if (batch.events.length > batchEvents) {

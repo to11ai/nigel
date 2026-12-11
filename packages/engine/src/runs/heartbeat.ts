@@ -3,7 +3,6 @@
 // docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { DateTime, Effect, Schema } from 'effect'
-import { holdsZero } from '../definition/words.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { Name } from '../store/input.ts'
@@ -89,11 +88,9 @@ export const heartbeat = runnerInput(Heartbeat, (beat) =>
         })
       }
     }
-    // Why without a text with a zero character: the database refuses it,
-    // and it names no run.
     const rows = yield* (yield* Database).query(
       'select id, task, attempt from runs where id = any($1)',
-      [beat.attempts.map(({ run }) => run).filter((run) => !holdsZero(run))],
+      [beat.attempts.map(({ run }) => run)],
     )
     const runs = new Map(rows.map((row) => [String(row.id), row]))
     // The attempts of each task. Why read before any change: an attempt

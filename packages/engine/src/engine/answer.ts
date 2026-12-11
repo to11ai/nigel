@@ -30,7 +30,6 @@ import {
 import { graphOf } from './graph.ts'
 import { ownerInput } from './input.ts'
 import { byStage, gateKey, readState } from './state.ts'
-import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 const { board, shown } = eventTypes['gate.answered'].payload.fields
@@ -102,22 +101,19 @@ export const decideGate = ownerInput(GateDecision, (input) =>
   answerGate(
     input,
     'approval',
-    Effect.andThen(
-      refuseZero(input),
-      Effect.suspend(() =>
-        input.note !== undefined &&
-        Buffer.byteLength(input.note, 'utf8') > defaults.gate.noteBytes
-          ? Effect.fail(
-              new TaskRefusedError({
-                input: 'note',
-                message: `the note of a decision has at most ${defaults.gate.noteBytes} bytes in UTF-8`,
-              }),
-            )
-          : Effect.succeed({
-              state: input.decision,
-              ...(input.note === undefined ? {} : { note: input.note }),
-            } satisfies Answered),
-      ),
+    Effect.suspend(() =>
+      input.note !== undefined &&
+      Buffer.byteLength(input.note, 'utf8') > defaults.gate.noteBytes
+        ? Effect.fail(
+            new TaskRefusedError({
+              input: 'note',
+              message: `the note of a decision has at most ${defaults.gate.noteBytes} bytes in UTF-8`,
+            }),
+          )
+        : Effect.succeed({
+            state: input.decision,
+            ...(input.note === undefined ? {} : { note: input.note }),
+          } satisfies Answered),
     ),
   ),
 )
@@ -139,7 +135,6 @@ export const signalGate = ownerInput(GateSignal, (input) =>
     input,
     'signal',
     Effect.gen(function* () {
-      yield* refuseZero(input)
       const fault = yield* payloadFault(input.payload)
       if (fault !== undefined) {
         return yield* new TaskRefusedError({ input: 'payload', message: fault })

@@ -4,7 +4,6 @@
 
 import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect'
 import type { RunSpec } from '../definition/run-spec.ts'
-import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
@@ -85,24 +84,6 @@ export const claimRun = runnerInput(
         return yield* new RunnerInputError({
           input: 'runner',
           message: 'a runner claims with its id, which is not empty',
-        })
-      }
-      // Why all three: the claim writes the runner, compares the providers in
-      // the database, and the spec of the run names a version of a harness.
-      const held = holdsZero(claim.runner)
-        ? (['runner', 'the id of the runner'] as const)
-        : claim.providers.some(holdsZero)
-          ? (['providers', 'a provider'] as const)
-          : Object.entries(claim.harnesses).some(
-                ([type, versions]) =>
-                  holdsZero(type) || versions.some(holdsZero),
-              )
-            ? (['harnesses', 'a type or a version of a harness'] as const)
-            : undefined
-      if (held !== undefined) {
-        return yield* new RunnerInputError({
-          input: held[0],
-          message: `${held[1]} ${zeroRefused}`,
         })
       }
       const candidates = yield* (yield* Database).query(

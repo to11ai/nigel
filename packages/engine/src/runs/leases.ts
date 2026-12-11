@@ -4,7 +4,6 @@
 // in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 import { DateTime, Effect, Schema } from 'effect'
-import { holdsZero } from '../definition/words.ts'
 import { endAtTaskLimit, recordEnd, taskTimeUsedUp } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { graphOf } from '../engine/graph.ts'
@@ -91,7 +90,6 @@ export const runnerGone = runnerInput(
   (runner: string) => ({ runner }),
   ({ runner }) =>
     Effect.gen(function* () {
-      if (holdsZero(runner)) return
       const held = yield* (yield* Database).query(
         `select id, task, attempt from runs
           where holder = $1

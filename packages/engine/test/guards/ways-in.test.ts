@@ -15,11 +15,12 @@ import {
 // the store, the engine or the runs that a caller outside the core reaches:
 // a file of `src` outside the core imports it, or no file of `src` imports
 // it. Each one declares its input as a schema, with the function of its kind
-// of caller, and the types of the schema refuse the character. A function
-// that does not is listed here with its reason. A new exported function
-// fails this test until it declares its input or is listed.
+// of caller, and the types of the schema refuse the character. A new
+// exported function fails this test until it declares its input or is
+// listed with its reason.
 
-// A way in that takes no text of a caller that reaches the database.
+// A way in that takes no text of a caller that reaches the database, with
+// why.
 const noText: Listed = {
   'src/engine/background.ts': {
     pauseAfter: 'works a pause out from a number',
@@ -62,42 +63,16 @@ const noText: Listed = {
   },
 }
 
-// A way in that declares no input and checks a zero character by hand.
-const byHand: Readonly<Record<string, ReadonlyArray<string>>> = {
-  'src/engine/comment.ts': ['commentTask'],
-}
-
-// The two lists as one.
-function listed(): Listed {
-  const all: Record<string, Record<string, string>> = {}
-  for (const [path, names] of Object.entries(noText)) {
-    all[path] = { ...names }
-  }
-  for (const [path, names] of Object.entries(byHand)) {
-    for (const name of names) {
-      all[path] = { ...all[path], [name]: 'still checks by hand' }
-    }
-  }
-  return all
-}
-
 const source = loadSource()
 
 test('every way into the engine declares its input or is listed with its reason', async () => {
   const { exported, files } = await source
-  expect(waysInProblems(waysInAmong(exported, files), listed())).toEqual([])
+  expect(waysInProblems(waysInAmong(exported, files), noText)).toEqual([])
 })
 
 test('no file of src imports a whole module of the store, the engine or the runs', async () => {
   const { files } = await source
   expect(wholeImports(files)).toEqual([])
-})
-
-test('no function is on both lists', () => {
-  const twice = Object.entries(byHand).flatMap(([path, names]) =>
-    names.filter((name) => noText[path]?.[name] !== undefined),
-  )
-  expect(twice).toEqual([])
 })
 
 test('the guard names a way in whose declaration is taken out', async () => {
@@ -108,7 +83,7 @@ test('the guard names a way in whose declaration is taken out', async () => {
       ? { ...way, value: () => Effect.void }
       : way,
   )
-  const problems = waysInProblems(waysInAmong(undeclared, files), listed())
+  const problems = waysInProblems(waysInAmong(undeclared, files), noText)
   expect(problems).toHaveLength(2)
   expect(problems[0]).toMatch(
     /^src\/store\/transcripts\.ts exports transcriptDeleted, which is a way into the engine: declare it with ownerInput, runnerInput or storeInput, or list it /,

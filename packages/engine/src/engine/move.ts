@@ -17,7 +17,6 @@ import { ownerInput } from './input.ts'
 import { needsOf, wakeNeeding } from './needs.ts'
 import { messageOf, retoldComment } from './prompt.ts'
 import { decideAll, readState } from './state.ts'
-import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** A cancel of a task. */
@@ -152,7 +151,6 @@ export const moveTask = ownerInput(TaskMove, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
-      yield* refuseZero(input)
       yield* refuseEnded(context, 'moved')
       if (task.state === 'blocked') {
         return yield* new TaskRefusedError({
@@ -224,7 +222,6 @@ export const moveTask = ownerInput(TaskMove, (input) =>
 export const cancelTask = ownerInput(TaskCancel, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
-      yield* refuseZero(input)
       yield* refuseEnded(context, 'cancelled')
       const open = yield* standingGate(
         context,
@@ -258,7 +255,6 @@ export const raiseBudget = ownerInput(TaskRaise, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
-      yield* refuseZero(input)
       yield* refuseEnded(context, 'raised')
       const state = yield* readState(tx, task.id)
       if (

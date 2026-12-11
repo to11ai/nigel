@@ -1,22 +1,23 @@
 // A person comments on a task (see People: watching and steering in
 // docs/design/people-and-boards.md#people-watching-and-steering).
 
-import { Effect } from 'effect'
-import type { Actor } from '../store/event.ts'
+import { Effect, Schema } from 'effect'
+import { InputActor, Name, Text } from '../store/input.ts'
 import { withTask } from '../store/with-task.ts'
-import type { Writer } from './create.ts'
+import { Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
+import { ownerInput } from './input.ts'
 import { commentFault, postComment, refuseEnded } from './move.ts'
-import { refuseZero } from './texts.ts'
 
 /** A comment of a person on a task. */
-export interface TaskComment {
-  readonly task: string
+export const TaskComment = Schema.Struct({
+  task: Name.task,
   /** Masked by the layer that calls, before it calls. */
-  readonly text: string
-  readonly writer: Writer
-  readonly actor: Actor
-}
+  text: Text,
+  writer: Writer,
+  actor: InputActor,
+})
+export type TaskComment = typeof TaskComment.Type
 
 /**
  * Appends `comment.added` with the text, the actor and the level of the
@@ -27,10 +28,9 @@ export interface TaskComment {
  * above its limit are refused with the input `text`, and so is a task that
  * is finished or cancelled with the input `state`. Nothing is written then.
  */
-export const commentTask = (input: TaskComment) =>
+export const commentTask = ownerInput(TaskComment, (input) =>
   withTask(input.task, (context) =>
     Effect.gen(function* () {
-      yield* refuseZero(input)
       const fault = commentFault(input.text)
       if (fault !== undefined) {
         return yield* new TaskRefusedError({ input: 'text', message: fault })
@@ -38,4 +38,5 @@ export const commentTask = (input: TaskComment) =>
       yield* refuseEnded(context, 'commented on')
       return yield* postComment(context, input)
     }),
-  )
+  ),
+)
