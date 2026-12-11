@@ -211,7 +211,7 @@ type ProcessEventType =
   | 'permission.decided'
   | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
-  | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added'
+  | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added' | 'memory.recorded'
   | 'gate.opened' | 'gate.answered' | 'gate.refused' | 'gate.expired' | 'gate.closed'
   | 'payload.removed' | 'retention.applied' | 'background.failed' | 'background.armed' | 'budget.raised'
   | 'run.late_report' | 'permission.requested' | 'budget.part_booked' | 'usage.late' | 'outbox.failed' | 'thread.checkpoint' | 'task.read'   // these seven from 0.2
@@ -311,6 +311,10 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Follow-ups of one task | 50 |
 | The key of one follow-up | 200 bytes, counted as the bytes of its UTF-8 form |
 | The title of one follow-up | 500 bytes, counted as the bytes of its UTF-8 form |
+| The key of one memory | 200 bytes, counted as the bytes of its UTF-8 form |
+| The text of one memory | 2 KB, counted as the bytes of its UTF-8 form |
+| Keys of the memories of one task | 50 |
+| Memories that one run records, over all its attempts | 100 |
 | Failures in a row after which a signal file or an environment is held (from 0.3) | 5 |
 | Share of a budget or of a limit at which people are told (from 0.3) | 80 % |
 | Timeout of a question that declares none (from 0.3) | 7 d |

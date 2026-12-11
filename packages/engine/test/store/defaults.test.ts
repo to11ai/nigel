@@ -214,6 +214,20 @@ test('what the engine tools take is limited as the table of default numbers says
   )
 })
 
+test('what remember takes is limited as the table of default numbers says', () => {
+  const { memoryKeyBytes, memoryBytes, memoryKeys, memories } = defaults.tools
+  expect(defaultOf('The key of one memory')).toBe(
+    `${memoryKeyBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
+  expect(defaultOf('The text of one memory')).toBe(
+    `${memoryBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
+  )
+  expect(defaultOf('Keys of the memories of one task')).toBe(`${memoryKeys}`)
+  expect(
+    defaultOf('Memories that one run records, over all its attempts'),
+  ).toBe(`${memories}`)
+})
+
 test('the open tool calls of a prompt are the ones of the table of default numbers', () => {
   const { callChars, openCalls } = defaults.prompt
   expect(
