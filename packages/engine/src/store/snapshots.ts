@@ -13,7 +13,6 @@ import {
 import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
 import { validateDefinition } from '../definition/validate.ts'
-import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
 import {
   Database,
@@ -29,7 +28,6 @@ import { InputActor, Name, storeInput } from './input.ts'
 import { NotFoundError } from './not-found.ts'
 import { recentlyUsed } from './recent.ts'
 import { TransactionClock } from './transaction-clock.ts'
-import { actorHoldsZero, UnstorableTextError } from './unstorable.ts'
 
 /** The version of the engine that a snapshot records. */
 export const engineVersion = '0.1.0'
@@ -133,19 +131,9 @@ export const applyDefinition = storeInput(
     options: ApplyOptions = {},
   ): Effect.fn.Return<
     ApplyReply,
-    | UnstorableTextError
-    | CanonicalError
-    | NotFoundError
-    | DatabaseError
-    | NoAnswerError,
+    CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
     Database | TransactionClock
   > {
-    if (actorHoldsZero(actor)) {
-      return yield* new UnstorableTextError({
-        input: 'actor',
-        message: `the id or the name of the actor ${zeroRefused}`,
-      })
-    }
     // The whole check: every file, and how the files fit together.
     const { definition, problems } = validateDefinition(files)
     if (definition === undefined) return { applied: false, problems }
@@ -329,14 +317,10 @@ const lockProject = Effect.fnUntraced(function* (
   by: 'id' | 'name',
   text: string,
 ) {
-  // Why no query for a text with a zero character: the database refuses
-  // it, and it names no project.
-  const [row] = holdsZero(text)
-    ? []
-    : yield* tx.query(
-        `select id, name, active_version from projects where ${by} = $1 for update`,
-        [text],
-      )
+  const [row] = yield* tx.query(
+    `select id, name, active_version from projects where ${by} = $1 for update`,
+    [text],
+  )
   if (row === undefined) return undefined
   return {
     id: String(row.id),
@@ -448,14 +432,10 @@ export const activeDefinition = storeInput(
     { project }: { readonly project: string },
     on: Statements,
   ) {
-    // Why no query for a text with a zero character: the database refuses
-    // it, and it names no project.
-    const [row] = holdsZero(project)
-      ? []
-      : yield* on.query(
-          `select id, active_version from projects where id = $1 or name = $1`,
-          [project],
-        )
+    const [row] = yield* on.query(
+      `select id, active_version from projects where id = $1 or name = $1`,
+      [project],
+    )
     if (row === undefined || row.active_version === null) return undefined
     return yield* loadDefinition(on, String(row.id), Number(row.active_version))
   }),

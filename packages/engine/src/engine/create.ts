@@ -12,7 +12,6 @@ import { TaskRefusedError } from './errors.ts'
 import { graphOf, startNamed } from './graph.ts'
 import { ownerInput } from './input.ts'
 import { lockNeeds } from './needs.ts'
-import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /**
@@ -68,7 +67,6 @@ export interface CreatedTask {
 export const createTask = ownerInput(NewTask, (input) =>
   withNewTask(input.project, ({ tx, project, insert }) =>
     Effect.gen(function* () {
-      yield* refuseZero(input)
       if (project.activeVersion === undefined) {
         return yield* new TaskRefusedError({
           input: 'project',

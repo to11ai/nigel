@@ -4,7 +4,6 @@
 
 import { Effect, Schema } from 'effect'
 import type { DefinitionFiles } from '../definition/parse.ts'
-import { holdsZero } from '../definition/words.ts'
 import { canonical } from './canonical.ts'
 import { type CursorError, cursorOf, positionOf } from './cursor.ts'
 import type {
@@ -280,11 +279,10 @@ const nextPosition = Effect.fnUntraced(function* (
   on: Statements,
   task: string,
 ) {
-  // Why no query for a text with a zero character: the database refuses
-  // it, and it names no task.
-  const [row] = holdsZero(task)
-    ? []
-    : yield* on.query('select next_position from tasks where id = $1', [task])
+  const [row] = yield* on.query(
+    'select next_position from tasks where id = $1',
+    [task],
+  )
   if (row === undefined) {
     return yield* new NotFoundError({
       what: 'task',
@@ -566,11 +564,7 @@ const definitionFault = Effect.fnUntraced(function* (
 })
 
 const taskExists = Effect.fnUntraced(function* (on: Statements, task: string) {
-  // Why no query for a text with a zero character: the database refuses
-  // it, and it names no task.
-  const rows = holdsZero(task)
-    ? []
-    : yield* on.query('select 1 from tasks where id = $1', [task])
+  const rows = yield* on.query('select 1 from tasks where id = $1', [task])
   if (rows.length === 0) {
     return yield* new NotFoundError({
       what: 'task',

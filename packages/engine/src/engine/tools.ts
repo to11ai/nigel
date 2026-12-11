@@ -3,7 +3,6 @@
 // agent can do in docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
-import { holdsZero, zeroRefused } from '../definition/words.ts'
 import {
   type CanonicalError,
   canonical,
@@ -112,20 +111,6 @@ const mended = (args: Readonly<Record<string, string>>) =>
     Object.entries(args).map(([name, text]) => [name, text.toWellFormed()]),
   )
 
-// The refusal of arguments one of which holds a zero character, or nothing.
-// Why a refusal and no replacement: a key names something, and a changed
-// key names something else. The reply names the argument, so the agent
-// sends the call again without the character.
-const withZero = (args: Readonly<Record<string, string>>) => {
-  const held = Object.keys(args).find((name) => holdsZero(args[name] ?? ''))
-  return held === undefined
-    ? undefined
-    : refused(
-        'arguments',
-        `The argument ${held} ${zeroRefused}. Send the call again without that character.`,
-      )
-}
-
 // Counts the events of a type that a run appended over all its attempts.
 const countOfRun = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -192,8 +177,6 @@ const postUpdate = toolArguments(
   Schema.Struct({ text: Text }),
   'post_update takes one argument, text, which holds the update',
   Effect.fnUntraced(function* (context, run, args) {
-    const zero = withZero(args)
-    if (zero !== undefined) return zero
     const { text } = mended(args)
     const { updates, updateBytes } = defaults.tools
     if (bytes(text ?? '') > updateBytes) {
@@ -229,8 +212,6 @@ const addArtifact = toolArguments(
   Schema.Struct({ url: Text, title: Schema.optionalKey(Text) }),
   'add_artifact takes url, which holds the link, and an optional title',
   Effect.fnUntraced(function* (context, run, args) {
-    const zero = withZero(args)
-    if (zero !== undefined) return zero
     const { url = '', title } = mended(args)
     if (!linkPattern.test(url)) {
       return refused(
@@ -273,8 +254,6 @@ const addFollowUp = toolArguments(
   }),
   'add_follow_up takes key, title and reason, each a text, and the key is not empty',
   Effect.fnUntraced(function* (context, run, args) {
-    const zero = withZero(args)
-    if (zero !== undefined) return zero
     const { key = '', title = '', reason = '' } = mended(args)
     const { followUps, keyBytes, titleBytes } = defaults.tools
     if (bytes(key) > keyBytes) {
@@ -343,13 +322,6 @@ const ask = toolArguments(
   'ask takes questions, a list of one or more questions, each an object with a text',
   Effect.fnUntraced(function* (context, run, args) {
     const asked = args.questions.map((question) => question.text)
-    const zero = asked.findIndex(holdsZero)
-    if (zero >= 0) {
-      return refused(
-        'arguments',
-        `The argument questions[${zero}].text ${zeroRefused}. Send the call again without that character.`,
-      )
-    }
     const questions = asked.map((text) => text.toWellFormed())
     const empty = questions.indexOf('')
     if (empty >= 0) {

@@ -21,7 +21,6 @@ import { expireGate } from './gates.ts'
 import { ownerInput } from './input.ts'
 import { addComment, refuseEnded } from './move.ts'
 import { needsOf } from './needs.ts'
-import { refuseZero } from './texts.ts'
 import { walk } from './walk.ts'
 
 /** An action in the background, as its row names it. */
@@ -151,9 +150,7 @@ export const workStep = Effect.gen(function* () {
  * finished or cancelled task, are refused, and nothing is written.
  */
 export const armActions = ownerInput(TaskArm, (input) =>
-  withTask(input.task, (context) =>
-    Effect.andThen(refuseZero(input), armFailed(context, input)),
-  ),
+  withTask(input.task, (context) => armFailed(context, input)),
 )
 
 /** Arms the actions of the task as `armActions` does, in the change. */

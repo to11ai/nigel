@@ -5,7 +5,6 @@
 // functions is called by the store itself.
 
 import { Effect, Schema } from 'effect'
-import { holdsZero } from '../definition/words.ts'
 import { Database } from './database.ts'
 import { Name, storeInput } from './input.ts'
 import { withTask } from './with-task.ts'
@@ -61,14 +60,10 @@ export const transcriptDeleted = storeInput(
     attempt: number,
   ) {
     // The task of the row, read without a lock. A row never changes its task.
-    // Why no query for a text with a zero character: the database refuses
-    // it, and it names no run.
-    const [row] = holdsZero(run)
-      ? []
-      : yield* (yield* Database).query(
-          'select task from transcripts where run = $1 and attempt = $2',
-          [run, attempt],
-        )
+    const [row] = yield* (yield* Database).query(
+      'select task from transcripts where run = $1 and attempt = $2',
+      [run, attempt],
+    )
     if (row === undefined) return
     yield* withTask(String(row.task), ({ tx }) =>
       tx.query(
@@ -108,16 +103,13 @@ const namesRun = Schema.is(Name.run)
 const deletedAmong = Effect.fnUntraced(function* (
   attempts: ReadonlyArray<TranscriptAttempt>,
 ) {
-  // Why without a text with a zero character: the database refuses it, and
-  // it names no run.
-  const named = attempts.filter(({ run }) => !holdsZero(run))
-  if (named.length === 0) return []
+  if (attempts.length === 0) return []
   const rows = yield* (yield* Database).query(
     `select run, attempt from transcripts
       where state = 'deleted'
         and (run, attempt) in (select * from unnest($1::text[], $2::int[]))
       order by run, attempt`,
-    [named.map(({ run }) => run), named.map(({ attempt }) => attempt)],
+    [attempts.map(({ run }) => run), attempts.map(({ attempt }) => attempt)],
   )
   return rows.map(
     (row): TranscriptAttempt => ({

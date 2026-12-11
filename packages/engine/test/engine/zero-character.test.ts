@@ -488,6 +488,65 @@ describe('a zero character in text that enters the engine', () => {
   )
 
   it.effect(
+    'names no task for a change or a read of an owner, and asks the database nothing',
+    () =>
+      Effect.gen(function* () {
+        const answer = {
+          task: zero,
+          gate: 'plan_approval',
+          digest: 'sha256:0',
+          ...who,
+          board: 'api',
+          shown: 'client',
+        } as const
+        const noTask = [
+          ['move', moveTask({ task: zero, stage: 'plan', ...who })],
+          ['cancel', cancelTask({ task: zero, ...who })],
+          ['raise', raiseBudget({ task: zero, durationMs: 1, ...who })],
+          ['comment', commentTask({ task: zero, text: 'Keep it.', ...who })],
+          ['arm', armActions({ task: zero, ...who })],
+          ['retry', retryTask({ task: zero, ...who })],
+          [
+            'by hand',
+            handInResult({
+              task: zero,
+              stage: 'plan',
+              result: {},
+              comment: 'Found in the CI log.',
+              actor: alice,
+            }),
+          ],
+          ['decide', decideGate({ ...answer, decision: 'approved' })],
+          ['signal', signalGate({ ...answer, gate: 'merged', payload: {} })],
+          ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+          ['walk', walkTask(zero)],
+          [
+            'run action',
+            runAction({ task: zero, kind: 'unblock', key: 'tsk_x' }),
+          ],
+        ] as const
+        for (const [way, lookup] of noTask) {
+          assert.deepInclude(
+            yield* refusalOf(lookup),
+            { _tag: 'NotFoundError', what: 'task', id: zero },
+            way,
+          )
+        }
+        assert.deepInclude(
+          yield* refusalOf(commentTask({ task: 'tsk_x', text: zero, ...who })),
+          { _tag: 'TaskRefusedError', input: 'text' },
+        )
+      }).pipe(
+        // A database that fails the test when a statement runs on it.
+        Effect.provideService(Database, {
+          query: () => Effect.die(new Error('a statement ran')),
+          transaction: () => Effect.die(new Error('a transaction began')),
+        }),
+        Effect.provide(testTransactionClock),
+      ),
+  )
+
+  it.effect(
     'refuses a claim, a batch and a tool call of a runner by the input that holds it',
     () =>
       withStore(() =>
