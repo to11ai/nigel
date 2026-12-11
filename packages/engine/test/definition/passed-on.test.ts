@@ -373,6 +373,14 @@ describe('a join of values that are no list and no map', () => {
   })
 })
 
+describe('a join of whole variables', () => {
+  test('of names of other lengths checks the type that they agree on', async () => {
+    expect(await found('[result, task][0].plan + 1 == 2')).toEqual([
+      error('type_mismatch'),
+    ])
+  })
+})
+
 describe('joins that start at the same place', () => {
   test('are told apart', async () => {
     const problems = await passes(

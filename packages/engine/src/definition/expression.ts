@@ -1443,18 +1443,22 @@ function withSideRoots(
   const renamed = new Map<number, string>()
   if (sides.length === 0) return { text, declared, renamed }
   const own = new Map(declared)
-  // One stand-in for each shape.
-  const names = new Map<ValueShape, string>()
+  // One stand-in for each shape and each length of a name. Why the length:
+  // the sides of a join of whole variables, such as `result` and `task`,
+  // share one shape, and a stand-in is as long as the name it stands for.
+  const names = new Map<ValueShape, Map<number, string>>()
   let checked = text
   let next = 0
   for (const { at, variable, shape } of sides) {
     if (!checked.startsWith(variable, at) || variable.length < 3) continue
-    let name = names.get(shape)
+    const ofShape = names.get(shape) ?? new Map<number, string>()
+    names.set(shape, ofShape)
+    let name = ofShape.get(variable.length)
     if (name === undefined) {
       do {
         name = `_j${(next++).toString(36).padStart(variable.length - 2, '0')}`
       } while (text.includes(name) || own.has(name))
-      names.set(shape, name)
+      ofShape.set(variable.length, name)
       own.set(name, shape)
     }
     if (name.length !== variable.length) continue
