@@ -298,7 +298,7 @@ describe('a key "kind" that an author writes', () => {
 })
 
 describe('an artifact without the key that names its kind', () => {
-  test('names the two keys', () => {
+  test('names the three keys', () => {
     const problems = problemsOf(
       changed('- url: result.pr_url', '- title: The change'),
     )
@@ -306,12 +306,12 @@ describe('an artifact without the key that names its kind', () => {
       {
         code: 'schema',
         message:
-          'an artifact needs one of the keys url and document, which says what kind of artifact it is',
+          'an artifact needs one of the keys url, document and file, which says what kind of artifact it is',
       },
     ])
   })
 
-  test('with both names them', () => {
+  test('with two keys names them', () => {
     const problems = problemsOf(
       changed(
         '- url: result.pr_url',
@@ -322,7 +322,7 @@ describe('an artifact without the key that names its kind', () => {
       {
         code: 'schema',
         message:
-          'an artifact has only one of the keys url and document, and this one has "url" and "document"',
+          'an artifact has only one of the keys url, document and file, and this one has "url" and "document"',
       },
     ])
   })

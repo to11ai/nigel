@@ -143,6 +143,20 @@ const questionNumber = Schema.Int.check(
     'The number of the question within its task, counted from 1 over all its runs.',
 })
 
+const closedQuestions = Schema.Array(questionNumber)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'The numbers of the questions that the change closed, in order. Left out when it closed none.',
+  })
+
+const asOwner = Schema.optionalKey(
+  Schema.Literal(true).annotate({
+    description:
+      'Present only when a person closed a question addressed to other people.',
+  }),
+)
+
 // A copy that a removal emptied: one entry for each, in the order of the
 // table in "What a removal takes with it".
 const emptiedCopy = Schema.Union([
@@ -305,7 +319,15 @@ const streamChain = {
   ),
 }
 
-// The title of an artifact. A link can have one, and a document has one.
+// What the runner can find at a path that a stage declares.
+export const fileFaults = [
+  'missing',
+  'not_regular',
+  'too_large',
+  'secret',
+] as const
+
+// The title of an artifact. A link or file can have one, and a document has one.
 const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
 })
@@ -799,6 +821,14 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The question, in the words of the agent.',
       }),
+      to: Schema.optionalKey(
+        Schema.Array(Schema.String)
+          .check(Schema.isMinLength(1), Schema.isUnique())
+          .annotate({
+            description:
+              'The people asked, in order. Left out for a question for anyone.',
+          }),
+      ),
     }),
     content: ['text'],
     endsAttempt: false,
@@ -811,6 +841,7 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The answer, in the words of the person.',
       }),
+      as_owner: asOwner,
     }),
     content: ['text'],
     endsAttempt: false,
@@ -820,9 +851,11 @@ export const eventTypes = {
     v: 1,
     payload: Schema.Struct({
       number: questionNumber,
-      reason: Schema.Literals(['person']).annotate({
-        description: 'Why the question was skipped: a person skipped it.',
+      reason: Schema.Literals(['person', 'result', 'run_ended']).annotate({
+        description:
+          'A person skipped the question, the agent handed in a valid result, or the run ended.',
       }),
+      as_owner: asOwner,
     }),
     content: [],
     endsAttempt: false,
@@ -1291,7 +1324,10 @@ export const eventTypes = {
   'task.cancelled': eventType({
     class: 'process',
     v: 1,
-    payload: Schema.Struct({ gates: Schema.optionalKey(closedGates) }),
+    payload: Schema.Struct({
+      gates: Schema.optionalKey(closedGates),
+      questions: Schema.optionalKey(closedQuestions),
+    }),
     content: [],
     endsAttempt: false,
   }),
@@ -1358,6 +1394,7 @@ export const eventTypes = {
         }),
       ),
       gates: Schema.optionalKey(closedGates),
+      questions: Schema.optionalKey(closedQuestions),
     }),
     content: [],
     endsAttempt: false,
@@ -1368,7 +1405,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|file_fault|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:
@@ -1378,6 +1415,31 @@ export const eventTypes = {
         stageName.annotate({ description: 'The stage that the reason is at.' }),
       ),
       rounds: Schema.optionalKey(rounds),
+      files: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            fault: Schema.Literals([
+              ...fileFaults,
+              'unreported',
+              'paths',
+              'task_size',
+            ]).annotate({
+              description:
+                'What the runner found, a missing report, or the task limit exceeded.',
+            }),
+            paths: Schema.Array(Schema.String)
+              .check(Schema.isMinLength(1))
+              .annotate({
+                description: 'The paths with this fault, in declaration order.',
+              }),
+          }),
+        )
+          .check(Schema.isMinLength(1))
+          .annotate({
+            description:
+              'The declared files the stage could not keep, grouped by fault, with file_fault.',
+          }),
+      ),
       subject: Schema.optionalKey(
         Schema.Struct({
           ...subjectReference,
@@ -1388,7 +1450,7 @@ export const eventTypes = {
         }),
       ),
     }),
-    content: [],
+    content: ['files'],
     endsAttempt: false,
   }),
   'task.retried': eventType({

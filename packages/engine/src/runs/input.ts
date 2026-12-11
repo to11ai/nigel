@@ -3,14 +3,21 @@
 
 import { Schema } from 'effect'
 import { zeroHolder, zeroRefused } from '../definition/words.ts'
-import { kindOfCaller, pointerOf } from '../store/input.ts'
+import { kindOfCaller, pointerOf, Text } from '../store/input.ts'
 import { RunnerInputError } from './errors.ts'
+
+/** The bytes the runner read for a tool call or a declared file. */
+export const ReadFile = Schema.Struct({ digest: Text, size: Schema.Number })
+export type ReadFile = typeof ReadFile.Type
+
+export const validFile = ({ digest, size }: ReadFile) =>
+  /^[0-9a-f]{64}$/u.test(digest) && Number.isSafeInteger(size) && size >= 0
 
 type RunnerInput = RunnerInputError['input']
 
 // The members of an input of a runner that are refused nowhere by a name of
 // their own. None of them is a text.
-type Unrefused = 'attempt' | 'attempts' | 'activeMs' | 'outcome'
+type Unrefused = 'attempt' | 'attempts' | 'activeMs'
 
 // The members of a tool call that its way in judges itself as they are
 // given. Why: a name of a tool is compared with the names of the tools and
@@ -27,6 +34,7 @@ const words: Partial<Record<RunnerInput, string>> = {
   key: 'the key of a batch',
   id: 'the id of a tool call',
   file: 'the digest of a file',
+  outcome: 'the path or digest of a declared file',
 }
 
 /**
