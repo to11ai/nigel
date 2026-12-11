@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { validateDefinition } from '../../src/definition/validate.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import type { Claim } from '../../src/runs/claim.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventTypes } from '../../src/store/event-types.ts'
@@ -146,6 +148,13 @@ const person = 'person' as const
 // The value of a variable in the payload of a run.spec event.
 const recorded = (payload: unknown, name: string) =>
   (payload as { values: Readonly<Record<string, string>> }).values[name]
+
+// The most versions of a harness that a claim can name for one type, each as
+// long as a claim allows and as large as it can be in the event: a control
+// character takes 1 byte in UTF-8 and 6 in the event.
+const largest = Array.from({ length: defaults.harness.versions }, () =>
+  '\u0001'.repeat(defaults.harness.versionBytes),
+)
 
 describe('the spec of a run', () => {
   it.effect(
@@ -314,15 +323,18 @@ describe('a definition that passes its check', () => {
             'environments/big-env.yaml': `sandbox: docker\nenv:\n${chunks('E', 64, '  ')}`,
           })
           // The bytes of the run.spec of the next claim of a task of the
-          // files.
+          // files, by a runner that names the largest versions that a claim
+          // can name, as the check counts them.
           const recorded = (name: string, count: number, bytes: number) =>
             Effect.gen(function* () {
               const { project } = yield* applyFiles(
                 filesWith(name, count, bytes),
               )
               const { id } = yield* createTask(newTask(project))
-              const reply = yield* claimed
-              assert.strictEqual(reply.task, id)
+              const reply = yield* claim({
+                harnesses: { 'claude-code': largest },
+              })
+              assert.strictEqual(reply?.task, id)
               const [spec] = yield* eventsOfType(id, 'run.spec')
               return Buffer.byteLength(JSON.stringify(spec?.payload), 'utf8')
             })
@@ -347,6 +359,19 @@ describe('a definition that passes its check', () => {
           assert.strictEqual(
             yield* recorded('full', count, 2 + gap - count * each),
             limit - 17 - prompt,
+          )
+          // 64 bytes more, and the check refuses the stage: it stops close
+          // to where the claim still fits. The rest is the number of the
+          // attempt, the name of the time limit and the size of the prompt,
+          // which the check counts at their widest.
+          const over = validateDefinition(
+            filesWith('over', count, 2 + 64 + gap - count * each),
+          )
+          assert.deepStrictEqual(
+            over.problems
+              .filter(({ code }) => code === 'limit')
+              .map(({ file, path }) => `${file} ${path}`),
+            ['project.yaml /process/stages/check'],
           )
         }),
       ),
@@ -641,4 +666,90 @@ describe('run.spec', () => {
       endsAttempt: false,
     })
   })
+})
+
+describe('the versions of a harness that a claim names', () => {
+  const { versionBytes } = defaults.harness
+
+  it.effect('are refused above their limits, and nothing is claimed', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* created
+        const before = (yield* readThread(yield* Database, task)).length
+        const refused: ReadonlyArray<Claim['harnesses']> = [
+          // One version too many for the type of an agent.
+          { 'claude-code': [...largest, '1.0.0'] },
+          // One version too many for a type that no agent names.
+          { 'claude-code': ['1.0.0'], codex: [...largest, '1.0.0'] },
+          // 100 characters, and 101 bytes in UTF-8.
+          { 'claude-code': [`${'x'.repeat(versionBytes - 1)}é`] },
+        ]
+        for (const harnesses of refused) {
+          assert.deepInclude(yield* Effect.flip(claim({ harnesses })), {
+            _tag: 'RunnerInputError',
+            input: 'harnesses',
+          })
+        }
+        assert.strictEqual(
+          (yield* readThread(yield* Database, task)).length,
+          before,
+        )
+        const reply = yield* claimed
+        assert.strictEqual(reply.attempt, 1)
+      }),
+    ),
+  )
+
+  it.effect(
+    'and the id of the runner are refused with half of a character pair, and nothing is claimed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task } = yield* created
+          const before = (yield* readThread(yield* Database, task)).length
+          const half = '1.0.\uD800'
+          assert.deepInclude(
+            yield* Effect.flip(claim({ harnesses: { 'claude-code': [half] } })),
+            { _tag: 'RunnerInputError', input: 'harnesses' },
+          )
+          assert.deepInclude(yield* Effect.flip(claim({ runner: half })), {
+            _tag: 'RunnerInputError',
+            input: 'runner',
+          })
+          assert.strictEqual(
+            (yield* readThread(yield* Database, task)).length,
+            before,
+          )
+          const reply = yield* claimed
+          assert.strictEqual(reply.attempt, 1)
+        }),
+      ),
+  )
+
+  it.effect('are given and recorded at their limits', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* created
+        yield* checked
+        // 99 characters, and 100 bytes in UTF-8.
+        const wide = [`${'x'.repeat(versionBytes - 2)}é`]
+        const reply = yield* claim({
+          harnesses: { 'claude-code': largest, codex: wide },
+        })
+        assert.strictEqual(reply?.kind, 'agent')
+        assert.deepInclude(reply?.spec, {
+          harness: {
+            type: 'claude-code',
+            model: 'claude-sonnet-5-5',
+            auth: 'ANTHROPIC_API_KEY',
+            versions: largest,
+          },
+        })
+        const specs = yield* eventsOfType(task, 'run.spec')
+        assert.deepNestedInclude(specs.at(-1)?.payload, {
+          'harness.versions': largest,
+        })
+      }),
+    ),
+  )
 })

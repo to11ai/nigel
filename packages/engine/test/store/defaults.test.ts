@@ -214,6 +214,20 @@ test('what the engine tools take is limited as the table of default numbers says
   )
 })
 
+test('what remember takes is limited as the table of default numbers says', () => {
+  const { memoryKeyBytes, memoryBytes, memoryKeys, memories } = defaults.tools
+  expect(defaultOf('The key of one memory')).toBe(
+    `${memoryKeyBytes} bytes, counted as the bytes of its UTF-8 form`,
+  )
+  expect(defaultOf('The text of one memory')).toBe(
+    `${memoryBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
+  )
+  expect(defaultOf('Keys of the memories of one task')).toBe(`${memoryKeys}`)
+  expect(
+    defaultOf('Memories that one run records, over all its attempts'),
+  ).toBe(`${memories}`)
+})
+
 test('the open tool calls of a prompt are the ones of the table of default numbers', () => {
   const { callChars, openCalls } = defaults.prompt
   expect(
@@ -256,4 +270,15 @@ test('one comment and one answer are the ones of the table of default numbers', 
       `${textBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
     )
   }
+})
+
+test('the versions of a harness that a claim names are the ones of the table of default numbers', () => {
+  const { versions, versionBytes } = defaults.harness
+  expect(
+    defaultOf('Versions of one type of harness that a claim names'),
+  ).toMatch(
+    new RegExp(
+      `^${versions}, each of at most ${versionBytes} bytes in its UTF-8 form;`,
+    ),
+  )
 })

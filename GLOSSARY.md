@@ -147,6 +147,9 @@ _Avoid_: cleanup, expiry, purge
 **Artifact**:
 A result attached to a task: a link, a file, a document.
 
+**Memory**:
+A short text that an agent records under a key for the later stages of its task. A new memory under the same key takes the place of the one before it.
+
 ### Runs
 
 **Run**:

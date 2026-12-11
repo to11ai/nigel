@@ -768,6 +768,8 @@ describe('a zero character in text that enters the engine', () => {
             ['add_follow_up', 'key', { ...followUp, key: zero }],
             ['add_follow_up', 'title', { ...followUp, title: zero }],
             ['add_follow_up', 'reason', { ...followUp, reason: zero }],
+            ['remember', 'key', { key: zero, text: 'Port 8080.' }],
+            ['remember', 'text', { key: 'port', text: zero }],
           ] as const
           for (const [tool, argument, args] of calls) {
             const reply = yield* call(of, tool, args, `call-${argument}`)

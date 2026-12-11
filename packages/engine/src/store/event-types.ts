@@ -679,6 +679,34 @@ export const eventTypes = {
     content: [],
     endsAttempt: false,
   }),
+  'memory.recorded': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      key: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The key under which the agent recorded the memory.',
+      }),
+      text: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'What the agent recorded for the later stages.',
+      }),
+      stage: stageName.annotate({
+        description: 'The stage of the run that recorded it.',
+      }),
+      replaces: Schema.optionalKey(
+        Schema.String.check(
+          Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u),
+        ).annotate({
+          description:
+            'The cursor of the memory of the task that held the key and that this one replaces. Left out for the first memory of a key.',
+        }),
+      ),
+    }),
+    // Why the key: the agent wrote it, so it can hold a secret. Why
+    // `replaces` is structure: a removal empties the key, and the engine
+    // must still know which memory a removed one replaced.
+    content: ['key', 'text'],
+    endsAttempt: false,
+  }),
   'payload.removed': eventType({
     class: 'process',
     v: 1,

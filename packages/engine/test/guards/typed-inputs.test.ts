@@ -53,6 +53,7 @@ test('every text of a declared input has one of the types', async () => {
       'src/engine/tools.ts engineTools.ask',
       'src/engine/tools.ts engineTools.add_artifact',
       'src/engine/tools.ts engineTools.add_follow_up',
+      'src/engine/tools.ts engineTools.remember',
     ]),
   )
   expect(untypedProblems(inputs, judged)).toEqual([])
