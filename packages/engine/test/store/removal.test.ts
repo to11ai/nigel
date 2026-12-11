@@ -1390,6 +1390,38 @@ describe('a removal of artifact.added with a file', () => {
   )
 })
 
+describe('a removal of memory.recorded', () => {
+  it.effect(
+    'empties its key and its text, leaves them in no table, and keeps its stage and the memory that it replaced',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const key = 'deploy-key-of-alice-7f3a'
+          const text = 'The deploy key of alice is q8v2-k41m-zz07'
+          const { task } = yield* createProjectAndTask
+          const attempt = yield* claimed
+          yield* call(attempt, 'remember', { key, text: 'A first one.' })
+          yield* call(attempt, 'remember', { key, text })
+          const [first, second] = (yield* readThread(
+            yield* Database,
+            task,
+          )).filter(({ type }) => type === 'memory.recorded')
+          yield* removePayload(task, second?.cursor ?? '', 'A secret.', alice)
+          assert.deepStrictEqual(yield* tablesHolding(owner, text), [])
+          const removed = (yield* readThread(yield* Database, task)).findLast(
+            ({ type }) => type === 'payload.removed',
+          )
+          assert.deepStrictEqual(
+            (removed?.payload as { kept?: unknown } | undefined)?.kept,
+            { stage: 'plan', replaces: first?.cursor },
+          )
+          yield* removePayload(task, first?.cursor ?? '', 'A secret.', alice)
+          assert.deepStrictEqual(yield* tablesHolding(owner, key), [])
+        }),
+      ),
+  )
+})
+
 describe('a removal of question.asked', () => {
   it.effect(
     'empties the text of the question in the table of questions, lists the copy, and keeps the number, the run and the state',

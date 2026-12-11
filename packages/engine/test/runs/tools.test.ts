@@ -1376,6 +1376,295 @@ describe('add_follow_up', () => {
   )
 })
 
+describe('remember', () => {
+  const recorded = { ok: true, message: 'The memory is recorded.' } as const
+  const replaced = {
+    ok: true,
+    message:
+      'The memory is recorded in the place of the one before it under this key.',
+  } as const
+
+  // The `memory.recorded` events of a task, with their cursors.
+  const memoriesOf = (task: string) =>
+    Effect.gen(function* () {
+      const events = yield* readThread(yield* Database, task)
+      return events.filter(({ type }) => type === 'memory.recorded')
+    })
+
+  it.effect(
+    'appends memory.recorded with the stage, the run and the attempt, and a later memory under the key names the one before it, from any stage and attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt: plan } = yield* claimedPlan
+          const from = yield* countOf(task)
+          const command = 'Run the tests with `npm test -- --run`.'
+          assert.deepStrictEqual(
+            yield* call(plan, 'remember', { key: 'tests', text: command }),
+            recorded,
+          )
+          assert.deepStrictEqual(yield* writtenFrom(task, from), [
+            {
+              type: 'memory.recorded',
+              payload: { key: 'tests', text: command, stage: 'plan' },
+              actor: planner,
+              trust: 'agent',
+              run: plan.run,
+              attempt: 1,
+            },
+          ])
+          yield* submit(plan, { plan: 'Add GET /health.' })
+          yield* report(plan, { state: 'succeeded' })
+          const first = yield* claimed
+          const flag = 'The tests need `--run`, or they never end.'
+          assert.deepStrictEqual(
+            yield* call(
+              first,
+              'remember',
+              { key: 'tests', text: flag },
+              'replace-1',
+            ),
+            replaced,
+          )
+          // A repeat of the call by its id gets the kept reply and appends
+          // nothing.
+          const repeated = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* call(
+              first,
+              'remember',
+              { key: 'tests', text: flag },
+              'replace-1',
+            ),
+            replaced,
+          )
+          assert.strictEqual(yield* countOf(task), repeated)
+          // A second call with the same key and text is a new memory.
+          assert.deepStrictEqual(
+            yield* call(first, 'remember', { key: 'tests', text: flag }),
+            replaced,
+          )
+          assert.deepStrictEqual(
+            yield* call(first, 'remember', { key: 'port', text: '8080' }),
+            recorded,
+          )
+          // The lease runs out, and a second attempt replaces the newest.
+          yield* passing('1 minute')
+          const second = yield* claimed
+          assert.strictEqual(second.attempt, 2)
+          assert.deepStrictEqual(
+            yield* call(second, 'remember', {
+              key: 'tests',
+              text: 'Use vitest.',
+            }),
+            replaced,
+          )
+          const memories = yield* memoriesOf(task)
+          assert.deepStrictEqual(
+            memories.map(({ payload, run, attempt }) => ({
+              payload,
+              run,
+              attempt,
+            })),
+            [
+              {
+                payload: { key: 'tests', text: command, stage: 'plan' },
+                run: plan.run,
+                attempt: 1,
+              },
+              {
+                payload: {
+                  key: 'tests',
+                  text: flag,
+                  stage: 'implement',
+                  replaces: memories[0]?.cursor,
+                },
+                run: first.run,
+                attempt: 1,
+              },
+              {
+                payload: {
+                  key: 'tests',
+                  text: flag,
+                  stage: 'implement',
+                  replaces: memories[1]?.cursor,
+                },
+                run: first.run,
+                attempt: 1,
+              },
+              {
+                payload: { key: 'port', text: '8080', stage: 'implement' },
+                run: first.run,
+                attempt: 1,
+              },
+              {
+                payload: {
+                  key: 'tests',
+                  text: 'Use vitest.',
+                  stage: 'implement',
+                  replaces: memories[2]?.cursor,
+                },
+                run: second.run,
+                attempt: 2,
+              },
+            ],
+          )
+          assert.deepInclude(memories[4], { actor: builder, trust: 'agent' })
+        }),
+      ),
+  )
+
+  it.effect(
+    'names no memory after the removal of the one that held the key, so an older text does not come back',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          for (const text of ['oldest', 'older', 'leaked']) {
+            yield* call(attempt, 'remember', { key: 'token', text })
+          }
+          const newest = (yield* memoriesOf(task)).at(-1)
+          yield* removePayload(task, newest?.cursor ?? '', 'A secret.', alice)
+          // The removal is removed too, and its event keeps what it replaced.
+          const removal = (yield* readThread(yield* Database, task)).at(-1)
+          yield* removePayload(
+            task,
+            removal?.cursor ?? '',
+            'Its reason.',
+            alice,
+          )
+          assert.deepStrictEqual(
+            yield* call(attempt, 'remember', { key: 'token', text: 'new' }),
+            recorded,
+          )
+          const memories = yield* memoriesOf(task)
+          assert.deepStrictEqual(memories.at(-1)?.payload, {
+            key: 'token',
+            text: 'new',
+            stage: 'implement',
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses a key above 200 bytes, a text above 2 KB and a 51st key of a task, and still replaces a taken key',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedImplement
+          const before = yield* countOf(task)
+          // Fewer characters than bytes: 201 bytes, and 2 KB and one byte.
+          const refusals = [
+            [
+              { key: `${'é'.repeat(100)}a`, text: 'x' },
+              'The key of a memory holds at most 200 bytes.',
+            ],
+            [
+              { key: 'long', text: `${'é'.repeat(1024)}a` },
+              'A memory holds at most 2 KB of text. Shorten it.',
+            ],
+          ] as const
+          for (const [args, message] of refusals) {
+            assert.deepStrictEqual(yield* call(attempt, 'remember', args), {
+              ok: false,
+              fault: 'limit',
+              message,
+            })
+          }
+          assert.strictEqual(yield* countOf(task), before)
+          // A key and a text at their limits are taken.
+          assert.deepStrictEqual(
+            yield* call(attempt, 'remember', {
+              key: 'é'.repeat(100),
+              text: 'é'.repeat(1024),
+            }),
+            recorded,
+          )
+          for (let n = 2; n <= 50; n++) {
+            yield* call(attempt, 'remember', { key: `k${n}`, text: 'x' })
+          }
+          const full = yield* countOf(task)
+          assert.strictEqual(full, before + 50)
+          assert.deepStrictEqual(
+            yield* call(attempt, 'remember', { key: 'k51', text: 'x' }),
+            {
+              ok: false,
+              fault: 'limit',
+              message:
+                'A task holds at most 50 keys of memories. Replace the memory of a key that is taken.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), full)
+          assert.deepStrictEqual(
+            yield* call(attempt, 'remember', { key: 'k2', text: 'y' }),
+            replaced,
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'refuses the 101st memory of a run over its attempts, and counts a removed memory among the keys of the task',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt: first } = yield* claimedImplement
+          for (let n = 1; n <= 50; n++) {
+            yield* call(first, 'remember', { key: `k${n}`, text: 'x' })
+          }
+          // The memory of k1 is replaced and the replacement removed, and the
+          // memory of k2 is removed: their keys are free, and the task still
+          // holds 50 keys.
+          yield* call(first, 'remember', { key: 'k1', text: 'y' })
+          const memories = yield* memoriesOf(task)
+          for (const removed of [memories.at(-1), memories[1]]) {
+            yield* removePayload(
+              task,
+              removed?.cursor ?? '',
+              'A secret.',
+              alice,
+            )
+          }
+          const before = yield* countOf(task)
+          for (const key of ['k1', 'k2', 'k51']) {
+            assert.deepStrictEqual(
+              yield* call(first, 'remember', { key, text: 'z' }),
+              {
+                ok: false,
+                fault: 'limit',
+                message:
+                  'A task holds at most 50 keys of memories. Replace the memory of a key that is taken.',
+              },
+            )
+          }
+          assert.strictEqual(yield* countOf(task), before)
+          // The lease runs out, and the second attempt records the rest of
+          // the 100 of the run.
+          yield* passing('1 minute')
+          const second = yield* claimed
+          assert.strictEqual(second.attempt, 2)
+          for (let n = 52; n <= 100; n++) {
+            assert.deepStrictEqual(
+              yield* call(second, 'remember', { key: 'k3', text: `${n}` }),
+              replaced,
+            )
+          }
+          const full = yield* countOf(task)
+          assert.deepStrictEqual(
+            yield* call(second, 'remember', { key: 'k3', text: 'one more' }),
+            {
+              ok: false,
+              fault: 'limit',
+              message: 'A run records at most 100 memories.',
+            },
+          )
+          assert.strictEqual(yield* countOf(task), full)
+        }),
+      ),
+  )
+})
+
 describe('the engine tools', () => {
   it.effect(
     'refuse arguments that do not fit, append nothing and keep nothing',
@@ -1418,6 +1707,18 @@ describe('the engine tools', () => {
               ],
               message:
                 'add_follow_up takes key, title and reason, each a text, and the key is not empty',
+            },
+            {
+              tool: 'remember',
+              wrong: [
+                {},
+                { key: 'k' },
+                { key: '', text: 't' },
+                { key: 'k', text: '' },
+                { key: 'k', text: 't', stage: 'plan' },
+              ],
+              message:
+                'remember takes key and text, each a text that is not empty',
             },
           ]
           for (const { tool, wrong, message } of cases) {

@@ -329,6 +329,35 @@ describe('the registry of event types', () => {
     expect(Exit.isSuccess(decode(withoutStage))).toBe(false)
   })
 
+  test('holds memory.recorded, a process event whose key and text are content and whose stage and replaces are structure', () => {
+    const { payload, ...entry } = eventTypes['memory.recorded']
+    expect(entry).toEqual({
+      class: 'process',
+      v: 1,
+      content: ['key', 'text'],
+      endsAttempt: false,
+    })
+    const decode = Schema.decodeUnknownExit(payload, {
+      onExcessProperty: 'error',
+    })
+    const recorded = {
+      key: 'tests',
+      text: 'The tests need `--run`.',
+      stage: 'implement',
+    }
+    expect(Exit.isSuccess(decode(recorded))).toBe(true)
+    expect(
+      Exit.isSuccess(decode({ ...recorded, replaces: 'e1f.0a1b2c3d' })),
+    ).toBe(true)
+    expect(Exit.isSuccess(decode({ ...recorded, replaces: 'plan' }))).toBe(
+      false,
+    )
+    expect(Exit.isSuccess(decode({ ...recorded, key: '' }))).toBe(false)
+    expect(Exit.isSuccess(decode({ ...recorded, text: '' }))).toBe(false)
+    const { stage: _, ...withoutStage } = recorded
+    expect(Exit.isSuccess(decode(withoutStage))).toBe(false)
+  })
+
   test('holds result.rejected, whose errors are content', () => {
     const { payload, ...entry } = eventTypes['result.rejected']
     expect(entry).toEqual({
