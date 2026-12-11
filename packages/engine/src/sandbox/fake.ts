@@ -112,36 +112,40 @@ function fakeFiles(entry: {
     if (!base || path.includes('\0')) return yield* fileError('outside', path)
     const parents: string[] = []
     let name = base
+    let missing = false
     for (const part of absolute.slice(base.length).split('/')) {
       if (part === '') continue
-      if (files.has(name) || links.has(name)) {
+      if (!missing && (files.has(name) || links.has(name))) {
         return yield* fileError('not_a_file', path)
       }
       if (part === '.') continue
       if (part === '..') {
         const parent = parents.pop()
         if (!parent) return yield* fileError('outside', path)
+        // Keep checking the boundary even after a missing step.
+        if (!folders.has(name)) missing = true
         name = parent
       } else {
         parents.push(name)
         name += `/${part}`
       }
     }
-    return { name, parents }
+    return missing ? undefined : { name, parents }
   })
 
   const exists = Effect.fnUntraced(function* (path: string) {
-    const { name } = yield* locate(path)
+    const location = yield* locate(path)
+    if (!location) return false
+    const { name } = location
     return folders.has(name) || files.has(name) || links.has(name)
   })
 
   const regular = Effect.fnUntraced(function* (path: string) {
     const location = yield* locate(path)
-    if (
-      /(?:^|\/)\.{0,2}$/.test(path) ||
-      folders.has(location.name) ||
-      links.has(location.name)
-    ) {
+    if (/(?:^|\/)\.{0,2}$/.test(path))
+      return yield* fileError('not_a_file', path)
+    if (!location) return yield* fileError('not_found', path)
+    if (folders.has(location.name) || links.has(location.name)) {
       return yield* fileError('not_a_file', path)
     }
     return location
@@ -181,7 +185,9 @@ function fakeFiles(entry: {
     }
   })
   const directory = Effect.fnUntraced(function* (path: string) {
-    const { name } = yield* locate(path)
+    const location = yield* locate(path)
+    if (!location) return yield* fileError('not_found', path)
+    const { name } = location
     if (!folders.has(name)) {
       return yield* fileError(
         files.has(name) || links.has(name) ? 'not_a_file' : 'not_found',

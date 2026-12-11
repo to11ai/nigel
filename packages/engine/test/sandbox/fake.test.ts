@@ -134,6 +134,29 @@ it.effect(
     }),
 )
 
+it.effect('only steps back through an existing folder', () =>
+  Effect.gen(function* () {
+    const provider = yield* fakeSandboxProvider({ name: 'fake' })
+    const box = yield* provider.create({ id: 'run' })
+    yield* box.writeFile('file', bytes('original'))
+    const path = 'missing/../file'
+    assert.isFalse(yield* box.exists(path))
+    for (const operation of [
+      box.readFile(path, 10),
+      box.writeFile(path, bytes('changed')),
+      box.spawn(['check'], { env: {}, cwd: 'missing/..' }),
+    ]) {
+      const error = yield* Effect.flip(Effect.asVoid(operation))
+      assert.strictEqual(error._tag, 'SandboxFileError')
+      assert.strictEqual(error.reason, 'not_found')
+    }
+    assert.isFalse(yield* box.exists('missing'))
+    yield* box.writeFile('missing/child', bytes('child'))
+    assert.isTrue(yield* box.exists(path))
+    assert.deepStrictEqual(yield* box.readFile(path, 10), bytes('original'))
+  }),
+)
+
 it.effect('refuses missing, non-regular, oversized and outside files', () =>
   Effect.gen(function* () {
     const provider = yield* fakeSandboxProvider({ name: 'fake' })
