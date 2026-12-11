@@ -16,6 +16,7 @@ import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
+import { pauseAttempt } from '../../src/runs/pause.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
@@ -526,6 +527,10 @@ describe('a zero character in text that enters the engine', () => {
             ['append', appendEvents({ ...of, key: 'k', events: [] })],
             ['heartbeat', heartbeat({ attempts: [{ ...of, activeMs: 1 }] })],
             ['give back', giveBack({ ...of, activeMs: 1 })],
+            [
+              'pause',
+              pauseAttempt({ ...of, activeMs: 1, reason: 'warm_period' }),
+            ],
             ['confirm', confirmOver({ ...of, activeMs: 1 })],
             ['end', report(of, { state: 'succeeded' })],
             ['tool', call(of, 'get_task', {})],
@@ -579,6 +584,10 @@ describe('a zero character in text that enters the engine', () => {
             }),
           ],
           ['give back', giveBack({ ...of, activeMs: 1 })],
+          [
+            'pause',
+            pauseAttempt({ ...of, activeMs: 1, reason: 'warm_period' }),
+          ],
           ['confirm', confirmOver({ ...of, activeMs: 1 })],
           ['end', report(of, { state: 'succeeded' })],
         ] as const

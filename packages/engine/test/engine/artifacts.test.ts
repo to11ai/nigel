@@ -2,13 +2,15 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { walkTask } from '../../src/engine/walk.ts'
+import { inProcess, RunnerApi } from '../../src/runner/api.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, eventsOf, newTask, succeed } from '../helpers/engine.ts'
 import { claimed, report, submit } from '../helpers/runner.ts'
-import { withStore } from '../helpers/store.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 // A plan that declares a link and a document, then a change.
 const process = (artifacts: string) => `process:
@@ -132,6 +134,57 @@ describe('an artifact', () => {
             ],
           )
           assert.deepInclude(events.at(-1)?.payload, { reason: 'not_passed' })
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps only the next attempt’s file when a reported end crosses a redirect',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const api = RunnerApi.make(yield* inProcess)
+          const { project } = yield* applyProcess(
+            process('        - file: notes'),
+          )
+          const { id: task } = yield* createTask(newTask(project))
+          const first = yield* claimed
+          yield* submit(first, plan)
+          yield* redirectTask({
+            task,
+            writer: 'person',
+            actor: alice,
+            text: 'Use port 8080.',
+          })
+          const old = { path: 'notes', digest: 'a'.repeat(64), size: 123 }
+          assert.deepStrictEqual(
+            yield* api.end({
+              run: first.run,
+              attempt: first.attempt,
+              activeMs: 1000,
+              outcome: { state: 'succeeded', files: [old] },
+            }),
+            { queued: true },
+          )
+          const second = yield* claimed
+          assert.deepStrictEqual([second.run, second.attempt], [first.run, 2])
+          yield* submit(second, { ...plan, plan: 'Serve on port 8080.' })
+          const fresh = { path: 'notes', digest: 'b'.repeat(64), size: 456 }
+          assert.deepStrictEqual(
+            yield* api.end({
+              run: second.run,
+              attempt: second.attempt,
+              activeMs: 1000,
+              outcome: { state: 'succeeded', files: [fresh] },
+            }),
+            { queued: false },
+          )
+          assert.deepStrictEqual(
+            (yield* eventsOf(task)).filter(
+              ({ type }) => type === 'artifact.added',
+            ),
+            [{ type: 'artifact.added', payload: { ...fresh, stage: 'plan' } }],
+          )
         }),
       ),
   )

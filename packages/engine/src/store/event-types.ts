@@ -879,6 +879,12 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The new instruction of the owner.',
       }),
+      result_dropped: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'A redirected run dropped the result that it kept. Left out when none kept one.',
+        }),
+      ),
     }),
     content: ['text'],
     endsAttempt: false,
@@ -992,9 +998,14 @@ export const eventTypes = {
         description:
           'Why the attempt ended: its deadline passed without a heartbeat, or its runner is known to be gone.',
       }),
-      outcome: Schema.Literals(['queued', 'failed', 'succeeded']).annotate({
+      outcome: Schema.Literals([
+        'queued',
+        'failed',
+        'succeeded',
+        'paused',
+      ]).annotate({
         description:
-          'What became of the run: queued again for a next attempt, failed, or succeeded with the result that the agent kept. The run.ended after a run that failed or succeeded says the reason or holds the result.',
+          'What became of the run: queued again for a next attempt, failed, succeeded with the result that the agent kept, or paused because the attempt waited for answers. A paused run whose questions are all closed is queued again at once. The run.ended after a run that failed or succeeded says the reason or holds the result.',
       }),
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description:
@@ -1022,6 +1033,27 @@ export const eventTypes = {
     }),
     content: [],
     endsAttempt: false,
+  }),
+  'run.paused': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      runner: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The id of the runner that held the attempt.',
+      }),
+      reason: Schema.Literals(['warm_period', 'place', 'released']).annotate({
+        description:
+          'Why the attempt that waited for answers ended: its warm period ended, a claimed run needed its place on the runner, or its runner gave it back.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
+    endsAttempt: true,
   }),
   'run.queued': eventType({
     class: 'process',
@@ -1052,12 +1084,6 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
-      result_dropped: Schema.optionalKey(
-        Schema.Literal(true).annotate({
-          description:
-            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
-        }),
-      ),
       usage: Usage,
       ...streamChain,
     }),
@@ -1084,12 +1110,6 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
-      result_dropped: Schema.optionalKey(
-        Schema.Literal(true).annotate({
-          description:
-            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
-        }),
-      ),
       usage: Usage,
       ...streamChain,
     }),

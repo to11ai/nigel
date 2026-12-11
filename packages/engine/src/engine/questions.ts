@@ -9,6 +9,7 @@ import { InputActor, Name, Text } from '../store/input.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
 import { finishWait } from './end-questions.ts'
+import { endAtTaskLimit, taskTimeUsedUp } from './end-run.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
 import { postComment, refuseEnded } from './move.ts'
@@ -218,8 +219,12 @@ const closeQuestion = Effect.fnUntraced(function* (
  * Ends the wait of a run when none of its questions is open, in the change
  * that closed the last one, with no event of its own. A waiting run is
  * running again and gets one steering message of the kind `answers` with
- * every question of the run that closed since it began to wait. The task is
- * open when it has no open question and no open gate any more.
+ * every question of the run that closed since it began to wait. A paused
+ * run is queued again for its next attempt and gets no message, because
+ * the prompt of that attempt holds every question and every answer. The
+ * task is open when it has no open question and no open gate any more. A
+ * run that is queued again while its task has no time left fails with
+ * `budget_time`.
  */
 const endWait = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -232,14 +237,23 @@ const endWait = Effect.fnUntraced(function* (
     [task.id, run],
   )
   if (open !== undefined) return
-  const waiting = yield* tx.query(
-    `update runs set state = 'running'
-      where task = $1 and id = $2 and state = 'waiting'
-     returning id`,
+  const [ended] = yield* tx.query(
+    `update runs
+        set state = case state when 'waiting' then 'running' else 'queued' end
+      where task = $1 and id = $2 and state in ('waiting', 'paused')
+     returning state, attempt`,
     [task.id, run],
   )
-  if (waiting.length > 0) yield* tellAnswers(context, run)
+  if (ended?.state === 'running') yield* tellAnswers(context, run)
   yield* finishWait(context, run)
+  if (ended?.state === 'queued' && (yield* taskTimeUsedUp(context))) {
+    yield* endAtTaskLimit(context, {
+      run,
+      attempt: Number(ended.attempt),
+      activeMs: 0,
+      afterEnd: true,
+    })
+  }
 })
 
 // Writes the steering message of the kind `answers` for a run whose wait

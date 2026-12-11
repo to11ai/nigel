@@ -24,11 +24,12 @@ export type TaskRedirect = typeof TaskRedirect.Type
 /**
  * Appends `redirect.requested` with the text, the actor and the level of the
  * writer, and writes a steering message of the kind `redirect` for each
- * running agent run of the task, in one change. Until the runner confirms
- * that message, the run hands in no result and asks nothing. An empty text, one of white
- * space only and one above its limit are refused with the input `text`,
- * and a task with no running agent run with `no_live_run`. Nothing is
- * written then. The layer that calls lets only an owner call it.
+ * running agent run of the task, in one change. A redirected run drops the
+ * result that it kept, and `result_dropped` says so. Until the runner
+ * confirms the message, the run hands in no result and asks nothing. An
+ * empty text, one of white space only and one above its limit are refused
+ * with the input `text`, and a task with no running agent run with
+ * `no_live_run`. Nothing is written then. Only an owner may call it.
  */
 export const redirectTask = ownerInput(TaskRedirect, (input) =>
   withTask(input.task, (context) =>
@@ -45,9 +46,9 @@ export const redirectTask = ownerInput(TaskRedirect, (input) =>
       // Why an agent run alone: only a session can take a new instruction,
       // and the command of an action cannot.
       const runs = yield* tx.query(
-        `select id from runs
+        `update runs set result = null
           where task = $1 and state = 'running' and kind = 'agent'
-          order by id`,
+          returning id, old.result is not null as dropped`,
         [task.id],
       )
       if (runs.length === 0) {
@@ -56,10 +57,14 @@ export const redirectTask = ownerInput(TaskRedirect, (input) =>
           message: `no agent of the task ${task.id} is running; comment on the task or move it`,
         })
       }
+      const dropped = runs.some((run) => run.dropped === true)
       const trust = trustOf[input.writer]
       const requested = yield* append({
         type: 'redirect.requested',
-        payload: { text: input.text },
+        payload: {
+          text: input.text,
+          ...(dropped ? { result_dropped: true } : {}),
+        },
         actor: input.actor,
         trust,
       })

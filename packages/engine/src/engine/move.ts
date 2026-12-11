@@ -57,7 +57,7 @@ export const refuseEnded = (context: TaskContext, what: string) =>
     : Effect.void
 
 /**
- * Where a comment goes: `run` when a run of the task is running or
+ * Where a comment goes: `run` when an agent run of the task is running or
  * waiting, which gets it as a steering message, and `thread` otherwise,
  * where the next prompt holds it.
  */
@@ -99,9 +99,9 @@ export const addComment = Effect.fnUntraced(function* (
 })
 
 /**
- * Appends `comment.added` at the level of its writer. Each run of the task
- * that is running or waiting gets a steering message of the kind `comment`
- * that names the event. It gives where the comment went.
+ * Appends `comment.added` at the level of its writer and returns where the
+ * comment went. Each running or waiting agent run gets a steering message
+ * of the kind `comment` that names the event.
  */
 export const postComment = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -116,7 +116,8 @@ export const postComment = Effect.fnUntraced(function* (
     trust,
   })
   const runs = yield* tx.query(
-    `select id from runs where task = $1 and state in ('running', 'waiting')
+    `select id from runs
+      where task = $1 and kind = 'agent' and state in ('running', 'waiting')
       order by id`,
     [task.id],
   )
