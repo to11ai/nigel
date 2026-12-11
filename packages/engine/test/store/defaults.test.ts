@@ -264,10 +264,12 @@ test('the limit of a prompt and what a shortened result keeps are the ones of th
   )
 })
 
-test('one comment is the one of the table of default numbers', () => {
-  expect(defaultOf('One comment')).toBe(
-    `${defaults.comment.textBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
-  )
+test('one comment and one answer are the ones of the table of default numbers', () => {
+  for (const { textBytes } of [defaults.comment, defaults.answer]) {
+    expect(defaultOf('One comment or one answer')).toBe(
+      `${textBytes / 1024} KB, counted as the bytes of its UTF-8 form`,
+    )
+  }
 })
 
 test('the versions of a harness that a claim names are the ones of the table of default numbers', () => {
