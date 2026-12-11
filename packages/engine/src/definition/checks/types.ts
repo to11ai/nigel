@@ -448,10 +448,10 @@ function agree(one: ValueShape, other: ValueShape): ValueShape {
   return { type: 'unknown', ...canBeNull }
 }
 
-// The part of a shape on the way down to the values that the steps of each
-// name, with those values replaced: an object keeps only the fields on the
-// way. Why only those: the root of a side is read down to its side alone,
-// and the checker types each field that a variable declares.
+// A shape with the values that the steps of each name below it replaced,
+// each map copied once. Nothing changes where a step names no part that
+// the shape declares. Why the other fields stay: the root of a side can be
+// the value of `cel.bind`, whose variable is read outside the join as well.
 function put(shape: ValueShape, placed: ReadonlyArray<Placed>): ValueShape {
   const here = placed.findLast(({ steps }) => steps.length === 0)
   if (here !== undefined) return here.shape
@@ -470,12 +470,12 @@ function put(shape: ValueShape, placed: ReadonlyArray<Placed>): ValueShape {
       : { ...shape, items: put(shape.items, items.map(rest)) }
   }
   if (shape.type !== 'object') return shape
-  const fields = new Map<string, ValueShape>()
+  const fields = new Map(shape.fields)
   for (const [name, field] of shape.fields) {
     const named = placed.filter(below({ kind: 'field', name }))
     if (named.length > 0) fields.set(name, put(field, named.map(rest)))
   }
-  return { type: 'object', fields }
+  return { ...shape, fields }
 }
 
 // An object of which no field is known: a map of values not known.

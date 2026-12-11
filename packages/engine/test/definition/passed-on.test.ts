@@ -279,6 +279,14 @@ describe('the type of a join', () => {
     ])
   })
 
+  test('a read through the same binding outside the join keeps its type', async () => {
+    expect(
+      await found(
+        'cel.bind(x, result, (x.other + x.other).all(t, t.count > 0) && x.total == "a")',
+      ),
+    ).toEqual([error('type_mismatch')])
+  })
+
   test('a field whose types differ and that nothing reads is none', async () => {
     expect(
       await found(

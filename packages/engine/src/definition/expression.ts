@@ -282,7 +282,9 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     place: { at: node.start, text: parsed.text.slice(node.start, node.end) },
   })
   // The values once each, and a part that stands for more than the checks
-  // follow as one that is not followed.
+  // follow as one that is not followed. A value that a variable of a macro
+  // or of `cel.bind` holds is another one than the same value read plainly:
+  // the record of a condition names only the plain one.
   const keys = new WeakMap<Value, string>()
   const keyOf = (value: Value): string | Value => {
     if (value.kind !== 'chain' && value.kind !== 'items') return value
@@ -290,8 +292,8 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     if (known !== undefined) return known
     const key =
       value.kind === 'chain'
-        ? `${value.variable} ${stepsKey(value.steps)} ${value.moved === true}`
-        : `${value.list.variable} ${stepsKey(value.list.steps)} ${JSON.stringify(value.flags)} ${stepsKey(value.tail)}`
+        ? `${value.variable} ${stepsKey(value.steps)} ${value.moved === true} ${value.scoped}`
+        : `${value.list.variable} ${stepsKey(value.list.steps)} ${JSON.stringify(value.flags)} ${stepsKey(value.tail)} ${value.list.scoped}`
     keys.set(value, key)
     return key
   }
