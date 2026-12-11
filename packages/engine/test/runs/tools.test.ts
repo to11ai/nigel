@@ -285,8 +285,8 @@ describe('submit_result', () => {
           })
           const before = yield* countOf(task)
           for (const write of [
-            submit(second, { plan: 'fits now' }),
-            report(second, { state: 'succeeded' }),
+            Effect.asVoid(submit(second, { plan: 'fits now' })),
+            Effect.asVoid(report(second, { state: 'succeeded' })),
           ]) {
             assert.deepInclude(yield* Effect.flip(write), {
               _tag: 'AttemptRefusedError',

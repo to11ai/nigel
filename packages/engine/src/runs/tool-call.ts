@@ -202,10 +202,11 @@ const submitResult = Effect.fnUntraced(function* (
   )
   const limit = defaults.run.validResults
   if (Number(submitted?.n) >= limit) {
+    const kept = run.result === null ? '' : ', and the newest one is kept'
     return {
       ok: false,
       fault: 'limit',
-      message: `A run hands in at most ${limit} valid results, and the newest one is kept. End your turn.`,
+      message: `A run hands in at most ${limit} valid results${kept}. End your turn.`,
     } satisfies ToolReply
   }
   const declared = yield* declaredStage(context, run.stage)
