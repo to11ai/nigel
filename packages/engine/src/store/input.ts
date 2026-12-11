@@ -247,19 +247,33 @@ const faultOf = (issue: SchemaIssue.Issue, raw: unknown): Fault => {
 /**
  * Decodes what a caller handed in, and gives the input or its first fault.
  * It leaves out a member that the input does not have, and with `exact`
- * such a member is a fault of the shape. It reads no state.
+ * such a member is a fault of the shape. With `exact` a member that is
+ * missing, unknown or of another type also comes before a zero character
+ * anywhere in the input. Why: an input that no type check wrote, such as
+ * the arguments of a tool from a model, gets the answer that says what it
+ * should hold before the answer that names one text. Why a second decode
+ * without the checks, and not one that collects every fault: each decode
+ * stops at its first fault, so a large input that is wrong throughout costs
+ * no more than one that fits. It reads no state.
  */
 export const decodeInput = <T, E>(
   schema: Schema.Codec<T, E>,
   raw: unknown,
   members?: 'exact',
-): Result.Result<T, Fault> =>
-  Result.mapError(
-    Schema.decodeUnknownResult(schema)(raw, {
-      onExcessProperty: members === 'exact' ? 'error' : 'ignore',
-    }),
-    ({ issue }) => faultOf(issue, raw),
+): Result.Result<T, Fault> => {
+  const onExcessProperty = members === 'exact' ? 'error' : 'ignore'
+  const decoded = Schema.decodeUnknownResult(schema)(raw, { onExcessProperty })
+  if (Result.isSuccess(decoded)) return Result.succeed(decoded.success)
+  const fault = faultOf(decoded.failure.issue, raw)
+  if (members !== 'exact' || fault.kind === 'shape') return Result.fail(fault)
+  const shaped = Schema.decodeUnknownResult(schema)(raw, {
+    onExcessProperty,
+    disableChecks: true,
+  })
+  return Result.fail(
+    Result.isSuccess(shaped) ? fault : faultOf(shaped.failure.issue, raw),
   )
+}
 
 /**
  * The path of a fault as a JSON pointer, which can be stored: a zero
@@ -289,13 +303,14 @@ type TextRefusedNowhere<F extends Fields, Unrefused extends PropertyKey> = {
 // Why the constraint on the members: a member whose name the kind of caller
 // has no answer for fails the type check, and so does a text under a name
 // that is refused nowhere. A member cannot be added without a name for its
-// refusal.
+// refusal, or a name that the kind lets its way in judge itself.
 type Answered<
   F extends Fields,
   Input extends PropertyKey,
   Unrefused extends PropertyKey,
+  Judged extends PropertyKey,
 > =
-  Exclude<keyof F, Input | Named | Unrefused> extends never
+  Exclude<keyof F, Input | Named | Unrefused | Judged> extends never
     ? TextRefusedNowhere<F, Unrefused> extends never
       ? unknown
       : {
@@ -307,7 +322,7 @@ type Answered<
     : {
         readonly 'a member that this kind of caller has no answer for': Exclude<
           keyof F,
-          Input | Named | Unrefused
+          Input | Named | Unrefused | Judged
         >
       }
 
@@ -328,7 +343,10 @@ type Beside<Args extends ReadonlyArray<unknown>> = {
  * The function that declares the ways in of one kind of caller. `Input` are
  * the names of the inputs that the kind refuses, `Unrefused` the names of
  * the members that are no text, and `E0` is what the kind answers a fault
- * with.
+ * with. `Judged` are the names of the members that a way in of the kind
+ * judges itself as they are given, and the kind answers nothing for. Such a
+ * member holds a plain value, and the guard of the inputs lists its place
+ * with the reason.
  *
  * It takes the schema of the input and the body. The way in then takes the
  * input as the caller writes it, decodes it before the body runs, and hands
@@ -348,9 +366,10 @@ export interface KindOfCaller<
   Input extends PropertyKey,
   Unrefused extends PropertyKey,
   E0,
+  Judged extends PropertyKey = never,
 > {
   <F extends Fields, A, E, R, E2 = never>(
-    schema: Schema.Struct<F> & Answered<F, Input, Unrefused>,
+    schema: Schema.Struct<F> & Answered<F, Input, Unrefused, Judged>,
     body: (input: Schema.Struct<F>['Type']) => Effect.Effect<A, E, R>,
     options?: {
       readonly bound: (
@@ -372,7 +391,7 @@ export interface KindOfCaller<
     E,
     R,
   >(
-    schema: Schema.Struct<F> & Answered<F, Input, Unrefused>,
+    schema: Schema.Struct<F> & Answered<F, Input, Unrefused, Judged>,
     given: (...args: Args) => Schema.Struct<F>['Encoded'],
     body: (
       input: Schema.Struct<F>['Type'],
@@ -505,10 +524,11 @@ export const kindOfCaller = <
   Input extends PropertyKey,
   Unrefused extends PropertyKey,
   E0,
+  Judged extends PropertyKey = never,
 >(kind: {
   readonly isInput: (name: unknown) => name is Input
   readonly refuse: (input: Input, fault: RefusedText) => E0
-}): KindOfCaller<Input, Unrefused, E0 | NotFoundError> => {
+}): KindOfCaller<Input, Unrefused, E0 | NotFoundError, Judged> => {
   const answer: Own = (fault) => {
     if (fault.kind === 'names_nothing') return Effect.fail(notThere(fault))
     const [input] = fault.path
@@ -570,7 +590,8 @@ export const kindOfCaller = <
   return declare as unknown as KindOfCaller<
     Input,
     Unrefused,
-    E0 | NotFoundError
+    E0 | NotFoundError,
+    Judged
   >
 }
 

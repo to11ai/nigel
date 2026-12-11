@@ -290,6 +290,11 @@ describe('an engine tool that declares its arguments', () => {
           { ...args, more: 'x' },
           'flaky',
           null,
+          // A fault of the shape wins over a zero character in another
+          // argument, before it and after it.
+          { key: zero },
+          { ...args, key: zero, more: 'x' },
+          { ...args, questions: [{ text: zero }, 'one'] },
         ]
         for (const shape of shapes) {
           assert.deepStrictEqual(yield* tool(context, run, shape), {

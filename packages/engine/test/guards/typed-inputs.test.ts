@@ -33,14 +33,27 @@ const judged: Judged = {
     '/outcome/result/file':
       'is judged under the lock of its task: a file that holds a zero character appends result.rejected and fails the run with result_invalid, which a decode before the lock cannot write',
   },
+  'src/runs/tool-call.ts callTool': {
+    '/tool':
+      'is compared with the names of the tools and never stored: a name that no tool has gets the reply unknown_tool behind the fence, and that reply is not kept',
+    '/arguments':
+      'are decoded by the tool that they are for, and the result of submit_result is judged under the lock of its task, where a refused result appends result.rejected with its path',
+  },
 }
 
 test('every text of a declared input has one of the types', async () => {
   const { exported } = await loadSource()
   const inputs = declaredInputs(exported)
   // The guard reads nothing when it finds no input.
-  expect(inputs.map(({ where }) => where)).toContain(
-    'src/engine/fold.ts foldTask',
+  expect(inputs.map(({ where }) => where)).toEqual(
+    expect.arrayContaining([
+      'src/engine/fold.ts foldTask',
+      'src/runs/tool-call.ts callTool',
+      'src/engine/tools.ts engineTools.post_update',
+      'src/engine/tools.ts engineTools.ask',
+      'src/engine/tools.ts engineTools.add_artifact',
+      'src/engine/tools.ts engineTools.add_follow_up',
+    ]),
   )
   expect(untypedProblems(inputs, judged)).toEqual([])
 })

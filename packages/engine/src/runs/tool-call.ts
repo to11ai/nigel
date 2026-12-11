@@ -2,7 +2,7 @@
 // its attempt and its id (see The engine tools in
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import { holdsZero, zeroRefused } from '../definition/words.ts'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
@@ -10,6 +10,7 @@ import { type EngineToolReply, engineTools } from '../engine/tools.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import type { PayloadOf } from '../store/event-types.ts'
+import { Name, Text } from '../store/input.ts'
 import { isObject, isRemovalMark } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import {
@@ -20,16 +21,23 @@ import {
 } from './end.ts'
 import { RunnerInputError } from './errors.ts'
 import { checkAttempt, type LockedRun, taskOfRun } from './fence.ts'
+import { runnerInput } from './input.ts'
+
+// Why the id first: a call whose id holds a zero character is refused by
+// its id, also when it names a run that is not there.
+const ToolCall = Schema.Struct({
+  /** The id that the tool server gives the call and each repeat of it. */
+  id: Text,
+  run: Name.run,
+  attempt: Schema.Number,
+  // Why plain: the call compares the name with the names of the tools, and
+  // the tool decodes its arguments.
+  tool: Schema.String,
+  arguments: Schema.Unknown,
+})
 
 /** A call of an engine tool for an attempt. */
-export interface ToolCall {
-  readonly run: string
-  readonly attempt: number
-  /** The id that the tool server gives the call and each repeat of it. */
-  readonly id: string
-  readonly tool: string
-  readonly arguments: unknown
-}
+export type ToolCall = typeof ToolCall.Type
 
 /** What a tool call answers the agent. */
 export type ToolReply =
@@ -55,10 +63,10 @@ export const noFields = { type: 'object', additionalProperties: false }
  * writes nothing, also after its attempt ended. A call that appends an event keeps its reply under its
  * run and its id in the same change; one that appends nothing keeps
  * nothing. An unknown tool and arguments that do not fit are a reply that
- * names the fault. A call without an id, or with an id that holds a zero
- * character, is a `RunnerInputError`.
+ * names the fault. A call with an empty id, or with an id that holds a
+ * zero character, is a `RunnerInputError`.
  */
-export const callTool = (call: ToolCall) =>
+export const callTool = runnerInput(ToolCall, (call) =>
   Effect.gen(function* () {
     if (call.id === '') {
       return yield* new RunnerInputError({
@@ -132,7 +140,8 @@ export const callTool = (call: ToolCall) =>
         return yield* submitResult(context, run, call, args.result)
       }),
     )
-  })
+  }),
+)
 
 // Checks the result in the order of the design: its form, then its schema,
 // or an object without fields when the stage declares none. A valid result
