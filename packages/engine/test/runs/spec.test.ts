@@ -700,6 +700,32 @@ describe('the versions of a harness that a claim names', () => {
     ),
   )
 
+  it.effect(
+    'and the id of the runner are refused with half of a character pair, and nothing is claimed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task } = yield* created
+          const before = (yield* readThread(yield* Database, task)).length
+          const half = '1.0.\uD800'
+          assert.deepInclude(
+            yield* Effect.flip(claim({ harnesses: { 'claude-code': [half] } })),
+            { _tag: 'RunnerInputError', input: 'harnesses' },
+          )
+          assert.deepInclude(yield* Effect.flip(claim({ runner: half })), {
+            _tag: 'RunnerInputError',
+            input: 'runner',
+          })
+          assert.strictEqual(
+            (yield* readThread(yield* Database, task)).length,
+            before,
+          )
+          const reply = yield* claimed
+          assert.strictEqual(reply.attempt, 1)
+        }),
+      ),
+  )
+
   it.effect('are given and recorded at their limits', () =>
     withStore(() =>
       Effect.gen(function* () {
