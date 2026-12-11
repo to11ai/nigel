@@ -1,0 +1,443 @@
+// The one step that everything which leaves the runner passes, in a fixed
+// order: bytes become text, text is mended, the secrets of the run are
+// masked, and an event is cut to its size (see What leaves the runner in
+// docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
+//
+// Why plain functions: the step needs no service, and its cases are many.
+
+import { Result } from 'effect'
+import {
+  CanonicalError,
+  canonicalLimits,
+  tokenOf,
+  tooDeep,
+} from '../store/canonical.ts'
+import { defaults } from '../store/defaults.ts'
+import type { PayloadOf } from '../store/event-types.ts'
+
+declare const stepped: unique symbol
+
+/**
+ * An event that passed the step: its text is mended, masked and cut to its
+ * size. Only this module makes one, so the type check refuses a plain event
+ * where a sender asks for this type.
+ */
+export interface SafeEvent {
+  readonly type: string
+  readonly payload: unknown
+  readonly [stepped]: true
+}
+
+/** The arguments of a call of an engine tool, mended and masked. */
+export interface SafeArguments {
+  readonly arguments: unknown
+  readonly [stepped]: true
+}
+
+/** What the step masks: every form of every secret value of a run. */
+export interface Masker {
+  // Every form, the longest first, as one pattern, or nothing for none.
+  readonly pattern: RegExp | undefined
+  // The code units of the longest form.
+  readonly longest: number
+}
+
+const mask = '***'
+const replacement = '\uFFFD'
+// The mark at the end of a title that the step cut.
+const cutMark = '…'
+
+const characters = (text: string) => {
+  let count = 0
+  for (const _ of text) count++
+  return count
+}
+
+// The base64 form of the value behind `offset` bytes, without the
+// characters that also hold a bit of a byte before or after it.
+const base64At = (bytes: Uint8Array, offset: number) => {
+  const encoded = Buffer.concat([new Uint8Array(offset), bytes])
+    .toString('base64')
+    .replace(/=+$/u, '')
+  const first = Math.ceil((offset * 8) / 6)
+  const end = Math.floor(((offset + bytes.length) * 8) / 6)
+  return encoded.slice(first, end)
+}
+
+// The value in a shell, between single quotes.
+const inShell = (value: string) => value.replaceAll("'", `'\\''`)
+
+// The form as a pattern that matches it alone.
+const escaped = (form: string) => form.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&')
+
+// The forms of the value in a URL: as a part of a path, and as a value of a
+// form, which writes a space as `+`.
+const inUrl = (value: string) => [
+  encodeURIComponent(value),
+  new URLSearchParams({ v: value }).toString().slice(2),
+]
+
+// A form in a URL as a pattern, in which the hex digits of each escape match
+// in either case. Why only there: a URL may write an escape in either case,
+// and a letter of the value keeps its case. Every `%` of the form starts an
+// escape, because a `%` of the value is written `%25`.
+const urlPattern = (form: string) =>
+  escaped(form).replace(/%[0-9A-F]{2}/gu, (percent) =>
+    percent.replace(/[A-F]/gu, (digit) => `[${digit}${digit.toLowerCase()}]`),
+  )
+
+// Each form of the value: its text, and the pattern that finds it.
+const formsOf = (
+  value: string,
+): ReadonlyArray<{ readonly text: string; readonly source: string }> => {
+  const bytes = Buffer.from(value, 'utf8')
+  const literal = (text: string) => ({ text, source: escaped(text) })
+  return [
+    literal(value),
+    literal(base64At(bytes, 0)),
+    literal(base64At(bytes, 1)),
+    literal(base64At(bytes, 2)),
+    literal(JSON.stringify(value).slice(1, -1)),
+    ...inUrl(value).map((text) => ({ text, source: urlPattern(text) })),
+    literal(inShell(value)),
+    ...value.split(/\r\n|\r|\n/u).map(literal),
+  ]
+}
+
+const mended = (text: string) =>
+  text.replaceAll('\u0000', replacement).toWellFormed()
+
+/**
+ * The masker of the secret values of a run. A value or a form of fewer than
+ * `defaults.runner.maskedChars` characters is not masked.
+ */
+export const maskerOf = (values: Iterable<string>): Masker => {
+  const least = defaults.runner.maskedChars
+  // The code units of the text that each pattern matches.
+  const forms = new Map<string, number>()
+  // Why mended: the text that is masked is mended first, and a value with
+  // half of a character pair has no form in a URL.
+  for (const value of [...values].map(mended)) {
+    if (characters(value) < least) continue
+    for (const { text, source } of formsOf(value)) {
+      if (characters(text) >= least) forms.set(source, text.length)
+    }
+  }
+  // Why the longest first: at each place the pattern takes the first form
+  // that matches, so the longest form there is masked.
+  const sorted = [...forms].sort((a, b) => b[1] - a[1])
+  return {
+    pattern:
+      sorted.length === 0
+        ? undefined
+        : new RegExp(sorted.map(([source]) => source).join('|'), 'gu'),
+    longest: sorted[0]?.[1] ?? 0,
+  }
+}
+
+// The places of the text that a form covers, from the start of the first form
+// to the end of the last where forms overlap, in their order. Why every
+// place where a form starts: two values that overlap are both masked whole.
+const spansOf = (pattern: RegExp, text: string) => {
+  const spans: Array<{ start: number; end: number }> = []
+  pattern.lastIndex = 0
+  for (let found = pattern.exec(text); found !== null; ) {
+    const start = found.index
+    const end = start + found[0].length
+    const last = spans.at(-1)
+    if (last !== undefined && start < last.end) {
+      last.end = Math.max(last.end, end)
+    } else {
+      spans.push({ start, end })
+    }
+    // The next character, which a pair of code units makes.
+    pattern.lastIndex =
+      start + ((text.codePointAt(start) ?? 0) > 0xffff ? 2 : 1)
+    found = pattern.exec(text)
+  }
+  return spans
+}
+
+// The text with `***` in the place of each span.
+const replaced = (
+  text: string,
+  spans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+) => {
+  let out = ''
+  let from = 0
+  for (const { start, end } of spans) {
+    out += text.slice(from, start) + mask
+    from = end
+  }
+  return out + text.slice(from)
+}
+
+const masked = (masker: Masker, text: string) =>
+  masker.pattern === undefined
+    ? text
+    : replaced(text, spansOf(masker.pattern, text))
+
+// The text, mended and masked.
+const safe = (masker: Masker, text: string) => masked(masker, mended(text))
+
+// The place of a map or a list that nests deeper than the canonical form
+// takes, with the names on the way to it changed.
+class TooDeep {
+  readonly at: string
+  constructor(at: string) {
+    this.at = at
+  }
+}
+
+// The value with `change` made to every string and every name, or the place
+// where it nests deeper than the canonical form takes. A name that would
+// become the name of another member gets U+FFFD added until it is a name of
+// its own. Why: no member is lost in silence. Why a place and no value that
+// is left as it is: the step would then give text that it did not change.
+const eachText = (
+  value: unknown,
+  change: (text: string) => string,
+  at = '',
+  level = 1,
+): unknown => {
+  if (typeof value === 'string') return change(value)
+  if (typeof value !== 'object' || value === null) return value
+  if (level > canonicalLimits.nesting) return new TooDeep(at)
+  if (Array.isArray(value)) {
+    const items: Array<unknown> = []
+    for (const [index, item] of value.entries()) {
+      const inner = eachText(item, change, `${at}/${index}`, level + 1)
+      if (inner instanceof TooDeep) return inner
+      items.push(inner)
+    }
+    return items
+  }
+  const entries: Array<readonly [string, string, unknown]> = []
+  for (const [name, member] of Object.entries(value)) {
+    const after = change(name)
+    const inner = eachText(member, change, `${at}/${tokenOf(after)}`, level + 1)
+    if (inner instanceof TooDeep) return inner
+    entries.push([name, after, inner])
+  }
+  const members = new Map<string, unknown>()
+  // Why the unchanged names first: a name that the change left alone keeps
+  // its member.
+  for (const [name, after, member] of entries) {
+    if (name === after) members.set(name, member)
+  }
+  for (const [name, after, member] of entries) {
+    if (name === after) continue
+    let unique = after
+    while (members.has(unique)) unique += replacement
+    members.set(unique, member)
+  }
+  return Object.fromEntries(members)
+}
+
+const bytes = (text: string) => Buffer.byteLength(text, 'utf8')
+
+// The bytes of the code point that starts at `index` in UTF-8, and its code
+// units.
+const pointAt = (text: string, index: number) => {
+  const point = text.codePointAt(index) as number
+  if (point < 0x80) return { bytes: 1, units: 1 }
+  if (point < 0x800) return { bytes: 2, units: 1 }
+  if (point < 0x10000) return { bytes: 3, units: 1 }
+  return { bytes: 4, units: 2 }
+}
+
+// The text in pieces of at most `limit` bytes in UTF-8, none cut inside a
+// character. An empty text is one empty piece.
+const pieces = (text: string, limit: number): ReadonlyArray<string> => {
+  if (bytes(text) <= limit) return [text]
+  const result: Array<string> = []
+  let start = 0
+  let size = 0
+  for (let index = 0; index < text.length; ) {
+    const point = pointAt(text, index)
+    if (size + point.bytes > limit) {
+      result.push(text.slice(start, index))
+      start = index
+      size = 0
+    }
+    size += point.bytes
+    index += point.units
+  }
+  result.push(text.slice(start))
+  return result
+}
+
+const made = (type: string, payload: unknown) =>
+  ({ type, payload }) as SafeEvent
+
+/**
+ * The text of a stream once its bytes became text, the text was mended and
+ * the secrets were masked, without the cut.
+ */
+export interface TextStream {
+  /** The text of one read, without the end that it keeps back. */
+  readonly read: (bytes: Uint8Array) => string
+  /** The text that the stream still kept back. */
+  readonly end: () => string
+}
+
+/**
+ * A stream of bytes, such as output or a raw transcript, as text that is
+ * mended and masked. A character that is split across two reads is joined.
+ * It keeps the end of each read back until the next one arrives, as many
+ * code units as the longest form less one, so a secret that is split across
+ * two reads is masked too.
+ */
+export const textStream = (masker: Masker): TextStream => {
+  // Why `ignoreBOM`: a byte order mark is text that the command wrote.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  let kept = ''
+  return {
+    read: (input) => {
+      const text = kept + mended(decoder.decode(input, { stream: true }))
+      const { pattern, longest } = masker
+      if (pattern === undefined) {
+        kept = ''
+        return text
+      }
+      // Each form that starts before `until` ends inside the text, so it is
+      // found whole there, and no form that the next read completes starts
+      // before it.
+      let until = Math.max(0, text.length - (longest - 1))
+      const unit = text.charCodeAt(until)
+      if (unit >= 0xdc00 && unit <= 0xdfff) until -= 1
+      const spans = spansOf(pattern, text)
+      // Why from its start: a form that the next read completes can overlap
+      // a span that crosses `until`, and the two are masked as one.
+      const crossing = spans.find(
+        ({ start, end }) => start < until && end > until,
+      )
+      if (crossing !== undefined) until = crossing.start
+      kept = text.slice(until)
+      return replaced(
+        text.slice(0, until),
+        spans.filter(({ end }) => end <= until),
+      )
+    },
+    end: () => {
+      const text = masked(masker, kept + mended(decoder.decode()))
+      kept = ''
+      return text
+    },
+  }
+}
+
+/** The command of `setup.output`, its phase and its stream. */
+export type OutputOf = Omit<
+  Extract<PayloadOf<'setup.output'>, { readonly text: string }>,
+  'text'
+>
+
+/** A stream of output that the step makes `setup.output` events of. */
+export interface OutputStream {
+  readonly read: (bytes: Uint8Array) => ReadonlyArray<SafeEvent>
+  readonly end: () => ReadonlyArray<SafeEvent>
+}
+
+/**
+ * The output of a `setup` or a `start` command as `setup.output` events of
+ * at most `defaults.runner.outputBytes` of text each. A read that gives no
+ * text makes none.
+ */
+export const outputStream = (masker: Masker, of: OutputOf): OutputStream => {
+  const stream = textStream(masker)
+  const eventsOf = (text: string) =>
+    text === ''
+      ? []
+      : pieces(text, defaults.runner.outputBytes).map((piece) =>
+          made('setup.output', { ...of, text: piece }),
+        )
+  return {
+    read: (input) => eventsOf(stream.read(input)),
+    end: () => eventsOf(stream.end()),
+  }
+}
+
+// A text as events of the type, several when it has more than
+// `defaults.runner.messageBytes`.
+const textEvents = (type: string) => (masker: Masker, text: string) =>
+  pieces(safe(masker, text), defaults.runner.messageBytes).map((piece) =>
+    made(type, { text: piece }),
+  )
+
+/** A message of the agent as `agent.message` events. */
+export const agentMessage = textEvents('agent.message')
+
+/** A notice as `harness.notice` events. */
+export const harnessNotice = textEvents('harness.notice')
+
+/**
+ * A compaction as one `session.compacted` event, whose summary is cut at
+ * `defaults.runner.messageBytes`.
+ */
+export const sessionCompacted = (masker: Masker, summary: string) =>
+  made('session.compacted', {
+    summary: pieces(safe(masker, summary), defaults.runner.messageBytes)[0],
+  })
+
+// The bytes of a text in the canonical form, without its quotes.
+const formBytes = (text: string) => bytes(JSON.stringify(text)) - 2
+
+// The longest start of the text that takes at most `room` bytes in the
+// canonical form with `…` after it, and the mark.
+const cutTo = (text: string, room: number) => {
+  const left = room - formBytes(cutMark)
+  let size = 0
+  let index = 0
+  while (index < text.length) {
+    const { units } = pointAt(text, index)
+    const point = formBytes(text.slice(index, index + units))
+    if (size + point > left) break
+    size += point
+    index += units
+  }
+  return text.slice(0, index) + cutMark
+}
+
+/**
+ * A tool call as one `tool.call` event. Its id is mended, and its title is
+ * mended and masked. A call of more than `defaults.runner.toolCallBytes` in
+ * its canonical form gets its title cut, with `…` at the cut. An id that
+ * leaves no room for the mark is cut as well, and the title is the mark.
+ */
+export const toolCall = (masker: Masker, call: PayloadOf<'tool.call'>) => {
+  const limit = defaults.runner.toolCallBytes
+  const payload = { ...call, id: mended(call.id), title: '' }
+  const title = safe(masker, call.title)
+  // Why the length of `JSON.stringify`: the canonical form writes a string
+  // as it does, and the members of a tool call are strings.
+  const room = limit - bytes(JSON.stringify(payload))
+  if (formBytes(title) <= room) return made('tool.call', { ...payload, title })
+  if (room >= formBytes(cutMark)) {
+    return made('tool.call', { ...payload, title: cutTo(title, room) })
+  }
+  const shortened = { ...payload, title: cutMark }
+  const idRoom = limit - bytes(JSON.stringify({ ...shortened, id: '' }))
+  return made('tool.call', { ...shortened, id: cutTo(payload.id, idRoom) })
+}
+
+/**
+ * The arguments of a call of an engine tool, with every string and every
+ * name mended and masked. Arguments that nest deeper than the canonical form
+ * takes fail with a `CanonicalError` at their place, whose names are masked,
+ * and give no arguments. Why: the step does not walk them whole, so it
+ * cannot say that they hold no secret.
+ */
+export const toolArguments = (
+  masker: Masker,
+  value: unknown,
+): Result.Result<SafeArguments, CanonicalError> => {
+  const changed = eachText(value, (text) => safe(masker, text))
+  // Why the place is masked whole: a value with `/` in it can lie across
+  // two names, or across a name and the places of lists.
+  return changed instanceof TooDeep
+    ? Result.fail(
+        new CanonicalError({ at: safe(masker, changed.at), message: tooDeep }),
+      )
+    : Result.succeed({ arguments: changed } as SafeArguments)
+}

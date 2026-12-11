@@ -151,9 +151,26 @@ test('the events that a runner appends are limited as the table of default numbe
   expect(defaultOf('One output event')).toBe(`${eventBytes / 1024} KB`)
   expect(
     defaultOf(
-      'One update, one question, one agent message or one summary of a compaction',
+      'One update, one question, one agent message, one notice or one summary of a compaction',
     ),
   ).toBe(`${textBytes / 1024} KB`)
+})
+
+test('the one step of the runner masks and cuts as the table of default numbers says', () => {
+  const { maskedChars, outputBytes, messageBytes, toolCallBytes } =
+    defaults.runner
+  expect(defaultOf('A secret value that is masked')).toBe(
+    `${maskedChars} characters or more`,
+  )
+  expect(defaultOf('One output event')).toBe(`${outputBytes / 1024} KB`)
+  expect(defaultOf('One tool call event')).toMatch(
+    new RegExp(`^${toolCallBytes / 1024} KB;`),
+  )
+  expect(
+    defaultOf(
+      'One update, one question, one agent message, one notice or one summary of a compaction',
+    ),
+  ).toBe(`${messageBytes / 1024} KB`)
 })
 
 test('one batch of a runner is limited as the table of default numbers says', () => {
@@ -199,7 +216,7 @@ test('what the engine tools take is limited as the table of default numbers says
   for (const bytes of [updateBytes, questionBytes]) {
     expect(
       defaultOf(
-        'One update, one question, one agent message or one summary of a compaction',
+        'One update, one question, one agent message, one notice or one summary of a compaction',
       ),
     ).toBe(`${bytes / 1024} KB`)
   }

@@ -41,6 +41,8 @@ const noText: Listed = {
   'src/store/canonical.ts': {
     withHalvesReplaced:
       'gives a value back with its texts mended, and asks the database nothing',
+    tokenOf:
+      'writes a name as a token of a JSON pointer, and asks the database nothing',
   },
   'src/store/ids.ts': {
     decodeId: 'reads an id apart, and asks the database nothing',
