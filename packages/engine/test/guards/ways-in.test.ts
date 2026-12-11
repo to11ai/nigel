@@ -31,9 +31,6 @@ const noText: Listed = {
   'src/engine/fold.ts': {
     foldEvents: 'folds events that were read, and asks the database nothing',
   },
-  'src/engine/tool-arguments.ts': {
-    toolArguments: 'declares an engine tool, and takes its schema and its body',
-  },
   'src/engine/trust.ts': {
     lowest: 'compares trust levels',
   },
@@ -68,7 +65,6 @@ const noText: Listed = {
 // A way in that declares no input and checks a zero character by hand.
 const byHand: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/engine/comment.ts': ['commentTask'],
-  'src/runs/tool-call.ts': ['callTool'],
   'src/store/content.ts': ['readContent'],
   'src/store/removal.ts': ['removePayload'],
   'src/store/snapshots.ts': ['applyDefinition'],

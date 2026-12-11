@@ -199,6 +199,23 @@ describe('a call of a runner that declares its input', () => {
     }),
   )
 
+  it.effect(
+    'hands its body the name and the arguments of a tool as they are given',
+    () =>
+      Effect.gen(function* () {
+        const call = runnerInput(
+          Schema.Struct({
+            id: Text,
+            tool: Schema.String,
+            arguments: Schema.Unknown,
+          }),
+          (decoded) => Effect.succeed(decoded),
+        )
+        const given = { id: 'call-1', tool: zero, arguments: { text: zero } }
+        assert.deepStrictEqual(yield* call(given), given)
+      }),
+  )
+
   it('takes no member whose name is no input of a refusal', () => {
     const WithLabel = Schema.Struct({ run: Name.run, label: Text })
     // The type check refuses it, and so does the declaration.

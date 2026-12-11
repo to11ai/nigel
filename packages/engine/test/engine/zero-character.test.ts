@@ -616,6 +616,11 @@ describe('a zero character in text that enters the engine', () => {
               new RegExp(`${argument}\\b.* zero character`, 'u'),
             )
           }
+          // A name of a tool that holds it names no tool.
+          assert.deepInclude(yield* call(of, zero, {}, 'call-tool'), {
+            ok: false,
+            fault: 'unknown_tool',
+          })
           assert.strictEqual(yield* countOf(task), before)
           // The id of a refused call is free: the same call with a text
           // that can be stored goes through.

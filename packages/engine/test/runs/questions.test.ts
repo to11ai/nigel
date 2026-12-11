@@ -147,6 +147,7 @@ describe('ask', () => {
             { questions: [fits, 'Which host?'] },
             { questions: [fits, { text: 7 }] },
             { questions: [fits, { text: 'x', more: 1 }] },
+            { questions: [{ text: 'a\u0000b' }, 'Which host?'] },
           ]) {
             assert.deepStrictEqual(
               yield* call(attempt, 'ask', args, 'ask-1'),
