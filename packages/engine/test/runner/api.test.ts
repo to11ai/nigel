@@ -38,6 +38,7 @@ const recorded = (form: RunnerForm, tries: Array<Try>): RunnerForm => {
     callTool: (input) => record('callTool', form.callTool(input)),
     end: (input) => record('end', form.end(input)),
     giveBack: (input) => record('giveBack', form.giveBack(input)),
+    pause: (input) => record('pause', form.pause(input)),
     confirm: (input) => record('confirm', form.confirm(input)),
   }
 }
@@ -254,6 +255,45 @@ describe('the runner API as a service', () => {
             why: 'ended',
           })
           assert.strictEqual(callsOf(tries, call), 2)
+        }),
+      ),
+  )
+
+  it.effect(
+    'pauses a waiting attempt once, and its repeat is refused as an ended attempt',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { api, tries } = yield* service([
+            { call: 'pause', when: 'after' },
+          ])
+          const { task, run } = yield* claimedBy(api)
+          yield* api.callTool({
+            run,
+            attempt: 1,
+            id: 'ask-1',
+            tool: 'ask',
+            arguments: { questions: [{ text: 'Which port?' }] },
+          })
+          const refused = yield* answered(
+            Effect.flip(
+              api.pause({
+                run,
+                attempt: 1,
+                activeMs: 1,
+                reason: 'warm_period',
+              }),
+            ),
+          )
+          assert.deepInclude(refused, {
+            _tag: 'AttemptRefusedError',
+            why: 'ended',
+          })
+          assert.strictEqual(callsOf(tries, 'pause'), 2)
+          const paused = (yield* eventsOf(task)).filter(
+            ({ type }) => type === 'run.paused',
+          )
+          assert.strictEqual(paused.length, 1)
         }),
       ),
   )
