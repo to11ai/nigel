@@ -75,10 +75,16 @@ export const defaults = {
   // open, the bytes of the text of one question in UTF-8, the bytes of the
   // key of one memory and of its text in UTF-8, the keys of the memories of
   // one task, and the memories that one run records over all its attempts.
+  // Then the bytes of one file of a task, the bytes of the files of one
+  // task together, the paths of one task, and the bytes of one path in UTF-8.
   tools: {
     updates: 200,
     updateBytes: 64 * 1024,
     artifacts: 20,
+    fileBytes: 100 * 1024 * 1024,
+    taskFileBytes: 1024 * 1024 * 1024,
+    paths: 200,
+    pathBytes: 500,
     followUps: 50,
     keyBytes: 200,
     titleBytes: 500,

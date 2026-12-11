@@ -355,7 +355,7 @@ export const eventTypes = {
   'artifact.added': eventType({
     class: 'process',
     v: 1,
-    // A link or a document, and never both.
+    // A link, a document or a file, and never two of them.
     payload: Schema.Union([
       Schema.Struct({
         title: Schema.optionalKey(artifactTitle),
@@ -370,8 +370,32 @@ export const eventTypes = {
           description: 'The text of the document, stored once for its task.',
         }),
       }),
+      Schema.Struct({
+        title: Schema.optionalKey(artifactTitle),
+        path: Schema.String.annotate({
+          description:
+            'The name of the file among the files of its task: a path relative to the workspace.',
+        }),
+        digest: hash.annotate({
+          description: 'The SHA-256 of the bytes of the file, in hex.',
+        }),
+        size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description: 'The bytes of the file.',
+        }),
+        stage: stageName.annotate({
+          description: 'The stage that kept the file.',
+        }),
+        replaces: Schema.optionalKey(
+          Schema.String.check(
+            Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u),
+          ).annotate({
+            description:
+              'The cursor of the file of the same path that this file takes the place of. Left out for the first file of a path.',
+          }),
+        ),
+      }),
     ]),
-    content: ['title', 'url', 'document'],
+    content: ['title', 'url', 'document', 'path', 'digest'],
     references: ['document'],
     endsAttempt: false,
   }),

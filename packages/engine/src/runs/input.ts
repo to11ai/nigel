@@ -26,6 +26,7 @@ const words: Partial<Record<RunnerInput, string>> = {
   harnesses: 'a type or a version of a harness',
   key: 'the key of a batch',
   id: 'the id of a tool call',
+  file: 'the digest of a file',
 }
 
 /**
