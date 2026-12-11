@@ -195,7 +195,8 @@ The rule is in [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)
 type TaskState = 'open' | 'blocked' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
 type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
 type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired' | 'closed'   // expired: its timeout passed, or its subject was removed. closed: a move or a cancel ended the entry while the gate was open. A gate with `count` (from 0.2) stays open until its last approval
-type QuestionState = 'open' | 'answered' | 'skipped' | 'closed' | 'expired'   // closed: as for a gate. task.moved and task.cancelled name what they closed. expired (from 0.3): its timeout passed
+type QuestionState = 'open' | 'answered' | 'skipped' | 'closed' | 'expired'   // closed: as for a gate. expired (from 0.3): its timeout passed
+// task.moved and task.cancelled list the numbers of the questions they closed in `questions`, in increasing order, and omit it when they closed none. No event is written for each question.
 
 // who caused an event; the control plane sets it
 interface Actor { kind: 'user' | 'service' | 'agent' | 'engine' | 'runner' | 'outside'; id: string; name?: string }   // service (from 0.2): a principal that is no person. outside (from 0.3): an account of an outside system that is linked to no user; its id is the connector instance, ':' and the id at the outside system
