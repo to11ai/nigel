@@ -3,11 +3,13 @@ import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { applyProcess, chain, claimOf, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
 import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
@@ -419,5 +421,87 @@ describe('a run while its redirect has not reached the agent', () => {
           assert.deepInclude(expired?.payload, { outcome: 'succeeded' })
         }),
       ),
+  )
+})
+
+describe('a run queued again while its redirect has not reached the agent', () => {
+  // Hands in a result in attempt 1, redirects, lets `end` queue the run
+  // again, claims attempt 2 and checks that the result is gone: the event
+  // that queued it says so, the run may ask, and an end without a new
+  // result fails it. With `confirmed`, the runner confirmed the redirect
+  // first, and the result stays.
+  const queuedAgain = (
+    end: (attempt: {
+      readonly run: string
+      readonly attempt: number
+    }) => Effect.Effect<unknown, unknown, Database | TransactionClock>,
+    type: 'run.released' | 'run.retried',
+    confirmed = false,
+  ) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt } = yield* running
+        const { run } = attempt
+        yield* submit(attempt, { plan: 'Add GET /health.' })
+        yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+        if (confirmed) {
+          yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
+          yield* heartbeat({
+            attempts: [{ run, attempt: 1, activeMs: 0, confirmed: [1] }],
+          })
+        }
+        yield* end(attempt)
+        const queued = (yield* threadOf(task)).findLast(
+          (event) => event.type === type,
+        )
+        const second = yield* claimOf(task)
+        assert.deepStrictEqual([second.run, second.attempt], [run, 2])
+        if (confirmed) {
+          assert.notProperty(queued?.payload, 'result_dropped')
+          yield* report(second, { state: 'succeeded' })
+          const ended = (yield* threadOf(task)).findLast(
+            (event) => event.type === 'run.ended',
+          )
+          assert.deepInclude(ended?.payload, {
+            state: 'succeeded',
+            result: { plan: 'Add GET /health.' },
+          })
+          return
+        }
+        assert.deepInclude(queued?.payload, { result_dropped: true })
+        assert.deepInclude(
+          yield* call(second, 'ask', { questions: [{ text: 'Which port?' }] }),
+          { ok: true },
+        )
+        yield* report(second, { state: 'succeeded' })
+        const ended = (yield* threadOf(task)).findLast(
+          (event) => event.type === 'run.ended',
+        )
+        assert.deepInclude(ended?.payload, {
+          state: 'failed',
+          reason: 'no_result',
+        })
+      }),
+    )
+
+  const back = ({ run, attempt }: { run: string; attempt: number }) =>
+    giveBack({ run, attempt, activeMs: 0 })
+  const couldNotRun = (attempt: { run: string; attempt: number }) =>
+    Effect.andThen(
+      report(attempt, { state: 'failed', reason: 'could_not_run' }),
+      passing(defaults.couldNotRun.firstPauseMs),
+    )
+
+  it.effect('keeps no result after a give-back', () =>
+    queuedAgain(back, 'run.released'),
+  )
+
+  it.effect('keeps no result after a run that could not run', () =>
+    queuedAgain(couldNotRun, 'run.retried'),
+  )
+
+  it.effect(
+    'keeps its result after a give-back once the runner confirmed the redirect',
+    () => queuedAgain(back, 'run.released', true),
   )
 })

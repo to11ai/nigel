@@ -310,6 +310,9 @@ export function foldEvents(
           ...(event.type === 'run.released'
             ? { giveBacks: Number(payload.give_backs) }
             : { nextTry: String(payload.next_try) }),
+          ...(payload.result_dropped === true
+            ? { result: null, hasResult: false }
+            : {}),
         })
         break
       }
