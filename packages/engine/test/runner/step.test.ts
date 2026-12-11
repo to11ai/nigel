@@ -546,9 +546,29 @@ test('a tool call whose id alone passes its size gets its id cut, with a mark', 
     readonly id: string
     readonly title: string
   }
-  expect(payload.title).toBe('…')
+  expect(payload.title.endsWith('…')).toBe(true)
+  expect('read a file'.startsWith(payload.title.slice(0, -1))).toBe(true)
   expect(payload.id.endsWith('…')).toBe(true)
   expect(id.startsWith(payload.id.slice(0, -1))).toBe(true)
+})
+
+test('a long id is cut the same way at the start and at the end of a call, whatever its title', () => {
+  const { toolCallBytes } = defaults.runner
+  for (const size of [toolCallBytes - 200, toolCallBytes - 60, toolCallBytes]) {
+    const id = `toolu_${'x'.repeat(size)}`
+    const ids = new Set<string>()
+    for (const status of ['started', 'completed', 'failed'] as const) {
+      for (const kind of ['read', 'execute'] as const) {
+        for (const title of ['', 'ls', 'é'.repeat(toolCallBytes)]) {
+          const event = toolCall(none, { id, kind, title, status })
+          const form = Effect.runSync(canonical(event.payload))
+          expect(bytesOf(form)).toBeLessThanOrEqual(toolCallBytes)
+          ids.add((event.payload as { readonly id: string }).id)
+        }
+      }
+    }
+    expect(ids.size).toBe(1)
+  }
 })
 
 describe('the order of the step is fixed', () => {

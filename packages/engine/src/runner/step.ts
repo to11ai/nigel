@@ -426,26 +426,39 @@ const cutTo = (text: string, room: number) => {
   return text.slice(0, index) + cutMark
 }
 
+// The room of an id in a tool call: what the event leaves with the longest
+// kind, the longest status and a title that is only the mark.
+const idRoom =
+  defaults.runner.toolCallBytes -
+  bytes(
+    JSON.stringify({
+      id: '',
+      kind: 'execute',
+      title: cutMark,
+      status: 'completed',
+    } satisfies PayloadOf<'tool.call'>),
+  )
+
 /**
  * A tool call as one `tool.call` event. Its id is mended, and its title is
  * mended and masked. A call of more than `defaults.runner.toolCallBytes` in
  * its canonical form gets its title cut, with `…` at the cut. An id that
- * leaves no room for the mark is cut as well, and the title is the mark.
+ * passes the room that the longest kind and status leave is cut, with `…`.
+ * Why from the id alone: the start and the end of one call then keep the
+ * same id, whatever their title and their status.
  */
 export const toolCall = (masker: Masker, call: PayloadOf<'tool.call'>) => {
-  const limit = defaults.runner.toolCallBytes
-  const payload = { ...call, id: mended(call.id), title: '' }
+  const mendedId = mended(call.id)
+  const id = formBytes(mendedId) > idRoom ? cutTo(mendedId, idRoom) : mendedId
+  const payload = { ...call, id, title: '' }
   const title = safe(masker, call.title)
   // Why the length of `JSON.stringify`: the canonical form writes a string
   // as it does, and the members of a tool call are strings.
-  const room = limit - bytes(JSON.stringify(payload))
-  if (formBytes(title) <= room) return made('tool.call', { ...payload, title })
-  if (room >= formBytes(cutMark)) {
-    return made('tool.call', { ...payload, title: cutTo(title, room) })
-  }
-  const shortened = { ...payload, title: cutMark }
-  const idRoom = limit - bytes(JSON.stringify({ ...shortened, id: '' }))
-  return made('tool.call', { ...shortened, id: cutTo(payload.id, idRoom) })
+  const room = defaults.runner.toolCallBytes - bytes(JSON.stringify(payload))
+  return made('tool.call', {
+    ...payload,
+    title: formBytes(title) <= room ? title : cutTo(title, room),
+  })
 }
 
 /**
