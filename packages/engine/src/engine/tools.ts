@@ -215,6 +215,16 @@ interface ReadFile {
 // either: a path names one file among the files of its task, and `out/./a`
 // would name the file of `out/a` a second time.
 const pathFault = (path: string) => {
+  // Why `\`: a runner that reads it as a separator would read `..\a` outside
+  // the workspace. Why control characters: no file name needs one. White
+  // space and quotes stay, because a file name holds them, and a board
+  // shows a path as text.
+  if (/[\\\p{Cc}]/u.test(path)) {
+    return refused(
+      'arguments',
+      'The path holds no \\ and no control character.',
+    )
+  }
   if (path.startsWith('/')) {
     return refused(
       'arguments',

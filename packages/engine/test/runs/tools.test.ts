@@ -927,6 +927,17 @@ describe('add_artifact with a path', () => {
               ['', 'out//a', 'out/'],
               'The path holds no empty part: no two / in a row and no / at its end.',
             ],
+            [
+              [
+                '..\\..\\secret',
+                'out\\a',
+                'a\nb',
+                'a\tb',
+                'a\u007fb',
+                'a\u0085b',
+              ],
+              'The path holds no \\ and no control character.',
+            ],
           ] as const
           for (const [paths, message] of rules) {
             for (const path of paths) {
@@ -981,11 +992,17 @@ describe('add_artifact with a path', () => {
             })
           }
           assert.strictEqual(yield* countOf(task), before)
-          // 500 bytes are taken.
-          assert.deepStrictEqual(
-            yield* attach(attempt, { path: 'é'.repeat(250) }, file),
-            attachedOk,
-          )
+          // 500 bytes are taken, and so are white space and quotes.
+          for (const path of [
+            'é'.repeat(250),
+            `out/My "final" report's <draft>.pdf`,
+          ]) {
+            assert.deepStrictEqual(
+              yield* attach(attempt, { path }, file),
+              attachedOk,
+              path,
+            )
+          }
         }),
       ),
   )
