@@ -115,7 +115,8 @@ const checkBatch = Effect.fnUntraced(function* (batch: Batch) {
       overLimit(event.type, sent, (limit) => canonicalExceeds(sent, limit)) ??
       // Why the payload as it was sent as well: the decode walks it whole,
       // also a member that the attempt fills and so leaves out of `sent`.
-      (canonicalExceeds(event.payload, defaults.thread.payload)
+      (sent !== event.payload &&
+      canonicalExceeds(event.payload, defaults.thread.payload)
         ? `is larger than ${defaults.thread.payload / 1024 / 1024} MB as it was sent`
         : undefined)
     if (over !== undefined) {
