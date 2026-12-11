@@ -20,9 +20,10 @@
       "enum": [
         "queued",
         "failed",
-        "succeeded"
+        "succeeded",
+        "paused"
       ],
-      "description": "What became of the run: queued again for a next attempt, failed, or succeeded with the result that the agent kept. The run.ended after a run that failed or succeeded says the reason or holds the result."
+      "description": "What became of the run: queued again for a next attempt, failed, succeeded with the result that the agent kept, or paused because the attempt waited for answers. A paused run whose questions are all closed is queued again at once. The run.ended after a run that failed or succeeded says the reason or holds the result."
     },
     "active_ms": {
       "type": "integer",

@@ -84,7 +84,7 @@ export const defaults = {
     fileBytes: 100 * 1024 * 1024,
     taskFileBytes: 1024 * 1024 * 1024,
     paths: 200,
-    pathBytes: 500,
+    pathBytes: eventLimits.pathBytes,
     followUps: 50,
     keyBytes: 200,
     titleBytes: 500,

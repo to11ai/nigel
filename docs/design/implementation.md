@@ -12,7 +12,8 @@ This document records the choices for milestone 0.1. A choice changes here first
   - an end or a give-back that went through has ended the attempt, so its repeat is refused, and the runner goes on as for an attempt that the engine ended: its confirmation answers no for held and yes for keep;
   - a confirmation answers again as it did;
   - a repeated claim is a new claim. The attempt of the first one has no runner, runs out at its deadline and counts as a lost attempt.
-  - **One service repeats.** The runner reaches the runner API through one service, and that service repeats every call but the claim. The runner and the tool servers hold no repeat of their own. **Why.** From 0.2 the runner is a process of its own, and only a second form of the service is new then. A test loses an answer without a database that breaks.
+  - **One service repeats.** The runner reaches the runner API through one service, `RunnerApi` in [`src/runner/api.ts`](../../packages/engine/src/runner/api.ts), and that service repeats every call but the claim. It is made over a form, which tries each call once. The runner and the tool servers hold no repeat of their own. **Why.** From 0.2 the runner is a process of its own, and only a second form of the service is new then. A test loses an answer without a database that breaks.
+  - **Two forms in 0.1.** `inProcess` calls the functions of the runner API in the same process, with the database and the clock that it is made with. `losing`, for tests, wraps another form and loses the answer of a chosen call, before the call is carried out or after it, as a `NoAnswerError`. The tests in [`test/runner/api.test.ts`](../../packages/engine/test/runner/api.test.ts) lose answers with it, on a database and with the test clock.
 - **CLI:** start the control plane, start a runner, start everything locally, set up a connector, validate and apply a definition, work with tasks (list, show, tail, comment, answer, approve, redirect, stop, cancel, move, verify, remove-payload), and store skills.
 - **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it.
 - **Reading a thread.** A client reads from a cursor, in pages of a fixed maximum size, and follows the live stream from the last cursor it got. A cursor is a string that the client does not interpret, and positions are not gapless (see [The event contract](tasks-and-process.md#the-event-contract)). A client skips an event type or a version that it does not know and still moves on, and it shows an actor of a kind that it does not know as unknown. An older client therefore works with a newer server.
@@ -193,9 +194,10 @@ The rule is in [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)
 
 ```ts
 type TaskState = 'open' | 'blocked' | 'waiting' | 'needs_decision' | 'finished' | 'cancelled'
-type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
+type RunState = 'queued' | 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled'   // waiting and paused: see Waiting and continuing in runs-and-sandboxes.md
 type GateState = 'open' | 'approved' | 'rejected' | 'received' | 'expired' | 'closed'   // expired: its timeout passed, or its subject was removed. closed: a move or a cancel ended the entry while the gate was open. A gate with `count` (from 0.2) stays open until its last approval
-type QuestionState = 'open' | 'answered' | 'skipped' | 'closed' | 'expired'   // closed: as for a gate. task.moved and task.cancelled name what they closed. expired (from 0.3): its timeout passed
+type QuestionState = 'open' | 'answered' | 'skipped' | 'closed' | 'expired'   // closed: as for a gate. expired (from 0.3): its timeout passed
+// task.moved and task.cancelled list the numbers of the questions they closed in `questions`, in increasing order, and omit it when they closed none. No event is written for each question.
 
 // who caused an event; the control plane sets it
 interface Actor { kind: 'user' | 'service' | 'agent' | 'engine' | 'runner' | 'outside'; id: string; name?: string }   // service (from 0.2): a principal that is no person. outside (from 0.3): an account of an outside system that is linked to no user; its id is the connector instance, ':' and the id at the outside system
@@ -207,7 +209,7 @@ type Trust = 'person' | 'agent' | 'external'
 type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.retried' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
-  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.ended' | 'run.over'
+  | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.paused' | 'run.ended' | 'run.over'
   | 'permission.decided'
   | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
@@ -250,6 +252,7 @@ interface Event {
 type DecisionReason =
   | 'not_passed'             // a stage outside a loop did not pass, or a loop used up its rounds
   | 'stopped'                // `stops` was true
+  | 'file_fault'             // the stage could not keep a declared file
   | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'   // expression_error: also a value of `with` that a claim cannot work out
   | 'engine_fault'           // a background action failed every time
   | 'removed_content'        // the prompt of a run would hold a title, a body or a result that a removal emptied and no move has decided
@@ -265,6 +268,12 @@ type DecisionReason =
 `condition.evaluated` names the key of the stage that holds its expression: `when`, `passes` or `stops`, or `with` together with the variable, for a value of `with` that a claim cannot work out. An event with `with` holds the fault and no value, because it is written for a fault only (see [The event contract](tasks-and-process.md#the-event-contract)).
 
 `artifact.added` has three forms, and never two of them in one event: a link (`url`), a document (`document`, a reference to stored content) and a file. A link can have a `title`, and a document has one. A file has `path`, `digest`, `size` and `stage`, an optional `title`, and `replaces` when it takes the place of the file of its path. `path` is the name of the file among the files of its task, `digest` the SHA-256 of its bytes in hex, `size` its bytes, `stage` the stage that kept it, and `replaces` the cursor of the file that it takes the place of. The title, the URL, the reference, the path and the digest are content, and a removal empties them. The size, the stage and `replaces` are structure, so the removal event keeps them (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).
+
+**Declared files at the claim.** When a stage declares files, the claim gives the runner their paths in `spec.declaredFiles`, in declaration order. These are the files to read after success. The definition snapshot holds the declarations, so `run.spec` keeps no second copy.
+
+**Declared files at the end of an attempt.** With `state: succeeded`, the runner sends `outcome.files`, a list in any order. Each item names `path` and gives either `digest` and `size` as for `artifact.added`, or `fault`: `missing`, `not_regular`, `too_large` or `secret`. The runner API refuses a repeated path, a report with both forms, a malformed digest or size, or a zero character in a path or digest with `RunnerInputError` at `outcome`. The engine takes only declared paths. An absent list reports no files. The reports go straight to the walk, never into the result or `run.ended`. **Why.** A second copy of a digest would survive removal of its artifact.
+
+With `file_fault`, `task.needs_decision` names the stage and holds `files` as content. Each item gives a `fault` and all its `paths` in declaration order. The fault is one of the runner's four, `unreported` for a path without a report, `paths` for a new path above the task limit or `task_size` for bytes above it. The engine checks the size of one file itself too. It counts the largest size reported for each digest once, including files that another file replaced. **Why a member of the decision.** One event tells a person where the task stopped and which files to fix. Grouping the paths keeps the event within its limit even when the runner reports no files.
 
 The reason of a failed run comes from the closed list after `run_failed:`, which the code holds in one place ([`src/runs/reasons.ts`](../../packages/engine/src/runs/reasons.ts)). The runner API refuses another reason, and nothing is written. The payload schema of `run.ended` holds a pattern for a reason and no list, so a later release adds a reason without a new version of the event. **Why.** The reason never comes from text that a model wrote, and a decision of a person reads it. A run that succeeded has no reason, except a result by hand, which has the reason `by_hand` (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 

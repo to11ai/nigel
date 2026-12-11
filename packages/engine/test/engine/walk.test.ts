@@ -21,7 +21,7 @@ import {
   typesOf,
 } from '../helpers/engine.ts'
 import { report } from '../helpers/runner.ts'
-import { alice, withStore } from '../helpers/store.ts'
+import { alice, testPeople, withStore } from '../helpers/store.ts'
 
 // A plan that a person approves before it is built.
 const gated = `process:
@@ -138,7 +138,7 @@ describe('an upgrade', () => {
       })
       yield* test.pipe(
         Effect.provideService(Database, database.app),
-        Effect.provide(testTransactionClock),
+        Effect.provide([testTransactionClock, testPeople]),
       )
     }),
   )
