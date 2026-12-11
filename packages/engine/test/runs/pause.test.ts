@@ -191,7 +191,9 @@ describe('the report of a pause', () => {
             attempts: [{ ...attempt, activeMs: 1 }],
           })
           const ids =
-            beat?.alive === true ? beat.steering.map(({ id }) => id) : []
+            beat?.alive === true
+              ? beat.steering.map(({ id }) => ({ id, way: 'next_turn' }))
+              : []
           yield* heartbeat({
             attempts: [{ ...attempt, activeMs: 1, confirmed: ids }],
           })
