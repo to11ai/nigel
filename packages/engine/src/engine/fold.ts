@@ -83,6 +83,7 @@ export interface FoldedGate {
 export interface FoldedQuestion {
   /** The run that asked it. */
   readonly run: string
+  readonly to?: ReadonlyArray<string>
   readonly state: string
   /** The person or the engine that closed it. */
   readonly by?: Actor
@@ -154,6 +155,15 @@ export function foldEvents(
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
   const gates: Record<string, FoldedGate> = {}
   const questions: Record<string, FoldedQuestion> = {}
+  const closeQuestions = (numbers: unknown, by: Actor) => {
+    if (!Array.isArray(numbers)) return
+    for (const number of numbers) {
+      const question = questions[number]
+      if (question !== undefined) {
+        questions[number] = { ...question, state: 'closed', by }
+      }
+    }
+  }
   // The result of each gate that a person decided, by its key.
   const answers = new Map<string, unknown>()
   // The result of a stage is the result of its newest run of the entry, or
@@ -474,7 +484,11 @@ export function foldEvents(
         // An open question makes its run and the task wait.
         const run = event.run === undefined ? undefined : runs.get(event.run)
         if (run === undefined || event.run === undefined) break
-        questions[String(payload.number)] = { run: event.run, state: 'open' }
+        questions[String(payload.number)] = {
+          run: event.run,
+          state: 'open',
+          ...(Array.isArray(payload.to) ? { to: payload.to.map(String) } : {}),
+        }
         runs.set(event.run, { ...run, state: 'waiting' })
         state = 'waiting'
         break
@@ -502,11 +516,13 @@ export function foldEvents(
         ) {
           runs.set(question.run, { ...run, state: 'running' })
         }
-        // Why only a waiting run: a move or the end of a run leaves its
-        // questions open, and no one waits for them.
+        // An older move left questions open on a run that no longer waits.
         if (
           state === 'waiting' &&
-          !open.some((other) => runs.get(other.run)?.state === 'waiting') &&
+          !open.some((other) => {
+            const state = runs.get(other.run)?.state
+            return state === 'waiting' || state === 'paused'
+          }) &&
           !Object.values(gates).some((gate) => gate.state === 'open')
         ) {
           state = 'open'
@@ -546,6 +562,7 @@ export function foldEvents(
         }
         break
       case 'task.cancelled':
+        closeQuestions(payload.questions, event.actor)
         state = 'cancelled'
         reason = null
         break
@@ -566,6 +583,7 @@ export function foldEvents(
         }
         break
       case 'task.moved': {
+        closeQuestions(payload.questions, event.actor)
         // The move decided every removed title, body and result.
         emptied = decideAll(emptied)
         state = 'open'

@@ -70,8 +70,7 @@ const variables = {
 const parsedKind = <const Kind extends string>(kind: Kind) =>
   Schema.Literal(kind).annotate({ parsedOnly: true })
 
-// An artifact is a link or a document, and never both. These are the keys of
-// each as an author writes them.
+// The keys of each kind of artifact as an author writes them.
 export const UrlArtifact = Schema.Struct({
   url: Expression.annotate({
     description:
@@ -90,6 +89,17 @@ export const DocumentArtifact = Schema.Struct({
   title: Text.annotate({ description: 'The title of the document, as text.' }),
 })
 
+export const FileArtifact = Schema.Struct({
+  file: Text.annotate({
+    description:
+      'The path of a file to keep, relative to the workspace, as text.',
+  }),
+  title: Schema.optionalKey(
+    Text.annotate({ description: 'The title of the file, as text.' }),
+  ),
+})
+
+const artifactKinds = ['url', 'document', 'file'] as const
 const ArtifactKinds = Schema.Union([
   Schema.Struct({ kind: parsedKind('url'), ...UrlArtifact.fields }).annotate({
     place: 'an artifact',
@@ -98,6 +108,9 @@ const ArtifactKinds = Schema.Union([
     kind: parsedKind('document'),
     ...DocumentArtifact.fields,
   }).annotate({ place: 'an artifact' }),
+  Schema.Struct({ kind: parsedKind('file'), ...FileArtifact.fields }).annotate({
+    place: 'an artifact',
+  }),
 ])
 
 // What a map that one key must say the kind of is told when it has none of
@@ -129,19 +142,19 @@ export const Artifact = Schema.Record(Schema.String, Schema.Unknown)
       ArtifactKinds,
       kindByKey<typeof ArtifactKinds.Encoded>(
         ArtifactKinds,
-        ['url', 'document'],
-        noKind('an', 'artifact', ['url', 'document']),
+        artifactKinds,
+        noKind('an', 'artifact', artifactKinds),
       ),
     ),
   )
 export type Artifact = typeof Artifact.Type
 
-// The links and documents of a stage that runs.
+// The artifacts of a stage that runs.
 const artifacts = {
   artifacts: listOf(Artifact).pipe(
     Schema.annotateEncoded({
       description:
-        'Links and documents that the stage shows on a board, each with url or with document.',
+        'Artifacts that the stage keeps, each with one of url, document and file.',
     }),
   ),
 }

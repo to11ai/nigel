@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
@@ -1434,7 +1435,7 @@ describe('a removal of memory.recorded', () => {
 
 describe('a removal of question.asked', () => {
   it.effect(
-    'empties the text of the question in the table of questions, lists the copy, and keeps the number, the run and the state',
+    'empties the text of the question in the table of questions, lists the copy, and keeps the number, the run, the state and the people whom it names',
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
@@ -1442,7 +1443,7 @@ describe('a removal of question.asked', () => {
           const { task } = yield* createProjectAndTask
           const attempt = yield* claimed
           yield* call(attempt, 'ask', {
-            questions: [{ text: 'Which port?' }, { text: secret }],
+            questions: [{ text: 'Which port?' }, { text: secret, to: ['bob'] }],
           })
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [
             'events',
@@ -1463,7 +1464,7 @@ describe('a removal of question.asked', () => {
           })
           assert.deepStrictEqual(
             yield* owner.query(
-              `select number, run, text, state from questions
+              `select number, run, text, state, asked from questions
                 where task = $1 order by number`,
               [task],
             ),
@@ -1473,10 +1474,22 @@ describe('a removal of question.asked', () => {
                 run: attempt.run,
                 text: 'Which port?',
                 state: 'open',
+                asked: null,
               },
-              { number: 2, run: attempt.run, text: '', state: 'open' },
+              {
+                number: 2,
+                run: attempt.run,
+                text: '',
+                state: 'open',
+                asked: ['bob'],
+              },
             ],
           )
+          assert.deepStrictEqual((yield* foldTask(owner, task)).questions[2], {
+            run: attempt.run,
+            state: 'open',
+            to: ['bob'],
+          })
           assert.deepStrictEqual(yield* tablesHolding(owner, secret), [])
         }),
       ),

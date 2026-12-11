@@ -33,7 +33,7 @@ const named: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/store/migrations/0034_removed_prompts.sql': [
     'the event of a removal, in the remove_payload that takes the prompts away as well: a change of its task calls it',
   ],
-  'src/store/migrations/0042_removed_file_lists.sql': [
+  'src/store/migrations/0043_removed_file_lists.sql': [
     'the event of a removal, in the remove_payload that takes file lists away as well: a change of its task calls it',
   ],
   'src/store/snapshots.ts': [

@@ -183,6 +183,7 @@ export const buildSpec = Effect.fnUntraced(function* (
     keys = {
       kind: 'agent',
       env: stage.env,
+      artifacts: stage.artifacts,
       given: agentGiven(
         stage.agent,
         agent,
