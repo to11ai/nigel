@@ -117,6 +117,8 @@ Whether Claude Code needs an adapter for its native interface is decided in 0.4,
 
 ```ts
 interface SandboxProvider {
+  name: string
+  warmPeriod?: Duration
   capabilities: {
     suspend: boolean      // stop a sandbox and start it again with its files
     snapshot: boolean     // save a prepared sandbox and create new ones from it
@@ -127,21 +129,37 @@ interface SandboxProvider {
     egressHosts: boolean  // the network of a sandbox can be closed to all but listed hosts
     egressProxy: boolean  // the traffic of a sandbox can be sent through the runner's proxy
   }
-  create(spec: EnvironmentSpec, from?: SnapshotRef): Effect<Sandbox, SandboxError, Scope>   // the end of the scope destroys the sandbox
-  attach?(id: string): Effect<Sandbox, SandboxError, Scope>
-  list?(): Effect<SandboxRef[], SandboxError>   // every sandbox, spare and snapshot of this runner that the provider knows, also one that no run owns
+  create(spec: { id: string; image?: string }): Effect<Sandbox, SandboxError, Scope>
 }
 interface Sandbox {
-  spawn(command: string[], opts: { env: Record<string, string>; cwd?: string }): Effect<Process, SandboxError, Scope>  // streams of bytes; the end of the scope ends the process
-  writeFile(path: string, data: Uint8Array): Effect<void, SandboxError>
-  readFile(path: string): Effect<Uint8Array, SandboxError>
-  suspend?(): Effect<void, SandboxError>
-  resume?(): Effect<void, SandboxError>
-  snapshot?(): Effect<SnapshotRef, SandboxError>
-  fork?(): Effect<Sandbox, SandboxError, Scope>
-  ended: Effect<{ reason: "destroyed" | "out_of_memory" | "out_of_disk" | "killed"; detail?: string }>   // why the sandbox ended, as the provider says it
+  workspace: string
+  home: string
+  config: string
+  temp: string
+  spawn(command: readonly string[], opts: { env: Readonly<Record<string, string>>; cwd?: string }): Effect<Process, SandboxError | SandboxFileError, Scope>
+  writeFile(path: string, data: Uint8Array): Effect<void, SandboxFileError | SandboxError>
+  readFile(path: string, maxBytes: number): Effect<Uint8Array, SandboxFileError | SandboxError>
+  exists(path: string): Effect<boolean, SandboxFileError | SandboxError>
+  ended: Effect<{ reason: "destroyed" | "out_of_memory" | "out_of_disk" | "killed"; detail?: string }>
 }
+interface Process {
+  stdin: Sink<void, Uint8Array, never, SandboxError>
+  stdout: Stream<Uint8Array, SandboxError>
+  stderr: Stream<Uint8Array, SandboxError>
+  end: Effect<ProcessEnd, SandboxError | SandboxFileError>
+}
+type ProcessEnd =
+  | { kind: "exited"; code: number }
+  | { kind: "signaled"; signal: string }
+  | { kind: "not_started"; detail: string }
 ```
+
+The [interface of 0.1](../../packages/engine/src/sandbox/types.ts) names all eight capabilities. Every one is false in 0.1. A method comes with the first provider that supports it: listing sandboxes from 0.2, and attaching, suspending, resuming, taking a snapshot, creating from one and forking in later milestones. A provider that names a warm period sets it in place of the runner's default.
+
+- **Lifetime.** The runner chooses a nonempty id of letters `A` to `Z` or `a` to `z`, digits, `_` and `-`. The provider refuses an id it still holds. The end of the scope of `create` ends every process left in the sandbox, removes its folders and frees the id. `ended` waits for the reason, `destroyed` in 0.1.
+- **Folders.** The workspace, the home of the processes, the configuration folder of the harness and the folder for temporary files start empty, next to each other. A relative path starts in the workspace. An absolute path starts in one of the four folders. A path cannot step out of that folder, even to enter another one.
+- **Processes.** `spawn` takes the whole environment, even when it is empty. Its working folder defaults to the workspace. The end of the stream sent to `stdin` ends the input. The end of the scope of `spawn` ends a process that still runs. **Why three ends.** A command that exits with code 127 ran. A command that the system could not start did not run, and `not_started` carries what the system said.
+- **Files.** A write creates missing parent folders. A read checks the byte limit before reading. Both take regular files only and follow no link, even in a parent folder. `exists` counts a link itself without following it. `SandboxFileError` names `not_found`, `not_a_file` (including a folder or a link), `too_large` or `outside`. Other provider faults give `SandboxError` with `not_created`, `not_supported` or `ended`. Both errors carry a message and the cause when something was thrown.
 
 nigel is meant to work with every kind of sandbox: a folder or a git worktree on the runner, a container, a microVM, a hosted sandbox service, a cluster, a durable machine and a hosted agent service. [Where a run executes](runs-and-sandboxes.md#where-a-run-executes) lists the kinds, what each separates and when each arrives. A provider reports what it can do, and the engine uses what is there. No kind is required.
 - A snapshot of a provider with `sharedSnapshots` is stored by the control plane, so `setup` runs once for all runners. Any other snapshot and every spare stay with the runner that made them.
@@ -150,6 +168,7 @@ nigel is meant to work with every kind of sandbox: a folder or a git worktree on
 
 Implementations in the first version:
 
+- **Fake** (from 0.1). The [fake provider](../../packages/engine/src/sandbox/fake.ts) keeps files in memory and starts no program. Its record of each sandbox, the commands with their environments and input, files and links stays readable after the scope ends. A command exits with 0 unless a script answers otherwise. The script can split output into reads of text or bytes, wait on the clock that made the fake and write a JSON result or place a link at `NIGEL_RESULT_FILE` before the command ends. An interrupted command reports `SIGKILL` and writes no delayed result.
 - **Docker** (from 0.2). One container per run. By default a container gets no added privileges, runs as a user that is not root, sees no folder of the runner's machine apart from the harness that the runner mounts read-only (below), and cannot reach the container runtime. It has a limit for memory, for processor time, for the number of its processes and for its disk. From 0.4 a continuation can reuse the stopped container, and a prepared image is its snapshot. Until 0.4 a project with a heavy `setup` names an image that already holds its dependencies.
   - The runner keeps a part of the machine for itself and claims no more runs than the rest can hold. **Why.** A run that takes all the memory of the machine would stop the runner, and the leases of every other run on that runner would end with it. The runner counts every sandbox that it keeps alive, and not only those of claimed runs (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
   - **The disk.** The limit is the size option of the storage driver where the file system allows it. Otherwise the container gets a root that is read-only and mounts of a fixed size. Otherwise the runner watches the size of each container and stops one that passes its limit. A volume alone is no limit, because the writable layer of the container stays open. The runner keeps a part of the disk for itself, and the data of the container runtime lies apart from nigel's.

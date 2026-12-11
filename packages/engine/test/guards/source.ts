@@ -61,6 +61,7 @@ export function isCode(path: string): boolean {
 export interface Import {
   readonly line: number
   readonly specifier: string
+  readonly typeOnly: boolean
   // The names that `import { … }` or `export { … }` takes. Undefined when the
   // import takes the whole module.
   readonly names: ReadonlyArray<string> | undefined
@@ -75,17 +76,22 @@ const importForms = [
   /\b(?:import|require)\s*\(\s*['"`](?<specifier>[^'"`]+)['"`]/dg,
 ]
 
-function namesOf(clause: string | undefined): string[] | undefined {
-  const braces = clause
-    ?.trim()
-    .replace(/^type\s+/, '')
-    .match(/^\{([^}]*)\}$/)
-  if (braces?.[1] === undefined) return undefined
-  return braces[1]
+function bindings(clause: string): Pick<Import, 'names' | 'typeOnly'> {
+  const typeOnly = /^type\b/.test(clause)
+  const braces = clause.replace(/^type\b\s*/, '').match(/^\{([^}]*)\}$/)
+  if (braces?.[1] === undefined) return { names: undefined, typeOnly }
+  const members = braces[1]
     .split(',')
-    .map((name) => name.trim().replace(/^type\s+/, ''))
+    .map((name) => name.trim())
     .filter((name) => name !== '')
-    .map((name) => name.split(/\s+as\s+/)[0] ?? name)
+  return {
+    typeOnly:
+      typeOnly ||
+      (members.length > 0 && members.every((name) => /^type\s+/.test(name))),
+    names: members.map(
+      (name) => name.replace(/^type\s+/, '').split(/\s+as\s+/)[0] ?? name,
+    ),
+  }
 }
 
 // Each import of a text, with the line that names the specifier.
@@ -96,10 +102,11 @@ export function importsOf(text: string): Import[] {
       const start = match.indices?.groups?.specifier?.[0]
       const specifier = match.groups?.specifier
       if (start === undefined || specifier === undefined) continue
+      const clause = match.groups?.clause?.trim() ?? ''
       found.set(start, {
         line: text.slice(0, start).split('\n').length,
         specifier,
-        names: namesOf(match.groups?.clause),
+        ...bindings(clause),
       })
     }
   }
