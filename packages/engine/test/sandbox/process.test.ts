@@ -1,5 +1,5 @@
 import { assert, expectTypeOf, it } from '@effect/vitest'
-import { Effect, Exit, Fiber, Scope, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Scope, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import {
   type CommandAnswer,
@@ -173,6 +173,43 @@ it.effect(
         signal: 'SIGKILL',
       })
       const error = yield* Effect.flip(box.spawn(['third'], { env: {} }))
+      assert.strictEqual(error._tag, 'SandboxError')
+      assert.strictEqual(error.reason, 'ended')
+    }),
+)
+
+it.effect(
+  'refuses input during sandbox shutdown with a separate process scope',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* fakeSandboxProvider({
+        name: 'fake',
+        answer: () => ({ takes: '1 hour' }),
+      })
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const box = yield* provider
+        .create({ id: 'run' })
+        .pipe(Scope.provide(scope))
+      // Pause shutdown between stopping the command and releasing the sandbox.
+      const stopping = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      yield* Scope.addFinalizer(
+        scope,
+        Effect.andThen(
+          Deferred.succeed(stopping, undefined),
+          Deferred.await(resume),
+        ),
+      )
+      const process = yield* box.spawn(['slow'], { env: {} })
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* Deferred.await(stopping)
+      const write = yield* Effect.exit(
+        Stream.run(Stream.make(bytes('late')), process.stdin),
+      )
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(closing)
+      assert.deepStrictEqual(provider.record[0]?.commands[0]?.input, [])
+      const error = yield* Effect.flip(write)
       assert.strictEqual(error._tag, 'SandboxError')
       assert.strictEqual(error.reason, 'ended')
     }),

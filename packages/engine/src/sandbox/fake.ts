@@ -288,7 +288,8 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
         return yield* exit
       })
       const write = Effect.fnUntraced(function* (chunk: Uint8Array) {
-        if (closed || entry.ended) {
+        // Why check the scope: command interruption precedes the sandbox release.
+        if (closed || scope.state._tag === 'Closed') {
           return yield* new SandboxError({
             reason: 'ended',
             message: 'The input of the command has ended.',
