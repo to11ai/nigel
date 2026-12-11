@@ -364,9 +364,12 @@ describe('an event is cut to its size', () => {
   const mixedOf = (size: number) => {
     const units = ['a', 'é', '€', '😀']
     let text = ''
-    for (let index = 0; bytesOf(text) < size; index++) {
+    let remaining = size
+    for (let index = 0; remaining > 0; index++) {
       const unit = units[index % units.length] as string
-      text += bytesOf(text) + bytesOf(unit) <= size ? unit : 'a'
+      const next = bytesOf(unit) <= remaining ? unit : 'a'
+      text += next
+      remaining -= bytesOf(next)
     }
     return text
   }
