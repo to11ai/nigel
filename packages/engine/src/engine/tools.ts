@@ -2,7 +2,7 @@
 // `get_task`, `post_update`, `add_artifact` and `add_follow_up` (see What an
 // agent can do in docs/design/tasks-and-process.md#what-an-agent-can-do).
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import { holdsZero, zeroRefused } from '../definition/words.ts'
 import {
   type CanonicalError,
@@ -13,9 +13,11 @@ import type { DatabaseError, NoAnswerError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import { linkPattern } from '../store/event-types.ts'
+import { Text } from '../store/input.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { byStage, readState } from './state.ts'
+import { toolArguments } from './tool-arguments.ts'
 import { textTrust } from './trust.ts'
 
 /** The run and the attempt that call a tool, behind the fence. */
@@ -82,21 +84,6 @@ const refused = (
   fault: Extract<EngineToolReply, { readonly ok: false }>['fault'],
   message: string,
 ) => ({ reply: { ok: false, fault, message }, appended: false }) as const
-
-// Whether the arguments are an object with the members that a tool names,
-// each a text, and no other member.
-const texts = (
-  args: unknown,
-  required: ReadonlyArray<string>,
-  optional: ReadonlyArray<string> = [],
-): args is Readonly<Record<string, string>> =>
-  isObject(args) &&
-  required.every((name) => Object.hasOwn(args, name)) &&
-  Object.entries(args).every(
-    ([name, value]) =>
-      (required.includes(name) || optional.includes(name)) &&
-      typeof value === 'string',
-  )
 
 const bytes = (text: string) => Buffer.byteLength(text, 'utf8')
 
@@ -201,147 +188,145 @@ const getTask: Tool = Effect.fnUntraced(function* (context, _run, args) {
 })
 
 /** Appends `update.posted` with the text, up to the limits of a run. */
-const postUpdate: Tool = Effect.fnUntraced(function* (context, run, args) {
-  if (!texts(args, ['text'])) {
-    return refused(
-      'arguments',
-      'post_update takes one argument, text, which holds the update',
-    )
-  }
-  const zero = withZero(args)
-  if (zero !== undefined) return zero
-  const { text } = mended(args)
-  const { updates, updateBytes } = defaults.tools
-  if (bytes(text ?? '') > updateBytes) {
-    return refused(
-      'limit',
-      `An update holds at most ${updateBytes / 1024} KB of text. Shorten it, or put a long text into a file that you push.`,
-    )
-  }
-  if ((yield* countOfRun(context, run.id, 'update.posted')) >= updates) {
-    return refused('limit', `A run posts at most ${updates} updates.`)
-  }
-  yield* context.append({
-    type: 'update.posted',
-    payload: { text: text ?? '' },
-    actor: run.actor,
-    trust: 'agent',
-    run: run.id,
-    attempt: run.attempt,
-  })
-  return {
-    reply: { ok: true, message: 'The update is posted.' },
-    appended: true,
-  } satisfies ToolOutcome
-})
+const postUpdate = toolArguments(
+  Schema.Struct({ text: Text }),
+  'post_update takes one argument, text, which holds the update',
+  Effect.fnUntraced(function* (context, run, args) {
+    const zero = withZero(args)
+    if (zero !== undefined) return zero
+    const { text } = mended(args)
+    const { updates, updateBytes } = defaults.tools
+    if (bytes(text ?? '') > updateBytes) {
+      return refused(
+        'limit',
+        `An update holds at most ${updateBytes / 1024} KB of text. Shorten it, or put a long text into a file that you push.`,
+      )
+    }
+    if ((yield* countOfRun(context, run.id, 'update.posted')) >= updates) {
+      return refused('limit', `A run posts at most ${updates} updates.`)
+    }
+    yield* context.append({
+      type: 'update.posted',
+      payload: { text: text ?? '' },
+      actor: run.actor,
+      trust: 'agent',
+      run: run.id,
+      attempt: run.attempt,
+    })
+    return {
+      reply: { ok: true, message: 'The update is posted.' },
+      appended: true,
+    } satisfies ToolOutcome
+  }),
+)
 
 /**
  * Appends `artifact.added` with a link and an optional title, up to the
  * artifacts that the tool attaches for a run. The artifacts that a stage
  * declares carry no run and are not counted.
  */
-const addArtifact: Tool = Effect.fnUntraced(function* (context, run, args) {
-  if (!texts(args, ['url'], ['title'])) {
-    return refused(
-      'arguments',
-      'add_artifact takes url, which holds the link, and an optional title',
-    )
-  }
-  const zero = withZero(args)
-  if (zero !== undefined) return zero
-  const { url = '', title } = mended(args)
-  if (!linkPattern.test(url)) {
-    return refused(
-      'arguments',
-      'The link is no http or https address without white space, quotes, angle brackets or control characters.',
-    )
-  }
-  const limit = defaults.tools.artifacts
-  if ((yield* countOfRun(context, run.id, 'artifact.added')) >= limit) {
-    return refused('limit', `A run attaches at most ${limit} artifacts.`)
-  }
-  const payload = { ...(title === undefined ? {} : { title }), url }
-  const large = yield* tooLarge(payload)
-  if (large !== undefined) return large
-  yield* context.append({
-    type: 'artifact.added',
-    payload,
-    actor: run.actor,
-    trust: 'agent',
-    run: run.id,
-    attempt: run.attempt,
-  })
-  return {
-    reply: { ok: true, message: 'The artifact is attached.' },
-    appended: true,
-  } satisfies ToolOutcome
-})
+const addArtifact = toolArguments(
+  Schema.Struct({ url: Text, title: Schema.optionalKey(Text) }),
+  'add_artifact takes url, which holds the link, and an optional title',
+  Effect.fnUntraced(function* (context, run, args) {
+    const zero = withZero(args)
+    if (zero !== undefined) return zero
+    const { url = '', title } = mended(args)
+    if (!linkPattern.test(url)) {
+      return refused(
+        'arguments',
+        'The link is no http or https address without white space, quotes, angle brackets or control characters.',
+      )
+    }
+    const limit = defaults.tools.artifacts
+    if ((yield* countOfRun(context, run.id, 'artifact.added')) >= limit) {
+      return refused('limit', `A run attaches at most ${limit} artifacts.`)
+    }
+    const payload = { ...(title === undefined ? {} : { title }), url }
+    const large = yield* tooLarge(payload)
+    if (large !== undefined) return large
+    yield* context.append({
+      type: 'artifact.added',
+      payload,
+      actor: run.actor,
+      trust: 'agent',
+      run: run.id,
+      attempt: run.attempt,
+    })
+    return {
+      reply: { ok: true, message: 'The artifact is attached.' },
+      appended: true,
+    } satisfies ToolOutcome
+  }),
+)
 
 /**
  * Appends `follow_up.added` with the stage of the run. A key is taken while
  * a `follow_up.added` of the task holds it: a repeat of it gets the same
  * reply and appends nothing. It changes nothing else of the task.
  */
-const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
-  if (!texts(args, ['key', 'title', 'reason']) || args.key === '') {
-    return refused(
-      'arguments',
-      'add_follow_up takes key, title and reason, each a text, and the key is not empty',
-    )
-  }
-  const zero = withZero(args)
-  if (zero !== undefined) return zero
-  const { key = '', title = '', reason = '' } = mended(args)
-  const { followUps, keyBytes, titleBytes } = defaults.tools
-  if (bytes(key) > keyBytes) {
-    return refused(
-      'limit',
-      `The key of a follow-up holds at most ${keyBytes} bytes.`,
-    )
-  }
-  const { tx, task } = context
-  const reply = { ok: true, message: 'The follow-up is recorded.' } as const
-  // Why the thread and no table of keys: an agent wrote the key, and a
-  // removal empties it in its event. A copy of it, or a digest that a reader
-  // could hash guesses against, would stay. A removed follow-up holds no
-  // key, so its key is free again, and it still counts for the task.
-  const [kept] = yield* tx.query(
-    `select 1 from events
+const addFollowUp = toolArguments(
+  Schema.Struct({
+    key: Text.check(Schema.isMinLength(1)),
+    title: Text,
+    reason: Text,
+  }),
+  'add_follow_up takes key, title and reason, each a text, and the key is not empty',
+  Effect.fnUntraced(function* (context, run, args) {
+    const zero = withZero(args)
+    if (zero !== undefined) return zero
+    const { key = '', title = '', reason = '' } = mended(args)
+    const { followUps, keyBytes, titleBytes } = defaults.tools
+    if (bytes(key) > keyBytes) {
+      return refused(
+        'limit',
+        `The key of a follow-up holds at most ${keyBytes} bytes.`,
+      )
+    }
+    const { tx, task } = context
+    const reply = { ok: true, message: 'The follow-up is recorded.' } as const
+    // Why the thread and no table of keys: an agent wrote the key, and a
+    // removal empties it in its event. A copy of it, or a digest that a reader
+    // could hash guesses against, would stay. A removed follow-up holds no
+    // key, so its key is free again, and it still counts for the task.
+    const [kept] = yield* tx.query(
+      `select 1 from events
       where task = $1 and type = 'follow_up.added' and payload ->> 'key' = $2
       limit 1`,
-    [task.id, key],
-  )
-  if (kept !== undefined) return { reply, appended: false }
-  // Why a limit of its own: the prompt of every later agent run holds the
-  // title of every follow-up of the task, and it never cuts one. Why after
-  // the key: a repeat of a taken key keeps nothing of its title.
-  if (bytes(title) > titleBytes) {
-    return refused(
-      'limit',
-      `The title of a follow-up holds at most ${titleBytes} bytes. Put the rest into the reason.`,
+      [task.id, key],
     )
-  }
-  const [counted] = yield* tx.query(
-    `select count(*)::int as n from events
+    if (kept !== undefined) return { reply, appended: false }
+    // Why a limit of its own: the prompt of every later agent run holds the
+    // title of every follow-up of the task, and it never cuts one. Why after
+    // the key: a repeat of a taken key keeps nothing of its title.
+    if (bytes(title) > titleBytes) {
+      return refused(
+        'limit',
+        `The title of a follow-up holds at most ${titleBytes} bytes. Put the rest into the reason.`,
+      )
+    }
+    const [counted] = yield* tx.query(
+      `select count(*)::int as n from events
       where task = $1 and type = 'follow_up.added'`,
-    [task.id],
-  )
-  if (Number(counted?.n) >= followUps) {
-    return refused('limit', `A task holds at most ${followUps} follow-ups.`)
-  }
-  const payload = { key, title, reason, stage: run.stage }
-  const large = yield* tooLarge(payload)
-  if (large !== undefined) return large
-  yield* context.append({
-    type: 'follow_up.added',
-    payload,
-    actor: run.actor,
-    trust: 'agent',
-    run: run.id,
-    attempt: run.attempt,
-  })
-  return { reply, appended: true } satisfies ToolOutcome
-})
+      [task.id],
+    )
+    if (Number(counted?.n) >= followUps) {
+      return refused('limit', `A task holds at most ${followUps} follow-ups.`)
+    }
+    const payload = { key, title, reason, stage: run.stage }
+    const large = yield* tooLarge(payload)
+    if (large !== undefined) return large
+    yield* context.append({
+      type: 'follow_up.added',
+      payload,
+      actor: run.actor,
+      trust: 'agent',
+      run: run.id,
+      attempt: run.attempt,
+    })
+    return { reply, appended: true } satisfies ToolOutcome
+  }),
+)
 
 /**
  * Opens one or more questions: one `question.asked` for each, in the order
@@ -349,101 +334,97 @@ const addFollowUp: Tool = Effect.fnUntraced(function* (context, run, args) {
  * of questions. The run and the task wait, and the reply holds the numbers
  * and tells the agent to end its turn.
  */
-const ask: Tool = Effect.fnUntraced(function* (context, run, args) {
-  if (
-    !isObject(args) ||
-    Object.keys(args).length !== 1 ||
-    !Array.isArray(args.questions) ||
-    args.questions.length === 0 ||
-    !args.questions.every((question) => texts(question, ['text']))
-  ) {
-    return refused(
-      'arguments',
-      'ask takes questions, a list of one or more questions, each an object with a text',
-    )
-  }
-  const asked = args.questions.map((question) => question.text ?? '')
-  const zero = asked.findIndex(holdsZero)
-  if (zero >= 0) {
-    return refused(
-      'arguments',
-      `The argument questions[${zero}].text ${zeroRefused}. Send the call again without that character.`,
-    )
-  }
-  const questions = asked.map((text) => text.toWellFormed())
-  const empty = questions.indexOf('')
-  if (empty >= 0) {
-    return refused(
-      'arguments',
-      `The text of questions[${empty}] is empty. Ask in words.`,
-    )
-  }
-  const { questionBytes } = defaults.tools
-  const long = questions.findIndex((text) => bytes(text) > questionBytes)
-  if (long >= 0) {
-    return refused(
-      'limit',
-      `A question holds at most ${questionBytes / 1024} KB of text, and questions[${long}] holds more. Shorten it.`,
-    )
-  }
-  // Why: a result wins over a question, so the question would be skipped at
-  // once.
-  if (run.result !== null) {
-    return refused(
-      'result_kept',
-      'The run keeps a valid result, and a result wins over a question. End your turn, or hand in another result.',
-    )
-  }
-  const { tx, task, append, save } = context
-  // Why a limit for the open questions of a run and none for a call or a
-  // task: a skill that questions a person in many rounds asks more than any
-  // fixed number, and an agent in a loop reaches this limit at once.
-  const { openQuestions } = defaults.tools
-  const [counted] = yield* tx.query(
-    `select count(*)::int as n from questions
+const ask = toolArguments(
+  Schema.Struct({
+    questions: Schema.Array(Schema.Struct({ text: Text })).check(
+      Schema.isMinLength(1),
+    ),
+  }),
+  'ask takes questions, a list of one or more questions, each an object with a text',
+  Effect.fnUntraced(function* (context, run, args) {
+    const asked = args.questions.map((question) => question.text)
+    const zero = asked.findIndex(holdsZero)
+    if (zero >= 0) {
+      return refused(
+        'arguments',
+        `The argument questions[${zero}].text ${zeroRefused}. Send the call again without that character.`,
+      )
+    }
+    const questions = asked.map((text) => text.toWellFormed())
+    const empty = questions.indexOf('')
+    if (empty >= 0) {
+      return refused(
+        'arguments',
+        `The text of questions[${empty}] is empty. Ask in words.`,
+      )
+    }
+    const { questionBytes } = defaults.tools
+    const long = questions.findIndex((text) => bytes(text) > questionBytes)
+    if (long >= 0) {
+      return refused(
+        'limit',
+        `A question holds at most ${questionBytes / 1024} KB of text, and questions[${long}] holds more. Shorten it.`,
+      )
+    }
+    // Why: a result wins over a question, so the question would be skipped at
+    // once.
+    if (run.result !== null) {
+      return refused(
+        'result_kept',
+        'The run keeps a valid result, and a result wins over a question. End your turn, or hand in another result.',
+      )
+    }
+    const { tx, task, append, save } = context
+    // Why a limit for the open questions of a run and none for a call or a
+    // task: a skill that questions a person in many rounds asks more than any
+    // fixed number, and an agent in a loop reaches this limit at once.
+    const { openQuestions } = defaults.tools
+    const [counted] = yield* tx.query(
+      `select count(*)::int as n from questions
       where task = $1 and run = $2 and state = 'open'`,
-    [task.id, run.id],
-  )
-  const open = Number(counted?.n)
-  if (open + questions.length > openQuestions) {
-    return refused(
-      'limit',
-      `A run has at most ${openQuestions} open questions. It has ${open} open, and this call asks ${questions.length}.`,
+      [task.id, run.id],
     )
-  }
-  const [last] = yield* tx.query(
-    'select coalesce(max(number), 0)::int as n from questions where task = $1',
-    [task.id],
-  )
-  const numbers: Array<number> = []
-  for (const text of questions) {
-    const number = Number(last?.n) + numbers.length + 1
-    yield* tx.query(
-      `insert into questions (task, number, run, text, state)
+    const open = Number(counted?.n)
+    if (open + questions.length > openQuestions) {
+      return refused(
+        'limit',
+        `A run has at most ${openQuestions} open questions. It has ${open} open, and this call asks ${questions.length}.`,
+      )
+    }
+    const [last] = yield* tx.query(
+      'select coalesce(max(number), 0)::int as n from questions where task = $1',
+      [task.id],
+    )
+    const numbers: Array<number> = []
+    for (const text of questions) {
+      const number = Number(last?.n) + numbers.length + 1
+      yield* tx.query(
+        `insert into questions (task, number, run, text, state)
        values ($1, $2, $3, $4, 'open')`,
-      [task.id, number, run.id, text],
-    )
-    yield* append({
-      type: 'question.asked',
-      payload: { number, text },
-      actor: run.actor,
-      trust: 'agent',
-      run: run.id,
-      attempt: run.attempt,
-    })
-    numbers.push(number)
-  }
-  yield* tx.query(`update runs set state = 'waiting' where id = $1`, [run.id])
-  yield* save({ state: 'waiting' })
-  return {
-    reply: {
-      ok: true,
-      questions: numbers,
-      message: `Asked as ${numbers.length === 1 ? 'question' : 'questions'} ${listed(numbers)}. End your turn now. The answers come in your next turn.`,
-    },
-    appended: true,
-  } satisfies ToolOutcome
-})
+        [task.id, number, run.id, text],
+      )
+      yield* append({
+        type: 'question.asked',
+        payload: { number, text },
+        actor: run.actor,
+        trust: 'agent',
+        run: run.id,
+        attempt: run.attempt,
+      })
+      numbers.push(number)
+    }
+    yield* tx.query(`update runs set state = 'waiting' where id = $1`, [run.id])
+    yield* save({ state: 'waiting' })
+    return {
+      reply: {
+        ok: true,
+        questions: numbers,
+        message: `Asked as ${numbers.length === 1 ? 'question' : 'questions'} ${listed(numbers)}. End your turn now. The answers come in your next turn.`,
+      },
+      appended: true,
+    } satisfies ToolOutcome
+  }),
+)
 
 // Numbers as a list in words: `1`, `1 and 2`, `1, 2 and 3`.
 const listed = (numbers: ReadonlyArray<number>) =>

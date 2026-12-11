@@ -31,14 +31,8 @@ const noText: Listed = {
   'src/engine/fold.ts': {
     foldEvents: 'folds events that were read, and asks the database nothing',
   },
-  'src/engine/tool-arguments.ts': {
-    toolArguments: 'declares an engine tool, and takes its schema and its body',
-  },
   'src/engine/trust.ts': {
     lowest: 'compares trust levels',
-  },
-  'src/runs/input.ts': {
-    runnerInput: 'declares a way in, and takes its schema and its body',
   },
   'src/runs/leases.ts': {
     checkLeases: 'takes whether the engine has just started, and no text',
@@ -79,7 +73,6 @@ const byHand: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/runs/give-back.ts': ['giveBack'],
   'src/runs/heartbeat.ts': ['heartbeat'],
   'src/runs/leases.ts': ['runnerGone'],
-  'src/runs/tool-call.ts': ['callTool'],
   'src/store/content.ts': ['readContent'],
   'src/store/removal.ts': ['removePayload'],
   'src/store/snapshots.ts': ['applyDefinition'],

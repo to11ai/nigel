@@ -12,6 +12,12 @@ type RunnerInput = RunnerInputError['input']
 // their own. None of them is a text.
 type Unrefused = 'attempt' | 'attempts' | 'activeMs' | 'outcome'
 
+// The members of a tool call that its way in judges itself as they are
+// given. Why: a name of a tool is compared with the names of the tools and
+// not stored, and the arguments are decoded by the tool that they are for.
+// Both are answered behind the fence of the attempt.
+type Judged = 'tool' | 'arguments'
+
 // What a message calls an input that it refuses, where `the <input>` does
 // not say it.
 const words: Partial<Record<RunnerInput, string>> = {
@@ -31,7 +37,8 @@ const words: Partial<Record<RunnerInput, string>> = {
 export const runnerInput = kindOfCaller<
   RunnerInput,
   Unrefused,
-  RunnerInputError
+  RunnerInputError,
+  Judged
 >({
   isInput: Schema.is(RunnerInputError.fields.input),
   refuse: (input, fault) => {

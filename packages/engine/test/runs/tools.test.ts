@@ -1024,6 +1024,7 @@ describe('the engine tools', () => {
                 { key: 'k', title: 't' },
                 { key: '', title: 't', reason: 'r' },
                 { key: 'k', title: 't', reason: 'r', stage: 'plan' },
+                { key: 'k', title: 'a\u0000b' },
               ],
               message:
                 'add_follow_up takes key, title and reason, each a text, and the key is not empty',

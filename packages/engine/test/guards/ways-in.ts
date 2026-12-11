@@ -94,7 +94,10 @@ export async function loadSource(): Promise<{
   return { exported, files }
 }
 
-/** For each file, the reason of each function in it that a guard lists. */
+/**
+ * The reason of each entry that a guard lists: for each file, of a function
+ * in it, or for each declared input, of a place in it.
+ */
 export type Listed = Readonly<Record<string, Readonly<Record<string, string>>>>
 
 const toWrite =
@@ -255,13 +258,34 @@ export function untypedIn(
   }
 }
 
-/** What is wrong in the inputs: each place that holds a text without a type. */
+/**
+ * What is wrong in the inputs: each place that holds a text without a type
+ * and is not listed in `judged`, by the input and its path, and each entry
+ * of `judged` that is no such place.
+ */
 export function untypedProblems(
   inputs: ReadonlyArray<DeclaredInput>,
+  judged: Listed = {},
 ): string[] {
-  return inputs.flatMap(({ where, schema }) =>
-    untypedIn(schema.ast).map(({ at, fix }) => `${where} ${at} is ${fix}`),
+  const found = inputs.flatMap(({ where, schema }) =>
+    untypedIn(schema.ast).map((place) => ({ where, ...place })),
   )
+  return [
+    ...found
+      .filter(({ where, at }) => judged[where]?.[at] === undefined)
+      .map(({ where, at, fix }) => `${where} ${at} is ${fix}`),
+    ...Object.entries(judged).flatMap(([where, places]) =>
+      Object.keys(places)
+        .filter(
+          (at) =>
+            !found.some((place) => place.where === where && place.at === at),
+        )
+        .map(
+          (at) =>
+            `${where} ${at} is listed in test/guards/typed-inputs.test.ts and holds no text without a type, so take it off the list`,
+        ),
+    ),
+  ]
 }
 
 /**
