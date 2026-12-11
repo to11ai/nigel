@@ -392,14 +392,15 @@ describe('an event is cut to its size', () => {
   // A text of characters of one to four bytes, of `size` bytes in UTF-8.
   const mixedOf = (size: number) => {
     const units = ['a', 'é', '€', '😀']
-    const parts: Array<string> = []
-    for (let index = 0, count = 0; count < size; index++) {
+    let text = ''
+    let remaining = size
+    for (let index = 0; remaining > 0; index++) {
       const unit = units[index % units.length] as string
-      const part = count + bytesOf(unit) <= size ? unit : 'a'
-      parts.push(part)
-      count += bytesOf(part)
+      const next = bytesOf(unit) <= remaining ? unit : 'a'
+      text += next
+      remaining -= bytesOf(next)
     }
-    return parts.join('')
+    return text
   }
 
   // Each piece holds whole characters, has at most `limit` bytes, and the
