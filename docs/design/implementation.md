@@ -258,7 +258,7 @@ type DecisionReason =
   | 'question_expired'       // from 0.3
   | `run_failed:${string}`   // the run's own reason: no_result, result_invalid, setup_failed, setup_timeout, harness_silent, interrupt_timeout, harness_version, tool_server,
                              // quota, owner_limit, login, provider_refused, could_not_run, reported_could_not_run, runner_lost, outcome_unknown, release_limit, budget_time, timeout,
-                             // secret_missing, model_refused, harness_limit, harness_error, harness_protocol,
+                             // secret_missing, model_refused, harness_limit, harness_error, harness_protocol, command_killed,
                              // and from 0.2 out_of_memory, out_of_disk, image_not_pulled, sandbox_killed, …
 ```
 
@@ -301,6 +301,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min in a container, 2 h with the `local` provider |
 | Wait for a turn to end after an interrupt | 15 s |
+| A runner that stops waits for the running command of an action | 15 s |
 | Wait for the first event of a harness, and for its connection to the engine tool server | 5 min |
 | Silence inside a turn, while no tool call is in flight | the thread says so after 5 min, and the run fails after 30 min |
 | Time limit of an agent run whose agent names no budget | 2 h |
@@ -346,7 +347,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The end of the output of a failed action in a prompt | the last 4,000 characters of the newest 100 blocks, with characters counted as code points |
 | One output event | 16 KB |
 | Raw transcript of one attempt | 64 MB after compression; what comes later is left out, and a mark says so |
-| Output of one run | 1 MB: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
+| Output of one attempt | 1 MB over all its commands: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
 | Valid results of one run | 20, then a further result is refused |
