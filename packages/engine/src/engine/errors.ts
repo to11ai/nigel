@@ -27,6 +27,7 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
       'comment',
       'result',
       'text',
+      'question',
     ]),
     message: Schema.String,
     /** For a result that does not fit: the errors of the check. */

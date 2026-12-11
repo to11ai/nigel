@@ -156,6 +156,7 @@ const emptiedCopy = Schema.Union([
     number: steeringId,
   }),
   Schema.Struct({ what: Schema.Literal('question'), number: questionNumber }),
+  Schema.Struct({ what: Schema.Literal('answer'), number: questionNumber }),
 ]).annotate({ description: 'A copy that the state of the task kept.' })
 
 // The newest size of the context, as a harness reports it.
@@ -738,6 +739,42 @@ export const eventTypes = {
       }),
     }),
     content: ['text'],
+    endsAttempt: false,
+  }),
+  'question.answered': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      text: Schema.String.annotate({
+        description: 'The answer, in the words of the person.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
+  'question.skipped': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      reason: Schema.Literals(['person']).annotate({
+        description: 'Why the question was skipped: a person skipped it.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'answer.refused': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      number: questionNumber,
+      state: Schema.Literals(['answered', 'skipped', 'closed']).annotate({
+        description: 'The state that the question had: it was not open.',
+      }),
+    }),
+    content: [],
     endsAttempt: false,
   }),
   'result.rejected': eventType({
