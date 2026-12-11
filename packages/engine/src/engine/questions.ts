@@ -11,7 +11,13 @@ import { trustOf, Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
 import { postComment, refuseEnded } from './move.ts'
-import { messageOf, type PromptText } from './prompt.ts'
+import {
+  messageOf,
+  type PromptText,
+  retoldAnswer,
+  retoldQuestion,
+  retoldSkip,
+} from './prompt.ts'
 
 /** A skip of a question of a task, by its number. */
 export const QuestionSkip = Schema.Struct({
@@ -259,7 +265,8 @@ const tellAnswers = Effect.fnUntraced(function* (
   // Why the number in the payload: a removed event holds only its mark, and
   // the message names no removed event.
   const rows = yield* tx.query(
-    `select position, type, trust, (payload ->> 'number')::int as number
+    `select position, type, trust, (payload ->> 'number')::int as number,
+            payload -> 'to' as recipients
        from events
       where task = $1
         and type in ('question.asked', 'question.answered', 'question.skipped')
@@ -272,7 +279,11 @@ const tellAnswers = Effect.fnUntraced(function* (
   const events = new Map(
     rows.map((row) => [
       `${row.type}:${row.number}`,
-      { position: Number(row.position), trust: row.trust as Trust },
+      {
+        position: Number(row.position),
+        trust: row.trust as Trust,
+        to: row.recipients,
+      },
     ]),
   )
   const person = (text: string): PromptText => ({ text, trust: 'person' })
@@ -285,34 +296,31 @@ const tellAnswers = Effect.fnUntraced(function* (
   for (const question of questions) {
     const number = Number(question.number)
     const by = question.closed_by as Actor
-    const name = by.name ?? by.id
-    const asked = events.get(`question.asked:${number}`)
-    texts.push(person(`Question ${number}:`))
-    if (question.text === '' || asked === undefined) {
-      texts.push(person('(The text of this question was removed.)'))
-    } else {
-      texts.push({ text: String(question.text), trust: 'agent' })
-      named.push(asked.position)
-    }
+    const asked =
+      question.text === '' ? undefined : events.get(`question.asked:${number}`)
+    texts.push(
+      ...retoldQuestion(number, asked && String(question.text), asked?.to),
+    )
+    if (asked !== undefined) named.push(asked.position)
     if (question.state === 'skipped') {
       const skipped = events.get(`question.skipped:${number}`)
-      texts.push({
-        text: `Skipped by ${name}.`,
-        trust: skipped?.trust ?? 'external',
-      })
+      texts.push(retoldSkip(by, skipped?.trust ?? 'external'))
       continue
     }
-    const answered = events.get(`question.answered:${number}`)
-    // Why `external` for a removed answer: its level went with its payload,
-    // and the line that names the person needs one.
-    const trust = answered?.trust ?? 'external'
-    texts.push({ text: `Answer from ${name}:`, trust })
-    if (question.answer === '' || answered === undefined) {
-      texts.push(person('(This answer was removed.)'))
-    } else {
-      texts.push({ text: String(question.answer), trust })
-      named.push(answered.position)
-    }
+    const answered =
+      question.answer === ''
+        ? undefined
+        : events.get(`question.answered:${number}`)
+    // Why `external` for a removed answer: this read has no event to give
+    // the level of the name, and the writer can choose the name.
+    texts.push(
+      ...retoldAnswer(
+        by,
+        answered?.trust ?? 'external',
+        answered && String(question.answer),
+      ),
+    )
+    if (answered !== undefined) named.push(answered.position)
   }
   yield* tx.query(
     `insert into steering (task, run, number, kind, text, events)

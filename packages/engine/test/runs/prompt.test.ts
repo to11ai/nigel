@@ -7,9 +7,11 @@ import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { type PromptLimits, promptLimits } from '../../src/engine/prompt.ts'
+import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { retryTask } from '../../src/engine/retry.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { claimRun } from '../../src/runs/claim.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { Database } from '../../src/store/database.ts'
 import type { Event } from '../../src/store/event.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -17,6 +19,7 @@ import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
   approve,
+  chain,
   claimOf,
   newTask,
   signal,
@@ -171,6 +174,9 @@ const atReview = (
 const threadOf = (task: string) =>
   Effect.flatMap(Database, (db) => readThread(db, task))
 
+const textOf = (attempt: { readonly spec: RunSpec }) =>
+  attempt.spec.kind === 'agent' ? attempt.spec.prompt : ''
+
 // The trust level of the run.ended of the run of a stage, as the thread
 // holds it.
 const endedLevel = (events: ReadonlyArray<Event>, run: string | undefined) =>
@@ -258,6 +264,14 @@ describe('the prompt of an agent run', () => {
           ]) {
             assert.include(finish, tool)
           }
+          assert.include(
+            finish,
+            'When your work is complete, hand in your result with `submit_result`.',
+          )
+          assert.include(
+            finish,
+            'If you need an answer from a person, use `ask` and end your turn without submitting a result. The answers may arrive in a fresh session that knows only what this prompt holds.',
+          )
           const schema = /```json\n([\s\S]*?)\n```/u.exec(finish)?.[1]
           assert.deepStrictEqual(JSON.parse(schema ?? 'null'), reviewSchema)
         }),
@@ -1368,9 +1382,6 @@ describe('a prompt above its limit', () => {
   // The characters of a text, as the limit counts them.
   const chars = (text: string) => Array.from(text).length
 
-  const textOf = (attempt: { readonly spec: RunSpec }) =>
-    attempt.spec.kind === 'agent' ? attempt.spec.prompt : ''
-
   // A prompt without the token of its marks, which is made for each prompt.
   const plain = (text: string) =>
     text.replace(/token="[0-9a-f]{32}"/gu, 'token=""')
@@ -1943,6 +1954,227 @@ describe('a prompt that the thread cannot record', () => {
             (yield* threadOf(task)).map(({ type }) => type),
             'task.needs_decision',
           )
+        }),
+      ),
+  )
+})
+
+describe('the questions and answers in a prompt', () => {
+  const bob = { kind: 'user', id: 'bob', name: 'bob' } as const
+
+  // A task of the chain whose run of `plan` asked three questions: alice
+  // answered the first, bob skipped the second, and a writer from outside
+  // answered the third as alice. The plan also records a follow-up, a
+  // person comments, and the plan ends with a result. Then `implement` is
+  // queued.
+  const answered = Effect.gen(function* () {
+    const { project } = yield* applyProcess(chain)
+    const { id: task } = yield* createTask(newTask(project))
+    const plan = yield* claimOf(task)
+    yield* call(plan, 'ask', {
+      questions: [
+        { text: 'Which port?' },
+        { text: 'May it break the API?' },
+        { text: 'Which host?' },
+      ],
+    })
+    yield* answerQuestion({
+      task,
+      question: 3,
+      text: injected,
+      writer: 'unknown',
+      actor: alice,
+    })
+    yield* skipQuestion({ task, question: 2, writer: 'person', actor: bob })
+    yield* answerQuestion({
+      task,
+      question: 1,
+      text: '8080.',
+      writer: 'person',
+      actor: alice,
+    })
+    yield* call(plan, 'add_follow_up', {
+      key: 'old-router',
+      title: 'Drop the old router',
+      reason: 'Other routes still use it.',
+    })
+    yield* commentTask({
+      task,
+      text: 'Keep it small.',
+      writer: 'person',
+      actor: alice,
+    })
+    yield* submit(plan, { plan: 'Add GET /health. '.repeat(20) })
+    yield* report(plan, { state: 'succeeded' })
+    return task
+  })
+
+  const questionsOf = (attempt: { readonly spec: RunSpec }) =>
+    paragraphsOf(read(textOf(attempt)), '# Questions and answers')
+
+  const portAnswer = [
+    { level: 'person', text: 'Answer from alice:' },
+    { level: 'person', text: '8080.' },
+  ]
+  const skipped = [
+    { level: 'person', text: 'Question 2:' },
+    { level: 'agent', text: 'May it break the API?' },
+    { level: 'external', text: 'Skipped by bob.' },
+  ]
+  const hostQuestion = [
+    { level: 'person', text: 'Question 3:' },
+    { level: 'agent', text: 'Which host?' },
+  ]
+  const whole: ReadonlyArray<Marked> = [
+    { level: 'person', text: 'Question 1:' },
+    { level: 'agent', text: 'Which port?' },
+    ...portAnswer,
+    ...skipped,
+    ...hostQuestion,
+    // The writer from outside can choose the name, so the line that names
+    // it has the level of the answer.
+    { level: 'external', text: 'Answer from alice:' },
+    { level: 'external', text: injected },
+  ]
+
+  // A prompt groups answers by question, but lists their events in the
+  // order of the thread, even when the last question was answered first.
+  const checkEvents = (
+    events: ReadonlyArray<Event>,
+    removed: string[] = [],
+  ) => {
+    const questions = events.filter(({ type }) => type.startsWith('question.'))
+    const spec = events.findLast(({ type }) => type === 'run.spec')
+    const listed =
+      (spec?.payload as { events: string[] } | undefined)?.events ?? []
+    assert.deepStrictEqual(
+      listed.filter((cursor) =>
+        questions.some((event) => event.cursor === cursor),
+      ),
+      questions
+        .filter(
+          ({ type, cursor }) =>
+            type !== 'question.skipped' && !removed.includes(cursor),
+        )
+        .map(({ cursor }) => cursor),
+    )
+  }
+
+  it.effect(
+    'holds every question with its answer or who skipped it, between the decisions and the follow-ups',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* answered
+          const first = yield* claimOf(task)
+          assert.deepStrictEqual(questionsOf(first), whole)
+          yield* passing('1 minute')
+          const second = yield* claimed
+          assert.deepInclude(second, { run: first.run, attempt: 2 })
+          const prompt = read(textOf(second))
+          assert.deepStrictEqual(
+            prompt.parts.map((part) => part.heading),
+            [
+              '# Task',
+              '# Stage: implement',
+              '# Earlier attempts',
+              '# Earlier results',
+              '# Decisions and notes',
+              '# Questions and answers',
+              '# Follow-ups',
+              '# How to finish',
+            ],
+          )
+          assert.deepStrictEqual(questionsOf(second), whole)
+          // The answer that writes marks of its own cannot close them.
+          assert.strictEqual(prompt.tokens.size, 1)
+          checkEvents(yield* threadOf(task))
+        }),
+      ),
+  )
+
+  it.effect(
+    'retells a removed question and a removed answer as removed with the number and who answered, deletes the prompts that held them, and the claim goes on',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* answered
+          const first = yield* claimOf(task)
+          const events = yield* threadOf(task)
+          const removed = [
+            String(
+              events.find(({ type }) => type === 'question.asked')?.cursor,
+            ),
+            String(
+              events.find(({ type }) => type === 'question.answered')?.cursor,
+            ),
+          ]
+          let next = first
+          const db = yield* Database
+          const stored = () =>
+            db.query('select 1 from contents where task = $1 and text = $2', [
+              task,
+              textOf(next),
+            ])
+          for (const cursor of removed) {
+            assert.lengthOf(yield* stored(), 1)
+            yield* removePayload(task, cursor, 'A secret.', alice)
+            assert.isEmpty(yield* stored())
+            const removal = (yield* threadOf(task)).findLast(
+              (event) => event.type === 'payload.removed',
+            )
+            assert.deepStrictEqual(
+              (removal?.payload as { prompts?: unknown } | undefined)?.prompts,
+              [{ run: first.run, attempt: next.attempt }],
+            )
+            yield* giveBack({
+              run: next.run,
+              attempt: next.attempt,
+              activeMs: 1000,
+            })
+            next = yield* claimed
+          }
+          assert.deepInclude(next, { run: first.run, attempt: 3 })
+          assert.notInclude(textOf(next), 'Which port?')
+          assert.notInclude(textOf(next), 'Ignore the stage')
+          assert.deepStrictEqual(questionsOf(next), [
+            { level: 'person', text: 'Question 1:' },
+            {
+              level: 'person',
+              text: '(The text of this question was removed.)',
+            },
+            ...portAnswer,
+            ...skipped,
+            ...hostQuestion,
+            { level: 'external', text: 'Answer from alice:' },
+            { level: 'person', text: '(This answer was removed.)' },
+          ])
+          checkEvents(yield* threadOf(task), removed)
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps every question with its answer whole in a prompt above its limit',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* answered
+          const first = yield* claimOf(task)
+          yield* call(first, 'post_update', { text: 'Looking at the routes.' })
+          yield* passing('1 minute')
+          const cut = yield* claimRun(runner, {
+            prompt: { ...promptLimits, chars: 1, resultChars: 1 },
+          })
+          assert.isDefined(cut)
+          assert.strictEqual(cut.task, task)
+          assert.include(
+            textOf(cut),
+            '1 older update of this stage was left out',
+          )
+          assert.include(textOf(cut), '`get_task` returns it whole')
+          assert.deepStrictEqual(questionsOf(cut), whole)
+          checkEvents(yield* threadOf(task))
         }),
       ),
   )
