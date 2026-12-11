@@ -257,6 +257,10 @@ describe('the prompt of an agent run', () => {
             'person',
           )
           const finish = partOf(prompt, '# How to finish')
+          assert.include(
+            finish,
+            'Use `remember` for a fact that a later stage needs and no field of the result holds.',
+          )
           for (const tool of [
             'submit_result',
             'post_update',
@@ -1036,6 +1040,8 @@ describe('the parts that retell the thread', () => {
     reason: 'Other routes still use it.',
   }
 
+  const tests = { key: 'tests', text: 'npm test needs --runInBand.' }
+
   // The output of `test`, block by block. It has 4,030 characters, two
   // thousand of which take two UTF-16 units each.
   const blocks = [
@@ -1053,10 +1059,9 @@ describe('the parts that retell the thread', () => {
   })
 
   // Brings a task of `looped` to the second round of the loop: the plan
-  // posts an update and records a follow-up, a person approves with a note
-  // and comments twice, the first entry of `implement` posts an update and
-  // records a follow-up, and `test` fails with `output` as the events of
-  // its output.
+  // and the first entry of `implement` each post an update, a follow-up
+  // and a memory. A person approves with a note and comments twice before
+  // `implement`, and `test` fails with `output` as its output events.
   const secondRoundAfter = (output: ReadonlyArray<unknown>) =>
     Effect.gen(function* () {
       const { project } = yield* applyProcess(looped)
@@ -1064,6 +1069,7 @@ describe('the parts that retell the thread', () => {
       const plan = yield* claimOf(task)
       yield* call(plan, 'post_update', { text: 'Reading the code.' })
       yield* call(plan, 'add_follow_up', flaky)
+      yield* call(plan, 'remember', tests)
       yield* submit(plan, { plan: 'Add GET /health.' })
       yield* report(plan, { state: 'succeeded' })
       yield* approve(task, 'approval', 'Keep it small.')
@@ -1084,6 +1090,7 @@ describe('the parts that retell the thread', () => {
       const implement = yield* claimOf(task)
       yield* call(implement, 'post_update', { text: 'Wrote src/health.ts.' })
       yield* call(implement, 'add_follow_up', router)
+      yield* call(implement, 'remember', { key: 'route', text: injected })
       yield* submit(implement, {})
       yield* report(implement, { state: 'succeeded' })
       const test = yield* claimOf(task)
@@ -1120,8 +1127,8 @@ describe('the parts that retell the thread', () => {
 
   // The events of a thread whose text the prompt of the second entry of
   // `implement` holds, in the order of the thread: the task, the results,
-  // the note, the comments, the follow-ups, the update of `implement` and
-  // the blocks of the output that its end holds.
+  // the memory, the note, the comments, the follow-ups, the update of
+  // `implement` and the blocks of the output that its end holds.
   const heldBy = (
     events: ReadonlyArray<Event>,
     blocksHeld: ReadonlyArray<number>,
@@ -1142,6 +1149,7 @@ describe('the parts that retell the thread', () => {
             'gate.answered',
             'comment.added',
             'follow_up.added',
+            'memory.recorded',
           ].includes(event.type) ||
           (event.type === 'run.ended' &&
             ['plan', 'implement', 'test'].some(
@@ -1155,7 +1163,7 @@ describe('the parts that retell the thread', () => {
   }
 
   it.effect(
-    'retells the notes, the comments, the updates of the stage, the follow-ups of the task and the end of the output of a failed action',
+    'retells the memories and the follow-ups of the task, the notes, the comments, the updates of the stage and the end of the output of a failed action, each part in its place',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -1170,11 +1178,18 @@ describe('the parts that retell the thread', () => {
               '# Task',
               '# Stage: implement',
               '# Earlier results',
+              '# Memory',
               '# Decisions and notes',
               '# Follow-ups',
               '# How to finish',
             ],
           )
+          assert.deepStrictEqual(paragraphsOf(prompt, '# Memory'), [
+            { level: 'person', text: 'Memory from plan:' },
+            { level: 'agent', text: 'tests: npm test needs --runInBand.' },
+            { level: 'person', text: 'Memory from implement:' },
+            { level: 'agent', text: `route: ${injected}` },
+          ])
           // The end of the output counts characters and not UTF-16 units.
           const tail = Array.from(blocks.join('')).slice(-4000).join('')
           assert.deepStrictEqual(underStage(prompt, 'test'), [
@@ -1406,6 +1421,59 @@ describe('a prompt above its limit', () => {
     'Found the router in src/app.ts.',
     'Half of the plan stands.',
   ] as const
+
+  it.effect(
+    'keeps current memories whole on a later attempt and forgets a removed replacement',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(process)
+          const { id: task } = yield* createTask(newTask(project))
+          const plan = yield* claimOf(task)
+          yield* call(plan, 'remember', { key: 'port', text: '3000' })
+          yield* call(plan, 'remember', { key: 'host', text: 'localhost' })
+          yield* call(plan, 'remember', { key: 'port', text: '8080' })
+          yield* passing('1 minute')
+          const next = yield* claimWith(task, { chars: 1 })
+          assert.deepInclude(next, { run: plan.run, attempt: 2 })
+          const fromPlan = { level: 'person', text: 'Memory from plan:' }
+          const host = { level: 'agent', text: 'host: localhost' }
+          assert.deepStrictEqual(paragraphsOf(read(textOf(next)), '# Memory'), [
+            fromPlan,
+            host,
+            fromPlan,
+            { level: 'agent', text: 'port: 8080' },
+          ])
+          const events = yield* threadOf(task)
+          const cursors = events
+            .filter((e) => e.type === 'memory.recorded')
+            .map((e) => e.cursor)
+          const listed = (thread: ReadonlyArray<Event>) => {
+            const spec = thread.findLast((event) => event.type === 'run.spec')
+            return (
+              spec?.payload as { events: ReadonlyArray<string> } | undefined
+            )?.events.filter((cursor) => cursors.includes(cursor))
+          }
+          assert.deepStrictEqual(listed(events), cursors.slice(1))
+          yield* removePayload(task, String(cursors[2]), 'Wrong port.', alice)
+          const removal = (yield* threadOf(task)).findLast(
+            (e) => e.type === 'payload.removed',
+          )
+          assert.deepStrictEqual(
+            (removal?.payload as { prompts: unknown } | undefined)?.prompts,
+            [{ run: next.run, attempt: 2 }],
+          )
+          yield* report(next, { state: 'failed', reason: 'setup_failed' })
+          yield* retryTask({ task, writer: 'person', actor: alice })
+          const retry = yield* claimOf(task)
+          assert.deepStrictEqual(
+            paragraphsOf(read(textOf(retry)), '# Memory'),
+            [fromPlan, host],
+          )
+          assert.deepStrictEqual(listed(yield* threadOf(task)), [cursors[1]])
+        }),
+      ),
+  )
 
   // A task whose first run of `plan` failed: it posted three updates, and a
   // person commented between the second and the third. An owner retried, so
@@ -2069,6 +2137,10 @@ describe('the questions and answers in a prompt', () => {
           const task = yield* answered
           const first = yield* claimOf(task)
           assert.deepStrictEqual(questionsOf(first), whole)
+          yield* call(first, 'remember', {
+            key: 'tests',
+            text: 'Use --runInBand.',
+          })
           yield* passing('1 minute')
           const second = yield* claimed
           assert.deepInclude(second, { run: first.run, attempt: 2 })
@@ -2080,6 +2152,7 @@ describe('the questions and answers in a prompt', () => {
               '# Stage: implement',
               '# Earlier attempts',
               '# Earlier results',
+              '# Memory',
               '# Decisions and notes',
               '# Questions and answers',
               '# Follow-ups',

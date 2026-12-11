@@ -44,7 +44,8 @@ export const runSize: CrossCheck = ({ read }) => {
   // task.created, which `measuredPrompt` holds: for each stage of the
   // process its run.ended or its gate.answered and the most valid results
   // of one run, the tool.call of each open call that the part for earlier
-  // attempts lists, the follow_up.added of each follow-up of the task, and
+  // attempts lists, the follow_up.added of each follow-up of the task,
+  // the memory.recorded of each key of the task, and
   // for each action stage the action.output of each block that the end of
   // the output of a failed result holds. Each is a cursor at its longest,
   // with its quotes and the comma before it. Why no note, comment or
@@ -54,7 +55,8 @@ export const runSize: CrossCheck = ({ read }) => {
     (stages.length * (1 + defaults.run.validResults) +
       actions * defaults.prompt.outputBlocks +
       defaults.prompt.openCalls +
-      defaults.tools.followUps) *
+      defaults.tools.followUps +
+      defaults.tools.memoryKeys) *
     (eventLimits.cursorChars + 3)
   // The payload of an agent run that is given nothing.
   const empty = bytesOf(specOf(noStage, '', noEnvironment))
