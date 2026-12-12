@@ -115,21 +115,33 @@ export const readFileVersions = storeInput(
   ) {
     yield* taskExists(on, task)
     const rows = yield* on.query(
-      `select cursor, removed, payload from events
+      `select ${eventColumns}, removed from events
         where task = $1 and type = 'artifact.added' and cursor = any($2::text[])
           and (removed or payload ? 'path')`,
       [task, cursor],
     )
     const files = new Map<string, FilePayload | 'removed'>()
+    let removals: ReadonlyMap<string, Event> | undefined
     for (const row of rows) {
-      files.set(
-        String(row.cursor),
-        row.removed ? 'removed' : (row.payload as FilePayload),
-      )
+      if (!row.removed) {
+        files.set(String(row.cursor), row.payload as FilePayload)
+        continue
+      }
+      // Only a file keeps a size in the structure of its removal.
+      removals ??= removalsByCursor((yield* removalRows(on, task)).map(eventOf))
+      if (allowingRemoval(eventOf(row), removals)?.kept.size !== undefined)
+        files.set(String(row.cursor), 'removed')
     }
     return files
   }),
 )
+
+const removalRows = (on: Statements, task: string) =>
+  on.query(
+    `select ${eventColumns} from events
+      where task = $1 and type = 'payload.removed' order by position`,
+    [task],
+  )
 
 // The rows of one page of a thread, after a position, with their positions.
 const rowsAfter = (
@@ -357,11 +369,7 @@ const verifyOnce = Effect.fnUntraced(function* (
   // The removal events, by their own cursor, with their places. Why they are
   // read first: the removal event that a mark names comes later in the
   // thread.
-  const removals = yield* on.query(
-    `select ${eventColumns} from events
-      where task = $1 and type = 'payload.removed' order by position`,
-    [task],
-  )
+  const removals = yield* removalRows(on, task)
   const allowed = removalsByCursor(removals.map(eventOf))
   const places = new Map(
     removals.map((row) => [String(row.cursor), Number(row.position)]),

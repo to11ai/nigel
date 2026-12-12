@@ -8,7 +8,7 @@ import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { createProjectAndTask } from '../helpers/engine.ts'
-import { claimed } from '../helpers/runner.ts'
+import { call, claimed } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const assignment = Effect.gen(function* () {
@@ -31,8 +31,35 @@ const assignment = Effect.gen(function* () {
     assert.isDefined(file)
     return { cursor: file.cursor, digest }
   })
-  return { task, blobs, attach, producers: new Set(['plan']) }
+  return { task, attempt, blobs, attach, producers: new Set(['plan']) }
 })
+
+it.effect('a link never counts as a file, even after removal', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { task, attempt, blobs, producers } = yield* assignment
+      yield* call(attempt, 'add_artifact', { url: 'https://example.org/draft' })
+      const link = (yield* readThread(yield* Database, task)).findLast(
+        (event) => event.type === 'artifact.added',
+      )
+      assert.isDefined(link)
+      const check = checkContinuation(
+        task,
+        {
+          mode: 'assisted',
+          required: ['draft'],
+          submitted: new Map([['draft', link.cursor]]),
+        },
+        producers,
+        blobs,
+      )
+      const missing = [{ input: 'draft', reason: 'missing' }]
+      assert.deepStrictEqual((yield* check).problems, missing)
+      yield* removePayload(task, link.cursor, 'Private.', alice)
+      assert.deepStrictEqual((yield* check).problems, missing)
+    }),
+  ),
+)
 
 it.effect(
   'a build needs the submitted revision even after another occupies its path',
