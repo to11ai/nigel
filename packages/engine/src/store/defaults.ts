@@ -82,6 +82,7 @@ export const defaults = {
   runner: {
     places: 4,
     heartbeatMs: 1000,
+    warmMs: 600_000,
     claimMs: 1000,
     batchMs: 500,
     batchEvents: 50,

@@ -32,6 +32,10 @@ const noText: Listed = {
   'src/engine/fold.ts': {
     foldEvents: 'folds events that were read, and asks the database nothing',
   },
+  'src/engine/prompt.ts': {
+    resultReminder:
+      'writes the reminder from a stage schema and asks the database nothing',
+  },
   'src/engine/trust.ts': {
     lowest: 'compares trust levels',
   },

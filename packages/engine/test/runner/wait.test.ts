@@ -1,0 +1,284 @@
+import { assert, it } from '@effect/vitest'
+import { Clock, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
+import { commentTask } from '../../src/engine/comment.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { answerQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
+import { heartbeat } from '../../src/runs/heartbeat.ts'
+import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
+import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const asking = Effect.fnUntraced(function* (warm?: string) {
+  const files = yield* fixtureFiles
+  if (warm) files['environments/docker-node.yaml'] += `\nwarm: ${warm}\n`
+  const { project } = yield* applyFiles(
+    withProcess(
+      files,
+      `process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+`,
+    ),
+  )
+  const { id } = yield* createTask(newTask(project))
+  const run = yield* queuedRun(id)
+  const answer = answerQuestion({
+    task: id,
+    writer: 'person',
+    actor: alice,
+    question: 1,
+    text: '8080.',
+  })
+  return {
+    id,
+    run,
+    answer,
+    waiting: untilTask(id, (t) => t.runs[run]?.state === 'waiting'),
+  }
+})
+
+const ask = {
+  type: 'call',
+  name: 'ask',
+  args: { questions: [{ text: 'Which port?' }] },
+} as const
+const submit = {
+  type: 'call',
+  name: 'submit_result',
+  args: { result: {} },
+} as const
+
+it.effect(
+  'repeated answers start only one turn and neither comments nor redirects are confirmed',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking()
+        const { sessions, beats } = yield* runWithFakes((turn) =>
+          turn === 1 ? [ask, { type: 'wait', duration: 4000 }] : [ask],
+        )
+        yield* waiting
+        const by = { task: id, writer: 'person', actor: alice } as const
+        yield* commentTask({ ...by, text: 'Keep it small.' })
+        yield* answer
+        yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
+        yield* redirectTask({ ...by, text: 'Change direction.' })
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'running')
+        for (let i = 0; i < 30; i++) {
+          yield* TestClock.adjust(100)
+          yield* TestClock.withLive(Effect.sleep(5))
+        }
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.notInclude(sessions[0]?.messages[1], 'Keep it small.')
+        const kinds = beats.flatMap((b) => b.steering.map((m) => m.kind))
+        assert.isAtLeast(kinds.filter((kind) => kind === 'answers').length, 2)
+        assert.includeMembers(kinds, ['comment', 'redirect'])
+        assert.deepStrictEqual(
+          beats.flatMap((b) => b.attempts[0]?.confirmed ?? []),
+          [{ id: 2, way: 'next_turn' }],
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'a question resets the reminder and even a short last turn confirms its answers',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, waiting, answer } = yield* asking()
+        const { sessions } = yield* runWithFakes((turn) =>
+          turn === 2 ? [ask] : turn === 4 ? [submit] : [],
+        )
+        yield* waiting
+        yield* answer
+        yield* untilTask(id, (t) => t.state === 'finished')
+        const messages = sessions[0]?.messages
+        assert.lengthOf(messages ?? [], 4)
+        assert.include(
+          messages?.[1],
+          'You ended your turn without handing in a result.',
+        )
+        assert.include(messages?.[2], '8080.')
+        assert.strictEqual(messages?.[3], messages?.[1])
+        const events = yield* eventsOf(id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'harness.notice'),
+          2,
+        )
+        assert.lengthOf(
+          events.filter((e) => e.type === 'steering.delivered'),
+          1,
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'an answer crossing expiry queues the run, by give-back if the pause is refused',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        for (const confirmed of [false, true]) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { id, run, waiting, answer } = yield* asking()
+              const { sessions } = yield* runWithFakes(
+                (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
+                1,
+                1500,
+                [
+                  { call: 'heartbeat', when: 'before' },
+                  { call: 'heartbeat', when: 'before' },
+                ],
+              )
+              yield* waiting
+              yield* answer
+              if (confirmed) {
+                const attempt = { run, attempt: 1, activeMs: 0 }
+                yield* heartbeat({ attempts: [attempt] })
+                yield* heartbeat({
+                  attempts: [
+                    { ...attempt, confirmed: [{ id: 1, way: 'next_turn' }] },
+                  ],
+                })
+              }
+              const done = yield* untilTask(id, (t) => t.state === 'finished')
+              assert.strictEqual(done.runs[run]?.attempt, 2)
+              assert.lengthOf(sessions[0]?.messages ?? [], 1)
+              assert.include(sessions[1]?.messages[0], '8080.')
+              assert.include(
+                (yield* eventsOf(id)).map((e) => e.type),
+                confirmed ? 'run.released' : 'run.paused',
+              )
+            }),
+          )
+        }
+      }),
+    ),
+)
+
+it.effect(
+  'a turn that starts itself costs time, resets the wait and can hand in a result',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking('3s')
+        const { sessions, beats } = yield* runWithFakes([
+          ask,
+          { type: 'idle', background: ['build'], after: 2000 },
+          { type: 'say', text: 'Build finished.' },
+          { type: 'wait', duration: 2000 },
+          { type: 'idle', background: ['check'], after: 2000 },
+          submit,
+        ])
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        const active = beats[0]?.attempts[0]?.activeMs ?? 0
+        assert.isAtLeast(done.runs[run]?.activeMs ?? 0, active + 2000)
+        assert.isBelow(done.runs[run]?.activeMs ?? 0, active + 3000)
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        assert.deepInclude(yield* eventsOf(id), {
+          type: 'agent.message',
+          payload: { text: 'Build finished.' },
+        })
+      }),
+    ),
+)
+
+it.effect(
+  'answers start one turn in the warm session and only work costs time',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking()
+        const { sessions, beats } = yield* runWithFakes((turn) =>
+          turn === 1
+            ? [ask, { type: 'idle', background: ['build'] }]
+            : [submit, { type: 'wait', duration: 2500 }],
+        )
+        yield* waiting
+        yield* TestClock.adjust(4000)
+        yield* answer
+        const at = yield* Clock.currentTimeMillis
+        yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        assert.isAtMost((yield* Clock.currentTimeMillis) - at, 2000)
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        assert.lengthOf(sessions, 1)
+        const sent = beats.findIndex((b) => b.steering.length > 0)
+        assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+          beats[sent]?.steering[0]?.text,
+        ])
+        assert.deepStrictEqual(beats[sent + 1]?.attempts[0]?.confirmed, [
+          { id: 1, way: 'next_turn' },
+        ])
+        assert.deepStrictEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'steering.delivered')
+            .map((e) => e.payload),
+          [{ messages: [{ id: 1, kind: 'answers', way: 'next_turn' }] }],
+        )
+        const active = beats[sent]?.attempts[0]?.activeMs ?? -1
+        assert.strictEqual(beats[sent - 1]?.attempts[0]?.activeMs, active)
+        assert.isAtLeast(done.runs[run]?.activeMs ?? 0, active + 2500)
+        assert.isBelow(done.runs[run]?.activeMs ?? 0, active + 3500)
+      }),
+    ),
+)
+
+it.effect.each([
+  { source: 'environment', warm: '5s', provider: 3000, ms: 5000 },
+  { source: 'provider', warm: undefined, provider: 4000, ms: 4000 },
+  { source: 'default', warm: undefined, provider: undefined, ms: 600000 },
+])(
+  'pauses after the $source warm period and resumes from the thread',
+  ({ warm, provider, ms }) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking(warm)
+        const { sessions, sandboxes, beats } = yield* runWithFakes(
+          (_, prompt) =>
+            prompt.includes('8080.')
+              ? [submit]
+              : [
+                  { type: 'wait', duration: 1000 },
+                  ask,
+                  { type: 'idle', background: ['build'] },
+                ],
+          1,
+          provider,
+        )
+        yield* waiting
+        yield* TestClock.adjust(ms - 1000)
+        assert.isFalse(sessions[0]?.ended)
+        assert.isFalse(sandboxes[0]?.ended)
+        const paused = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.state === 'paused',
+        )
+        assert.strictEqual(paused.state, 'waiting')
+        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        const active = beats.at(-1)?.attempts[0]?.activeMs
+        assert.isAtLeast(active ?? 0, 1000)
+        assert.isBelow(active ?? 0, 2000)
+        assert.deepInclude(
+          (yield* eventsOf(id)).find((e) => e.type === 'run.paused')?.payload,
+          { reason: 'warm_period', active_ms: active },
+        )
+        yield* answer
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepInclude(done.runs[run], { attempt: 2, state: 'succeeded' })
+        assert.lengthOf(sessions, 2)
+        assert.include(sessions[1]?.messages[0], 'Which port?')
+        assert.include(sessions[1]?.messages[0], '8080.')
+      }),
+    ),
+)

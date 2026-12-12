@@ -1,14 +1,18 @@
 import {
   Clock,
   Deferred,
+  Duration,
   Effect,
+  Queue,
   Result,
   Schedule,
   Semaphore,
   Stream,
 } from 'effect'
+import { resultReminder } from '../engine/prompt.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
+import type { SteeringMessage } from '../runs/heartbeat.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
@@ -26,12 +30,17 @@ interface Held {
   attempt: number
   ended: Deferred.Deferred<void>
   ready?: number
+  idle?: number
+  wake: Queue.Queue<void>
+  answers: SteeringMessage | undefined
+  delivered: number
+  confirmed: { id: number; way: 'next_turn' }[]
 }
 
-const beat = ({ run, attempt, ready }: Held, now: number) => ({
+const beat = ({ run, attempt, ready, idle }: Held, now: number) => ({
   run,
   attempt,
-  activeMs: ready === undefined ? 0 : Math.max(0, now - ready),
+  activeMs: ready === undefined ? 0 : Math.max(0, (idle ?? now) - ready),
 })
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
@@ -61,6 +70,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   })
   held.ready = yield* Clock.currentTimeMillis
   let kept = false
+  let asked = false
+  const resume = (now: number) => {
+    if (held.idle === undefined) return
+    held.ready = now - beat(held, now).activeMs
+    delete held.idle
+  }
   let calls = 0
   let pending: SafeEvent[] = []
   // A tool call and the end must wait for an append already in flight.
@@ -74,6 +89,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const tools = yield* server.open(
     Effect.fnUntraced(
       function* (tool, args) {
+        resume(yield* Clock.currentTimeMillis)
         const id = `${key}:call:${++calls}`
         const safe = toolArguments(masker, args)
         if (Result.isFailure(safe))
@@ -91,6 +107,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           arguments: safe.success.arguments,
         })
         if (tool === 'submit_result' && reply.ok) kept = true
+        if (tool === 'ask' && reply.ok) asked = true
         return reply
       },
       lock.withPermit,
@@ -111,10 +128,41 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     tools,
   })
   yield* append([yield* listedTools(masker, tools)])
-  yield* session.send(spec.prompt, `${key}:message:1`)
-  const turn = Stream.runForEachWhile(session.events, (event) =>
+  let messages = 0
+  let reminded = false
+  const send = (text: string) =>
+    session.send(text, `${key}:message:${++messages}`)
+  yield* send(spec.prompt)
+  const warmMs =
+    spec.environment.warmMs ??
+    (provider.warmPeriod
+      ? Duration.toMillis(provider.warmPeriod)
+      : defaults.runner.warmMs)
+  const turns = Stream.runForEachWhile(session.events, (event) =>
     Effect.gen(function* () {
-      if (event.type === 'turn_end') return false
+      const now = yield* Clock.currentTimeMillis
+      resume(now)
+      if (event.type === 'turn_end') {
+        if (kept || event.reason !== 'end') return false
+        if (!asked) {
+          if (reminded) return false
+          reminded = true
+          yield* lock.withPermit(flush)
+          yield* append(
+            harnessNotice(
+              masker,
+              'The turn ended without a result or a question. Sent a reminder.',
+            ),
+          )
+          yield* send(resultReminder(spec.result))
+          return true
+        }
+        reminded = false
+        held.idle = now
+        yield* lock.withPermit(flush)
+        yield* Queue.offer(held.wake, undefined)
+        return true
+      }
       if (event.type === 'permission')
         yield* session.decidePermission(event.id, 'deny')
       else
@@ -133,10 +181,34 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     Effect.sleep(defaults.runner.batchMs),
     lock.withPermit(flush),
   )
-  yield* Effect.raceFirst(
-    Effect.andThen(turn, lock.withPermit(flush)),
+  // A send can wait for the session. Keep reading events and renewing leases.
+  const steer = Effect.gen(function* () {
+    while (true) {
+      if (held.idle === undefined) {
+        yield* Queue.take(held.wake)
+        continue
+      }
+      const now = yield* Clock.currentTimeMillis
+      const left = held.idle + warmMs - now
+      if (left <= 0) return 'pause' as const
+      const answers = held.answers
+      if (!answers || answers.id <= held.delivered) {
+        yield* Queue.take(held.wake).pipe(Effect.timeoutOption(left))
+        continue
+      }
+      resume(now)
+      asked = false
+      if ((yield* send(answers.text)) === 'next_turn') {
+        held.delivered = answers.id
+        held.confirmed.push({ id: answers.id, way: 'next_turn' })
+      }
+    }
+  })
+  const end = yield* Effect.raceFirst(
+    Effect.tap(Effect.raceFirst(turns, steer), () => lock.withPermit(flush)),
     Effect.forever(tick),
   )
+  if (end === 'pause') return end
   const outcome: ReportedOutcome = kept
     ? { state: 'succeeded' }
     : { state: 'failed', reason: 'no_result' }
@@ -155,15 +227,22 @@ export const startRunner = Effect.fn('startRunner')(function* (
     if (!held.size) return
     const now = yield* Clock.currentTimeMillis
     const sent = Array.from(held)
-    const replies = yield* api.heartbeat({
-      attempts: sent.map((one) => beat(one, now)),
-    })
-    for (const reply of replies) {
-      if (reply.alive) continue
-      const one = sent.find(
-        (h) => h.run === reply.run && h.attempt === reply.attempt,
-      )
-      if (one) yield* Deferred.succeed(one.ended, undefined)
+    const attempts = sent.map((one) => ({
+      ...beat(one, now),
+      confirmed: one.confirmed.slice(),
+    }))
+    const replies = yield* api.heartbeat({ attempts })
+    for (const [index, reply] of replies.entries()) {
+      const one = sent[index]
+      if (!one) continue
+      if (!reply.alive) yield* Deferred.succeed(one.ended, undefined)
+      else {
+        one.confirmed.splice(0, attempts[index]?.confirmed.length ?? 0)
+        one.answers = reply.steering.find(
+          (m) => m.kind === 'answers' && m.id > one.delivered,
+        )
+        if (one.answers) yield* Queue.offer(one.wake, undefined)
+      }
     }
   })
   const claim = Effect.gen(function* () {
@@ -173,7 +252,15 @@ export const startRunner = Effect.fn('startRunner')(function* (
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
     if (!claimed) return
     const { run, attempt, spec } = claimed
-    const one = { run, attempt, ended: yield* Deferred.make<void>() }
+    const one: Held = {
+      run,
+      attempt,
+      ended: yield* Deferred.make<void>(),
+      wake: yield* Queue.sliding<void>(1),
+      answers: undefined,
+      delivered: 0,
+      confirmed: [],
+    }
     held.add(one)
     const confirm = Effect.flatMap(Clock.currentTimeMillis, (now) =>
       api.confirm(beat(one, now)),
@@ -182,12 +269,22 @@ export const startRunner = Effect.fn('startRunner')(function* (
       const outcome = yield* Effect.scoped(
         Effect.raceFirst(attemptWork(one, spec), Deferred.await(one.ended)),
       )
-      if (outcome)
-        yield* api.end({
-          ...beat(one, yield* Clock.currentTimeMillis),
-          outcome,
+      if (!outcome) return yield* confirm
+      const report = beat(one, yield* Clock.currentTimeMillis)
+      // A short turn can end before the next scheduled heartbeat.
+      if (one.confirmed.length) {
+        const [reply] = yield* api.heartbeat({
+          attempts: [{ ...report, confirmed: one.confirmed.slice() }],
         })
-      else yield* confirm
+        if (!reply?.alive) return yield* confirm
+      }
+      if (outcome === 'pause') {
+        yield* api
+          .pause({ ...report, reason: 'warm_period' })
+          .pipe(
+            Effect.catchTag('PauseRefusedError', () => api.giveBack(report)),
+          )
+      } else yield* api.end({ ...report, outcome })
     }).pipe(
       Effect.catchTag('AttemptRefusedError', () => confirm),
       Effect.catch((fault) =>

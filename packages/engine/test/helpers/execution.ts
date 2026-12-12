@@ -2,28 +2,40 @@ import { Clock, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
-import { inProcess, RunnerApi } from '../../src/runner/api.ts'
+import {
+  inProcess,
+  type LostAnswer,
+  losing,
+  RunnerApi,
+} from '../../src/runner/api.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import type { Batch } from '../../src/runs/append.ts'
-import type { Heartbeat } from '../../src/runs/heartbeat.ts'
+import type { Heartbeat, SteeringMessage } from '../../src/runs/heartbeat.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { Database } from '../../src/store/database.ts'
 
 export const runWithFakes = Effect.fnUntraced(function* (
-  steps: ReadonlyArray<Step>,
+  steps:
+    | ReadonlyArray<Step>
+    | Parameters<typeof fakeHarnessAdapter>[0]['script'],
   places?: number,
+  warmPeriod?: number,
+  lost: ReadonlyArray<LostAnswer> = [],
 ) {
   const adapter = yield* fakeHarnessAdapter({
     name: 'claude-code',
     versions: ['1.2.3'],
-    script: () => steps,
+    script: typeof steps === 'function' ? steps : () => steps,
   })
-  const provider = yield* fakeSandboxProvider({ name: 'docker' })
-  const form = yield* inProcess
+  const provider = yield* fakeSandboxProvider({
+    name: 'docker',
+    ...(warmPeriod !== undefined && { warmPeriod }),
+  })
+  const form = yield* losing(yield* inProcess, lost)
   const batches: (Batch & { at: number; sent: number })[] = []
-  const beats: (Heartbeat & { at: number })[] = []
+  const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
   yield* startRunner('runner-1', places).pipe(
     Effect.provideService(
       RunnerApi,
@@ -38,8 +50,16 @@ export const runWithFakes = Effect.fnUntraced(function* (
           }),
         heartbeat: (beat) =>
           Effect.gen(function* () {
-            beats.push({ ...beat, at: yield* Clock.currentTimeMillis })
-            return yield* form.heartbeat(beat)
+            const steering: SteeringMessage[] = []
+            beats.push({
+              ...beat,
+              at: yield* Clock.currentTimeMillis,
+              steering,
+            })
+            const replies = yield* form.heartbeat(beat)
+            for (const reply of replies)
+              if (reply.alive) steering.push(...reply.steering)
+            return replies
           }),
       }),
     ),
