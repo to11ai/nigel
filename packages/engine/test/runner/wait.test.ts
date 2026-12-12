@@ -100,6 +100,75 @@ const submit = {
   args: { result: {} },
 } as const
 
+it.effect('only the longest idle wait gives its place to a claimed run', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const first = yield* asking()
+      let starts = 0
+      const { sessions, sandboxes } = yield* runWithFakes(
+        () =>
+          ++starts === 1 ? [{ type: 'wait', duration: 3000 }, ask] : [ask],
+        { places: 2 },
+      )
+      yield* untilTask(first.id, () => starts === 1)
+      const second = yield* asking()
+      yield* second.waiting
+      yield* first.waiting
+      assert.isFalse(sessions[0]?.ended)
+      assert.isFalse(sessions[1]?.ended)
+      const third = yield* asking()
+      yield* third.waiting
+      assert.isTrue(sandboxes[1]?.ended)
+      assert.isFalse(sessions[0]?.ended)
+      assert.strictEqual(
+        (yield* untilTask(
+          second.id,
+          (t) => t.runs[second.run]?.state === 'paused',
+        )).state,
+        'waiting',
+      )
+      assert.deepInclude(
+        (yield* eventsOf(second.id)).find((e) => e.type === 'run.paused')
+          ?.payload,
+        { reason: 'place' },
+      )
+    }),
+  ),
+)
+
+it.effect('a pending pause report blocks only its own place', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const a = yield* asking()
+      const form = yield* inProcess
+      const report = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        (turn) => (turn === 1 ? [ask] : [submit]),
+        {
+          places: 2,
+          overrides: {
+            pause: (input) =>
+              Effect.andThen(Deferred.await(report), form.pause(input)),
+          },
+        },
+      )
+      yield* a.waiting
+      const b = yield* asking()
+      yield* b.waiting
+      const c = yield* asking()
+      yield* untilTask(c.id, () => sessions[0]?.ended === true)
+      yield* b.answer
+      yield* untilTask(b.id, (t) => t.state === 'finished')
+      const d = yield* asking()
+      yield* d.waiting
+      assert.lengthOf(sessions, 3)
+      yield* Deferred.succeed(report, undefined)
+      yield* c.waiting
+      assert.lengthOf(sessions, 4)
+    }),
+  ),
+)
+
 const comment = (task: string, text: string) =>
   commentTask({ task, writer: 'person', actor: alice, text })
 
@@ -562,15 +631,265 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
         { places: 1 },
       )
       yield* first.waiting
-      const next = yield* asking('3s')
       yield* TestClock.adjust('2 seconds')
-      assert.lengthOf(sessions, 1)
+      assert.isFalse(sessions[0]?.ended)
       yield* untilTask(first.id, (t) => t.runs[first.run]?.state === 'paused')
+      assert.deepInclude(
+        (yield* eventsOf(first.id)).find((e) => e.type === 'run.paused')
+          ?.payload,
+        { reason: 'warm_period' },
+      )
+      const next = yield* asking('3s')
       yield* untilTask(next.id, (t) => t.state === 'finished')
       assert.isTrue(sessions[0]?.ended)
       assert.lengthOf(sessions, 2)
     }),
   ),
+)
+
+it.effect(
+  'a result queued behind an append before the claim returns still wins',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const a = yield* asking()
+        const form = yield* inProcess
+        const flush = yield* Deferred.make<void>()
+        let claims = 0
+        let writing = false
+        yield* runWithFakes(
+          [
+            ask,
+            { type: 'idle', background: ['build'], after: 2000 },
+            { type: 'say', text: 'Built.' },
+            { type: 'wait', duration: 1000 },
+            submit,
+            { type: 'hang' },
+          ],
+          {
+            places: 1,
+            overrides: {
+              claim: (input) =>
+                ++claims === 2
+                  ? Effect.delay(form.claim(input), 3500)
+                  : form.claim(input),
+              append: (batch) => {
+                if (!batch.events.some((e) => e.type === 'agent.message'))
+                  return form.append(batch)
+                writing = true
+                return Effect.andThen(Deferred.await(flush), form.append(batch))
+              },
+            },
+          },
+        )
+        yield* a.waiting
+        const b = yield* asking()
+        yield* untilTask(b.id, (t) => t.runs[b.run]?.state === 'running')
+        assert.isTrue(writing)
+        yield* Deferred.succeed(flush, undefined)
+        yield* b.waiting
+        const done = yield* untilTask(
+          a.id,
+          (t) => t.state === 'finished' || t.runs[a.run]?.state === 'paused',
+        )
+        assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
+      }),
+    ),
+)
+
+it.effect.each(['pause', 'result'])(
+  'a tool call after handoff cannot defeat the pending %s',
+  (outcome) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const a = yield* asking()
+        const form = yield* inProcess
+        const flush = yield* Deferred.make<void>()
+        let claims = 0
+        let calls = 0
+        yield* runWithFakes(
+          [
+            ask,
+            { type: 'idle', background: ['build'], after: 2000 },
+            { type: 'say', text: 'Built.' },
+            { type: 'wait', duration: 3500 },
+            submit,
+          ],
+          {
+            places: 1,
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.gen(function* () {
+                  if (outcome === 'result' && claims === 1)
+                    yield* Effect.forkScoped(
+                      Effect.delay(
+                        spec.tools.call(submit.name, submit.args),
+                        3200,
+                      ),
+                    )
+                  return yield* fake.start(spec)
+                }),
+            }),
+            overrides: {
+              claim: (input) =>
+                ++claims === 2
+                  ? Effect.delay(form.claim(input), 3500)
+                  : form.claim(input),
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'agent.message')
+                  ? Effect.andThen(Deferred.await(flush), form.append(batch))
+                  : form.append(batch),
+              callTool: (input) =>
+                Effect.tap(form.callTool(input), () => {
+                  if (input.tool !== 'submit_result') return Effect.void
+                  calls++
+                  return Effect.sleep(1500)
+                }),
+            },
+          },
+        )
+        yield* a.waiting
+        const b = yield* asking()
+        yield* untilTask(b.id, (t) => t.runs[b.run]?.state === 'running')
+        yield* TestClock.adjust(2000)
+        yield* Deferred.succeed(flush, undefined)
+        yield* b.waiting
+        const state = yield* untilTask(
+          a.id,
+          (t) => t.runs[a.run]?.state !== 'running',
+        )
+        assert.strictEqual(
+          state.runs[a.run]?.state,
+          outcome === 'result' ? 'succeeded' : 'paused',
+        )
+        assert.strictEqual(calls, outcome === 'result' ? 1 : 0)
+      }),
+    ),
+)
+
+it.effect.each(['early', 'late'])(
+  'a restart blocks claims and frees the place after cleanup but before the report: %s result reply',
+  (reply) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const a = yield* asking()
+        const form = yield* inProcess
+        let claims = 0
+        const release = yield* Deferred.make<void>()
+        const cleaned = yield* Deferred.make<void>()
+        const report = yield* Deferred.make<void>()
+        const { sessions, sandboxes } = yield* runWithFakes(
+          (_, __, session) =>
+            session.keys[0] === `${a.run}:1:message:1`
+              ? [
+                  ask,
+                  { type: 'idle', background: ['build'], after: 100 },
+                  { type: 'say', text: 'Working.' },
+                  { type: 'wait', duration: 3000 },
+                  { type: 'idle', background: ['build'], after: 2000 },
+                  submit,
+                  { type: 'hang' },
+                ]
+              : [ask],
+          {
+            places: 1,
+            sandboxCleanup: Deferred.await(cleaned),
+            overrides: {
+              claim: (input) =>
+                ++claims === 2
+                  ? Effect.andThen(Deferred.await(release), form.claim(input))
+                  : form.claim(input),
+              callTool: (input) =>
+                Effect.tap(form.callTool(input), () =>
+                  input.tool === 'submit_result' && reply === 'late'
+                    ? Effect.sleep(1500)
+                    : Effect.void,
+                ),
+              end: (input) =>
+                Effect.andThen(Deferred.await(report), form.end(input)),
+            },
+          },
+        )
+        yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined))
+        yield* a.waiting
+        const b = yield* asking()
+        yield* TestClock.adjust(2200)
+        assert.strictEqual(claims, 1)
+        yield* untilTask(a.id, () => claims === 2)
+        yield* untilTask(a.id, (t) => t.runs[a.run]?.result != null)
+        yield* Deferred.succeed(release, undefined)
+        yield* untilTask(b.id, () => sessions[0]?.ended === true)
+        assert.lengthOf(sandboxes, 1)
+        yield* Deferred.succeed(cleaned, undefined)
+        yield* b.waiting
+        assert.isTrue(sandboxes[0]?.ended)
+        const c = yield* asking()
+        yield* c.waiting
+        assert.isTrue(sandboxes[1]?.ended)
+        yield* Deferred.succeed(report, undefined)
+        const done = yield* untilTask(a.id, (t) => t.state === 'finished')
+        assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
+        assert.notInclude(
+          (yield* eventsOf(a.id)).map((e) => e.type),
+          'run.paused',
+        )
+      }),
+    ),
+)
+
+it.effect.each(['empty', 'claimed'])(
+  'holds an answer until a full runner gets its claim reply: %s',
+  (reply) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const a = yield* asking()
+        const form = yield* inProcess
+        const release = yield* Deferred.make<void>()
+        let claims = 0
+        const { sessions, beats } = yield* runWithFakes(
+          (_, text) => (text.includes('8080.') ? [submit] : [ask]),
+          {
+            places: 1,
+            overrides: {
+              claim: (input) =>
+                ++claims === 2
+                  ? Effect.andThen(Deferred.await(release), form.claim(input))
+                  : form.claim(input),
+            },
+          },
+        )
+        yield* a.waiting
+        yield* untilTask(a.id, () => claims === 2)
+        const b = reply === 'claimed' ? yield* asking() : undefined
+        yield* comment(a.id, 'Keep this with the answer.')
+        yield* a.answer
+        yield* untilTask(a.id, () =>
+          beats.some((beat) => beat.steering.length > 0),
+        )
+        yield* TestClock.adjust(500)
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* Deferred.succeed(release, undefined)
+        if (b) {
+          yield* b.waiting
+          assert.deepInclude(
+            (yield* eventsOf(a.id)).find((e) => e.type === 'run.paused')
+              ?.payload,
+            { reason: 'place' },
+          )
+        }
+        const done = yield* untilTask(a.id, (t) => t.state === 'finished')
+        assert.deepInclude(done.runs[a.run], {
+          attempt: b ? 2 : 1,
+          state: 'succeeded',
+        })
+        assert.include(sessions.at(-1)?.messages[b ? 0 : 1], '8080.')
+        assert.include(
+          sessions.at(-1)?.messages[b ? 0 : 1],
+          'Keep this with the answer.',
+        )
+      }),
+    ),
 )
 
 it.effect(
