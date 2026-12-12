@@ -1,10 +1,28 @@
-import { chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  rm,
+  writeFile as writeMark,
+} from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Deferred, Duration, Effect, Semaphore } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { localFiles } from './local-files.ts'
 import { guardedProcess } from './process.ts'
 import { type Sandbox, SandboxError, type SandboxProvider } from './types.ts'
+
+const mark = '.nigel-sandbox'
+
+async function ownedFolder(path: string) {
+  const info = await lstat(path)
+  return (
+    info.isDirectory() &&
+    info.uid === process.geteuid?.() &&
+    (info.mode & 0o022) === 0
+  )
+}
 
 // A command can leave a read-only tree. Restore access only on directories,
 // never on links or files that may have another name outside the sandbox.
@@ -48,9 +66,36 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
       cause,
     })
   yield* Effect.tryPromise({
-    try: () => mkdir(root, { recursive: true, mode: 0o700 }),
+    try: async () => {
+      await mkdir(root, { recursive: true, mode: 0o700 })
+      if (!(await ownedFolder(root)))
+        throw new Error(
+          'The sandbox root must be a directory owned by the runner and not writable by group or others.',
+        )
+      for (const entry of await readdir(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const dir = join(root, entry.name)
+        try {
+          if (!(await ownedFolder(dir))) continue
+          const file = await lstat(join(dir, mark))
+          if (
+            !file.isFile() ||
+            file.uid !== process.geteuid?.() ||
+            file.size !== 0
+          )
+            continue
+        } catch (cause) {
+          // Without a visible mark we cannot even change the folder's mode.
+          const code = (cause as NodeJS.ErrnoException).code
+          if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM')
+            continue
+          throw cause
+        }
+        await removeFolder(dir)
+      }
+    },
     catch: notCreated,
-  })
+  }).pipe(Effect.uninterruptible)
   const create: SandboxProvider['create'] = Effect.fnUntraced(function* ({
     id,
   }) {
@@ -91,11 +136,13 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
           held.add(id)
           try {
             await mkdir(dir, { mode: 0o700 })
-            for (const path of Object.values(paths))
-              await mkdir(path).catch(async (cause) => {
-                await removeFolder(dir)
-                throw cause
-              })
+            try {
+              await writeMark(join(dir, mark), '', { flag: 'wx' })
+              for (const path of Object.values(paths)) await mkdir(path)
+            } catch (cause) {
+              await removeFolder(dir)
+              throw cause
+            }
           } catch (cause) {
             held.delete(id)
             throw cause
