@@ -149,7 +149,9 @@ nigel's code is written with Effect ([why](../adr/0001-effect-as-the-programming
 
 The rule is in [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach). These are the choices for 0.1:
 
-- The variables of a process are `PATH`, a `HOME` that the runner creates for the attempt, `LANG`, `TERM`, `TMPDIR`, the variables of the run, what the definition declares, and the secrets that the file which starts the process names.
+- The runner starts with the `PATH`, `LANG` and `TERM` it was given. It adds the variables of the spec, then the secrets of the process under their names, then `HOME` and `TMPDIR` from the sandbox. A later value replaces an earlier one.
+- The runner reads each distinct secret once per attempt, before creating the sandbox. It masks all those values throughout the attempt. If several are missing, the notice names the first in lookup order: environment, agent, then `auth`.
+- The runner runs each `setup` command, then each `start` command, with `/bin/sh -c` in the workspace and no input. It reads both streams while the command runs. At exit or timeout it closes the command's scope before waiting for the streams to end. **Why.** A process that the command left running can keep a pipe open.
 - In 0.1 the environment of nigel's own definition sets the author and the committer of a commit with `env`, to the account of the agents.
 - `HOME` is new for each attempt, so a package manager finds no cache of the machine there. `PATH` holds the folders of the system and those that the environment adds. With the `local` provider an environment points its package manager at a cache with `env`, and such a shared folder links its runs. In a container, until 0.4, an environment names an image that holds its dependencies.
 - The model credential is a token that the person creates for nigel and stores as the secret that `auth` names. For Claude Code it is an API key, which the harness reads as `ANTHROPIC_API_KEY`, or a long-lived token of a plan, which it reads as `CLAUDE_CODE_OAUTH_TOKEN`. The runner passes it to the harness under that name and to no other process.
@@ -288,6 +290,8 @@ With `file_fault`, `task.needs_decision` names the stage and holds `files` as co
 
 The reason of a failed run comes from the closed list after `run_failed:`, which the code holds in one place ([`src/runs/reasons.ts`](../../packages/engine/src/runs/reasons.ts)). The runner API refuses another reason, and nothing is written. The payload schema of `run.ended` holds a pattern for a reason and no list, so a later release adds a reason without a new version of the event. **Why.** The reason never comes from text that a model wrote, and a decision of a person reads it. A run that succeeded has no reason, except a result by hand, which has the reason `by_hand` (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
+With `secret_missing`, the task needs a decision without another attempt. The `harness.notice` before `run.ended` names the missing secret.
+
 An expression that fails to evaluate puts the task into `needs_decision`. It is never read as false. An expression that passes one of its limits fails in the same way.
 
 **The time.** In production the service of the time (see Time in [How the code uses Effect](#how-the-code-uses-effect)) reads `clock_timestamp()` of the database: in the statement that takes the lock, above the lock, or in the statement after it. It never reads `now()`, which gives the time at which the transaction began, and that can lie before a long wait for the lock. A guard test waits behind a holder of the lock and compares the two times.
@@ -323,6 +327,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min in a container, 2 h with the `local` provider |
 | Wait between SIGTERM and SIGKILL for a local process group | 5 s |
+| Unread bytes drained per local pipe at cleanup | 1 MB |
 | Wait for a session or sandbox to clean up, then for the remaining processes to stop together | 15 s per wait |
 | Wait for a turn to end after an interrupt | 15 s |
 | A runner that stops waits for the running command of an action | 15 s |
