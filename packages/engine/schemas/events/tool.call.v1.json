@@ -25,6 +25,10 @@
       "type": "string",
       "description": "What the call does, as the harness names it."
     },
+    "sub_agent": {
+      "type": "string",
+      "description": "The sub-agent that made the call, when one did."
+    },
     "status": {
       "type": "string",
       "enum": [
