@@ -1325,7 +1325,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     yield* notice('The agent worked on after its result and was stopped.')
   const forcedEnd =
     'The turn did not end after the interrupt. The runner ended the harness process.'
-  const budgetExpired = expired === 'limit' && !afterResult
+  // The redirect can win the race before the limit fiber records expiry.
+  const budgetExpired =
+    outcome.state === 'redirectFailed' &&
+    beat(held, yield* Clock.currentTimeMillis).activeMs >= claim.timeLimitMs
   if (outcome.state === 'redirectFailed') {
     const reason = outcome.interrupted
       ? forcedEnd

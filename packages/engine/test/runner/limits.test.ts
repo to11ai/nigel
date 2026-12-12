@@ -53,6 +53,29 @@ const submit = (plan: string) =>
     args: { result: { plan } },
   }) as const
 
+it.effect('a failed redirect checks the remaining budget after cleanup', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run, end } = yield* plan()
+      const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        harness: { interrupt: false },
+        cleanup: Effect.sleep(5000),
+      })
+      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* redirectTask({
+        task: id,
+        writer: 'person',
+        actor: alice,
+        text: 'Change direction.',
+      })
+      const task = yield* end
+      assert.strictEqual(task.reason, 'run_failed:budget_time')
+      assert.strictEqual(task.runs[run]?.giveBacks, 0)
+      assert.notMatch(JSON.stringify(yield* eventsOf(id)), /starts again/)
+    }),
+  ),
+)
+
 it.effect('a limit during a stuck redirect prevents a give-back', () =>
   withStore(() =>
     Effect.gen(function* () {
