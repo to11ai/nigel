@@ -1,5 +1,10 @@
 import { once } from 'node:events'
-import { IncomingMessage, request, ServerResponse } from 'node:http'
+import {
+  type ClientRequest,
+  IncomingMessage,
+  request,
+  ServerResponse,
+} from 'node:http'
 import { Socket } from 'node:net'
 import { assert, it } from '@effect/vitest'
 import {
@@ -71,6 +76,18 @@ it.effect.each(['Content-Length', 'chunked'])(
     }),
 )
 
+const disconnect = (client: ClientRequest) =>
+  Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        client.once('close', resolve)
+        client.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ECONNRESET') reject(error)
+        })
+        client.destroy()
+      }),
+  )
+
 it.effect.each([4, 2])(
   'holds %d requests per attempt from upload through reply',
   (limit) =>
@@ -101,13 +118,9 @@ it.effect.each([4, 2])(
         method: 'POST',
         headers: { ...headers(token), Expect: '100-continue' },
       })
-      const abandoned = new Promise<void>((resolve, reject) => {
-        partial.once('close', resolve)
-        partial.on('error', (error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ECONNRESET') reject(error)
-        })
-      })
-      yield* Effect.addFinalizer(() => Effect.sync(() => partial.destroy()))
+      yield* Effect.addFinalizer(() =>
+        partial.destroyed ? Effect.void : disconnect(partial),
+      )
       partial.write('{')
       yield* Effect.promise(() => once(partial, 'continue'))
       const held = Array.from({ length: limit - 1 }, () =>
@@ -121,8 +134,7 @@ it.effect.each([4, 2])(
         (yield* Effect.promise(() => post(other.token))).status,
         200,
       )
-      partial.destroy()
-      yield* Effect.promise(() => abandoned)
+      yield* disconnect(partial)
       for (let i = 0; i < 2; i++) {
         const bad = yield* Effect.promise(() => post(token, '{'))
         assert.strictEqual(bad.status, 400)
@@ -132,6 +144,45 @@ it.effect.each([4, 2])(
       assert.strictEqual((yield* Effect.promise(() => post(token))).status, 200)
       assert.strictEqual(calls, limit)
     }),
+)
+
+it.effect('a disconnected call holds its place until it finishes', () =>
+  Effect.gen(function* () {
+    const server = yield* ToolServer.httpWithLimit(1)
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const finished = yield* Deferred.make<void>()
+    let calls = 0
+    const { address, token } = yield* server.open(() =>
+      Effect.gen(function* () {
+        if (++calls === 1) {
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(release)
+          yield* Deferred.succeed(finished, undefined)
+        }
+        return { ok: true, message: 'posted' } as const
+      }),
+    )
+    const options = { method: 'POST', headers: headers(token) }
+    const first = request(address, options)
+    yield* Effect.addFinalizer(() =>
+      first.destroyed ? Effect.void : disconnect(first),
+    )
+    first.end(body)
+    yield* Deferred.await(started)
+    yield* disconnect(first)
+    const post = Effect.promise(() => fetch(address, { ...options, body }))
+    const busy = yield* post
+    assert.strictEqual(busy.status, 429)
+    assert.strictEqual(yield* Effect.promise(() => busy.text()), 'busy')
+    assert.strictEqual(calls, 1)
+    yield* Deferred.succeed(release, undefined)
+    yield* Deferred.await(finished)
+    const next = yield* post
+    assert.strictEqual(next.status, 200)
+    assert.include(yield* Effect.promise(() => next.text()), 'posted')
+    assert.strictEqual(calls, 2)
+  }),
 )
 
 const connect = Effect.fnUntraced(function* (address: string, token: string) {
