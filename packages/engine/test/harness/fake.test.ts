@@ -190,3 +190,39 @@ it.effect(
       ])
     }),
 )
+
+it.effect('an interrupt ends a turn waiting for a tool exactly once', () =>
+  Effect.gen(function* () {
+    const provider = yield* fakeSandboxProvider({ name: 'fake' })
+    const sandbox = yield* provider.create({ id: 'cancel' })
+    const adapter: HarnessAdapter = yield* fakeHarnessAdapter({
+      script: () => [
+        { type: 'call', name: 'get_task', args: {} },
+        { type: 'say', text: 'too late' },
+      ],
+    })
+    const called = yield* Deferred.make<void>()
+    const session = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const active = yield* adapter.start({
+          sandbox,
+          instructions: 'Check',
+          env: {},
+          tools: {
+            ...tools,
+            call: () =>
+              Effect.andThen(Deferred.succeed(called, undefined), Effect.never),
+          },
+        })
+        yield* active.send('go', 'one')
+        yield* Deferred.await(called)
+        yield* active.interrupt()
+        yield* active.interrupt()
+        return active
+      }),
+    )
+    assert.deepStrictEqual(yield* Stream.runCollect(session.events), [
+      { type: 'turn_end', reason: 'cancelled', background: [] },
+    ])
+  }),
+)

@@ -1,4 +1,4 @@
-import { type Cause, Effect, Fiber, Queue, Stream } from 'effect'
+import { type Cause, Effect, Exit, Fiber, Queue, Stream } from 'effect'
 import type {
   HarnessAdapter,
   HarnessEvent,
@@ -61,28 +61,37 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
       }
 
-      const play = Effect.fn('fake.play')(function* (
-        turn: number,
-        message: string,
-      ) {
-        for (const step of options.script(turn, message, entry)) {
-          switch (step.type) {
-            case 'say':
-              emit({ type: 'message', text: step.text })
-              break
-            case 'call':
-              yield* spec.tools.call(step.name, step.args)
-              break
-            case 'tool_call': {
-              const { startOnly, ...call } = step
-              emit({ ...call, status: 'started' })
-              if (!startOnly) emit({ ...call, status: 'completed' })
-              break
+      const play = Effect.fn('fake.play')(
+        function* (turn: number, message: string) {
+          for (const step of options.script(turn, message, entry)) {
+            switch (step.type) {
+              case 'say':
+                emit({ type: 'message', text: step.text })
+                break
+              case 'call':
+                yield* spec.tools.call(step.name, step.args)
+                break
+              case 'tool_call': {
+                const { startOnly, ...call } = step
+                emit({ ...call, status: 'started' })
+                if (!startOnly) emit({ ...call, status: 'completed' })
+                break
+              }
             }
           }
-        }
-        emit({ type: 'turn_end', reason: 'end', background: [] })
-      })
+        },
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            if (Exit.isSuccess(exit) || Exit.hasInterrupts(exit)) {
+              emit({
+                type: 'turn_end',
+                reason: Exit.isSuccess(exit) ? 'end' : 'cancelled',
+                background: [],
+              })
+            }
+          }),
+        ),
+      )
 
       let running: Fiber.Fiber<void> | undefined
       return {
@@ -92,7 +101,11 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           if (entry.ended) return 'not_delivered' as const
           messages.push(message)
           keys.push(key)
-          running = yield* Effect.forkIn(play(messages.length, message), scope)
+          running = yield* Effect.forkIn(
+            play(messages.length, message),
+            scope,
+            { startImmediately: true },
+          )
           return 'next_turn' as const
         }),
         interrupt: () =>
