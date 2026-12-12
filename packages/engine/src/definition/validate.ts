@@ -16,7 +16,7 @@ export interface ValidatedDefinition {
   readonly definition: Definition | undefined
 }
 
-interface Deployment {
+export interface Deployment {
   // The names of the secrets that the deployment has stored. Each place
   // that names another secret then gets a warning.
   readonly storedSecrets?: ReadonlyArray<string>

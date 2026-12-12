@@ -52,6 +52,92 @@ expect: { path: [planning, plan, plan_approval], state: waiting, stage: plan_app
 
 describe('checking all cases before running any', () => {
   it.effect(
+    'locates case names and results the run would refuse before schema checks',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example({
+          'tests/Bad.yaml': `task: { title: Draft }
+stages:
+  plan:
+    - plan: Write
+      count: 9007199254740992
+    - plan: ${'x'.repeat(256 * 1024)}
+expect: { path: [], state: finished }`,
+        })
+        const { problems } = yield* checkSuite(definition)
+        assert.deepStrictEqual(
+          problems
+            .filter((p) => p.level === 'error')
+            .map((p) => [p.code, p.path, p.line, p.column]),
+          [
+            ['name_form', '/', 1, 1],
+            ['case_result', '/stages/plan/0/count', 5, 7],
+            ['case_result', '/stages/plan/1', 6, 7],
+          ],
+        )
+      }),
+  )
+
+  it.effect(
+    'counts bytes rather than characters and names the oversized case',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example({
+          'tests/large.yaml': `#${'é'.repeat(definitionLimits.fileBytes / 2)}`,
+        })
+        const { problems, suite } = yield* checkSuite(definition)
+        assert.isUndefined(suite)
+        const limit = problems.find((p) => p.code === 'limit')
+        assert.strictEqual(limit?.file, 'tests/large.yaml')
+        assert.include(limit?.message ?? '', 'case')
+      }),
+  )
+
+  it.effect(
+    'uses the harness qualifications of this suite for required delegation',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example({
+          'agents/planner.md':
+            '---\ncapabilities: { delegation: required }\nharness: { type: fake }\nenvironment: docker-node\n---\nPlan.',
+          'tests/draft.yaml': exampleCase,
+        })
+        const refused = yield* checkSuite(definition, { subAgents: ['other'] })
+        assert.isUndefined(refused.suite)
+        assert.include(
+          refused.problems.map((p) => p.code),
+          'delegation_unavailable',
+        )
+        const accepted = yield* checkSuite(definition, { subAgents: ['fake'] })
+        assert.isDefined(accepted.suite)
+      }),
+  )
+
+  it.effect(
+    'reports a repeated YAML fault once and continues to the next case',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example({
+          'tests/many.yaml':
+            exampleCase +
+            'extra:\n'.repeat(Math.floor(definitionLimits.fileBytes / 8)),
+          'tests/next.yaml': 'task: [',
+        })
+        const { problems } = yield* checkSuite(definition)
+        assert.deepStrictEqual(
+          problems
+            .filter((p) => p.level === 'error')
+            .map((p) => [p.file, p.code]),
+          [
+            ['tests/many.yaml', 'yaml_duplicate_key'],
+            ['tests/next.yaml', 'yaml_syntax'],
+          ],
+        )
+      }),
+    { timeout: 15000 },
+  )
+
+  it.effect(
     'still checks case structure when a definition link escapes the root',
     () =>
       Effect.gen(function* () {

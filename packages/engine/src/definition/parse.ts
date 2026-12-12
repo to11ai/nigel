@@ -8,7 +8,13 @@ import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
 import { definitionLimits, limitPassed, stagesPassed } from './limits.ts'
 import { keysIn, type Position, positionsIn } from './position.ts'
-import { once, type Problem, pointer, segmentsOf } from './problem.ts'
+import {
+  appendProblems,
+  once,
+  type Problem,
+  pointer,
+  segmentsOf,
+} from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchema, type ResultSchemas } from './result.ts'
 import { type Signal, SignalFile } from './signal.ts'
@@ -183,7 +189,7 @@ export function parseDefinition(input: DefinitionFiles): ParsedDefinition {
       fileNotRead(file, passed.code)
       return undefined
     }
-    problems.push(...yaml.problems)
+    appendProblems(problems, yaml.problems)
     for (const path of yaml.unread) notReadAt(file, path)
     if (yaml.value === undefined) {
       fileNotRead(file, yaml.problems[0]?.code ?? 'yaml_syntax')
@@ -194,13 +200,14 @@ export function parseDefinition(input: DefinitionFiles): ParsedDefinition {
     const own = (forms?.(file, yaml.value) ?? []).filter(
       ({ path }) => !atOrBelow(path, skipped),
     )
-    problems.push(...own)
+    appendProblems(problems, own)
     const decoded = decodeKeyByKey(schema, yaml.value, schemas, skipped)
     for (const path of decoded.unread) notReadAt(file, path)
     // A fault that `forms` found is reported in its words, and not again in
     // those of the schema.
-    problems.push(
-      ...decoded.issues
+    appendProblems(
+      problems,
+      decoded.issues
         .flatMap((issue) => problemsOf(file, issue))
         .filter(
           (problem) =>

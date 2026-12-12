@@ -14,12 +14,7 @@ import type { PayloadOf } from '../store/event-types.ts'
 import { Name, Text } from '../store/input.ts'
 import { isObject, isRemovalMark } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
-import {
-  declaredStage,
-  formErrors,
-  type ResultError,
-  schemaErrors,
-} from './end.ts'
+import { declaredStage, schemaErrors } from './end.ts'
 import { RunnerInputError } from './errors.ts'
 import {
   checkAttempt,
@@ -28,6 +23,7 @@ import {
   taskOfRun,
 } from './fence.ts'
 import { ReadFile, runnerInput, validFile } from './input.ts'
+import { formErrors, type ResultError } from './result-form.ts'
 
 // Why the id first: a call whose id holds a zero character is refused by
 // its id, also when it names a run that is not there.

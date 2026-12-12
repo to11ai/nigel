@@ -1,4 +1,5 @@
 import { Effect, Schema } from 'effect'
+import { formErrors } from '../runs/result-form.ts'
 import { isStart, processGraph } from './checks/graph.ts'
 import {
   checkValue,
@@ -10,9 +11,9 @@ import { fileNameForm } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { type Partly, parseDefinition, unstorableFile } from './parse.ts'
 import { keysIn, positionsIn } from './position.ts'
-import { once, type Problem, pointer } from './problem.ts'
+import { appendProblems, once, type Problem, pointer } from './problem.ts'
 import { type ReadOptions, readCaseFiles, readDefinitionDir } from './read.ts'
-import { validateParsedDefinition } from './validate.ts'
+import { type Deployment, validateParsedDefinition } from './validate.ts'
 import { DecisionReason, listOf, mapOf, Text } from './values.ts'
 import { quoted } from './words.ts'
 import { readYaml } from './yaml.ts'
@@ -39,32 +40,35 @@ export type DefinitionCase = typeof CaseFile.Type & { readonly name: string }
 // apply separate from the examples, and check both against the same graph.
 export const checkSuite = Effect.fnUntraced(function* (
   dir: string,
-  options: ReadOptions = {},
+  options: ReadOptions & Pick<Deployment, 'subAgents'> = {},
 ) {
   const problems: Problem[] = []
   const files = yield* readDefinitionDir(dir, options).pipe(
     Effect.catchTag('DefinitionReadError', (error) => {
-      problems.push(...error.problems)
+      appendProblems(problems, error.problems)
       return Effect.void
     }),
   )
   const parsed = files && parseDefinition(files)
-  if (parsed) problems.push(...validateParsedDefinition(parsed).problems)
+  if (parsed)
+    appendProblems(problems, validateParsedDefinition(parsed, options).problems)
   const graph = parsed && processGraph(parsed.read)
   const source = yield* readCaseFiles(dir)
-  problems.push(...source.problems)
+  appendProblems(problems, source.problems)
   const cases: DefinitionCase[] = []
   const schemas = new Map<string, DeclaredSchema | undefined>()
   for (const [file, text] of Object.entries(source.files)) {
     const name = file.slice('tests/'.length, -'.yaml'.length)
-    problems.push(...fileNameForm(file, name))
+    for (const problem of fileNameForm(file, name)) {
+      problems.push({ ...problem, line: 1, column: 1 })
+    }
     const unstorable = unstorableFile(file, text)
     if (unstorable) {
       problems.push(unstorable)
       continue
     }
     const yaml = readYaml(file, text)
-    problems.push(...yaml.problems)
+    appendProblems(problems, yaml.problems)
     if (yaml.value === undefined) continue
     const documents = new Map([[file, yaml.parsed]])
     const position = positionsIn(source.files, documents)
@@ -126,21 +130,21 @@ export const checkSuite = Effect.fnUntraced(function* (
         continue
       }
       const entries = value.stages?.[key]
-      if (!stage.result || !Array.isArray(entries)) continue
-      if (!schemas.has(key))
+      if (!Array.isArray(entries)) continue
+      if (stage.result && !schemas.has(key))
         schemas.set(key, compileSchema(stage.result).schema)
       const schema = schemas.get(key)
-      if (!schema) continue
-      entries.forEach((entry, index) => {
-        if (entry === undefined) return
-        const mismatch = checkValue(schema, entry)
+      for (const [index, entry] of entries.entries()) {
+        if (entry === undefined) continue
+        const [form] = yield* formErrors(entry, 'you push')
+        const mismatch = form ?? (schema && checkValue(schema, entry))
         if (mismatch)
           fault(
             `${path}/${index}${mismatch.path === '/' ? '' : mismatch.path}`,
             'case_result',
             mismatch.message,
           )
-      })
+      }
     }
     const expect = value.expect
     if (expect?.state !== undefined) {

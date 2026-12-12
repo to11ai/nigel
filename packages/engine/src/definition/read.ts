@@ -2,9 +2,11 @@
 // It reads with the file module of Node.js: the file system module of Effect
 // is not stable.
 
-import type { Stats } from 'node:fs'
+import { Buffer } from 'node:buffer'
+import { constants, type Stats } from 'node:fs'
 import {
   lstat,
+  open,
   opendir,
   readdir,
   readFile,
@@ -196,7 +198,11 @@ export const readCaseFiles = Effect.fnUntraced(function* (dir: string) {
     problems.push({ file, path: '/', level: 'error', code, message })
   }
   const stats = yield* entryAt(folder)
-  if (stats && !stats.isDirectory()) {
+  if (!stats) {
+    fault('tests', 'empty_suite', `no cases found in ${folder}`)
+    return { files, problems }
+  }
+  if (!stats.isDirectory()) {
     fault(
       'tests',
       'case_folder',
@@ -206,18 +212,16 @@ export const readCaseFiles = Effect.fnUntraced(function* (dir: string) {
   }
   const names = yield* io(folder, async () => {
     const names: string[] = []
-    if (stats) {
-      for await (const entry of await opendir(folder)) {
-        names.push(entry.name)
-        if (names.length > definitionLimits.files) break
-      }
+    for await (const entry of await opendir(folder)) {
+      names.push(entry.name)
+      if (names.length > definitionLimits.files) break
     }
     return names.sort()
   })
   if (names.length === 0)
     fault('tests', 'empty_suite', `no cases found in ${folder}`)
   if (names.length > definitionLimits.files) {
-    problems.push(limitPassed('files', 'tests'))
+    fault('tests', 'limit', `case suite: ${limitPassed('files').message}`)
     return { files, problems }
   }
   const countFile = fileCounter()
@@ -231,13 +235,59 @@ export const readCaseFiles = Effect.fnUntraced(function* (dir: string) {
     }
     const limit = countFile(file, entry.size)
     if (limit) {
-      problems.push({ ...limit, file })
+      problems.push({ ...limit, file, message: `case suite: ${limit.message}` })
       break
     }
-    files[file] = yield* io(real, () => readFile(real, 'utf8'))
+    const text = yield* io(real, () => readCase(real, entry, folder, stats))
+    if (text === undefined)
+      fault(file, 'case_file', `the case changed while reading ${folder}`)
+    else files[file] = text
   }
   return { files, problems }
 })
+
+// Read only the regular file counted by the walk, and at most the bytes
+// counted for it. A size change must not turn a prefix into a valid case.
+async function readCase(
+  path: string,
+  entry: Stats,
+  folder: string,
+  directory: Stats,
+) {
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error: unknown) => {
+    if (codeOf(error) === 'ELOOP' || isMissing(error)) return undefined
+    throw error
+  })
+  if (!handle) return undefined
+  try {
+    const opened = await handle.stat()
+    const parent = await lstat(folder)
+    if (
+      !opened.isFile() ||
+      opened.dev !== entry.dev ||
+      opened.ino !== entry.ino ||
+      opened.size !== entry.size ||
+      !parent.isDirectory() ||
+      parent.dev !== directory.dev ||
+      parent.ino !== directory.ino
+    )
+      return undefined
+    const bytes = Buffer.alloc(entry.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes.subarray(offset))
+      if (!bytesRead) return undefined
+      offset += bytesRead
+    }
+    if ((await handle.stat()).size !== entry.size) return undefined
+    return bytes.toString('utf8')
+  } finally {
+    await handle.close()
+  }
+}
 
 // Runs one call of the file module. What it throws becomes the error.
 function io<A>(
