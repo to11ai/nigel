@@ -297,15 +297,36 @@ const placedEvent = ({ position, event }: Placed): PromptEvent => ({
 
 // Why read with `structured`: a removed memory or file names what it
 // replaced only in the structure that its removal kept.
-const unreplaced = (recorded: ReadonlyArray<Placed>) => {
-  const replaced = new Set(
-    recorded.map(({ event }) => membersOf(event).replaces),
-  )
-  return recorded.filter(({ event }) => !replaced.has(event.cursor))
+const unreplaced = (
+  recorded: ReadonlyArray<Placed>,
+  visible: (placed: Placed) => boolean = () => true,
+) => {
+  // A visible write can replace an unseen write which itself replaced
+  // the one in the prompt. Follow that chain without showing the middle
+  // write or letting it alone hide what the attempt got.
+  const replaced = new Set<unknown>()
+  const kept: Placed[] = []
+  for (const placed of [...recorded].reverse()) {
+    if (!replaced.has(placed.event.cursor)) {
+      if (!visible(placed)) continue
+      kept.push(placed)
+    }
+    replaced.add(membersOf(placed.event).replaces)
+  }
+  return kept.reverse()
 }
 
-export const memoriesOf = (read: ReadonlyArray<Placed>) =>
-  unreplaced(read.filter(({ event }) => event.type === 'memory.recorded'))
+export const memoriesOf = (
+  read: ReadonlyArray<Placed>,
+  visible?: (placed: Placed) => boolean,
+) =>
+  unreplaced(
+    read.filter(({ event }) => event.type === 'memory.recorded'),
+    visible,
+  )
+
+const isFile = ({ event }: Placed) =>
+  event.type === 'artifact.added' && 'size' in membersOf(event)
 
 // A removal keeps the size and stage of a file, but no path. Follow the
 // replacement cursors even through a removal of a removal.
@@ -319,11 +340,7 @@ export const filesOf = Effect.fnUntraced(function* (
     `e.type = 'artifact.added' and (e.removed or e.payload ? 'path')`,
     [],
   )
-  const files = read.filter(
-    ({ event }) =>
-      event.type === 'artifact.added' && 'size' in membersOf(event),
-  )
-  return unreplaced(files).map((placed) => {
+  return unreplaced(read.filter(isFile)).map((placed) => {
     const { path, digest, size, stage } = membersOf(placed.event)
     return {
       file: wasRemoved(placed.event)
@@ -516,7 +533,7 @@ const threadParts = Effect.fnUntraced(function* (
   const older =
     Number(counted?.updates ?? 0) -
     read.filter(({ event }) => event.type === 'update.posted').length
-  return retoldParts(threadEntries(read), older)
+  return retoldParts(threadEntries(read), memoriesOf(read), older)
 })
 
 function threadEntries(read: ReadonlyArray<Placed>) {
@@ -537,24 +554,6 @@ function threadEntries(read: ReadonlyArray<Placed>) {
       Array.isArray(emptied) &&
       emptied.some((copy) => isObject(copy) && copy.what === 'gate_answer')
     )
-  }
-  const memories: Array<PromptEntry> = []
-  for (const placed of memoriesOf(read)) {
-    const { stage, key, text } = membersOf(placed.event)
-    if (wasRemoved(placed.event)) {
-      memories.push({
-        texts: [person(`(a memory from ${stage} was removed)`)],
-        events: [],
-      })
-      continue
-    }
-    memories.push({
-      texts: [
-        person(`Memory from ${stage}:`),
-        { text: `${key}: ${text}`, trust: 'agent' },
-      ],
-      events: [placedEvent(placed)],
-    })
   }
   const notes: Array<PromptEntry> = []
   // The thread gives the questions in number order. The answers can come
@@ -679,7 +678,6 @@ function threadEntries(read: ReadonlyArray<Placed>) {
     }
   }
   return {
-    memories,
     notes,
     followUps,
     questions: [...questions].flatMap(([number, question]) => [
@@ -693,9 +691,29 @@ function threadEntries(read: ReadonlyArray<Placed>) {
 }
 
 function retoldParts(
-  { memories, notes, questions, followUps }: ReturnType<typeof threadEntries>,
+  { notes, questions, followUps }: ReturnType<typeof threadEntries>,
+  recorded: ReadonlyArray<Placed>,
   older: number,
 ) {
+  const memories: Array<PromptEntry> = []
+  for (const placed of recorded) {
+    const { stage, key, text } = membersOf(placed.event)
+    if (wasRemoved(placed.event)) {
+      memories.push({
+        texts: [person(`(a memory from ${stage} was removed)`)],
+        events: [],
+        threadLine: placed.position,
+      })
+      continue
+    }
+    memories.push({
+      texts: [
+        person(`Memory from ${stage}:`),
+        { text: `${key}: ${text}`, trust: 'agent' },
+      ],
+      events: [placedEvent(placed)],
+    })
+  }
   return [
     ...(memories.length === 0
       ? []
@@ -753,12 +771,12 @@ export const threadOfAttempt = Effect.fnUntraced(function* (
   const read = yield* structured(
     tx,
     task,
-    `e.type in (${threadTypes}, 'update.posted')
+    `e.type in (${threadTypes}, 'update.posted', 'memory.recorded', 'artifact.added')
      and (e.cursor = any($2::text[]) or e.position = any($3::bigint[])
           or (e.run = $4 and e.attempt = $5 and e.type in
-              ('question.asked', 'follow_up.added', 'update.posted'))
+              ('question.asked', 'follow_up.added', 'update.posted', 'artifact.added'))
           or e.position in (select unnest(thread_lines) from runs where id = $4)
-          or (e.position > $6 and (e.type = 'question.skipped' or
+          or (e.position > $6 and (e.type in ('question.skipped', 'memory.recorded') or
               (e.type = 'question.answered' and e.removed))))`,
     [membersOf(spec.event).events, handed, run, attempt, spec.position],
   )
@@ -768,6 +786,7 @@ export const threadOfAttempt = Effect.fnUntraced(function* (
   const visible: Placed[] = []
   for (const placed of read) {
     const { event, position } = placed
+    if (event.type === 'memory.recorded') continue
     if (
       position > spec.position &&
       !positions.has(position) &&
@@ -780,6 +799,27 @@ export const threadOfAttempt = Effect.fnUntraced(function* (
   const { notes, questions, followUps } = threadEntries(visible)
   const texts = (entry: PromptEntry) => entry.texts
   return {
+    files: visible.filter(isFile).map(({ event }) => {
+      const { stage, size, path } = membersOf(event)
+      const source = {
+        stage: String(stage),
+        trust: event.trust,
+        size: Number(size),
+      }
+      return wasRemoved(event)
+        ? { ...source, removed: true as const }
+        : { ...source, path: String(path) }
+    }),
+    memories: memoriesOf(
+      read,
+      ({ position, event }) => position < spec.position || event.run === run,
+    ).map(({ event }) => {
+      const { stage, key, text } = membersOf(event)
+      const source = { stage: String(stage), trust: event.trust }
+      return wasRemoved(event)
+        ? { ...source, removed: true as const }
+        : { ...source, key: String(key), text: String(text) }
+    }),
     notes: notes.flatMap(texts),
     questions: questions.flatMap(texts),
     followUps: followUps.flatMap(texts),

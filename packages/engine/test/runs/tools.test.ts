@@ -569,6 +569,121 @@ const claimedImplement = Effect.gen(function* () {
 
 describe('get_task', () => {
   it.effect(
+    'answers only the metadata of handed and attached files, even after removal',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt: plan } = yield* claimedPlan
+          yield* declaredFiles(task, [
+            { path: 'out/a', size: 12, digest: digestOf(1) },
+          ])
+          yield* submit(plan, { plan: 'Add GET /health.' })
+          yield* report(plan, { state: 'succeeded' })
+          const attempt = yield* claimed
+          yield* declaredFiles(task, [
+            { path: 'late', size: 23, digest: digestOf(2) },
+          ])
+          yield* attach(attempt, { url: 'https://a.example' })
+          yield* attach(
+            attempt,
+            { path: 'out/b', title: 'Private' },
+            { size: 0, digest: digestOf(3) },
+          )
+          const read = Effect.gen(function* () {
+            const reply = yield* call(attempt, 'get_task', {})
+            if (!('task' in reply)) return assert.fail('expected the task')
+            return reply.task.thread.files
+          })
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(yield* read, [
+            { stage: 'plan', trust: 'agent', path: 'out/a', size: 12 },
+            { stage: 'implement', trust: 'agent', path: 'out/b', size: 0 },
+          ])
+          assert.strictEqual(yield* countOf(task), before)
+          for (const event of yield* readThread(yield* Database, task)) {
+            if (
+              event.type === 'artifact.added' ||
+              (event.type === 'run.spec' && event.run === attempt.run)
+            ) {
+              yield* removePayload(task, event.cursor, 'A secret.', alice)
+            }
+          }
+          assert.deepStrictEqual(yield* read, [
+            { stage: 'plan', trust: 'agent', size: 12, removed: true },
+            { stage: 'implement', trust: 'agent', size: 0, removed: true },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps the memories handed at claim and the newest own write under a key',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt: plan } = yield* claimedPlan
+          yield* call(plan, 'remember', { key: 'port', text: '8080' })
+          yield* submit(plan, { plan: 'Add GET /health.' })
+          yield* report(plan, { state: 'succeeded' })
+          const attempt = yield* claimed
+          const port = (yield* readThread(yield* Database, task)).find(
+            (event) => event.type === 'memory.recorded',
+          )
+          // Model a concurrent writer replacing the memory after the claim.
+          yield* withTask(task, ({ append }) =>
+            append({
+              type: 'memory.recorded',
+              run: plan.run,
+              attempt: plan.attempt,
+              actor: planner,
+              trust: 'agent',
+              payload: {
+                stage: 'plan',
+                key: 'port',
+                text: '9090',
+                replaces: String(port?.cursor),
+              },
+            }),
+          )
+          for (const text of ['old', 'new']) {
+            yield* call(attempt, 'remember', { key: 'command', text })
+          }
+          const read = Effect.gen(function* () {
+            const reply = yield* call(attempt, 'get_task', {})
+            if (!('task' in reply)) return assert.fail('expected the task')
+            return reply.task.thread.memories
+          })
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(yield* read, [
+            { stage: 'plan', trust: 'agent', key: 'port', text: '8080' },
+            { stage: 'implement', trust: 'agent', key: 'command', text: 'new' },
+          ])
+          assert.strictEqual(yield* countOf(task), before)
+          const newest = (yield* readThread(yield* Database, task)).at(-1)
+          // The new write replaces the unseen one, which replaced the port
+          // in the prompt. The attempt sees just its own value for the port.
+          yield* call(attempt, 'remember', { key: 'port', text: '3000' })
+          assert.deepStrictEqual(yield* read, [
+            { stage: 'implement', trust: 'agent', key: 'command', text: 'new' },
+            { stage: 'implement', trust: 'agent', key: 'port', text: '3000' },
+          ])
+          const replacement = (yield* readThread(yield* Database, task)).at(-1)
+          yield* removePayload(task, String(newest?.cursor), 'A secret.', alice)
+          yield* removePayload(
+            task,
+            String(replacement?.cursor),
+            'A secret.',
+            alice,
+          )
+          assert.deepStrictEqual(yield* read, [
+            { stage: 'implement', trust: 'agent', removed: true },
+            { stage: 'implement', trust: 'agent', removed: true },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
     'answers what the attempt wrote and only the steering it was handed',
     () =>
       withStore(() =>
@@ -611,6 +726,8 @@ describe('get_task', () => {
             { text: 'docs: Write docs', trust: 'agent' },
           ] as const
           assert.deepStrictEqual(yield* read, {
+            memories: [],
+            files: [],
             notes: update,
             questions: [...port, open, ...host, open],
             followUps,
@@ -622,6 +739,8 @@ describe('get_task', () => {
           })
           const before = yield* countOf(task)
           assert.deepStrictEqual(yield* read, {
+            memories: [],
+            files: [],
             notes: [
               ...update,
               { text: 'Comment from alice:', trust: 'external' },
@@ -670,7 +789,13 @@ describe('get_task', () => {
               body: { text: 'GET /health answers 200.', trust: 'person' },
               labels: { values: ['agent'], trust: 'person' },
               stage: 'implement',
-              thread: { notes: [], questions: [], followUps: [] },
+              thread: {
+                memories: [],
+                files: [],
+                notes: [],
+                questions: [],
+                followUps: [],
+              },
               results: {
                 plan: { value: { plan: 'Add GET /health.' }, trust: 'agent' },
               },
@@ -727,7 +852,13 @@ describe('get_task', () => {
               body: { text: '', trust: 'person' },
               labels: { values: ['agent'], trust: 'person' },
               stage: 'implement',
-              thread: { notes: [], questions: [], followUps: [] },
+              thread: {
+                memories: [],
+                files: [],
+                notes: [],
+                questions: [],
+                followUps: [],
+              },
               results: {},
               removed: { title: true, body: true, results: ['plan'] },
             },

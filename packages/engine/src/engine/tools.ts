@@ -55,6 +55,19 @@ export interface TaskView {
   /** The stage at which the task stands, or nothing before its first. */
   readonly stage: string | null
   readonly thread: {
+    readonly files: ReadonlyArray<
+      {
+        readonly stage: string
+        readonly trust: Trust
+        readonly size: number
+      } & ({ readonly path: string } | { readonly removed: true })
+    >
+    readonly memories: ReadonlyArray<
+      { readonly stage: string; readonly trust: Trust } & (
+        | { readonly key: string; readonly text: string }
+        | { readonly removed: true }
+      )
+    >
     readonly notes: ReadonlyArray<PromptText>
     readonly questions: ReadonlyArray<PromptText>
     readonly followUps: ReadonlyArray<PromptText>
