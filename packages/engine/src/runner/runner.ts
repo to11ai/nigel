@@ -831,9 +831,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               redirecting.closeUnsafe()
               redirected = undefined
               if (!ended || Option.isNone(ended)) {
-                forced = true
-                kept = false
-                return failed('interrupt_timeout')
+                return {
+                  state: 'redirectFailed',
+                  interrupted: adapter.capabilities.interrupt,
+                } as const
               }
               // Settle old replies before clearing the result and question.
               yield* clock.drained.await
@@ -1313,12 +1314,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   )
   if (afterResult)
     yield* notice('The agent worked on after its result and was stopped.')
-  if (forced)
-    yield* notice(
-      'The turn did not end after the interrupt. The runner ended the harness process.',
-    )
+  const forcedEnd =
+    'The turn did not end after the interrupt. The runner ended the harness process.'
+  if (outcome.state === 'redirectFailed') {
+    const reason = outcome.interrupted
+      ? forcedEnd
+      : 'The harness cannot be interrupted.'
+    yield* notice(`${reason} The run starts again with the redirect.`)
+  } else if (forced) yield* notice(forcedEnd)
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
+  if (outcome.state === 'redirectFailed') return 'giveBack' as const
   if (kept) return { state: 'succeeded' } as const
   if (expired === 'stop' && forced) return failed('interrupt_timeout')
   if (expired === 'stop' || outcome.state === 'giveBack')

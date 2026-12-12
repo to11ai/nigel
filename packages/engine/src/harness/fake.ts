@@ -82,6 +82,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
     readonly injectMidTurn?: boolean
+    readonly interrupt?: boolean
     readonly subAgents?: boolean
     readonly delivery?: (
       key: string,
@@ -432,7 +433,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       capabilities: {
         resume: false,
         injectMidTurn: options.injectMidTurn ?? false,
-        interrupt: true,
+        interrupt: options.interrupt ?? true,
         permissionRequests: true,
         usage: true,
         isolatedSettings: true,
