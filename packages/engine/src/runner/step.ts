@@ -368,20 +368,20 @@ export const textStream = (masker: Masker): TextStream => {
   }
 }
 
-/** The command of `setup.output`, its phase and its stream. */
+/** Only setup and start carry a phase. */
 export type OutputOf = Omit<
-  Extract<PayloadOf<'setup.output'>, { readonly text: string }>,
+  Extract<PayloadOf<'action.output'>, { readonly text: string }>,
   'text'
->
+> & { readonly phase?: 'setup' | 'start' }
 
-/** A stream of output that the step makes `setup.output` events of. */
+/** A stream of command output. */
 export interface OutputStream {
   readonly read: (bytes: Uint8Array) => ReadonlyArray<SafeEvent>
   readonly end: () => ReadonlyArray<SafeEvent>
 }
 
 /**
- * The output of a `setup` or a `start` command as `setup.output` events of
+ * The output of a command as `setup.output` or `action.output` events of
  * at most `defaults.runner.outputBytes` of text each. A read that gives no
  * text makes none.
  */
@@ -399,7 +399,10 @@ export const outputStream = (masker: Masker, of: OutputOf): OutputStream => {
     text === ''
       ? []
       : pieces(text, limit).map((piece) =>
-          made('setup.output', { ...named, text: piece }),
+          made(of.phase ? 'setup.output' : 'action.output', {
+            ...named,
+            text: piece,
+          }),
         )
   return {
     read: (input) => eventsOf(stream.read(input)),
@@ -564,9 +567,15 @@ export const toolCall = (masker: Masker, call: PayloadOf<'tool.call'>) => {
 export const toolArguments = (
   masker: Masker,
   value: unknown,
-): Result.Result<SafeArguments, CanonicalError> => {
+): Result.Result<SafeArguments, CanonicalError> =>
+  Result.map(
+    safeJson(masker, value),
+    (changed) => ({ arguments: changed }) as SafeArguments,
+  )
+
+export const safeJson = (masker: Masker, value: unknown) => {
   const changed = eachText(value, (text) => safe(masker, text))
   return changed === tooDeepMark
     ? Result.fail(new CanonicalError({ at: '', message: tooDeep }))
-    : Result.succeed({ arguments: changed } as SafeArguments)
+    : Result.succeed(changed)
 }
