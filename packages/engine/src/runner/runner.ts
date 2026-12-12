@@ -27,6 +27,7 @@ import type { SteeringMessage } from '../runs/heartbeat.ts'
 import type { FailureReason } from '../runs/reasons.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
+import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
 import { Secrets } from './secrets.ts'
@@ -39,6 +40,7 @@ import {
   toolArguments,
 } from './step.ts'
 import { listedTools, ToolServer } from './tools.ts'
+import { Transcripts } from './transcripts.ts'
 
 const stopped = {
   rate_limit: 'could_not_run',
@@ -125,6 +127,10 @@ interface Held {
   run: string
   attempt: number
   ended: Deferred.Deferred<void>
+  transcript?: {
+    bytes: Effect.Effect<Stream.Stream<Uint8Array>>
+    missing: ReturnType<RunnerApi['Service']['append']>
+  }
   ready?: number
   stopped?: number
   idle?: number
@@ -187,6 +193,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     else values.set(name, value)
   }
   const masker = maskerOf(values.values())
+  const attemptScope = yield* Effect.scope
   const notice = (text: string) =>
     append(harnessNotice(masker, text).slice(0, 1))
   const fault = (text: string, reason: FailureReason = 'could_not_run') =>
@@ -435,21 +442,44 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         ),
       )
       const { model } = spec.harness
-      const start = Effect.gen(function* () {
-        const session = yield* adapter.start(
-          {
-            sandbox,
-            instructions: spec.instructions,
-            delegation: spec.delegation,
-            ...(model !== undefined && { model }),
-            env: env(runSecrets),
-            tools,
-          },
+      const abandonedSession = yield* Deferred.make<void>()
+      const open = adapter.start(
+        {
+          sandbox,
+          instructions: spec.instructions,
+          delegation: spec.delegation,
+          ...(model !== undefined && { model }),
+          env: env(runSecrets),
+          tools,
+        },
+        Effect.andThen(
+          Deferred.succeed(abandonedSession, undefined),
           abandoned('session'),
-        )
-        if (adapter.engineTools === 'http') yield* tools.connected
-        return session
-      })
+        ),
+      )
+      // A timeout or engine end can interrupt startup and connection, but
+      // must not lose the reader once the adapter has returned a session.
+      const start = Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const session = yield* restore(open)
+          const raw = Stream.interruptWhen(
+            session.raw,
+            Deferred.await(abandonedSession),
+          )
+          const reader = yield* Effect.forkIn(
+            captureTranscript(raw, masker),
+            attemptScope,
+          )
+          held.transcript = {
+            bytes: Fiber.join(reader),
+            missing: Effect.suspend(() =>
+              notice('Could not store the raw transcript of this attempt.'),
+            ),
+          }
+          if (adapter.engineTools === 'http') yield* restore(tools.connected)
+          return session
+        }),
+      )
       const session = yield* Effect.timeout(start, startMs)
       yield* append([yield* listedTools(masker, tools)])
       let sends = 0
@@ -876,6 +906,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
   places: number = defaults.runner.places,
 ) {
   const api = yield* RunnerApi
+  const transcripts = yield* Transcripts
   const { providers } = yield* SandboxProviders
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
@@ -922,21 +953,50 @@ export const startRunner = Effect.fn('startRunner')(function* (
     }
     held.add(one)
     yield* Effect.gen(function* () {
-      const outcome = yield* Effect.raceFirst(
+      let outcome = yield* Effect.raceFirst(
         attemptWork(one, spec, environment),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis
       const report = beat(one, one.stopped)
+      const remove = transcripts.delete({ run, attempt }).pipe(
+        Effect.catch(() =>
+          Effect.logError('Could not delete raw transcript', {
+            run,
+            attempt,
+          }),
+        ),
+      )
+      if (one.transcript) {
+        const { missing, bytes } = one.transcript
+        delete one.transcript
+        if (
+          yield* Effect.isFailure(
+            transcripts.put({ run, attempt }, yield* bytes),
+          )
+        ) {
+          yield* remove
+          if (outcome) {
+            const sent = yield* Effect.result(missing)
+            if (Result.isFailure(sent)) {
+              if (sent.failure._tag !== 'AttemptRefusedError')
+                return yield* sent.failure
+              outcome = undefined
+            }
+          }
+        }
+      }
       // A short turn can end before the next scheduled heartbeat.
       if (outcome && one.confirmed.length) {
         const [reply] = yield* api.heartbeat({
           attempts: [{ ...report, confirmed: one.confirmed.slice() }],
         })
-        if (!reply?.alive) return yield* api.confirm(report)
+        if (!reply?.alive) outcome = undefined
       }
-      yield* reportAttempt(api, report, outcome ?? 'confirm')
+      const reply = yield* reportAttempt(api, report, outcome ?? 'confirm')
+      if (reply && 'keep' in reply && !reply.keep) yield* remove
     }).pipe(
+      Effect.scoped,
       Effect.catch((fault) =>
         Effect.logError('An attempt stopped before its report', {
           run,

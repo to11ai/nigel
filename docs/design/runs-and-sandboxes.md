@@ -41,6 +41,10 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 
 ## Runs, runners and workspaces
 
+**The order of an end**
+
+The runner sends the events it holds, ends the session and then the sandbox, and appends a notice for each cleanup it gave up. It stores the [raw transcript](tasks-and-process.md#tasks-and-the-thread) before it reports the end, gives the attempt back, pauses it or confirms an end by the engine. **Why before the report.** Once the runner lets go, the control loop can delete an unwanted object. A later write would put removed text back. When the confirmation says the transcript is unwanted, the runner deletes it too. An attempt the engine already ended can only confirm: the runner logs cleanup faults and cannot append a notice to that attempt.
+
 **Runs and leases**
 
 - Entering a stage queues a run. The run names an environment.
