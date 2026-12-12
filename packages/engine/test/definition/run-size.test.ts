@@ -104,6 +104,7 @@ describe('what a stage gives its run', () => {
                   env: {},
                   given: {
                     agent: '',
+                    delegation: false,
                     prompt: '',
                     instructions: '',
                     harness: { type: '' },
@@ -268,6 +269,19 @@ describe('what a stage gives its run', () => {
       expect.objectContaining({ path: '/process/stages/plan' }),
     ])
     expect(await limits(process, withEnvironment(2_073_098))).toEqual([])
+    // An existing v1 agent near the limit keeps its allowance. A new
+    // policy reserves the longest decision, `,"delegation":false`.
+    const near = withEnvironment(2_073_764)
+    expect(await limits(process, near)).toEqual([])
+    expect(
+      await limits(process, {
+        ...near,
+        'agents/planner.md': planner.replace(
+          'harness:',
+          'capabilities: {}\nharness:',
+        ),
+      }),
+    ).toEqual([expect.objectContaining({ path: '/process/stages/plan' })])
   })
 
   test('counts the events of the newest 100 blocks of the output of each action stage for an agent stage', async () => {

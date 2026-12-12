@@ -52,11 +52,13 @@ interface HarnessAdapter {
                   permissionRequests: boolean; usage: boolean;
                   isolatedSettings: boolean; modelRoute: boolean; clientTools: boolean;
                   backgroundList: boolean;     // it reports what still runs in the background
-                  compaction: boolean }        // it reports when it shortens the context
+                  compaction: boolean;         // it reports when it shortens the context
+                  subAgents: boolean }        // qualified for native delegation
   start(spec: SessionSpec): Effect<Session, HarnessStartError, Scope>
 }
 interface SessionSpec {
   sandbox: Sandbox
+  delegation: boolean                       // the decision for this attempt
   instructions: string
   model?: string
   env: Readonly<Record<string, string>>     // the whole environment of the harness
@@ -108,6 +110,8 @@ The adapter starts the harness in a mode where it asks for permission, so the en
 **A harness is not trusted.** Inside, a harness runs next to the code of the task, so every message from it is data from a sandbox. The runner serves the engine tools to it and nothing else, in both versions of the protocol: no file of the runner and no terminal. From 0.2 the kit lets a scripted harness ask for a file of the runner and for a terminal, and call a file tool that the runner serves with a path and with a link that leave the work sandbox. Each must fail.
 
 A capability is true only when it works. The engine decides from the capabilities what it does, and it never calls a method to find out. The conformance kit fails an adapter that declares more than it can do.
+
+`subAgents` stays false for real adapters until the installed combination passes the delegation contract. A protocol declaration alone does not qualify it. A helper works inside its parent's attempt and gets no run or lease of its own.
 
 Three capabilities say what a harness can be trusted with (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)):
 

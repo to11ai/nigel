@@ -849,7 +849,9 @@ it.effect(
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { sessions, sandboxes } = yield* runWithFakes([submit])
+        const { sessions, sandboxes } = yield* runWithFakes([submit], {
+          harness: { subAgents: true },
+        })
         const task = yield* untilTask(id, (t) => t.state === 'finished')
         assert.strictEqual(task.runs[run]?.state, 'succeeded')
         assert.deepInclude(sandboxes[0], {
@@ -859,11 +861,14 @@ it.effect(
         })
         const events = yield* eventsOf(id)
         const spec = events.find((e) => e.type === 'run.spec')?.payload as {
+          delegation: boolean
           prompt: { digest: string }
           harness: { versions: string[] }
         }
         assert.deepStrictEqual(spec.harness.versions, ['1.2.3'])
+        assert.deepInclude(spec, { delegation: true })
         assert.deepInclude(sessions[0], {
+          delegation: true,
           ended: true,
           keys: [`${run}:1:message:1`],
           messages: [
