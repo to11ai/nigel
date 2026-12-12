@@ -177,7 +177,7 @@ export const claimRun = runnerInput(
             yield* tx.query(
               `update runs set state = 'running', holder = $2, deadline = $3,
                     usage = $4, reported_ms = 0, graces = 0, next_try = null,
-                    messages = 0, time_limit_of = $5
+                    messages = 0, time_limit_of = $5, thread_lines = $6
               where id = $1`,
               [
                 run.id,
@@ -185,6 +185,7 @@ export const claimRun = runnerInput(
                 DateTime.toDate(DateTime.add(at, { milliseconds: leaseMs })),
                 JSON.stringify(noUsage),
                 built.spec.timeLimitOf,
+                built.threadLines,
               ],
             )
             yield* append({

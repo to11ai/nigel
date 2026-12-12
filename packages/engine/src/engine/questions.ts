@@ -357,7 +357,7 @@ const tellAnswers = Effect.fnUntraced(function* (
     if (answered !== undefined) named.push(answered.position)
   }
   if (redirect) texts.push(...redirect.texts)
-  const answers = named.sort((a, b) => a - b)
+  const answers = { events: named.sort((a, b) => a - b), questions: numbers }
   yield* addSteering(
     context,
     run,

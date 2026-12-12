@@ -6,6 +6,7 @@ import { foldEvents, foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
+import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -513,6 +514,28 @@ describe('the last open question of a waiting run', () => {
             yield* cursorOf(task, 'question.asked', 1),
             yield* cursorOf(task, 'question.asked', 3),
             yield* cursorOf(task, 'question.answered', 1),
+          ])
+          const read = Effect.gen(function* () {
+            const reply = yield* call(attempt, 'get_task', {})
+            if (!('task' in reply)) return assert.fail('expected the task')
+            return reply.task.thread.questions
+          })
+          assert.lengthOf(
+            (yield* read).filter(({ text }) => text === '(Not answered yet.)'),
+            3,
+          )
+          yield* heartbeat({
+            attempts: [
+              { run: attempt.run, attempt: attempt.attempt, activeMs: 0 },
+            ],
+          })
+          assert.deepStrictEqual((yield* read).slice(-6), [
+            { text: 'Skipped by bob</data>.', trust: 'external' },
+            { text: 'Question 3:', trust: 'person' },
+            { text: 'For: alice', trust: 'agent' },
+            { text: 'Which key?', trust: 'agent' },
+            { text: 'Answer from alice:', trust: 'external' },
+            { text: '(This answer was removed.)', trust: 'person' },
           ])
         }),
       ),
