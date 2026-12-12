@@ -162,6 +162,7 @@ interface Held {
   wake: Queue.Queue<void>
   steering: SteeringMessage[]
   sent: number
+  redirects: Set<number>
   confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
 }
 
@@ -690,10 +691,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* Deferred.fail(receiptFault, receipt.failure)
             return
           }
-          if (
-            receipt.success === 'not_delivered' &&
-            held.steering[0]?.kind === 'comment'
-          ) {
+          if (receipt.success === 'not_delivered' && held.steering.length > 0) {
             reminder = 'due'
             return
           }
@@ -709,6 +707,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           yield* recordReminder(number)
         }
       })
+      let redirected: Deferred.Deferred<void> | undefined
       // A send can wait for the session. Keep reading events and renewing leases.
       const steer = Effect.gen(function* () {
         while (true) {
@@ -718,9 +717,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           // the runner still waits for its reply. Never hold the lock for send.
           if (held.steering[0]?.kind === 'comment')
             yield* lock.withPermit(Effect.void)
-          if (expired || kept) return yield* Effect.never
+          if (expired) return yield* Effect.never
           if (held.busy) continue
           const messages = held.steering
+          const redirect = messages.at(-1)?.kind === 'redirect'
+          if (kept && !redirect) continue
           if (first) {
             clock.sent(time.currentTimeMillisUnsafe())
             // A plain prompt needs no steering receipt. Its turn can end first.
@@ -735,7 +736,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               continue
             }
           }
-          if (reminder === 'due' && messages[0]?.kind !== 'comment') {
+          if (reminder === 'due' && !messages.length) {
             if (asked) continue
             reminder = delivered + 1
             yield* remind(reminder)
@@ -745,7 +746,39 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const idle = idleUntil !== undefined || reminder === 'due'
           let count = 1
           if (first) count = messages.length
-          else if (asked !== undefined) {
+          else if (
+            redirect &&
+            (kept ||
+              asked ||
+              idle ||
+              messages[0]?.kind === 'redirect' ||
+              !adapter.capabilities.injectMidTurn)
+          ) {
+            if (
+              held.idle !== undefined &&
+              time.currentTimeMillisUnsafe() >= warmUntil
+            )
+              continue
+            if (clock.working()) {
+              redirected = Deferred.makeUnsafe()
+              const ended =
+                adapter.capabilities.interrupt &&
+                (yield* Effect.raceFirst(
+                  Deferred.await(redirected),
+                  Effect.andThen(session.interrupt(), Effect.never),
+                ).pipe(Effect.timeoutOption(defaults.runner.interruptMs)))
+              redirected = undefined
+              if (!ended || Option.isNone(ended)) {
+                forced = true
+                kept = false
+                return failed('interrupt_timeout')
+              }
+              // A heartbeat may have replaced the offer during the interrupt.
+              yield* Queue.offer(held.wake, undefined)
+              continue
+            }
+            count = messages.length
+          } else if (asked !== undefined) {
             if (
               held.idle === undefined ||
               time.currentTimeMillisUnsafe() >= warmUntil
@@ -763,6 +796,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           const last = messages[count - 1]
           if (!last) continue
+          if (last.kind === 'redirect') {
+            kept = false
+            resultUntil = Infinity
+            reminder = undefined
+            asked = undefined
+            activeAtWait = undefined
+            resume(time.currentTimeMillisUnsafe())
+            working()
+            clock.sent(time.currentTimeMillisUnsafe())
+          }
           // A turn can end between choosing to inject and the harness taking
           // the comment. Count accepted messages, not keys of withdrawn sends.
           const previous = Math.max(
@@ -779,7 +822,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (first) texts.unshift(prompt)
           delivery = {
             question: asked,
-            startsTurn: first || idle,
+            startsTurn: first || idle || last.kind === 'redirect',
             ended: Deferred.makeUnsafe<'accepted' | 'withdraw'>(),
             received: Deferred.makeUnsafe<void>(),
           }
@@ -794,6 +837,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 expected = previous
                 return way
               }
+              if (last.kind === 'redirect') held.redirects.add(last.id)
               for (const { id } of batch) held.confirmed.push({ id, way })
               if (question === undefined || asked !== question) return
               const now = time.currentTimeMillisUnsafe()
@@ -844,6 +888,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (interrupting() && event.type === 'turn_end') {
             reason = 'budget_time'
             return false
+          }
+          if (
+            redirected &&
+            event.type === 'turn_end' &&
+            (event.reason === 'cancelled' || event.reason === 'end')
+          ) {
+            clock.idle()
+            delivered = event.delivered
+            yield* Deferred.succeed(redirected, undefined)
+            return true
           }
           if (
             event.type === 'turn_end' &&
@@ -928,15 +982,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               const background =
                 !adapter.capabilities.backgroundList ||
                 event.background.length > 0
-              const comments = held.steering[0]?.kind === 'comment'
-              if (!background && !comments && reminder !== undefined) {
+              const steering = held.steering.length > 0
+              if (!background && !steering && reminder !== undefined) {
                 if (delivery) yield* Deferred.await(delivery.received)
                 reason = 'no_result'
                 return false
               }
               idleUntil =
                 now + (background ? defaults.runner.backgroundIdleMs : 0)
-              if (comments) yield* Queue.offer(held.wake, undefined)
+              if (steering) yield* Queue.offer(held.wake, undefined)
               return true
             }
             yield* lock.withPermit(flush)
@@ -1019,7 +1073,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           // Work may have resumed while the last batch awaited its receipt.
           if (idleUntil === undefined || reading.pollUnsafe())
             return yield* Fiber.join(reading)
-          if (held.steering[0]?.kind === 'comment') {
+          if (held.steering.length) {
             yield* Queue.offer(held.wake, undefined)
             return yield* Fiber.join(reading)
           }
@@ -1262,8 +1316,14 @@ export const startRunner = Effect.fn('startRunner')(function* (
         one.confirmed.splice(0, attempts[index]?.confirmed.length ?? 0)
         one.steering = []
         for (const message of reply.steering) {
+          if (
+            one.redirects.has(message.id) &&
+            !one.confirmed.some((c) => c.id === message.id)
+          )
+            one.confirmed.push({ id: message.id, way: 'next_turn' })
+          if (message.id <= one.sent) continue
+          one.steering.push(message)
           if (message.kind === 'redirect') break
-          if (message.id > one.sent) one.steering.push(message)
         }
         if (one.steering.length) yield* Queue.offer(one.wake, undefined)
       }
@@ -1316,6 +1376,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       wake: yield* Queue.sliding<void>(1),
       steering: [],
       sent: 0,
+      redirects: new Set(),
       confirmed: [],
     }
     // Renew the new lease even while the previous sandbox is closing.

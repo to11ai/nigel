@@ -7,6 +7,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import {
@@ -49,37 +50,54 @@ const submit = {
   args: { result: {} },
 } as const
 
-it.effect('a comment during setup follows the skills in the first prompt', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { project } = yield* applyFiles({
-        ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
-        'skills/lint/SKILL.md': 'Check style.',
-      })
-      const { id } = yield* createTask(newTask(project))
-      const { sessions, sandboxes } = yield* runWithFakes([submit], {
-        answer: () => ({ takes: 3000 }),
-      })
-      yield* untilTask(id, () => sandboxes.length > 0)
-      yield* commentTask({
-        task: id,
-        writer: 'person',
-        actor: alice,
-        text: 'Check spacing.',
-      })
-      yield* untilTask(id, (t) => t.state === 'finished')
-      assert.lengthOf(sessions[0]?.messages ?? [], 1)
-      assert.match(
-        sessions[0]?.messages[0] ?? '',
-        /# Skills[\s\S]+the stage wins\.\n\nComment from alice:\n\nCheck spacing\.$/,
-      )
-      assert.deepStrictEqual(
-        (yield* eventsOf(id)).find((e) => e.type === 'steering.delivered')
-          ?.payload,
-        { messages: [{ id: 1, kind: 'comment', way: 'next_turn' }] },
-      )
-    }),
-  ),
+it.effect(
+  'a comment and redirect during setup follow the skills in the first prompt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles({
+          ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
+          'skills/lint/SKILL.md': 'Check style.',
+        })
+        const { id } = yield* createTask(newTask(project))
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [{ type: 'wait', duration: 2000 }, submit],
+          {
+            answer: () => ({ takes: 3000 }),
+          },
+        )
+        yield* untilTask(id, () => sandboxes.length > 0)
+        yield* commentTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Check spacing.',
+        })
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Use tabs.',
+        })
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(sessions[0]?.interrupts, 0)
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        assert.match(
+          sessions[0]?.messages[0] ?? '',
+          /# Skills[\s\S]+the stage wins\.\n\nComment from alice:\n\nCheck spacing\.\n\nRedirect from alice:\n\nUse tabs\.$/,
+        )
+        assert.deepStrictEqual(
+          (yield* eventsOf(id)).find((e) => e.type === 'steering.delivered')
+            ?.payload,
+          {
+            messages: [
+              { id: 1, kind: 'comment', way: 'next_turn' },
+              { id: 2, kind: 'redirect', way: 'next_turn' },
+            ],
+          },
+        )
+      }),
+    ),
 )
 
 it.effect(

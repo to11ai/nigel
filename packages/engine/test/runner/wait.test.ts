@@ -174,6 +174,126 @@ const comment = (task: string, text: string) =>
   commentTask({ task, writer: 'person', actor: alice, text })
 
 it.effect(
+  'a repeated redirect waits for the interrupted turn once and confirms again',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        const form = yield* inProcess
+        let repeat = true
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [{ type: 'hang' }]
+              : [{ type: 'wait', duration: 4000 }, submit],
+          {
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.tap(session.events, (event) =>
+                    event.type === 'turn_end' && event.reason === 'cancelled'
+                      ? Effect.sleep(2000)
+                      : Effect.void,
+                  ),
+                })),
+            }),
+            overrides: {
+              heartbeat: (beat) => {
+                if (repeat && beat.attempts[0]?.confirmed?.length) {
+                  repeat = false
+                  return form.heartbeat({
+                    attempts: beat.attempts.map((a) => ({
+                      ...a,
+                      confirmed: [],
+                    })),
+                  })
+                }
+                return form.heartbeat(beat)
+              },
+            },
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Change direction.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* TestClock.adjust(1000)
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.deepStrictEqual(
+          beats.flatMap((b) => b.attempts[0]?.confirmed ?? []),
+          [
+            { id: 1, way: 'next_turn' },
+            { id: 1, way: 'next_turn' },
+          ],
+        )
+        assert.lengthOf(
+          (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
+          1,
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'a redirect interrupts the reminder and replaces its kept result',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) => {
+            if (turn === 2) return [submit, { type: 'hang' }]
+            if (turn === 3) return [{ type: 'wait', duration: 3000 }]
+            return turn === 4 ? [submit] : []
+          },
+          { injectMidTurn: true },
+        )
+        yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        yield* comment(id, 'Keep it small.')
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Start over.',
+        })
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(task.runs[run]?.state, 'succeeded')
+        assert.lengthOf(sessions, 1)
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.deepStrictEqual(sessions[0]?.joined, [])
+        const messages = sessions[0]?.messages
+        assert.lengthOf(messages ?? [], 4)
+        assert.strictEqual(
+          messages?.[2],
+          'Comment from alice:\n\nKeep it small.\n\nRedirect from alice:\n\nStart over.',
+        )
+        assert.strictEqual(messages?.[3], messages?.[1])
+        assert.isTrue(beats.some((b) => b.steering.length === 2))
+        assert.deepStrictEqual(
+          (yield* eventsOf(id)).find((e) => e.type === 'steering.delivered')
+            ?.payload,
+          {
+            messages: [
+              { id: 1, kind: 'comment', way: 'next_turn' },
+              { id: 2, kind: 'redirect', way: 'next_turn' },
+            ],
+          },
+        )
+      }),
+    ),
+)
+
+it.effect(
   'comments join a turn one receipt at a time and stop at a kept result',
   () =>
     withStore(() =>
@@ -1480,6 +1600,65 @@ it.effect(
     ),
 )
 
+it.effect.each([false, true])(
+  'a redirect ends a wait with held comments (restart: %s)',
+  (restart) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting } = yield* asking()
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  ask,
+                  { type: 'idle', background: ['build'], after: 2000 },
+                  { type: 'say', text: 'Restarted.' },
+                  { type: 'hang' },
+                ]
+              : [{ type: 'wait', duration: 5000 }, submit],
+          { injectMidTurn: true, ackDelay: 2500 },
+        )
+        yield* waiting
+        if (restart) yield* untilTask(id, () => beats.length >= 4)
+        yield* comment(id, 'Hold this.')
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change direction.',
+        })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        const sent = yield* Clock.currentTimeMillis
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5000)
+        assert.lengthOf(sessions, 1)
+        assert.strictEqual(sessions[0]?.interrupts, restart ? 1 : 0)
+        const redirect = beats
+          .flatMap((b) => b.steering)
+          .find((m) => m.kind === 'redirect')
+        assert.strictEqual(
+          sessions[0]?.messages[1],
+          `Comment from alice:\n\nHold this.\n\n${redirect?.text}`,
+        )
+        assert.isAtLeast(
+          (beats.find((b) => b.attempts[0]?.confirmed?.length)?.at ?? 0) - sent,
+          2400,
+        )
+        assert.deepStrictEqual(
+          (yield* eventsOf(id)).find((e) => e.type === 'steering.delivered')
+            ?.payload,
+          {
+            messages: [
+              { id: 1, kind: 'comment', way: 'next_turn' },
+              { id: 2, kind: 'redirect', way: 'next_turn' },
+            ],
+          },
+        )
+      }),
+    ),
+)
+
 it.effect(
   'repeated offers carry held comments once in front of the answers',
   () =>
@@ -1487,7 +1666,11 @@ it.effect(
       Effect.gen(function* () {
         const { id, run, waiting, answer } = yield* asking()
         const { sessions, beats } = yield* runWithFakes((turn) =>
-          turn === 1 ? [ask, { type: 'wait', duration: 4000 }] : [ask],
+          turn === 1
+            ? [ask, { type: 'wait', duration: 4000 }]
+            : turn === 2
+              ? [ask]
+              : [{ type: 'wait', duration: 2000 }, submit],
         )
         yield* waiting
         const by = { task: id, writer: 'person', actor: alice } as const
@@ -1495,12 +1678,9 @@ it.effect(
         yield* answer
         yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
         yield* redirectTask({ ...by, text: 'Change direction.' })
-        yield* untilTask(id, (t) => t.runs[run]?.state === 'running')
-        for (let i = 0; i < 30; i++) {
-          yield* TestClock.adjust(100)
-          yield* TestClock.withLive(Effect.sleep(5))
-        }
-        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        assert.lengthOf(sessions[0]?.messages ?? [], 3)
         const answers = beats
           .flatMap((b) => b.steering)
           .find((m) => m.kind === 'answers')
@@ -1516,6 +1696,7 @@ it.effect(
           [
             { id: 1, way: 'next_turn' },
             { id: 2, way: 'next_turn' },
+            { id: 3, way: 'next_turn' },
           ],
         )
       }),
