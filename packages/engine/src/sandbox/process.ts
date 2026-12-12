@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { PassThrough, type Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { Effect, Sink, Stream } from 'effect'
+import { defaults } from '../store/defaults.ts'
 import {
   type GuardRequest,
   type GuardResult,
@@ -27,7 +28,25 @@ function output(pipe: Readable) {
   pipe.on('error', (error) => buffer.destroy(error))
   pipe.once('close', () => buffer.end())
   pipe.pipe(buffer)
-  return Stream.fromAsyncIterable<Uint8Array, SandboxError>(buffer, pipeError)
+  const stream = Stream.fromAsyncIterable<Uint8Array, SandboxError>(
+    buffer,
+    pipeError,
+  )
+  // After the guard stops, copy the tail without waiting for a slow or
+  // absent reader. A process outside the group can still hold the pipe.
+  const drain = Effect.callback<void>((resume) => {
+    if (pipe.closed) return resume(Effect.void)
+    pipe.once('close', () => resume(Effect.void))
+    pipe.unpipe(buffer)
+    let remaining = defaults.local.drainBytes
+    pipe.on('data', (bytes: Buffer) => {
+      if (!buffer.destroyed) buffer.write(bytes.subarray(0, remaining))
+      remaining -= bytes.length
+      if (remaining <= 0) pipe.destroy()
+    })
+    pipe.resume()
+  })
+  return { stream, drain }
 }
 
 function groupExists(pid: number) {
@@ -138,18 +157,24 @@ export function guardedProcess(
   const stdin = Sink.forEach(write).pipe(
     Sink.ensuring(Effect.sync(() => input.end())),
   )
+  const out = output(stdout)
+  const error = output(stderr)
   const handle = {
     stdin,
-    stdout: output(stdout),
-    stderr: output(stderr),
+    stdout: out.stream,
+    stderr: error.stream,
     end,
   }
   const stop = Effect.gen(function* () {
     if (!control.destroyed) control.write('stop\n')
     yield* Effect.promise(() => closed.promise)
-    // A paused pipe cannot see EOF until someone reads it. Release its
-    // descriptor even if the caller abandoned the stream at scope exit.
     input.destroy()
+    yield* Effect.timeoutOption(
+      Effect.interruptible(
+        Effect.all([out.drain, error.drain], { concurrency: 'unbounded' }),
+      ),
+      killDelayMs,
+    )
     stdout.destroy()
     stderr.destroy()
     // SIGKILL ends the owner too. A descendant can still be exiting, but

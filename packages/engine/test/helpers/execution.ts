@@ -6,25 +6,42 @@ import type { HarnessAdapter } from '../../src/harness/types.ts'
 import { inProcess, RunnerApi, type RunnerForm } from '../../src/runner/api.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
+import { Secrets } from '../../src/runner/secrets.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import type { Batch } from '../../src/runs/append.ts'
 import type { Heartbeat } from '../../src/runs/heartbeat.ts'
-import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import {
+  type CommandAnswer,
+  fakeSandboxProvider,
+} from '../../src/sandbox/fake.ts'
 import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
 
 export const runWithFakes = Effect.fnUntraced(function* (
   steps: ReadonlyArray<Step>,
-  places?: number,
-  options: Partial<RunnerForm> & {
+  {
+    places,
+    answer,
+    overrides,
+    cleanup,
+    secrets = [
+      ['GITHUB_TOKEN', 'setup-value'],
+      ['ANTHROPIC_API_KEY', 'auth-value'],
+    ],
+    ...options
+  }: {
     harness?: Partial<Parameters<typeof fakeHarnessAdapter>[0]>
     adapter?: (fake: HarnessAdapter) => HarnessAdapter
     provider?: (fake: SandboxProvider) => SandboxProvider
     sandboxCleanup?: Effect.Effect<void>
     connected?: Effect.Effect<void>
     replyAfter?: Effect.Effect<void>
+    places?: number
+    overrides?: Partial<RunnerForm>
+    cleanup?: Effect.Effect<void>
+    answer?: (command: string) => CommandAnswer
+    secrets?: ReadonlyArray<readonly [string, string]>
   } = {},
-  cleanup?: Effect.Effect<void>,
 ) {
   const adapter = yield* fakeHarnessAdapter({
     name: 'claude-code',
@@ -36,11 +53,17 @@ export const runWithFakes = Effect.fnUntraced(function* (
   const provider = yield* fakeSandboxProvider({
     name: 'docker',
     ...(options.sandboxCleanup && { cleanup: options.sandboxCleanup }),
+    answer: ({ command }) => answer?.(command[2] ?? '') ?? {},
   })
-  const form = { ...(yield* inProcess), ...options }
+  const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number })[] = []
-  yield* startRunner('runner-1', places).pipe(
+  yield* startRunner(
+    'runner-1',
+    { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
+    places,
+  ).pipe(
+    Effect.provideService(Secrets, Secrets.fromList(secrets)),
     Effect.provideService(
       RunnerApi,
       RunnerApi.make({

@@ -19,6 +19,8 @@ import type { FailureReason } from '../runs/reasons.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
+import { Secrets } from './secrets.ts'
+import { runCommand } from './setup.ts'
 import {
   harnessNotice,
   maskerOf,
@@ -111,13 +113,15 @@ const beat = ({ run, attempt, ready, stopped }: Held, now: number) => ({
   activeMs: ready === undefined ? 0 : Math.max(0, (stopped ?? now) - ready),
 })
 
+type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
+
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
   spec: Claimed['spec'],
+  { PATH, LANG, TERM }: BaseEnvironment,
 ) {
   const { run, attempt } = held
   const api = yield* RunnerApi
-  const masker = maskerOf([])
   const key = `${run}:${attempt}`
   let batches = 0
   const append = (events: ReadonlyArray<SafeEvent>) =>
@@ -127,12 +131,29 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       key: `${key}:batch:${++batches}`,
       events,
     })
+  if (spec.kind === 'action') {
+    yield* append(
+      harnessNotice(maskerOf([]), 'This runner runs no action yet.'),
+    )
+    return failed('could_not_run')
+  }
+  const secrets = yield* Secrets
+  const agent = new Set(spec.secrets)
+  if (spec.harness.auth !== undefined) agent.add(spec.harness.auth)
+  const values = new Map<string, string>()
+  let missing: string | undefined
+  for (const name of new Set([...spec.environment.secrets, ...agent])) {
+    const value = yield* secrets.get(name)
+    if (value === undefined) missing ??= name
+    else values.set(name, value)
+  }
+  const masker = maskerOf(values.values())
   const notice = (text: string) =>
     append(harnessNotice(masker, text).slice(0, 1))
   const fault = (text: string, reason: FailureReason = 'could_not_run') =>
     Effect.as(notice(text), failed(reason))
-  if (spec.kind === 'action')
-    return yield* fault('This runner runs no action yet.')
+  if (missing !== undefined)
+    return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
   let kept = false
   const cleanup: string[] = []
   const abandoned = (resource: string) =>
@@ -158,7 +179,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       },
       abandoned('sandbox'),
     )
-    held.ready = yield* Clock.currentTimeMillis
+    const variables = Object.fromEntries(
+      spec.variables.map(({ name, value }) => [name, value]),
+    )
+    const env = (names: ReadonlySet<string>) => ({
+      PATH,
+      LANG,
+      TERM,
+      ...variables,
+      ...Object.fromEntries([...values].filter(([name]) => names.has(name))),
+      HOME: sandbox.home,
+      TMPDIR: sandbox.temp,
+    })
     const clock = turnClock()
     let calls = 0
     const pending: SafeEvent[] = []
@@ -174,7 +206,44 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         sending = undefined
       }
     })
+    const enqueue = Effect.fnUntraced(function* (
+      events: ReadonlyArray<SafeEvent>,
+    ) {
+      for (const item of events) {
+        pending.push(item)
+        if (pending.length === defaults.runner.batchEvents) yield* flush
+      }
+    }, lock.withPermit)
+    const prepare = Effect.gen(function* () {
+      for (const phase of ['setup', 'start'] as const) {
+        const environment = env(
+          new Set(phase === 'setup' ? spec.environment.secrets : []),
+        )
+        for (const command of spec.environment[phase]) {
+          const failure = yield* runCommand(
+            sandbox,
+            environment,
+            phase,
+            command,
+            masker,
+            enqueue,
+          )
+          if (failure) return failure
+        }
+      }
+      held.ready = yield* Clock.currentTimeMillis
+    })
     const drive = Effect.gen(function* () {
+      const failure = yield* Effect.raceFirst(
+        Effect.tap(prepare, () => lock.withPermit(flush)),
+        Effect.forever(
+          Effect.andThen(
+            Effect.sleep(defaults.runner.batchMs),
+            lock.withPermit(flush),
+          ),
+        ),
+      )
+      if (failure) return failed(failure)
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
@@ -224,7 +293,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             sandbox,
             instructions: spec.instructions,
             ...(model !== undefined && { model }),
-            env: { HOME: sandbox.home },
+            env: env(agent),
             tools,
           },
           abandoned('session'),
@@ -250,16 +319,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           if (event.type === 'permission')
             yield* session.decidePermission(event.id, 'deny')
-          else
-            yield* lock.withPermit(
-              Effect.gen(function* () {
-                for (const item of sessionEvents(masker, event)) {
-                  pending.push(item)
-                  if (pending.length === defaults.runner.batchEvents)
-                    yield* flush
-                }
-              }),
-            )
+          else yield* enqueue(sessionEvents(masker, event))
           return true
         }),
       )
@@ -365,6 +425,7 @@ export function reportAttempt(
 
 export const startRunner = Effect.fn('startRunner')(function* (
   runner: string,
+  environment: BaseEnvironment,
   places: number = defaults.runner.places,
 ) {
   const api = yield* RunnerApi
@@ -397,7 +458,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
     held.add(one)
     yield* Effect.gen(function* () {
       const outcome = yield* Effect.raceFirst(
-        attemptWork(one, spec),
+        attemptWork(one, spec, environment),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis

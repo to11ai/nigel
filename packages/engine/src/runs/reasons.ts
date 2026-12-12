@@ -6,6 +6,7 @@
 export const failureReasons = [
   'no_result',
   'result_invalid',
+  'secret_missing',
   'setup_failed',
   'setup_timeout',
   'harness_silent',
