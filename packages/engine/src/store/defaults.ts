@@ -26,7 +26,7 @@ const runs = {
 
 export const defaults = {
   plugins: { cleanupMs: 15_000 },
-  local: { warmMs: 7_200_000, killDelayMs: 5_000 },
+  local: { warmMs: 7_200_000, killDelayMs: 5_000, drainBytes: 1024 * 1024 },
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
   // The events in one page of a thread, the bytes of the canonical form of
@@ -85,6 +85,7 @@ export const defaults = {
     warmMs: 600_000,
     reminderMs: 300_000,
     claimMs: 1000,
+    setupMs: 30 * 60 * 1000,
     batchMs: 500,
     batchEvents: 50,
     maskedChars: 8,

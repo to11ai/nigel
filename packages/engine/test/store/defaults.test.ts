@@ -28,6 +28,9 @@ test('the runner and local provider use the warm periods of the table', () => {
   expect(
     defaultOf('Wait between SIGTERM and SIGKILL for a local process group'),
   ).toBe(`${defaults.local.killDelayMs / 1000} s`)
+  expect(defaultOf('Unread bytes drained per local pipe at cleanup')).toBe(
+    `${defaults.local.drainBytes / 1024 / 1024} MB`,
+  )
 })
 
 test('the page of a thread is the one of the table of default numbers', () => {
@@ -166,6 +169,9 @@ test('the events that a runner appends are limited as the table of default numbe
 })
 
 test('the runner uses the places and intervals of the table', () => {
+  expect(defaultOf('Timeout of a setup or start command')).toBe(
+    `${defaults.runner.setupMs / 60000} min`,
+  )
   const { places, heartbeatMs, claimMs, batchMs, batchEvents } = defaults.runner
   expect(defaultOf('Wait for a harness to take a reminder')).toBe(
     `${defaults.runner.reminderMs / 60_000} min`,

@@ -56,6 +56,87 @@ const submit = {
   args: { result: {} },
 } as const
 
+it.effect(
+  'a background turn before reminder delivery does not count as its reply',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const form = yield* inProcess
+        const { sessions, batches } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: 100 },
+                  { type: 'say', text: 'Built.' },
+                ]
+              : [submit],
+          {
+            overrides: {
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'harness.notice')
+                  ? Effect.delay(form.append(batch), 2000)
+                  : form.append(batch),
+            },
+          },
+        )
+        yield* untilTask(id, (task) => task.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.deepEqual(
+          batches.flatMap((b) => b.events.map((e) => e.type)).slice(-2),
+          ['harness.notice', 'agent.message'],
+        )
+      }),
+    ),
+)
+
+it.effect('warm expiry waits for the final batch of the asking turn', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run } = yield* asking('1s')
+      const form = yield* inProcess
+      yield* runWithFakes([ask, { type: 'say', text: 'Waiting.' }], {
+        overrides: {
+          append: (batch) =>
+            batch.events.some((e) => e.type === 'agent.message')
+              ? Effect.delay(form.append(batch), 2000)
+              : form.append(batch),
+        },
+      })
+      yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+      assert.include(
+        (yield* eventsOf(id)).map((e) => e.type),
+        'agent.message',
+      )
+    }),
+  ),
+)
+
+it.effect.each(['submit', 'ask'])(
+  'a delayed answer receipt preserves a fast %s',
+  (outcome) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking('4s')
+        yield* runWithFakes(
+          (turn) => (turn === 1 || outcome === 'ask' ? [ask] : [submit]),
+          { ackDelay: 1000 },
+        )
+        yield* waiting
+        yield* answer
+        yield* untilTask(id, (t) =>
+          outcome === 'submit'
+            ? t.state === 'finished'
+            : t.runs[run]?.state === 'paused',
+        )
+        assert.lengthOf(
+          (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
+          1,
+        )
+      }),
+    ),
+)
+
 it.effect.each(['blocked', 'refused'])(
   'a %s reminder releases the session for a retry',
   (failure) =>
@@ -63,7 +144,7 @@ it.effect.each(['blocked', 'refused'])(
       Effect.gen(function* () {
         const { id, run } = yield* asking()
         let sent = false
-        const { sessions } = yield* runWithFakes([], 1, undefined, undefined, {
+        const { sessions } = yield* runWithFakes([], {
           secondSend: Effect.suspend(() => {
             sent = true
             return failure === 'blocked'
@@ -98,15 +179,16 @@ it.effect(
             { type: 'wait', duration: 7000 },
             submit,
           ],
-          2,
           {
-            heartbeat: (beat) =>
-              Effect.map(form.heartbeat(beat), (replies) =>
-                replies.toReversed(),
-              ),
+            places: 2,
+            overrides: {
+              heartbeat: (beat) =>
+                Effect.map(form.heartbeat(beat), (replies) =>
+                  replies.toReversed(),
+                ),
+            },
+            injectMidTurn: true,
           },
-          undefined,
-          { injectMidTurn: true },
         )
         yield* a.waiting
         yield* b.waiting
@@ -144,9 +226,6 @@ it.effect.each(['blocked', 'refused'])(
                   { type: 'idle', background: ['build'], after: 100 },
                   { type: 'hang' },
                 ],
-          1,
-          undefined,
-          undefined,
           failure === 'refused'
             ? {
                 secondSend: Effect.delay(
@@ -323,11 +402,13 @@ it.effect(
               const { id, run, waiting, answer } = yield* asking('2s')
               const { sessions } = yield* runWithFakes(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
-                1,
-                yield* losing(yield* inProcess, [
-                  { call: 'heartbeat', when: 'before' },
-                  { call: 'heartbeat', when: 'before' },
-                ]),
+                {
+                  places: 1,
+                  overrides: yield* losing(yield* inProcess, [
+                    { call: 'heartbeat', when: 'before' },
+                    { call: 'heartbeat', when: 'before' },
+                  ]),
+                },
               )
               yield* waiting
               yield* answer
@@ -443,9 +524,6 @@ it.effect.each([
                   ask,
                   { type: 'idle', background: ['build'] },
                 ],
-          1,
-          undefined,
-          undefined,
           { warmPeriod: provider },
         )
         yield* waiting

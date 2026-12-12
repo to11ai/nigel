@@ -429,6 +429,20 @@ describe('an event is cut to its size', () => {
     }
   })
 
+  test('escaped output fits beside a command near the payload limit', () => {
+    const command = '\\'.repeat(1024 * 1024 - 8192)
+    const stream = outputStream(none, { ...setup, command })
+    const text = '\u0001'.repeat(outputBytes)
+    const events = [...stream.read(utf8(text)), ...stream.end()]
+    expectPieces(events.map(textOf), text, outputBytes)
+    for (const { payload } of events) {
+      expect(payload).toMatchObject({ command })
+      expect(bytesOf(JSON.stringify(payload))).toBeLessThanOrEqual(
+        defaults.thread.payload,
+      )
+    }
+  })
+
   test('an output event names its command, its phase and its stream', () => {
     expect(outputOf([utf8('added 3 packages')])).toEqual([
       {

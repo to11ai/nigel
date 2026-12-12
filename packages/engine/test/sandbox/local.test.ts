@@ -495,6 +495,37 @@ it.live(
 )
 
 it.live(
+  'a delayed reader gets the tail of a full pipe after command cleanup',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* localSandboxProvider({ root: yield* temporary })
+      const box = yield* provider.create({ id: 'tail' })
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const command = yield* Scope.provide(scope)(
+        box.spawn(
+          [
+            process.execPath,
+            '-e',
+            `process.stdout.write(Buffer.alloc(1024 * 1024)); console.log('last line')`,
+          ],
+          { env: {} },
+        ),
+      )
+      const [chunks, end] = yield* Effect.all(
+        [
+          Stream.runCollect(Stream.tap(command.stdout, () => Effect.sleep(50))),
+          Effect.ensuring(command.end, Scope.close(scope, Exit.void)),
+        ],
+        { concurrency: 'unbounded' },
+      )
+      assert.deepStrictEqual(end, { kind: 'exited', code: 0 })
+      const bytes = Buffer.concat(chunks)
+      assert.strictEqual(bytes.length, 1024 * 1024 + 10)
+      assert.strictEqual(bytes.subarray(-10).toString(), 'last line\n')
+    }),
+)
+
+it.live(
   'closing a scope does not require a reader for a full output pipe',
   () =>
     Effect.gen(function* () {
