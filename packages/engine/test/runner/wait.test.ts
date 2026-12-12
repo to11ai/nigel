@@ -411,6 +411,44 @@ it.effect.each([true, false])(
     ),
 )
 
+it.effect(
+  'idle updates during a queued comment show life without confirming delivery',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: '3 minutes' },
+                  { type: 'idle', background: ['build'] },
+                ]
+              : [{ type: 'wait', duration: 2000 }, submit],
+          {
+            harness: {
+              delivery: (_key, _text, session) =>
+                session.messages.length ? { insert } : {},
+            },
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Continue.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        yield* TestClock.adjust('6 minutes')
+        assert.isFalse(sessions[0]?.ended)
+        assert.notInclude(
+          (yield* eventsOf(id)).map((e) => e.type),
+          'steering.delivered',
+        )
+        yield* Deferred.succeed(insert, 'insert')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      }),
+    ),
+)
+
 it.effect.each([true, false])(
   'an empty idle update releases the reminder only with a known list (list: %s)',
   (backgroundList) =>

@@ -969,13 +969,31 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
           if (event.type === 'turn_end') {
+            if (interrupting()) {
+              reason = 'budget_time'
+              return false
+            }
             const previous = lastIdle
             lastIdle = event
+            if (
+              redirected &&
+              (event.reason === 'cancelled' || event.reason === 'end')
+            ) {
+              clock.idle()
+              delivered = event.delivered
+              yield* Deferred.succeed(redirected, undefined)
+              return true
+            }
             // A send can still be waiting for insertion when idle repeats.
             if (
               previous?.delivered === event.delivered &&
               previous.reason === event.reason
             ) {
+              // A pending send still has a silence clock, unlike an idle wait.
+              if (clock.working() && !(yield* clock.activity(event))) {
+                reason = 'harness_silent'
+                return false
+              }
               // An empty list can release the reminder, but ends no new turn.
               if (
                 idleUntil !== undefined &&
@@ -986,20 +1004,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               return true
             }
           } else if (resumesWork(event)) lastIdle = undefined
-          if (interrupting() && event.type === 'turn_end') {
-            reason = 'budget_time'
-            return false
-          }
-          if (
-            redirected &&
-            event.type === 'turn_end' &&
-            (event.reason === 'cancelled' || event.reason === 'end')
-          ) {
-            clock.idle()
-            delivered = event.delivered
-            yield* Deferred.succeed(redirected, undefined)
-            return true
-          }
           if (
             event.type === 'turn_end' &&
             event.reason === 'end' &&
