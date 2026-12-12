@@ -119,6 +119,10 @@ interface Held {
   ready?: number
   stopped?: number
   idle?: number
+  kept: boolean
+  busy?: 'claim' | 'send' | 'closing'
+  place: Deferred.Deferred<void>
+  released: Deferred.Deferred<void>
   wake: Queue.Queue<void>
   answers: SteeringMessage[]
   sent: number
@@ -189,7 +193,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     Effect.as(notice(text), failed(reason))
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
-  let kept = false
   const cleanup: string[] = []
   const abandoned = (resource: string) =>
     Effect.gen(function* () {
@@ -289,11 +292,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       if (failure) return failed(failure)
       const time = yield* Clock.Clock
-      let expired = false
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
-            if (expired) return yield* Effect.interrupt
+            if (held.busy === 'closing') return yield* Effect.interrupt
             resume(time.currentTimeMillisUnsafe())
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
@@ -314,7 +316,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               }),
               Effect.andThen(Deferred.await(closing), Effect.interrupt),
             )
-            if (tool === 'submit_result' && reply.ok) kept = true
+            if (tool === 'submit_result' && reply.ok) held.kept = true
             if (tool === 'ask' && reply.ok && 'questions' in reply)
               asked = reply.questions?.at(-1)
             return reply
@@ -383,8 +385,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const left = warmUntil - (yield* Clock.currentTimeMillis)
           if (left > 0) yield* Effect.sleep(left)
           if (held.idle === start) {
-            expired = true
-            return { state: 'pause' } as const
+            held.busy = 'closing'
+            return { state: 'pause', reason: 'warm_period' } as const
           }
         }
       })
@@ -393,14 +395,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         while (true) {
           yield* Queue.take(held.wake)
           if (reminder === 'due') {
-            if (asked || kept) continue
+            if (asked || held.kept) continue
             const way = yield* send(resultReminder(spec.result)).pipe(
               Effect.timeoutOrElse({
                 duration: defaults.runner.reminderMs,
                 orElse: () => Effect.succeed('not_delivered' as const),
               }),
             )
-            if (!asked && !kept) {
+            if (!asked && !held.kept) {
               if (way === 'not_delivered')
                 return yield* lock.withPermit(
                   Effect.andThen(
@@ -423,9 +425,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             last.lastQuestion !== asked
           )
             continue
-          if ((yield* Clock.currentTimeMillis) >= warmUntil) continue
+          if (held.busy || time.currentTimeMillisUnsafe() >= warmUntil) continue
           // A silent turn may be ahead of the answers in the session's queue.
           // Its end still belongs to the wait, not to the answer turn.
+          held.busy = 'send'
           held.sent = last.id
           delivery = {
             question: asked,
@@ -453,6 +456,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (way === 'missing') return failed('could_not_run')
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
+          delete held.busy
         }
       })
       const turn = Stream.runForEachWhile(session.events, (event) =>
@@ -475,7 +479,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               }
               yield* Deferred.succeed(ended, undefined)
             }
-            if (kept || event.reason !== 'end') {
+            if (held.kept || event.reason !== 'end') {
               const pending = delivery
               if (pending && (yield* Deferred.isDone(pending.ended)))
                 yield* Deferred.await(pending.received)
@@ -572,6 +576,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         runTurn,
         steer,
         expiry,
+        // A restart may have submitted a result whose reply is still in flight.
+        Effect.andThen(
+          Deferred.await(held.place),
+          lock.withPermit(
+            Effect.succeed({ state: 'pause', reason: 'place' } as const),
+          ),
+        ),
         watch,
       ])
     })
@@ -585,6 +596,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         Effect.succeed(error),
       ),
     )
+    held.busy = 'closing'
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     yield* lock.withPermit(flush)
@@ -634,8 +646,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   )
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
-  if (kept) return { state: 'succeeded' } as const
-  return outcome.state === 'pause' ? ('pause' as const) : outcome
+  if (held.kept) return { state: 'succeeded' } as const
+  return outcome.state === 'pause' ? outcome.reason : outcome
 })
 
 // A lost answer can leave the attempt over already. Confirm with the same
@@ -643,15 +655,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
 export function reportAttempt(
   api: RunnerApi['Service'],
   attempt: AttemptOver,
-  outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'pause',
+  outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'warm_period' | 'place',
 ) {
   if (outcome === 'confirm') return api.confirm(attempt)
   const report =
     outcome === 'giveBack'
       ? api.giveBack(attempt)
-      : outcome === 'pause'
+      : typeof outcome === 'string'
         ? api
-            .pause({ ...attempt, reason: 'warm_period' })
+            .pause({ ...attempt, reason: outcome })
             .pipe(
               Effect.catchTag('PauseRefusedError', () => api.giveBack(attempt)),
             )
@@ -696,22 +708,50 @@ export const startRunner = Effect.fn('startRunner')(function* (
     }
   })
   const claim = Effect.gen(function* () {
-    if (held.size >= places) return
+    let chosen: Held | undefined
+    if (held.size > places) return
+    if (held.size === places) {
+      for (const one of held) {
+        if (
+          !one.busy &&
+          one.idle !== undefined &&
+          one.idle < (chosen?.idle ?? Infinity)
+        )
+          chosen = one
+      }
+      if (!chosen) return
+      chosen.busy = 'claim'
+    }
     const claimed = yield* api
       .claim({ runner, providers, harnesses })
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
-    if (!claimed) return
+    if (!claimed) {
+      if (chosen?.busy === 'claim') {
+        delete chosen.busy
+        yield* Queue.offer(chosen.wake, undefined)
+      }
+      return
+    }
     const { run, attempt, spec } = claimed
     const one: Held = {
       run,
       attempt,
       ended: yield* Deferred.make<void>(),
+      kept: false,
+      place: yield* Deferred.make<void>(),
+      released: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
       answers: [],
       sent: 0,
       confirmed: [],
     }
+    // Renew the new lease even while the previous sandbox is closing.
     held.add(one)
+    if (chosen) {
+      chosen.busy = 'closing'
+      yield* Deferred.succeed(chosen.place, undefined)
+      if (!chosen.kept) yield* Deferred.await(chosen.released)
+    }
     yield* Effect.gen(function* () {
       const outcome = yield* Effect.raceFirst(
         attemptWork(one, spec, environment),
@@ -735,7 +775,12 @@ export const startRunner = Effect.fn('startRunner')(function* (
           fault: fault._tag,
         }),
       ),
-      Effect.ensuring(Effect.sync(() => held.delete(one))),
+      Effect.ensuring(
+        Effect.gen(function* () {
+          held.delete(one)
+          yield* Deferred.succeed(one.released, undefined)
+        }),
+      ),
       Effect.forkChild,
     )
   })
