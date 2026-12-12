@@ -25,6 +25,7 @@ export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
       'runner',
       'providers',
       'harnesses',
+      'subAgents',
       'reason',
       'active_ms',
       'result',

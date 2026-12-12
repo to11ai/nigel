@@ -19,6 +19,10 @@ processes/<name>.yaml     optional further processes that a stage can run (from 
 
 The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
 
+From 0.1 an agent file may name `capabilities: { delegation: required }` in its front matter. Without `capabilities`, delegation is `auto`: the harness may use native sub-agents if it qualifies. An explicit map starts with delegation `off`, even `capabilities: {}`. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
+
+An explicit policy reserves 19 bytes in `run.spec` for the longer decision, `"delegation":false` with its comma. Without a policy the decision shares the allowance for prompt events. **Why.** A v1 definition that filled its allowance must still pass. The claim checks the actual list and gives `prompt_too_large` if it does not fit.
+
 ```yaml
 # project.yaml
 schema: v1

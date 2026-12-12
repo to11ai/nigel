@@ -485,6 +485,12 @@ describe('a zero character in text that enters the engine', () => {
             yield* refusalOf(applyDefinition(files, alice, { project: zero })),
             { _tag: 'NotFoundError', what: 'project' },
           )
+          assert.deepInclude(
+            yield* refusalOf(
+              applyDefinition(files, alice, { subAgents: [zero] }),
+            ),
+            { _tag: 'UnstorableTextError', input: 'subAgents' },
+          )
           const [projects] = yield* (yield* Database).query(
             'select count(*)::int as n from projects',
           )
@@ -687,6 +693,7 @@ describe('a zero character in text that enters the engine', () => {
           const claims = [
             ['runner', { runner: zero }],
             ['providers', { providers: ['docker', zero] }],
+            ['subAgents', { subAgents: [zero] }],
             ['harnesses', { harnesses: { 'claude-code': ['1.0.0', zero] } }],
             [
               'harnesses',
