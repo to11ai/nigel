@@ -99,6 +99,34 @@ function contents(file: FakeFile) {
   return data
 }
 
+// Inspecting the record should join only the chunks of the files requested.
+function recordedFiles(
+  storage: Map<string, FakeFile>,
+): RecordedSandbox['files'] {
+  function* entries(): MapIterator<[string, Uint8Array]> {
+    for (const [name, file] of storage) yield [name, contents(file)]
+  }
+  return {
+    get size() {
+      return storage.size
+    },
+    has: (name) => storage.has(name),
+    get(name) {
+      const file = storage.get(name)
+      return file && contents(file)
+    },
+    keys: () => storage.keys(),
+    *values(): MapIterator<Uint8Array> {
+      for (const file of storage.values()) yield contents(file)
+    },
+    entries,
+    [Symbol.iterator]: entries,
+    forEach(callback, thisArg) {
+      for (const [name, data] of this) callback.call(thisArg, data, name, this)
+    },
+  }
+}
+
 function fakeFiles(
   entry: {
     id: string
@@ -310,14 +338,7 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
       links,
       commands,
       ended: false,
-      get files() {
-        return new Map(
-          Array.from(
-            storage,
-            ([name, file]) => [name, contents(file)] as const,
-          ),
-        )
-      },
+      files: recordedFiles(storage),
     }
     yield* Effect.acquireRelease(
       Effect.gen(function* () {
