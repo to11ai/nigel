@@ -174,6 +174,7 @@ describe('a steering message', () => {
           assert.strictEqual((yield* delivered(task)).length, 2)
         }),
       ),
+    { tags: ['tied-time'] },
   )
 
   it.effect('is not answered once a removal emptied its text', () =>

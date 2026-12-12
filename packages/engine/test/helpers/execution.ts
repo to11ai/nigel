@@ -66,6 +66,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     provider?: (fake: SandboxProvider) => SandboxProvider
     sandboxCleanup?: Effect.Effect<void>
     connected?: Effect.Effect<void>
+    server?: ToolServer['Service']
     replyAfter?: Effect.Effect<void>
     places?: number
     overrides?: Partial<RunnerForm>
@@ -92,7 +93,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
-  yield* startRunner(
+  const { stop } = yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
     places,
@@ -174,10 +175,11 @@ export const runWithFakes = Effect.fnUntraced(function* (
                 connected,
               })),
           }
-        : ToolServer.inProcess,
+        : (options.server ?? ToolServer.inProcess),
     ),
   )
   return {
+    stop,
     sessions: adapter.record,
     sandboxes: provider.record,
     batches,

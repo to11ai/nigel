@@ -21,6 +21,18 @@ function defaultOf(what: string): string | undefined {
     ?.trim()
 }
 
+test('the engine tool server uses the HTTP limits of the table', () => {
+  const { bodyBytes, outstanding } = defaults.mcp
+  expect(defaultOf('One HTTP request body for the engine tool server')).toBe(
+    `${bodyBytes / 1024 / 1024} MiB (${bodyBytes.toLocaleString('en-US')} bytes)`,
+  )
+  expect(
+    defaultOf(
+      'Outstanding HTTP requests to the engine tool server per attempt',
+    ),
+  ).toBe(`${outstanding} by default, set by the runner`)
+})
+
 test('the runner and local provider use the warm periods of the table', () => {
   expect(defaultOf('Warm period after a question')).toBe(
     `${defaults.runner.warmMs / 60_000} min unless set, ${defaults.local.warmMs / 3_600_000} h with the \`local\` provider`,
@@ -230,6 +242,10 @@ test('the one step of the runner masks and cuts as the table of default numbers 
     `${maskedChars} characters or more`,
   )
   expect(defaultOf('One output event')).toBe(`${outputBytes / 1024} KB`)
+  const { outputHeadBytes, outputTailBytes } = defaults.runner
+  expect(defaultOf('Output of one attempt')).toBe(
+    `${(outputHeadBytes + outputTailBytes) / 1024 ** 2} MB over all its commands: the first ${outputHeadBytes / 1024} KB and the last ${outputTailBytes / 1024} KB, with a mark between them that says how much was left out`,
+  )
   expect(defaultOf('One tool call event')).toMatch(
     new RegExp(`^${toolCallBytes / 1024} KB;`),
   )

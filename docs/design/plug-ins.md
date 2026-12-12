@@ -73,7 +73,7 @@ interface Session {
 }
 ```
 
-- **One way to send.** `send` returns when the agent has the message. It says whether the message joined the running turn or started the next one, and the engine records that in the thread and tells the sender. An adapter without `injectMidTurn` holds a message that arrives while the agent works and sends it when the session is idle. The `key` names the message, so a `send` that is repeated after a lost reply does not reach the agent twice.
+- **One way to send.** `send` returns when the agent has the message. It says whether the message joined the running turn or started the next one, and the engine records that in the thread and tells the sender. The runner calls `send` during a turn only when the adapter declares `injectMidTurn`. Otherwise the runner holds comments until the turn ends. If a turn starts between the check and the call, an adapter without `injectMidTurn` holds the message until the session is idle. Repeating a `key` retrieves the original answer without sending the message again. If the runner interrupted the call before the agent took the message, that answer is `not_delivered`.
 - Interrupting a `send` withdraws a message the adapter still holds. A message the agent already received stays delivered. **Why.** A turn can ask a question or hand in a result while a reminder waits in the queue.
 - **Why one method.** With one method for the next turn and one for the running turn, the engine had to know whether a turn runs before it called, and a turn can end between the check and the call.
 - **State.** A session reports that the agent works, that it waits for a decision, or that it is idle. With idle it gives the reason why the work stopped and what still runs in the background. It marks a turn end `unprompted` when the turn started by itself and took no message. **Why.** That turn can end ahead of a queued send. The runner must distinguish it from a short reply that ends before the sender sees the receipt.
@@ -116,6 +116,8 @@ The adapter starts the harness in a mode where it asks for permission, so the en
 A capability is true only when it works. The engine decides from the capabilities what it does, and it never calls a method to find out. The conformance kit fails an adapter that declares more than it can do.
 
 `subAgents` stays false for real adapters until the installed combination passes the delegation contract. A protocol declaration alone does not qualify it. A helper works inside its parent's attempt and gets no run or lease of its own.
+
+From 0.1 the adapter prevents launches when `delegation` is false. Otherwise it reports `sub_agent` at launch, even for a helper that uses no tools, and again on a known outcome. It assigns a fresh positive execution number for each launch within the attempt, independent of the protocol id and display name. It reports the parent before the child and repeats the same number for repeated observations. The runner keeps the first launch and first outcome. A helper when delegation is off, a missing parent or an outcome without a launch is a protocol fault. Only the root reports `turn_end`. A helper can fail while the parent continues. See [States and events](implementation.md#states-and-events).
 
 Three capabilities say what a harness can be trusted with (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)):
 
