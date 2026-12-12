@@ -460,9 +460,9 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      kind: Schema.Literals(['unblock', 'expire']).annotate({
+      kind: Schema.Literals(['unblock', 'expire', 'delete_file']).annotate({
         description:
-          'The kind of the action in the background: the unblock of a task, or the expiry of a gate.',
+          'The kind of the action in the background: the unblock of a task, the expiry of a gate or the deletion of a file.',
       }),
       attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
         description: 'The attempts that failed.',

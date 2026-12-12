@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, type Layer } from 'effect'
+import { Cause, Effect, Exit, type Layer, type Scope } from 'effect'
 import { AskablePeople } from '../../src/engine/people.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
@@ -57,7 +57,11 @@ export const insertProject = (
 export const withStore = <A, E>(
   test: (
     database: TestDatabaseService,
-  ) => Effect.Effect<A, E, Database | TransactionClock | AskablePeople>,
+  ) => Effect.Effect<
+    A,
+    E,
+    Database | TransactionClock | AskablePeople | Scope.Scope
+  >,
   clock: Layer.Layer<TransactionClock> = testTransactionClock,
 ) =>
   Effect.gen(function* () {

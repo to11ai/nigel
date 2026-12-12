@@ -6,9 +6,10 @@
       "type": "string",
       "enum": [
         "unblock",
-        "expire"
+        "expire",
+        "delete_file"
       ],
-      "description": "The kind of the action in the background: the unblock of a task, or the expiry of a gate."
+      "description": "The kind of the action in the background: the unblock of a task, the expiry of a gate or the deletion of a file."
     },
     "attempts": {
       "type": "integer",

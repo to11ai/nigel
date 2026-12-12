@@ -292,16 +292,50 @@ const placedEvent = ({ position, event }: Placed): PromptEvent => ({
   cursor: event.cursor,
 })
 
-// The memories of a task in thread order. Why read with `structured`: a
-// removed memory still counts and names what it replaced only in the
-// structure that its removal kept.
-export const memoriesOf = (read: ReadonlyArray<Placed>) => {
-  const recorded = read.filter(({ event }) => event.type === 'memory.recorded')
+// Why read with `structured`: a removed memory or file names what it
+// replaced only in the structure that its removal kept.
+const unreplaced = (recorded: ReadonlyArray<Placed>) => {
   const replaced = new Set(
     recorded.map(({ event }) => membersOf(event).replaces),
   )
   return recorded.filter(({ event }) => !replaced.has(event.cursor))
 }
+
+export const memoriesOf = (read: ReadonlyArray<Placed>) =>
+  unreplaced(read.filter(({ event }) => event.type === 'memory.recorded'))
+
+// A removal keeps the size and stage of a file, but no path. Follow the
+// replacement cursors even through a removal of a removal.
+export const filesOf = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+) {
+  const read = yield* structured(
+    tx,
+    task,
+    `e.type = 'artifact.added' and (e.removed or e.payload ? 'path')`,
+    [],
+  )
+  const files = read.filter(
+    ({ event }) =>
+      event.type === 'artifact.added' && 'size' in membersOf(event),
+  )
+  return unreplaced(files).map((placed) => {
+    const { path, digest, size, stage } = membersOf(placed.event)
+    return {
+      file: wasRemoved(placed.event)
+        ? undefined
+        : {
+            path: String(path),
+            digest: String(digest),
+            size: Number(size),
+          },
+      stage: String(stage),
+      trust: placed.event.trust,
+      event: placedEvent(placed),
+    }
+  })
+})
 
 /**
  * The end of the output of the run that handed in the latest result of an
@@ -697,7 +731,7 @@ export const promptParts = Effect.fnUntraced(function* (
   },
   run: string,
   files: ReadonlyArray<{
-    readonly file: TaskFile
+    readonly file: TaskFile | undefined
     readonly stage: string
     readonly trust: Trust
     readonly event: PromptEvent
@@ -816,7 +850,7 @@ export const promptParts = Effect.fnUntraced(function* (
     }
   }
   const fileEntries: Array<PromptEntry> = []
-  if (files.length > 0) {
+  if (files.some(({ file }) => file !== undefined)) {
     fileEntries.push({
       texts: [
         person(
@@ -825,17 +859,39 @@ export const promptParts = Effect.fnUntraced(function* (
       ],
       events: [],
     })
-    for (const { file, stage, trust, event } of files) {
-      // Paths exclude control characters, but these two Unicode
-      // separators can also start a new line.
-      const path = file.path
-        .replaceAll('\u2028', '\\u2028')
-        .replaceAll('\u2029', '\\u2029')
+  }
+  // Removed paths are free again. Count identical notices together so
+  // repeated removals cannot grow the prompt without a bound.
+  const notices = new Map<string, number>()
+  for (const { file, stage } of files) {
+    if (file === undefined) notices.set(stage, (notices.get(stage) ?? 0) + 1)
+  }
+  for (const { file, stage, trust, event } of files) {
+    if (file === undefined) {
+      const count = notices.get(stage)
+      if (count === undefined) continue
+      notices.delete(stage)
       fileEntries.push({
-        texts: [{ text: `${path} (${file.size} bytes, from ${stage})`, trust }],
-        events: [event],
+        texts: [
+          person(
+            count === 1
+              ? `(a file from ${stage} was removed)`
+              : `(${count} files from ${stage} were removed)`,
+          ),
+        ],
+        events: [],
       })
+      continue
     }
+    // Paths exclude control characters, but these two Unicode
+    // separators can also start a new line.
+    const path = file.path
+      .replaceAll('\u2028', '\\u2028')
+      .replaceAll('\u2029', '\\u2029')
+    fileEntries.push({
+      texts: [{ text: `${path} (${file.size} bytes, from ${stage})`, trust }],
+      events: [event],
+    })
   }
   const earlierPart = yield* earlierAttempts(tx, task, run)
   return [

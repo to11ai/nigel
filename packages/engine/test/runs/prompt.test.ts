@@ -1178,6 +1178,16 @@ describe('the parts that retell the thread', () => {
             alice,
           )
           assert.strictEqual(removed.removed && removed.deleted.contents, 4)
+          const readers = events.filter((e) => e.type === 'run.spec').slice(2)
+          const removal = (yield* threadOf(task)).at(-1)
+          assert.deepInclude(removal?.payload, {
+            runs: readers.map((e) => e.run).sort(),
+          })
+          assert.isTrue(removed.removed)
+          assert.deepInclude(removed.deleted.transcripts, {
+            run: retry.run,
+            attempt: retry.attempt,
+          })
           for (const ref of [
             ...specs.map((s) => s.files),
             last.files,
@@ -1197,10 +1207,46 @@ describe('the parts that retell the thread', () => {
           const next = yield* claimed
           assert.deepStrictEqual(next.spec.files, [])
           assert.strictEqual(next.spec.kind, 'agent')
-          assert.notInclude(
-            next.spec.kind === 'agent' ? next.spec.prompt : '',
-            '# Files',
+          const text = next.spec.kind === 'agent' ? next.spec.prompt : ''
+          assert.deepStrictEqual(paragraphsOf(read(text), '# Files'), [
+            { level: 'person', text: '(a file from implement was removed)' },
+          ])
+          const spec = (yield* threadOf(task)).findLast(
+            (e) => e.type === 'run.spec',
           )
+          assert.notInclude(JSON.stringify(spec?.payload), newest?.cursor ?? '')
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps repeated removals of a freed path to one notice for the stage',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const task = yield* atSecondRound
+          for (let i = 0; i < 2; i++) {
+            const event = yield* withTask(task, ({ append }) =>
+              append({
+                type: 'artifact.added',
+                actor: engine,
+                trust: 'external',
+                payload: {
+                  path: 'out/other',
+                  size: 1,
+                  digest: 'c'.repeat(64),
+                  stage: 'test',
+                },
+              }),
+            )
+            yield* removePayload(task, event.cursor, 'Private.', alice)
+          }
+          const next = yield* claimOf(task)
+          const text = next.spec.kind === 'agent' ? next.spec.prompt : ''
+          assert.deepStrictEqual(paragraphsOf(read(text), '# Files').slice(2), [
+            { level: 'person', text: '(2 files from test were removed)' },
+          ])
+          assert.deepStrictEqual(next.spec.files, [reportFile])
         }),
       ),
   )

@@ -44,6 +44,7 @@ const noText: Listed = {
   },
   'src/store/ids.ts': {
     decodeId: 'reads an id apart, and asks the database nothing',
+    isId: 'checks the kind of an id, and asks the database nothing',
   },
   'src/store/input.ts': {
     inputTypeOf: 'reads the type of a check of a schema',

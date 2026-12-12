@@ -20,13 +20,13 @@ import {
 import type { AgentStage, RunStage } from '../definition/stage.ts'
 import type { ContentReference } from '../store/content.ts'
 import { defaults } from '../store/defaults.ts'
-import type { Trust } from '../store/event.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { evaluateVariable, variablesOf } from './conditions.ts'
 import { SpecRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
 import {
+  filesOf,
   type PromptLimits,
   promptLimits,
   promptOf,
@@ -93,34 +93,10 @@ export const buildSpec = Effect.fnUntraced(function* (
   const { definition } = snapshot
   const state = yield* readState(tx, task.id)
   const texts = yield* textTrust(tx, task.id)
-  // A removed file still replaces its predecessor. Its removal keeps
-  // `replaces`, nested one level deeper for each removal of a removal.
-  const files = (yield* tx.query(
-    `with newest as (
-       select distinct on (payload ->> 'path') position, cursor, trust,
-              payload ->> 'path' as path, payload ->> 'digest' as digest,
-              payload ->> 'size' as size, payload ->> 'stage' as stage
-         from events
-        where task = $1 and type = 'artifact.added' and payload ? 'path'
-        order by payload ->> 'path', position desc)
-     select * from newest
-      where not exists (
-        select 1 from events m
-         where m.task = $1 and m.type = 'payload.removed'
-           and jsonb_path_exists(m.payload, '$.**.replaces ? (@ == $c)',
-                                 jsonb_build_object('c', newest.cursor)))
-      order by position`,
-    [task.id],
-  )).map((row) => ({
-    file: {
-      path: String(row.path),
-      digest: String(row.digest),
-      size: Number(row.size),
-    },
-    stage: String(row.stage),
-    trust: row.trust as Trust,
-    event: { position: Number(row.position), cursor: String(row.cursor) },
-  }))
+  const entries = yield* filesOf(tx, task.id)
+  const files = entries.flatMap(({ file, event }) =>
+    file === undefined ? [] : [{ file, event }],
+  )
   // Why check at claim: an event already in the thread may have bypassed
   // the tool that checks paths. Neither the prompt nor the runner can use it.
   for (const { file, event } of files) {
@@ -176,7 +152,7 @@ export const buildSpec = Effect.fnUntraced(function* (
           result: stage.result,
         },
         run.id,
-        files,
+        entries,
         limits,
       ),
       limits,
