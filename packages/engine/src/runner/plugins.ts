@@ -75,6 +75,7 @@ export class HarnessAdapters extends Context.Service<
   HarnessAdapters,
   {
     readonly harnesses: Claim['harnesses']
+    readonly subAgents: ReadonlyArray<string>
     get(name: string): Effect.Effect<Adapter, MissingPlugin>
   }
 >()('@nigel/engine/runner/HarnessAdapters') {
@@ -82,6 +83,9 @@ export class HarnessAdapters extends Context.Service<
     list: ReadonlyArray<HarnessAdapter>,
   ) {
     return HarnessAdapters.of({
+      subAgents: list
+        .filter((adapter) => adapter.capabilities.subAgents)
+        .map(({ name }) => name),
       harnesses: Object.fromEntries(
         list.flatMap(({ name, versions }) =>
           versions?.length ? [[name, versions]] : [],

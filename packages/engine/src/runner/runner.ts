@@ -206,6 +206,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
   const work = Effect.gen(function* () {
     const adapter = yield* (yield* HarnessAdapters).get(spec.harness.type)
+    if (spec.delegation && !adapter.capabilities.subAgents)
+      return yield* fault('The harness cannot delegate to sub-agents.')
     const provider = yield* (yield* SandboxProviders).get(
       spec.environment.provider,
     )
@@ -345,6 +347,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           {
             sandbox,
             instructions: spec.instructions,
+            delegation: spec.delegation,
             ...(model !== undefined && { model }),
             env: env(agent),
             tools,
@@ -682,7 +685,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
 ) {
   const api = yield* RunnerApi
   const { providers } = yield* SandboxProviders
-  const { harnesses } = yield* HarnessAdapters
+  const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
   const heartbeat = Effect.gen(function* () {
     if (!held.size) return
@@ -731,7 +734,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       chosen.busy = 'claim'
     }
     const claimed = yield* api
-      .claim({ runner, providers, harnesses })
+      .claim({ runner, providers, harnesses, subAgents })
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
     if (!claimed) {
       if (chosen?.busy === 'claim') {

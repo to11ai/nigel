@@ -1174,6 +1174,12 @@ export const eventTypes = {
         agent: Schema.String.annotate({
           description: 'The agent of the stage.',
         }),
+        delegation: Schema.optionalKey(
+          Schema.Boolean.annotate({
+            description:
+              'Whether the harness may delegate in this attempt. Absent on earlier attempts.',
+          }),
+        ),
         harness: Schema.Struct({
           type: Schema.String.annotate({
             description: 'The type of the harness.',

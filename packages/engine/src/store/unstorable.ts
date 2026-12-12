@@ -10,7 +10,7 @@ import { Schema } from 'effect'
 export class UnstorableTextError extends Schema.TaggedError<UnstorableTextError>()(
   'UnstorableTextError',
   {
-    input: Schema.Literals(['reason', 'actor']),
+    input: Schema.Literals(['reason', 'actor', 'subAgents']),
     message: Schema.String,
   },
 ) {}
