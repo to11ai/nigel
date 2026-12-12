@@ -7,6 +7,7 @@ import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
+import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -777,14 +778,28 @@ it.effect(
           yield* Effect.scoped(
             Effect.gen(function* () {
               const { id, run, waiting, answer } = yield* asking('2s')
+              const transcripts = memoryTranscripts()
+              const reports: string[] = []
+              const form = yield* losing(yield* inProcess, [
+                { call: 'heartbeat', when: 'before' },
+                { call: 'heartbeat', when: 'before' },
+              ])
               const { sessions } = yield* runWithFakes(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
                 {
                   places: 1,
-                  overrides: yield* losing(yield* inProcess, [
-                    { call: 'heartbeat', when: 'before' },
-                    { call: 'heartbeat', when: 'before' },
-                  ]),
+                  transcripts,
+                  overrides: {
+                    ...form,
+                    pause: (input) => {
+                      if (transcripts.read(input)) reports.push('pause')
+                      return form.pause(input)
+                    },
+                    giveBack: (input) => {
+                      if (transcripts.read(input)) reports.push('giveBack')
+                      return form.giveBack(input)
+                    },
+                  },
                 },
               )
               yield* waiting
@@ -800,6 +815,10 @@ it.effect(
               }
               const done = yield* untilTask(id, (t) => t.state === 'finished')
               assert.strictEqual(done.runs[run]?.attempt, 2)
+              assert.deepStrictEqual(
+                reports,
+                confirmed ? ['pause', 'giveBack'] : ['pause'],
+              )
               assert.lengthOf(sessions[0]?.messages ?? [], 1)
               assert.include(sessions[1]?.messages[0], '8080.')
               assert.include(
