@@ -387,7 +387,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
-    let resolvingComment = false
+    let commentState: 'pending' | 'redirect' | undefined
     let actionEnd: ReportedOutcome | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
@@ -959,6 +959,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           })
           let way: Effect.Success<typeof receipt>
           if (last.kind === 'comment' && !first) {
+            commentState = 'pending'
             if (idle) foreground.closeUnsafe()
             else foreground.openUnsafe()
             // Race only the join. Cancelling the send would withdraw a comment
@@ -972,10 +973,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
             if (
               result === 'redirect' ||
-              ((result === 'not_delivered' || result === 'missing') &&
-                held.steering.at(-1)?.kind === 'redirect')
+              held.steering.at(-1)?.kind === 'redirect'
             ) {
-              resolvingComment = true
+              commentState = 'redirect'
               const settled = yield* Effect.gen(function* () {
                 while (!pending.pollUnsafe() || foreground.isOpen()) {
                   if (foreground.isOpen()) {
@@ -988,8 +988,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   }
                 }
                 const outcome = yield* Fiber.join(pending)
-                // An insertion after the interrupted end started another turn.
-                if (outcome === 'next_turn') {
+                // A receipt can precede activity even for a silent restart.
+                // Only an end counting that insertion proves it stopped.
+                if (outcome === 'next_turn' || outcome === 'during_turn') {
                   yield* Effect.yieldNow
                   if (delivered < expected && !(yield* stopTurn))
                     return 'uncertain' as const
@@ -1003,11 +1004,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 settled.value === 'missing'
               )
                 return { state: 'giveBack' } as const
-              resolvingComment = false
               yield* clock.drained.await
               way =
                 settled.value === 'not_delivered' ? 'withdrawn' : settled.value
             } else way = result
+            commentState = undefined
           } else way = yield* receipt
           if (way === 'missing' && !expired) return failed('could_not_run')
           if (way === 'withdrawn') {
@@ -1333,7 +1334,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     held.busy = 'closing'
     // Either the send or the event reader can report a lost session first.
     const uncertain =
-      resolvingComment &&
+      (commentState === 'redirect' ||
+        (commentState === 'pending' &&
+          held.steering.at(-1)?.kind === 'redirect')) &&
       !expired &&
       ('_tag' in result
         ? result._tag === 'HarnessError'
