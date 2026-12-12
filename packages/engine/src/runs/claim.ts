@@ -35,10 +35,12 @@ const Claim = Schema.Struct({
 /** What a runner claims with. */
 export type Claim = typeof Claim.Type
 
-/** What a claim takes in the place of a default number. A test sets it. */
+/** Internal settings for claim tests, never part of a runner's request. */
 export interface ClaimOptions {
   /** The limits of the prompt of an agent run. */
   readonly prompt?: PromptLimits
+  /** The producers of earlier work visible in an agent prompt. */
+  readonly reads?: ReadonlyArray<string>
 }
 
 /** What the runner gets for the attempt that its claim started. */
@@ -155,6 +157,7 @@ export const claimRun = runnerInput(
               claim.harnesses,
               subAgents,
               options.prompt,
+              options.reads,
             ).pipe(
               Effect.flatMap(
                 Effect.fnUntraced(function* (spec) {

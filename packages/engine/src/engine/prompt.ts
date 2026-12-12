@@ -519,11 +519,22 @@ const threadParts = Effect.fnUntraced(function* (
   task: string,
   run: string,
   limits: PromptLimits,
+  reads: ReadonlySet<string> | undefined,
 ) {
+  const producers = reads === undefined ? null : [...reads]
+  // Replies are paired only with visible questions. Read all memories so
+  // a hidden replacement cannot bring a superseded memory back.
+  const selected = `case
+    when e.type in ('gate.answered', 'comment.added', 'redirect.requested')
+      then e.trust = 'person'
+    when e.type in ('question.asked', 'follow_up.added')
+      then e.run in (select id from runs where task = $1 and stage = any($3))
+    else true end`
   // The updates of the runs of the stage of the run, read as `e`.
   const ofStage = `e.type = 'update.posted' and e.run in (
            select r.id from runs r join runs own on own.id = $2
-            where r.task = $1 and r.stage = own.stage)`
+            where r.task = $1 and r.stage = own.stage
+              and ($3::text[] is null or r.stage = any($3)))`
   // The updates whose later updates take fewer characters than a prompt
   // holds. Why one more for each update: an update whose text a removal
   // emptied still stands as a line, so the number of the updates that are
@@ -531,7 +542,8 @@ const threadParts = Effect.fnUntraced(function* (
   const read = yield* structured(
     tx,
     task,
-    `e.type in (${threadTypes}, 'memory.recorded')
+    `(e.type in (${threadTypes}, 'memory.recorded')
+      and ($3::text[] is null or ${selected}))
      or (${ofStage} and e.position in (
            select position from (
              select e.position,
@@ -543,18 +555,22 @@ const threadParts = Effect.fnUntraced(function* (
                       0) as later
                from events e
               where e.task = $1 and ${ofStage}) as updates
-            where later < $3))`,
-    [run, limits.chars],
+            where later < $4))`,
+    [run, producers, limits.chars],
   )
   const [counted] = yield* tx.query(
     `select count(*) as updates from events e
       where e.task = $1 and ${ofStage}`,
-    [task, run],
+    [task, run, producers],
   )
   const older =
     Number(counted?.updates ?? 0) -
     read.filter(({ event }) => event.type === 'update.posted').length
-  return retoldParts(threadEntries(read), memoriesOf(read), older)
+  const memories = memoriesOf(read).filter(
+    ({ event }) =>
+      reads === undefined || reads.has(String(membersOf(event).stage)),
+  )
+  return retoldParts(threadEntries(read), memories, older)
 })
 
 function threadEntries(read: ReadonlyArray<Placed>) {
@@ -879,8 +895,13 @@ export const promptParts = Effect.fnUntraced(function* (
     readonly event: PromptEvent
   }>,
   limits: PromptLimits = promptLimits,
+  producers?: ReadonlyArray<string>,
 ) {
-  const removed = state.emptied.filter(isDecidable)
+  const reads = producers === undefined ? undefined : new Set(producers)
+  const visible = (name: string) => reads === undefined || reads.has(name)
+  const removed = state.emptied
+    .filter(isDecidable)
+    .filter((copy) => copy.what !== 'result' || visible(copy.stage))
   if (removed.some((copy) => copy.decided !== true)) {
     return yield* new SpecRefusedError({
       reason: 'removed_content',
@@ -892,7 +913,9 @@ export const promptParts = Effect.fnUntraced(function* (
   const removedResults = new Set(
     removed.flatMap((copy) => (copy.what === 'result' ? [copy.stage] : [])),
   )
-  const names = [...new Set(graph.stages.map(({ name }) => name))]
+  const names = [...new Set(graph.stages.map(({ name }) => name))].filter(
+    visible,
+  )
   const shown = names.filter((name) => Object.hasOwn(state.results, name))
   const [created] = yield* tx.query(
     `select position, cursor from events
@@ -1048,6 +1071,16 @@ export const promptParts = Effect.fnUntraced(function* (
             isRemoved('body')
               ? person('(the body was removed)')
               : { text: task.inputs.body, trust: texts.body },
+            ...(reads !== undefined &&
+            task.labels.length > 0 &&
+            !isRemoved('body')
+              ? [
+                  {
+                    text: `Labels: ${JSON.stringify(task.labels)}`,
+                    trust: texts.labels,
+                  },
+                ]
+              : []),
           ],
           // Why both: a removal of task.created takes the title and the
           // body together.
@@ -1070,7 +1103,7 @@ export const promptParts = Effect.fnUntraced(function* (
     ...(fileEntries.length === 0
       ? []
       : [{ heading: 'Files', entries: fileEntries }]),
-    ...(yield* threadParts(tx, task.id, run, limits)),
+    ...(yield* threadParts(tx, task.id, run, limits, reads)),
     {
       heading: 'How to finish',
       entries: [

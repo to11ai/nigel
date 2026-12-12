@@ -77,6 +77,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
   subAgents: ReadonlySet<string>,
   limits: PromptLimits = promptLimits,
+  reads?: ReadonlyArray<string>,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -170,6 +171,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         run.id,
         entries,
         limits,
+        reads,
       ),
       limits,
     )
