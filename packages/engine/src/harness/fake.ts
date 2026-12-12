@@ -7,6 +7,7 @@ import {
   Exit,
   Fiber,
   Queue,
+  Scope,
   Stream,
 } from 'effect'
 import type {
@@ -66,6 +67,7 @@ type StartFailure = { readonly start?: number } & (
 export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
   function* (options: {
     readonly name?: string
+    readonly cleanup?: Effect.Effect<void>
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
     readonly injectMidTurn?: boolean
@@ -129,6 +131,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           Queue.endUnsafe(raw)
         }),
       )
+      if (options.cleanup) yield* Scope.addFinalizer(scope, options.cleanup)
 
       function emit(event: HarnessEvent) {
         Queue.offerUnsafe(events, event)

@@ -1,0 +1,230 @@
+import {
+  Context,
+  Deferred,
+  Effect,
+  type Exit,
+  Fiber,
+  Layer,
+  Option,
+  Schema,
+  Scope,
+} from 'effect'
+import type {
+  HarnessAdapter,
+  HarnessStartError,
+  Session,
+  SessionSpec,
+} from '../harness/types.ts'
+import type { Claim } from '../runs/claim.ts'
+import {
+  type Sandbox,
+  SandboxError,
+  type SandboxProvider,
+} from '../sandbox/types.ts'
+import { defaults } from '../store/defaults.ts'
+
+const fields = {
+  plugin: Schema.String,
+  message: Schema.String,
+  cause: Schema.Defect(),
+}
+export class DuplicatePlugin extends Schema.TaggedError<DuplicatePlugin>()(
+  'DuplicatePlugin',
+  fields,
+) {}
+export class MissingPlugin extends Schema.TaggedError<MissingPlugin>()(
+  'MissingPlugin',
+  fields,
+) {}
+
+const byName = Effect.fnUntraced(function* <
+  P extends { readonly name: string },
+>(list: ReadonlyArray<P>) {
+  const plugins = new Map<string, P>()
+  for (const plugin of list) {
+    if (plugins.has(plugin.name))
+      return yield* new DuplicatePlugin({
+        plugin: plugin.name,
+        message: `Duplicate plug-in: ${plugin.name}`,
+        cause: undefined,
+      })
+    plugins.set(plugin.name, plugin)
+  }
+  return (name: string) => {
+    const plugin = plugins.get(name)
+    return plugin
+      ? Effect.succeed(plugin)
+      : Effect.fail(
+          new MissingPlugin({
+            plugin: name,
+            message: `Unknown plug-in: ${name}`,
+            cause: undefined,
+          }),
+        )
+  }
+})
+
+type Adapter = Omit<HarnessAdapter, 'start'> & {
+  start(
+    spec: SessionSpec,
+  ): Effect.Effect<Managed<Session>, HarnessStartError, Scope.Scope>
+}
+
+export class HarnessAdapters extends Context.Service<
+  HarnessAdapters,
+  {
+    readonly harnesses: Claim['harnesses']
+    get(name: string): Effect.Effect<Adapter, MissingPlugin>
+  }
+>()('@nigel/engine/runner/HarnessAdapters') {
+  static readonly fromList = Effect.fnUntraced(function* (
+    list: ReadonlyArray<HarnessAdapter>,
+  ) {
+    return HarnessAdapters.of({
+      harnesses: Object.fromEntries(
+        list.flatMap(({ name, versions }) =>
+          versions?.length ? [[name, versions]] : [],
+        ),
+      ),
+      get: yield* byName(
+        list.map(
+          (adapter): Adapter => ({
+            ...adapter,
+            start: (spec) =>
+              managed((track) =>
+                adapter.start({
+                  ...spec,
+                  sandbox: track(spec.sandbox),
+                }),
+              ),
+          }),
+        ),
+      ),
+    })
+  })
+  static readonly layer = (list: ReadonlyArray<HarnessAdapter>) =>
+    Layer.effect(HarnessAdapters, HarnessAdapters.fromList(list))
+}
+
+type Managed<A> = A & { readonly cleanedUp: Effect.Effect<boolean> }
+
+const closeWithinLimit = Effect.fnUntraced(function* (
+  scope: Scope.Closeable,
+  exit: Exit.Exit<unknown, unknown>,
+) {
+  // Why detach: a scope close cannot be interrupted. Limit only the wait for it.
+  const closing = yield* Effect.forkDetach(Scope.close(scope, exit))
+  return yield* Effect.timeoutOption(
+    Effect.interruptible(Fiber.await(closing)),
+    defaults.plugins.cleanupMs,
+  )
+})
+
+function trackProcesses(
+  sandbox: Sandbox,
+  processes: Scope.Scope,
+  plugin: Scope.Scope,
+  owner: Scope.Scope,
+  done: Deferred.Deferred<boolean>,
+): Sandbox {
+  return {
+    ...sandbox,
+    spawn: Effect.fnUntraced(function* (command, options) {
+      const child = yield* Scope.make()
+      // Why share the wait: a second Scope.close returns before the first finishes.
+      const first = yield* Deferred.make<Exit.Exit<unknown, unknown>>()
+      const stop = yield* Effect.cached(
+        Effect.gen(function* () {
+          const result = yield* closeWithinLimit(
+            child,
+            yield* Deferred.await(first),
+          )
+          if (Option.isSome(result)) yield* result.value
+          else yield* Deferred.succeed(done, false)
+        }),
+      )
+      const close = (exit: Exit.Exit<unknown, unknown>) =>
+        Effect.andThen(Deferred.succeed(first, exit), stop)
+      yield* Scope.addFinalizerExit(processes, close)
+      // Only an independent spawn scope can end a process before plug-in cleanup.
+      const caller = yield* Effect.scope
+      if (caller !== plugin && caller !== owner)
+        yield* Scope.addFinalizerExit(caller, close)
+      if (child.state._tag === 'Closed')
+        return yield* new SandboxError({
+          reason: 'ended',
+          message: 'Process owner has ended.',
+          cause: undefined,
+        })
+      // Why own the spawn itself: it can still be registering a stop when the
+      // scope closes. Its late finalizers run in the spawning fiber.
+      const spawning = yield* Effect.forkIn(
+        Scope.provide(child)(sandbox.spawn(command, options)),
+        child,
+      )
+      return yield* Fiber.join(spawning).pipe(
+        Effect.onInterrupt(() => Fiber.interrupt(spawning)),
+      )
+    }),
+  }
+}
+
+const managed = Effect.fnUntraced(function* <A, E>(
+  open: (
+    track: (sandbox: Sandbox) => Sandbox,
+  ) => Effect.Effect<A, E, Scope.Scope>,
+) {
+  const owner = yield* Effect.scope
+  const plugin = yield* Scope.make()
+  const processes = yield* Scope.make('parallel')
+  const done = yield* Deferred.make<boolean>()
+  yield* Effect.addFinalizer((exit) =>
+    Effect.gen(function* () {
+      const cleanup = yield* closeWithinLimit(plugin, exit)
+      const stopped = yield* closeWithinLimit(processes, exit)
+      yield* Deferred.succeed(
+        done,
+        Option.isSome(cleanup) && Option.isSome(stopped),
+      )
+      if (Option.isSome(cleanup)) yield* cleanup.value
+      if (Option.isSome(stopped)) yield* stopped.value
+    }),
+  )
+  const resource = yield* Scope.provide(plugin)(
+    open((sandbox) => trackProcesses(sandbox, processes, plugin, owner, done)),
+  )
+  return { ...resource, cleanedUp: Deferred.await(done) }
+})
+
+type Provider = Omit<SandboxProvider, 'create'> & {
+  create(
+    spec: Parameters<SandboxProvider['create']>[0],
+  ): Effect.Effect<Managed<Sandbox>, SandboxError, Scope.Scope>
+}
+
+export class SandboxProviders extends Context.Service<
+  SandboxProviders,
+  {
+    readonly providers: Claim['providers']
+    get(name: string): Effect.Effect<Provider, MissingPlugin>
+  }
+>()('@nigel/engine/runner/SandboxProviders') {
+  static readonly fromList = Effect.fnUntraced(function* (
+    list: ReadonlyArray<SandboxProvider>,
+  ) {
+    return SandboxProviders.of({
+      providers: list.map((plugin) => plugin.name),
+      get: yield* byName(
+        list.map(
+          (provider): Provider => ({
+            ...provider,
+            create: (spec) =>
+              managed((track) => Effect.map(provider.create(spec), track)),
+          }),
+        ),
+      ),
+    })
+  })
+  static readonly layer = (list: ReadonlyArray<SandboxProvider>) =>
+    Layer.effect(SandboxProviders, SandboxProviders.fromList(list))
+}
