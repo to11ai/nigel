@@ -1,0 +1,39 @@
+process:
+  start: build
+  stages:
+    build:
+      loop:
+        max: 3
+        stages:
+          implement:
+            agent: developer
+            prompt: Implement the revision and submit it for testing.
+            result:
+              type: object
+              required: [build]
+              properties: { build: { type: string } }
+              additionalProperties: false
+            requires:
+              tests:
+                {
+                  from: result.build,
+                  contract: ci_build,
+                  outcome: verdict,
+                  before: pass,
+                }
+            passes: requirements.tests.passed
+    review:
+      needs: build
+      agent: reviewer
+      prompt: Review the tested revision.
+    merge:
+      needs: review
+      run: merge-reviewed-revision
+      requires:
+        tests:
+          {
+            from: task.results.implement.build,
+            contract: ci_build,
+            outcome: succeeded,
+            before: start,
+          }

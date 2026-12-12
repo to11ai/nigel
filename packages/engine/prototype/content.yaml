@@ -1,0 +1,26 @@
+process:
+  start: produce
+  stages:
+    produce:
+      agent: producer
+      prompt: Submit this draft for rendering.
+      result:
+        type: object
+        required: [render]
+        properties: { render: { type: string } }
+        additionalProperties: false
+    metadata:
+      needs: produce
+      agent: editor
+      prompt: Prepare a title and description while the render runs.
+    publish:
+      needs: metadata
+      run: publish-render
+      requires:
+        video:
+          {
+            from: task.results.produce.render,
+            contract: video_render,
+            outcome: result_available,
+            before: start,
+          }
