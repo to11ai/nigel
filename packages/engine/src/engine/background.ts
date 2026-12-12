@@ -1,13 +1,8 @@
-// The actions in the background (see Tasks and the thread in
-// docs/design/tasks-and-process.md). An action is a row that names its task,
-// its kind and a key. A worker claims a row by deleting it under the lock of
-// its task, so the lock of the task comes first, and a second run of the
-// same row finds it gone and does nothing. A failed attempt is counted, and
-// the row waits for a pause that grows; after the last attempt the row has
-// failed for good, and a blocked task needs a decision. The kinds are the
-// unblock of a task and the expiry of a gate, its timer.
+// Actions in the background (see Tasks and the thread in
+// docs/design/tasks-and-process.md). An action inside the database claims
+// its row by deleting it. An outside action keeps it until the act succeeds.
 
-import { Cause, DateTime, Effect, Exit, Schema } from 'effect'
+import { Cause, DateTime, Effect, Exit, RcMap, Schema, Semaphore } from 'effect'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { InputActor, Name, notThere, Text } from '../store/input.ts'
@@ -104,12 +99,7 @@ export const runAction = ownerInput(
       : Effect.succeed(false),
 )
 
-/**
- * One step of a worker: it runs the oldest row whose time has come and that
- * has not failed for good, of any kind. When the run fails, it counts the
- * attempt in a change of its own. It gives false when no row is due.
- */
-export const workStep = Effect.gen(function* () {
+const due = Effect.fnUntraced(function* (outside: boolean) {
   const database = yield* Database
   const clock = yield* TransactionClock
   const row = yield* database.transaction((tx) =>
@@ -117,13 +107,19 @@ export const workStep = Effect.gen(function* () {
       const at = yield* clock.time(tx)
       const [row] = yield* tx.query(
         `select task, kind, key, attempts from background
-          where not failed and at <= $1
+          where not failed and at <= $1 and (kind = 'delete_file') = $2
           order by at, task collate "C", kind, key collate "C" limit 1`,
-        [DateTime.toDate(at)],
+        [DateTime.toDate(at), outside],
       )
       return row
     }),
   )
+  return row
+})
+
+/** Runs the oldest due unblock or expiry. */
+export const workStep = Effect.gen(function* () {
+  const row = yield* due(false)
   if (row === undefined) return false
   const action: BackgroundAction = {
     task: String(row.task),
@@ -138,6 +134,78 @@ export const workStep = Effect.gen(function* () {
     }
     yield* countFailure(action, action.attempts ?? 0, faultOf(exit.cause))
   }
+  return true
+})
+
+type DeleteFile = (task: string, digest: string) => Effect.Effect<void, unknown>
+
+/** The runner and the worker share one instance in the process of 0.1.
+ * Publish covers both the write of the bytes and the call that names them.
+ * Why a permit apart from the database: neither operation may do file I/O
+ * under the task lock, and a write between check and delete would be lost. */
+export const fileActions = Effect.gen(function* () {
+  const permits = yield* RcMap.make({
+    lookup: (_task: string) => Semaphore.make(1),
+  })
+  const exclusive = <A, E, R>(task: string, act: Effect.Effect<A, E, R>) =>
+    Effect.scoped(
+      Effect.flatMap(RcMap.get(permits, task), (permit) =>
+        permit.withPermit(act),
+      ),
+    )
+  const deleteFileStep = Effect.fnUntraced(function* (remove: DeleteFile) {
+    const row = yield* due(true)
+    if (row === undefined) return false
+    const task = String(row.task)
+    return yield* exclusive(
+      task,
+      deleteFile(task, String(row.key), Number(row.attempts), remove),
+    )
+  })
+  return { publish: exclusive, deleteFileStep }
+})
+
+// A crash between the delete and its record leaves the row due again.
+const deleteFile = Effect.fnUntraced(function* (
+  task: string,
+  key: string,
+  attempts: number,
+  remove: DeleteFile,
+) {
+  const digest = yield* withTask(task, ({ tx, at }) =>
+    Effect.gen(function* () {
+      const [current] = yield* tx.query(
+        `select file_digest, exists (
+         select 1 from events where task = $1 and type = 'artifact.added'
+           and not removed and payload ->> 'digest' = file_digest
+       ) as needed from background
+        where task = $1 and kind = 'delete_file' and key = $2
+          and attempts = $3 and not failed and at <= $4`,
+        [task, key, attempts, DateTime.toDate(at)],
+      )
+      if (current === undefined) return undefined
+      return current.needed ? null : String(current.file_digest)
+    }),
+  )
+  if (digest === undefined) return false
+  if (digest !== null) {
+    const exit = yield* Effect.exit(Effect.suspend(() => remove(task, digest)))
+    if (Exit.isFailure(exit)) {
+      if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt
+      yield* countFailure(
+        { task, key, kind: 'delete_file' },
+        attempts,
+        faultOf(exit.cause),
+      )
+      return true
+    }
+  }
+  yield* withTask(task, ({ tx }) =>
+    tx.query(
+      `delete from background where task = $1 and kind = 'delete_file' and key = $2`,
+      [task, key],
+    ),
+  )
   return true
 })
 
@@ -211,7 +279,11 @@ export const faultOf = (cause: Cause.Cause<unknown>): string => {
 // task whose expiry failed keeps waiting at its open gate, which a person
 // can still answer. Why not needs decision: that state waits for a person
 // as well, and it would leave an open gate at a task that no longer waits.
-const countFailure = (action: BackgroundAction, seen: number, fault: string) =>
+const countFailure = (
+  action: BackgroundAction | { task: string; key: string; kind: 'delete_file' },
+  seen: number,
+  fault: string,
+) =>
   withTask(action.task, (context) =>
     Effect.gen(function* () {
       const { tx, task } = context

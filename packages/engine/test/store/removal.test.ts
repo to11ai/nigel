@@ -1,7 +1,8 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import { decideGate } from '../../src/engine/answer.ts'
+import { fileActions } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
@@ -23,6 +24,7 @@ import { loadDefinition } from '../../src/store/snapshots.ts'
 import { withStructure } from '../../src/store/structure.ts'
 import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { type NewEvent, withTask } from '../../src/store/with-task.ts'
+import { memoryBlobs } from '../helpers/blobs.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
 import {
   applyProcess,
@@ -1346,6 +1348,121 @@ describe('a removal of follow_up.added', () => {
 })
 
 describe('a removal of artifact.added with a file', () => {
+  const keptFile = Effect.gen(function* () {
+    const { task } = yield* createProjectAndTask
+    const attempt = yield* claimed
+    const blobs = memoryBlobs()
+    const digest = yield* blobs.put(task, Uint8Array.of(1))
+    const attach = (path: string) =>
+      Effect.gen(function* () {
+        yield* callTool({
+          ...attempt,
+          id: path,
+          tool: 'add_artifact',
+          arguments: { path },
+          file: { digest, size: 1 },
+        })
+        const file = (yield* readThread(yield* Database, task)).findLast(
+          (e) => e.type === 'artifact.added',
+        )
+        return String(file?.cursor)
+      })
+    const first = yield* attach('a')
+    const remove = (cursor: string) =>
+      removePayload(task, cursor, 'Private.', alice)
+    return { task, blobs, digest, first, attach, remove }
+  })
+
+  it.effect('does not lose a publication racing a delete after its check', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, blobs, digest, first, attach, remove } = yield* keptFile
+        yield* remove(first)
+        const { publish, deleteFileStep } = yield* fileActions
+        const checked = yield* Deferred.make<void>()
+        const resume = yield* Deferred.make<void>()
+        const worker = yield* Effect.forkChild(
+          deleteFileStep((id, key) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(checked, undefined)
+              yield* Deferred.await(resume)
+              yield* blobs.delete(id, key)
+            }),
+          ),
+        )
+        yield* Deferred.await(checked)
+        const writer = yield* Effect.forkChild(
+          publish(
+            task,
+            Effect.gen(function* () {
+              yield* blobs.put(task, Uint8Array.of(1))
+              yield* attach('next')
+            }),
+          ),
+          { startImmediately: true },
+        )
+        yield* Deferred.succeed(resume, undefined)
+        yield* Fiber.join(worker)
+        yield* Fiber.join(writer)
+        assert.isDefined(yield* blobs.read(task, digest))
+      }),
+    ),
+  )
+
+  it.effect(
+    'counts a failed delete, backs off and reports the fault without its message',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, first, remove, attach, blobs, digest } = yield* keptFile
+          const { deleteFileStep } = yield* fileActions
+          yield* remove(first)
+          const fail = deleteFileStep(() =>
+            Effect.die(new Error('private path')),
+          )
+          for (let i = 0; i < 8; i++) {
+            if (i > 0) yield* TestClock.adjust(5000 * 2 ** (i - 1))
+            assert.isTrue(yield* fail)
+            assert.isFalse(yield* fail)
+          }
+          const events = yield* readThread(yield* Database, task)
+          assert.deepStrictEqual(events.at(-1)?.payload, {
+            kind: 'delete_file',
+            attempts: 8,
+            fault: 'Error',
+          })
+          yield* TestClock.adjust('1 hour')
+          assert.isFalse(yield* fail)
+          // A fresh removal must leave no digest in the failed row either.
+          yield* remove(yield* attach('again'))
+          assert.isTrue(yield* deleteFileStep(blobs.delete))
+          assert.deepStrictEqual(yield* tablesHolding(owner, digest), [])
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps shared bytes and drops a pending delete when a new file needs them',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, blobs, digest, first, attach, remove } = yield* keptFile
+          const { deleteFileStep } = yield* fileActions
+          const second = yield* attach('b')
+          yield* remove(first)
+          assert.isFalse(yield* deleteFileStep(blobs.delete))
+          yield* remove(second)
+          const third = yield* attach('c')
+          yield* deleteFileStep(blobs.delete)
+          assert.isDefined(yield* blobs.read(task, digest))
+          assert.isFalse(yield* deleteFileStep(blobs.delete))
+          yield* remove(third)
+          assert.isTrue(yield* deleteFileStep(blobs.delete))
+          assert.isUndefined(yield* blobs.read(task, digest))
+        }),
+      ),
+  )
+
   it.effect(
     'leaves its path, its title and its digest in no table, and keeps its size, its stage and the file that it replaced',
     () =>
@@ -1353,8 +1470,13 @@ describe('a removal of artifact.added with a file', () => {
         Effect.gen(function* () {
           const path = 'out/[REDACTED:sk-secret].txt'
           const title = 'The key [REDACTED:sk-secret]'
-          const digest = 'd1ce'.repeat(16)
           const { task } = yield* createProjectAndTask
+          const blobs = memoryBlobs()
+          const { deleteFileStep } = yield* fileActions
+          const digest = yield* blobs.put(
+            task,
+            new TextEncoder().encode('private'),
+          )
           const attempt = yield* claimed
           const attach = (id: string, file: { digest: string; size: number }) =>
             callTool({
@@ -1382,6 +1504,10 @@ describe('a removal of artifact.added with a file', () => {
             assert.include(yield* tablesHolding(owner, text), 'events', text)
           }
           yield* removePayload(task, second?.cursor ?? '', 'A secret.', alice)
+          assert.isDefined(yield* blobs.read(task, digest))
+          assert.isTrue(yield* deleteFileStep(blobs.delete))
+          assert.isUndefined(yield* blobs.read(task, digest))
+          assert.isFalse(yield* deleteFileStep(blobs.delete))
           assert.deepStrictEqual(yield* tablesHolding(owner, digest), [])
           // The file that it replaced holds the same path and title.
           yield* removePayload(task, first?.cursor ?? '', 'A secret.', alice)

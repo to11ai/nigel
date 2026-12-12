@@ -28,6 +28,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
     'the list of task files, stored with a salt: run.spec keeps its digest, and a removal of a file deletes the list and its salt',
     'a long value of a variable, stored with a salt: its reference is content of run.spec, and the salt is deleted with the value',
   ],
+  'src/runner/blobs.ts': [
+    'the bytes of a task file: removal takes the digest from the event and queues deletion of the last copy under that digest',
+  ],
   'src/store/content.ts': [
     'the digest of a stored content, with a salt when its caller asks for one: each caller of `store` is listed with what a removal does to it',
   ],

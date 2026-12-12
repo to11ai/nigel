@@ -288,6 +288,23 @@ function remove(
       // step 3, the prompts and the lists, to which nothing refers
       // any more.
       yield* tx.query('select remove_payload($1, $2)', [task, position])
+      if (type === 'artifact.added' && 'path' in payload) {
+        // This file made any older delete obsolete, even one that failed
+        // for good and will never reach the worker's check.
+        yield* tx.query(
+          `delete from background where task = $1 and kind = 'delete_file'
+              and file_digest = $2`,
+          [task, payload.digest],
+        )
+        yield* tx.query(
+          `insert into background (task, kind, key, at, file_digest)
+           select $1, 'delete_file', $2, $3, $4
+            where not exists (select 1 from events
+              where task = $1 and type = 'artifact.added' and not removed
+                and payload ->> 'digest' = $4)`,
+          [task, cursor, DateTime.toDate(at), payload.digest],
+        )
+      }
       const count = yield* deleteUnreferenced(tx, task, gone)
       if (count !== gone.length) {
         return yield* Effect.die(
