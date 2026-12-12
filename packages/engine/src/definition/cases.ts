@@ -98,7 +98,10 @@ export const checkSuite = Effect.fnUntraced(function* (
     const start = value.task?.start
     if (graph && start !== undefined && !graph.mayStandUnread(start)) {
       const stage = graph.stage(start)
-      if (!stage || !isStart(stage))
+      // An unread dependency leaves a top-level start undecided. A stage
+      // inside a loop cannot be a start whatever it needs.
+      const undecided = stage?.loops.length === 0 && stage.needs === undefined
+      if (!stage || (!undecided && !isStart(stage)))
         fault(
           '/task/start',
           'case_start',

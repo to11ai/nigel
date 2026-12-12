@@ -228,7 +228,11 @@ export const readCaseFiles = Effect.fnUntraced(function* (dir: string) {
   for (const name of names) {
     const file = `tests/${name}`
     const real = join(folder, name)
-    const entry = yield* io(real, () => lstat(real))
+    const entry = yield* entryAt(real)
+    if (!entry) {
+      fault(file, 'case_file', `the case changed while reading ${folder}`)
+      continue
+    }
     if (!entry.isFile() || !name.endsWith('.yaml')) {
       fault(file, 'case_file', `only regular .yaml files belong in ${folder}`)
       continue

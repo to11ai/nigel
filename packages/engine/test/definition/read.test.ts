@@ -51,6 +51,41 @@ expect: { path: [planning, plan, plan_approval], state: waiting, stage: plan_app
 `
 
 describe('checking all cases before running any', () => {
+  it.effect('leaves an unread start dependency to the definition check', () =>
+    Effect.gen(function* () {
+      const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+        'project.yaml'
+      ]
+      assert.isDefined(project)
+      const { definition } = yield* example({
+        'project.yaml': project.replace(
+          'planning:\n',
+          'planning:\n      needs: 1\n',
+        ),
+        'tests/start.yaml': exampleCase.replace(
+          'title: Draft',
+          'title: Draft, start: planning',
+        ),
+        'tests/blocked.yaml': exampleCase.replace(
+          'title: Draft',
+          'title: Draft, start: build',
+        ),
+      })
+      const { problems, suite } = yield* checkSuite(definition)
+      assert.isUndefined(suite)
+      assert.isTrue(
+        problems.some(
+          (p) =>
+            p.path === '/process/stages/planning/needs' && p.level === 'error',
+        ),
+      )
+      assert.deepStrictEqual(
+        problems.filter((p) => p.code === 'case_start').map((p) => p.file),
+        ['tests/blocked.yaml'],
+      )
+    }),
+  )
+
   it.effect(
     'locates case names and results the run would refuse before schema checks',
     () =>
