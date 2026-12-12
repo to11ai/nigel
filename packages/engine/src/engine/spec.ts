@@ -66,13 +66,15 @@ export interface BuiltSpec {
  * both, and the reason then names the removal. An agent
  * run gets the prompt that the engine builds, the versions that the runner
  * named for the type of its harness in `harnesses`, and the instructions and
- * the skills whole from the snapshot.
+ * the skills whole from the snapshot. It returns nothing when the runner
+ * cannot provide the delegation that the agent requires.
  */
 export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   run: SpecRun,
   attempt: number,
   harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
+  subAgents: ReadonlySet<string>,
   limits: PromptLimits = promptLimits,
 ) {
   const { tx, task } = context
@@ -126,6 +128,12 @@ export const buildSpec = Effect.fnUntraced(function* (
         new Error(`the agent of the stage ${run.stage} is not defined`),
       )
     }
+    const policy =
+      agent.capabilities === undefined
+        ? 'auto'
+        : (agent.capabilities.delegation ?? 'off')
+    const delegation = policy !== 'off' && subAgents.has(agent.harness.type)
+    if (policy === 'required' && !delegation) return undefined
     const skills: Array<Skill> = []
     for (const name of skillNames(agent.skills, stage.skills)) {
       const files = definition.skills[name]
@@ -180,6 +188,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         { prompt: prompt.text, result: stage.result },
         skills,
         versions,
+        delegation,
       ),
       ...(yield* timeLimitFor(
         context,

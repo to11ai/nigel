@@ -9,6 +9,7 @@ export interface CrossCheckInput {
   // The names of the secrets that the deployment has stored. Without them
   // nothing is said about stored secrets.
   readonly storedSecrets?: ReadonlyArray<string> | undefined
+  readonly subAgents?: ReadonlySet<string> | undefined
 }
 
 // One cross-check: how the files of a definition fit together. It returns

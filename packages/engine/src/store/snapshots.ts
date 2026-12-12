@@ -24,7 +24,7 @@ import { defaults } from './defaults.ts'
 import type { Actor } from './event.ts'
 import { sha256 } from './hash.ts'
 import { isId, newId } from './ids.ts'
-import { InputActor, Name, storeInput } from './input.ts'
+import { InputActor, Name, storeInput, Text } from './input.ts'
 import { NotFoundError } from './not-found.ts'
 import { recentlyUsed } from './recent.ts'
 import { TransactionClock } from './transaction-clock.ts'
@@ -74,6 +74,8 @@ export interface Snapshot extends SnapshotFields {
 }
 
 export interface ApplyOptions {
+  /** Harness types qualified by the deployment, outside the definition. */
+  readonly subAgents?: ReadonlyArray<string> | undefined
   /**
    * The project that the apply goes to: its id or its current name. Without
    * it the apply goes to the project that the `name` of `project.yaml` names,
@@ -119,29 +121,31 @@ export interface Applied {
  * project that a text with one names is not there.
  */
 export const applyDefinition = storeInput(
-  Schema.Struct({ actor: InputActor, project: Schema.optional(Name.project) }),
+  Schema.Struct({
+    actor: InputActor,
+    project: Schema.optional(Name.project),
+    subAgents: Schema.optional(Schema.Array(Text)),
+  }),
   (_files: DefinitionFiles, actor: Actor, options: ApplyOptions = {}) => ({
     actor,
     project: options.project,
+    subAgents: options.subAgents,
   }),
   Effect.fnUntraced(function* (
-    { actor, project }: { readonly actor: Actor } & ApplyOptions,
+    { actor, project, subAgents }: { readonly actor: Actor } & ApplyOptions,
     files: DefinitionFiles,
-    _actor: Actor,
-    options: ApplyOptions = {},
   ): Effect.fn.Return<
     ApplyReply,
     CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
     Database | TransactionClock
   > {
     // The whole check: every file, and how the files fit together.
-    const { definition, problems } = validateDefinition(files)
+    const { definition, problems } = validateDefinition(files, { subAgents })
     if (definition === undefined) return { applied: false, problems }
     const name = definition.project.name
     const database = yield* Database
     const clock = yield* TransactionClock
     return yield* apply(database, clock, files, definition, problems, actor, {
-      ...options,
       project,
     }).pipe(
       // Why: each apply locks its own project, so two applies that give two

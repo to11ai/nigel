@@ -20,7 +20,7 @@ const tools: EngineTools = {
 const spec = Effect.gen(function* () {
   const provider = yield* fakeSandboxProvider({ name: 'fake' })
   const sandbox = yield* provider.create({ id: 'session' })
-  return { sandbox, instructions: 'Check', env: {}, tools }
+  return { sandbox, instructions: 'Check', delegation: false, env: {}, tools }
 })
 
 it.effect(
@@ -650,6 +650,7 @@ it.effect(
         adapter.start({
           sandbox,
           instructions: 'Check',
+          delegation: false,
           env: { STAGE: 'build' },
           tools,
         }),
@@ -657,6 +658,7 @@ it.effect(
       assert.deepStrictEqual(fake.record, [
         {
           env: { STAGE: 'build' },
+          delegation: false,
           config: sandbox.config,
           attempts: [],
           messages: [],
@@ -684,6 +686,7 @@ it.effect(
       assert.deepStrictEqual(fake.record, [
         {
           env: { STAGE: 'build' },
+          delegation: false,
           config: sandbox.config,
           attempts: [{ message: 'go', key: 'k' }],
           messages: ['go'],
@@ -721,6 +724,7 @@ it.effect(
         clientTools: false,
         backgroundList: true,
         compaction: true,
+        subAgents: false,
       })
       const plain: HarnessAdapter = yield* fakeHarnessAdapter({ script })
       assert.strictEqual(plain.name, 'fake')
@@ -759,6 +763,7 @@ it.effect(
       const session = yield* adapter.start({
         sandbox,
         instructions: 'Check',
+        delegation: false,
         env: {},
         tools: {
           ...tools,
@@ -827,6 +832,7 @@ it.effect('an interrupt ends a turn waiting for a tool exactly once', () =>
         const active = yield* adapter.start({
           sandbox,
           instructions: 'Check',
+          delegation: false,
           env: {},
           tools: {
             ...tools,
