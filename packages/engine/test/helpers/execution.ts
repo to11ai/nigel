@@ -19,14 +19,17 @@ export const runWithFakes = Effect.fnUntraced(function* (
     cleanup,
     skillsFolder,
     backgroundList = true,
+    injectMidTurn = false,
   }: {
     cleanup?: Effect.Effect<void>
     skillsFolder?: string
     backgroundList?: boolean
+    injectMidTurn?: boolean
   } = {},
 ) {
   const { skillsFolder: _folder, ...adapter } = yield* fakeHarnessAdapter({
     name: 'claude-code',
+    injectMidTurn,
     ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
     script: typeof steps === 'function' ? steps : () => steps,

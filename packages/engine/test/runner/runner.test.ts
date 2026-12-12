@@ -171,6 +171,31 @@ it.effect('accepts a result on the reminder even with background work', () =>
   ),
 )
 
+it.effect('a trailing notice leaves the original idle deadline in place', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const { sessions } = yield* runWithFakes(
+        [
+          { type: 'idle', background: ['build'], after: '5 minutes' },
+          { type: 'notice', text: 'Usage recorded.' },
+          { type: 'hang' },
+        ],
+        1,
+        undefined,
+        { injectMidTurn: true },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* TestClock.adjust('9 minutes')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      yield* TestClock.adjust('1 minute')
+      yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+      assert.include(sessions[0]?.messages[1] ?? '', 'submit_result')
+    }),
+  ),
+)
+
 it.effect('counts ten idle minutes with background work before reminding', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -257,6 +282,52 @@ it.effect(
         assert.strictEqual(sessions[0]?.messages[2], sessions[0]?.messages[1])
       }),
     ),
+)
+
+it.effect('a delayed answer cannot close a newer question', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const form = yield* inProcess
+      const release = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        [
+          {
+            type: 'call',
+            name: 'ask',
+            args: { questions: [{ text: 'Which port?' }] },
+          },
+          { type: 'idle', background: ['build'], after: 2000 },
+          {
+            type: 'call',
+            name: 'ask',
+            args: { questions: [{ text: 'Which host?' }] },
+          },
+          { type: 'wait', duration: 3000 },
+          { type: 'idle', background: [], after: 1000 },
+          submit,
+        ],
+        1,
+        {
+          heartbeat: (input) =>
+            Effect.andThen(Deferred.await(release), form.heartbeat(input)),
+        },
+      )
+      yield* untilTask(id, (t) => t.state === 'waiting')
+      yield* answerQuestion({
+        task: id,
+        question: 1,
+        text: '8080.',
+        writer: 'person',
+        actor: alice,
+      })
+      yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
+      yield* Deferred.succeed(release, undefined)
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+    }),
+  ),
 )
 
 it.effect('an open question takes precedence over a reminder', () =>

@@ -45,6 +45,8 @@ export interface SteeringMessage {
   readonly id: number
   readonly kind: 'answers' | 'comment' | 'redirect'
   readonly text: string
+  /** The highest question number in the round that these answers closed. */
+  readonly lastQuestion?: number
 }
 
 const Heartbeat = Schema.Struct({
@@ -223,7 +225,7 @@ const deliver = Effect.fnUntraced(function* (
   const rows = yield* tx.query(
     `update steering set handed_at = coalesce(handed_at, $2)
       where run = $1 and delivered_at is null and text <> ''
-     returning number, kind, text`,
+     returning number, kind, text, questions[cardinality(questions)] as last_question`,
     [run.id, time],
   )
   return rows
@@ -232,6 +234,10 @@ const deliver = Effect.fnUntraced(function* (
         id: Number(row.number),
         kind: row.kind as SteeringMessage['kind'],
         text: String(row.text),
+        ...(row.kind === 'answers' &&
+          row.last_question !== null && {
+            lastQuestion: Number(row.last_question),
+          }),
       }),
     )
     .sort((a, b) => a.id - b.id)

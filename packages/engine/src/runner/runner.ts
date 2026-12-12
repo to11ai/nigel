@@ -32,8 +32,7 @@ interface Held {
   ended: Deferred.Deferred<void>
   ready?: number
   stopped?: number
-  questionsOpen?: boolean
-  lastAnswers?: number
+  lastClosed: number
 }
 
 const beat = ({ run, attempt, ready, stopped }: Held, now: number) => ({
@@ -93,6 +92,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     paths.push(`${root}/SKILL.md`)
   }
   let kept = false
+  let lastAsked = 0
   let reminded = false
   let calls = 0
   let pending: SafeEvent[] = []
@@ -124,8 +124,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           arguments: safe.success.arguments,
         })
         if (tool === 'submit_result' && reply.ok) kept = true
-        if (tool === 'ask' && reply.ok) {
-          held.questionsOpen = true
+        if (tool === 'ask' && reply.ok && 'questions' in reply) {
+          lastAsked = reply.questions?.at(-1) ?? lastAsked
           reminded = false
         }
         return reply
@@ -157,7 +157,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const remind = Effect.gen(function* () {
     yield* lock.withPermit(flush)
     if (kept) return false
-    if (held.questionsOpen) return true
+    if (lastAsked > held.lastClosed) return true
     if (reminded) return false
     const delivery = yield* send(resultReminder(spec.result))
     if (delivery === 'not_delivered') return false
@@ -174,28 +174,37 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   })
   const turns = Effect.gen(function* () {
     const pull = yield* Stream.toPull(session.events)
+    let idleUntil: number | undefined
     const waitForBackground = Effect.gen(function* () {
+      if (idleUntil === undefined) return yield* pull
       // Time out the wait, not the read. The same stream carries the reply.
       const reading = yield* Effect.forkChild(pull)
       const events = yield* Effect.timeoutOption(
         Fiber.join(reading),
-        defaults.runner.backgroundIdleMs,
+        Math.max(0, idleUntil - (yield* Clock.currentTimeMillis)),
       )
       if (Option.isSome(events)) return events.value
+      idleUntil = undefined
       if (!(yield* remind)) return
       return yield* Fiber.join(reading)
     })
-    let next: typeof waitForBackground = pull
     while (true) {
-      const events = yield* Pull.catchDone(next, () => Effect.void)
+      const events = yield* Pull.catchDone(waitForBackground, () => Effect.void)
       if (!events) return
       for (const event of events) {
-        next = pull
+        if (
+          event.type !== 'notice' &&
+          event.type !== 'usage' &&
+          event.type !== 'compaction'
+        )
+          idleUntil = undefined
         if (event.type === 'turn_end') {
           if (event.reason !== 'end' || kept) return
-          if (held.questionsOpen) continue
+          if (lastAsked > held.lastClosed) continue
           if (!adapter.capabilities.backgroundList || event.background.length)
-            next = waitForBackground
+            idleUntil =
+              (yield* Clock.currentTimeMillis) +
+              defaults.runner.backgroundIdleMs
           else if (!(yield* remind)) return
         } else if (event.type === 'permission')
           yield* session.decidePermission(event.id, 'deny')
@@ -266,12 +275,10 @@ export const startRunner = Effect.fn('startRunner')(function* (
         yield* Deferred.succeed(one.ended, undefined)
         continue
       }
-      // A repeated answer must not close a later round of questions.
+      // A delayed heartbeat can carry answers to an earlier round.
       for (const message of reply.steering) {
-        if (message.kind === 'answers' && message.id > (one.lastAnswers ?? 0)) {
-          one.lastAnswers = message.id
-          one.questionsOpen = false
-        }
+        if (message.lastQuestion !== undefined)
+          one.lastClosed = Math.max(one.lastClosed, message.lastQuestion)
       }
     }
   })
@@ -282,7 +289,12 @@ export const startRunner = Effect.fn('startRunner')(function* (
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
     if (!claimed) return
     const { run, attempt, spec } = claimed
-    const one: Held = { run, attempt, ended: yield* Deferred.make<void>() }
+    const one: Held = {
+      run,
+      attempt,
+      ended: yield* Deferred.make<void>(),
+      lastClosed: 0,
+    }
     held.add(one)
     yield* Effect.gen(function* () {
       const outcome = yield* Effect.scoped(
