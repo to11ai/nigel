@@ -563,7 +563,10 @@ const definitionFault = Effect.fnUntraced(function* (
     : undefined
 })
 
-const taskExists = Effect.fnUntraced(function* (on: Statements, task: string) {
+export const taskExists = Effect.fnUntraced(function* (
+  on: Statements,
+  task: string,
+) {
   const rows = yield* on.query('select 1 from tasks where id = $1', [task])
   if (rows.length === 0) {
     return yield* new NotFoundError({
