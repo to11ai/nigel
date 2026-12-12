@@ -8,7 +8,7 @@ import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import type { Actor, Event } from '../store/event.ts'
-import { noUsage, type PayloadOf } from '../store/event-types.ts'
+import { eventTypeOf, noUsage, type PayloadOf } from '../store/event-types.ts'
 import { Name, storeInput } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
@@ -89,6 +89,23 @@ export interface FoldedQuestion {
   readonly by?: Actor
 }
 
+interface FoldedSubAgent {
+  readonly run: string
+  readonly attempt: number
+  readonly execution: number
+  readonly parent: number | null
+  readonly name?: string
+  readonly model?: string
+  readonly startedAt: string
+  readonly status:
+    | 'running'
+    | 'finished'
+    | 'failed'
+    | 'cancelled'
+    | 'unconfirmed'
+  readonly durationMs?: number
+}
+
 /** A task, as the fold gives it. */
 export interface FoldedTask {
   readonly state: TaskState
@@ -109,6 +126,8 @@ export interface FoldedTask {
   readonly timeLimitMs: number | null
   /** The runs by their id. */
   readonly runs: Readonly<Record<string, FoldedRun>>
+  /** Executions in launch order, including those of earlier attempts. */
+  readonly subAgents: ReadonlyArray<FoldedSubAgent>
   /** The gates by their name and their entry, as `<gate>:<entry>`. */
   readonly gates: Readonly<Record<string, FoldedGate>>
   /** The questions by their number. */
@@ -153,6 +172,8 @@ export function foldEvents(
   let activeMs = 0
   let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
+  const subAgents = new Map<string, FoldedSubAgent>()
+  const ended = new Set<string>()
   const gates: Record<string, FoldedGate> = {}
   const questions: Record<string, FoldedQuestion> = {}
   const closeQuestions = (numbers: unknown, by: Actor) => {
@@ -190,7 +211,49 @@ export function foldEvents(
   for (const event of withStructure(events)) {
     if (event.class !== 'process' || !isObject(event.payload)) continue
     const payload = event.payload
+    if (
+      event.run !== undefined &&
+      event.attempt !== undefined &&
+      eventTypeOf(event.type)?.endsAttempt
+    ) {
+      ended.add(`${event.run}:${event.attempt}`)
+    }
     switch (event.type) {
+      case 'sub_agent.started':
+      case 'sub_agent.finished':
+      case 'sub_agent.failed':
+      case 'sub_agent.cancelled': {
+        const { run, attempt } = event
+        if (run === undefined || attempt === undefined) break
+        const execution = Number(payload.execution)
+        const key = `${run}:${attempt}:${execution}`
+        const child = subAgents.get(key)
+        if (event.type === 'sub_agent.started') {
+          if (child !== undefined) break
+          subAgents.set(key, {
+            run,
+            attempt,
+            execution,
+            parent: payload.parent === null ? null : Number(payload.parent),
+            ...(typeof payload.name === 'string' && { name: payload.name }),
+            ...(typeof payload.model === 'string' && { model: payload.model }),
+            startedAt: event.at,
+            status: 'running',
+          })
+        } else if (child?.status === 'running') {
+          subAgents.set(key, {
+            ...child,
+            status:
+              event.type === 'sub_agent.finished'
+                ? 'finished'
+                : event.type === 'sub_agent.failed'
+                  ? 'failed'
+                  : 'cancelled',
+            durationMs: Number(payload.duration_ms),
+          })
+        }
+        break
+      }
       case 'task.created':
         course = typeof payload.start === 'string' ? payload.start : null
         needs = Array.isArray(payload.needs) ? payload.needs.map(String) : []
@@ -647,6 +710,11 @@ export function foldEvents(
     timeLimitMs,
     runs: Object.fromEntries(
       [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
+    ),
+    subAgents: [...subAgents.values()].map((child) =>
+      child.status === 'running' && ended.has(`${child.run}:${child.attempt}`)
+        ? { ...child, status: 'unconfirmed' }
+        : child,
     ),
     gates,
     questions,
