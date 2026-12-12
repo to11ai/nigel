@@ -173,6 +173,9 @@ test('the runner uses the places and intervals of the table', () => {
     `${defaults.runner.setupMs / 60000} min`,
   )
   const { places, heartbeatMs, claimMs, batchMs, batchEvents } = defaults.runner
+  expect(defaultOf('Raw transcript of one attempt')).toContain(
+    `${defaults.runner.transcriptBytes / 1024 ** 2} MB after compression`,
+  )
   expect(defaultOf('Wait for a harness to take a reminder')).toBe(
     `${defaults.runner.reminderMs / 60_000} min`,
   )
