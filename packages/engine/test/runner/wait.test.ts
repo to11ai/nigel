@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Clock, Deferred, Effect } from 'effect'
+import { Clock, Deferred, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -151,6 +151,62 @@ it.effect(
     ),
 )
 
+it.effect(
+  'an accepted comment with a late receipt is not repeated with answers',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, waiting, answer } = yield* asking()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        const reply = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [{ type: 'wait', duration: 3000 }, ask]
+              : turn === 2
+                ? []
+                : [submit],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text === 'Comment from alice:\n\nOnce.'
+                  ? { insert, reply }
+                  : {},
+            },
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.tap(session.events, (event) =>
+                    event.type === 'turn_end'
+                      ? Deferred.await(release)
+                      : Effect.void,
+                  ),
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Once.')
+        yield* waiting
+        yield* TestClock.adjust(500)
+        yield* Deferred.succeed(insert, 'insert')
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        yield* Deferred.succeed(release, undefined)
+        yield* TestClock.adjust(500)
+        yield* Deferred.succeed(reply, undefined)
+        yield* answer
+        yield* untilTask(id, (task) => task.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 3)
+        assert.include(sessions[0]?.messages[2], '8080.')
+        assert.notInclude(sessions[0]?.messages[2], 'Once.')
+      }),
+    ),
+)
+
 it.effect.each(['offered', 'sending'] as const)(
   'a comment %s across a question waits for the answers',
   (when) =>
@@ -197,6 +253,33 @@ it.effect.each(['offered', 'sending'] as const)(
     ),
 )
 
+it.effect('a comment replaces a reminder still waiting for insertion', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const { sessions } = yield* runWithFakes(
+        (turn) => (turn === 3 ? [submit] : []),
+        {
+          injectMidTurn: true,
+          harness: {
+            delivery: (key) => (key.endsWith(':message:2') ? { insert } : {}),
+          },
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+      yield* comment(id, 'Instead.')
+      const done = yield* untilTask(id, (t) => t.state === 'finished')
+      assert.strictEqual(done.runs[run]?.state, 'succeeded')
+      assert.strictEqual(
+        sessions[0]?.messages[1],
+        'Comment from alice:\n\nInstead.',
+      )
+      assert.lengthOf(sessions[0]?.messages ?? [], 3)
+    }),
+  ),
+)
+
 it.effect.each([0, 5000])(
   'a comment joins the reminder before a redirect with a %i ms receipt',
   (ackDelay) =>
@@ -221,7 +304,7 @@ it.effect.each([0, 5000])(
         yield* untilTask(id, () =>
           beats.some((b) => !!b.attempts[0]?.confirmed?.length),
         )
-        assert.isBelow((yield* Clock.currentTimeMillis) - offered, 3000)
+        assert.isBelow((yield* Clock.currentTimeMillis) - offered, 1500)
         assert.deepStrictEqual(sessions[0]?.joined, [
           'Comment from alice:\n\nBefore.',
         ])
@@ -257,6 +340,55 @@ it.effect(
         assert.isTrue(sessions[0]?.ended)
       }),
     ),
+)
+
+it.effect('a refusal ahead of the queued turn end also retries', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run } = yield* asking()
+      const ended = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        [{ type: 'wait', duration: 3000 }],
+        {
+          injectMidTurn: true,
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                send: (text, key) =>
+                  key.endsWith(':message:2')
+                    ? Effect.as(Deferred.await(ended), 'not_delivered' as const)
+                    : session.send(text, key),
+                events: Stream.tap(session.events, (event) =>
+                  event.type === 'turn_end'
+                    ? Effect.andThen(
+                        Deferred.succeed(ended, undefined),
+                        Effect.sleep(100),
+                      )
+                    : Effect.void,
+                ),
+              })),
+          }),
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* comment(id, 'Continue.')
+      yield* untilTask(
+        id,
+        (t) =>
+          t.runs[run]?.state === 'queued' ||
+          (sessions[0]?.messages.length ?? 0) > 1,
+      )
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      const events = yield* eventsOf(id)
+      assert.deepInclude(
+        events.find((e) => e.type === 'run.retried')?.payload,
+        { reason: 'could_not_run' },
+      )
+      assert.isFalse(events.some((e) => e.type === 'steering.delivered'))
+    }),
+  ),
 )
 
 it.effect('a refused comment gets no confirmation with the next one', () =>
@@ -868,32 +1000,39 @@ it.effect.each(['blocked', 'refused'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting, answer } = yield* asking('4s')
-        const { sessions, beats } = yield* runWithFakes(
+        const { sessions, beats, nextBeat } = yield* delayedAsk(
           (_, prompt) =>
             prompt.includes('8080.')
               ? [submit]
               : [
-                  { type: 'wait', duration: 1500 },
                   ask,
                   { type: 'idle', background: ['build'], after: 100 },
                   { type: 'hang' },
                 ],
+          undefined,
           failure === 'refused'
-            ? {
-                secondSend: Effect.delay(
-                  Effect.succeed('not_delivered' as const),
-                  200,
-                ),
-              }
-            : {},
+            ? Effect.delay(Effect.succeed('not_delivered' as const), 200)
+            : undefined,
         )
         yield* waiting
-        yield* TestClock.adjust(500)
+        yield* nextBeat
+        yield* TestClock.adjust(100)
+        yield* comment(id, 'With the answer.')
         yield* answer
+        // Hold virtual time still while each heartbeat reads the answer.
+        yield* TestClock.adjust(400)
+        yield* nextBeat
+        yield* TestClock.adjust(1000)
+        yield* nextBeat
+        yield* TestClock.adjust(2499)
+        assert.isFalse(sessions[0]?.ended)
+        yield* TestClock.adjust(1)
+        assert.isTrue(sessions[0]?.ended)
         const done = yield* untilTask(id, (task) => task.state === 'finished')
         assert.strictEqual(done.runs[run]?.attempt, 2)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         assert.include(sessions[1]?.messages[0], '8080.')
+        assert.include(sessions[1]?.messages[0], 'With the answer.')
         assert.isAtLeast(beats.filter((b) => b.steering.length).length, 2)
         const events = yield* eventsOf(id)
         assert.notInclude(
@@ -1124,12 +1263,17 @@ it.effect(
 const delayedAsk = Effect.fnUntraced(function* (
   steps: Parameters<typeof runWithFakes>[0],
   warmPeriod?: number,
+  secondSend?: Effect.Effect<'not_delivered'>,
 ) {
   const form = yield* inProcess
   const committed = yield* Deferred.make<void>()
+  const replies = yield* Queue.unbounded<void>()
   const runner = yield* runWithFakes(steps, {
     warmPeriod,
+    ...(secondSend && { secondSend }),
     overrides: {
+      heartbeat: (beat) =>
+        Effect.tap(form.heartbeat(beat), () => Queue.offer(replies, undefined)),
       callTool: (input) =>
         Effect.tap(form.callTool(input), () =>
           input.tool === 'ask'
@@ -1144,7 +1288,7 @@ const delayedAsk = Effect.fnUntraced(function* (
   yield* Deferred.await(committed)
   yield* TestClock.adjust(1500)
   assert.strictEqual(runner.beats[0]?.attempts[0]?.activeMs, 1000)
-  return runner
+  return { ...runner, nextBeat: Queue.take(replies) }
 })
 
 it.effect(
