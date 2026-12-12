@@ -102,9 +102,12 @@ async function check() {
   const path = `.turbo/check-${randomUUID()}.log`
   const fd = openSync(path, 'wx', 0o600)
   evidence = path
+  // Why: Windows needs cmd.exe to launch pnpm.cmd. Only the validated filter varies.
+  const windows = process.platform === 'win32'
   const child = spawn(
-    'pnpm',
+    windows ? 'cmd.exe' : 'pnpm',
     [
+      ...(windows ? ['/d', '/s', '/c', 'pnpm'] : []),
       'check',
       '--summarize',
       '--log-order=stream',
@@ -143,9 +146,9 @@ async function check() {
       observed: `Check interrupted (${signal ?? code})`,
     }
   const log = stripVTControlCharacters(readFileSync(path, 'utf8'))
-  const summary = log.match(
-    /^Summary:\s+.*(\.turbo\/runs\/[\w-]+\.json)\s*$/m,
-  )?.[1]
+  const summary = log
+    .replaceAll('\\', '/')
+    .match(/^Summary:\s+.*(\.turbo\/runs\/[\w-]+\.json)\s*$/m)?.[1]
   if (!summary)
     throw Error(
       log.match(/^.*(?:turbo\.json|ERROR|× | x |not found:).*$/m)?.[0] ??

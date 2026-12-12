@@ -2,12 +2,16 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
 
 function checkout(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  writeFileSync(
+    join(cwd, 'pnpm-workspace.yaml'),
+    'packages: [packages/*]\nshellEmulator: true\n',
+  )
   writeFileSync(
     join(cwd, 'pnpm-lock.yaml'),
     "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
@@ -25,7 +29,7 @@ function checkout(t: TestContext) {
   )
   writeFileSync(
     join(cwd, 'turbo.json'),
-    JSON.stringify({ tasks: { lint: {}, test: {}, typecheck: {} } }),
+    JSON.stringify({ tasks: { '//#lint': {}, test: {}, '//#typecheck': {} } }),
   )
   writeFileSync(join(cwd, '.gitignore'), 'node_modules/\n.turbo/\n')
   writeFileSync(join(cwd, 'lint.js'), `console.log('full evidence')`)
@@ -48,7 +52,7 @@ function checkout(t: TestContext) {
       encoding: 'utf8',
       env: {
         ...process.env,
-        PATH: `${resolve('node_modules/.bin')}:${process.env.PATH}`,
+        PATH: `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`,
       },
     })
   return { cwd, run, revision: git('rev-parse', 'HEAD') }
@@ -115,8 +119,7 @@ process.exitCode = 1`,
 })
 
 test('only an explicitly optional empty selection is not applicable', (t) => {
-  const { cwd, run } = checkout(t)
-  writeFileSync(join(cwd, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n')
+  const { run } = checkout(t)
   const filter = '--filter=absent*'
   for (const optional of [false, true]) {
     const result = run('--json', filter, ...(optional ? ['--optional'] : []))
