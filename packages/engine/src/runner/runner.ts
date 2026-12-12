@@ -145,6 +145,8 @@ function turnClock(held: Held) {
 interface Held {
   run: string
   attempt: number
+  stop: Deferred.Deferred<void>
+  done: Deferred.Deferred<void>
   ended: Deferred.Deferred<void>
   transcript?: {
     bytes: Effect.Effect<Stream.Stream<Uint8Array>>
@@ -194,6 +196,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   { PATH, LANG, TERM }: BaseEnvironment,
 ) {
   const { run, attempt } = held
+  if (Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
+  const stop = Deferred.await(held.stop)
   const api = yield* RunnerApi
   const key = `${run}:${attempt}`
   let batches = 0
@@ -211,7 +215,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const values = new Map<string, string>()
   let missing: string | undefined
   for (const name of new Set([...claim.environment.secrets, ...runSecrets])) {
-    const value = yield* secrets.get(name)
+    const value = yield* Effect.raceFirst(secrets.get(name), stop)
+    if (Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
     if (value === undefined) missing ??= name
     else values.set(name, value)
   }
@@ -224,7 +229,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
   let kept = false
-  let expired: 'warm' | 'limit' | undefined
+  let expired: 'warm' | 'limit' | 'stop' | undefined
+  const interrupting = () => expired === 'limit' || expired === 'stop'
   let afterResult = false
   let forced = false
   const cleanup: string[] = []
@@ -255,13 +261,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       claim.environment.provider,
     )
     const { image } = claim.environment
-    const sandbox = yield* provider.create(
-      {
-        id: `${run}-${attempt}`,
-        ...(image !== undefined && { image }),
-      },
-      abandoned('sandbox'),
+    const sandbox = yield* Effect.raceFirst(
+      stop,
+      provider.create(
+        {
+          id: `${run}-${attempt}`,
+          ...(image !== undefined && { image }),
+        },
+        abandoned('sandbox'),
+      ),
     )
+    if (!sandbox) return { state: 'giveBack' } as const
     let asked: number | undefined
     const changed = yield* Queue.sliding<void>(1)
     const resume = (now: number) => {
@@ -303,7 +313,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // During the interrupt wait the reader must be able to reach turn_end
     // even if the engine has not acknowledged a full batch.
     const flush = Effect.suspend(() =>
-      expired === 'limit' || (!sending && !pending.length)
+      interrupting() || (!sending && !pending.length)
         ? Effect.void
         : Effect.raceFirst(drain, Deferred.await(closing)),
     )
@@ -317,10 +327,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         // Let the reader pass the blocked receipt once, then apply backpressure
         // again. The interrupt deadline still cancels the drain independently.
         if (pending.length >= defaults.runner.batchEvents)
-          yield* expired === 'limit' ? drain : flush
+          yield* interrupting() ? drain : flush
       }
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
+    let closeBeforeDrain = false
     let actionEnd: ReportedOutcome | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
@@ -334,9 +345,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             phase,
             command,
             defaults.runner.setupMs,
+            held.stop,
             masker,
             enqueue,
           )
+          if (end === 'stopped') return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
           if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
@@ -345,9 +358,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       held.ready = yield* Clock.currentTimeMillis
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
-      const created = yield* Effect.result(
-        sandbox.writeFile(path, new Uint8Array()),
+      const created = yield* Effect.raceFirst(
+        stop,
+        Effect.result(sandbox.writeFile(path, new Uint8Array())),
       )
+      if (!created) return { state: 'giveBack' } as const
       if (Result.isFailure(created)) {
         if (created.failure.reason === 'ended') return yield* created.failure
         yield* enqueue(
@@ -366,9 +381,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         'action',
         target.command,
         target.timeLimitMs,
+        held.stop,
         masker,
         enqueue,
       )
+      if (end === 'stopped') return { state: 'giveBack' } as const
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
       if (end?.kind === 'signaled') return failed('outcome_unknown')
@@ -429,7 +446,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let receivedAt: number | undefined
       let delivered = 0
       let stopReminder: Effect.Effect<void> = Effect.void
+      let prompted = false
       const working = () => {
+        prompted = true
         idleUntil = undefined
         if (reminder === 'due') reminder = undefined
       }
@@ -570,7 +589,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           duration: Math.max(0, remaining(time.currentTimeMillisUnsafe())),
           orElse: () => Effect.undefined,
         }),
+        Effect.raceFirst(stop),
       )
+      if (Deferred.isDoneUnsafe(held.stop))
+        return { state: 'giveBack' } as const
       if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
         return failed('budget_time')
       if (typeof session === 'string') return yield* fault(session)
@@ -594,7 +616,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const send = (text: string) =>
         session.send(text, `${key}:message:${++sends}`)
       clock.sent(time.currentTimeMillisUnsafe())
-      const prompt = send(spec.prompt + skillsSection(paths))
+      const prompt = Effect.map(
+        send(spec.prompt + skillsSection(paths)),
+        (way) => {
+          if (way !== 'not_delivered') prompted = true
+        },
+      )
       let reason: FailureReason | undefined
       const warmMs =
         spec.environment.warmMs ??
@@ -716,7 +743,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
-          if (expired === 'limit' && event.type === 'turn_end') {
+          if (interrupting() && event.type === 'turn_end') {
             reason = 'budget_time'
             return false
           }
@@ -919,8 +946,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               Math.min(budget, work),
             )
         }
-        expired = 'limit'
-        const working = clock.working()
+      })
+      const interrupt = Effect.gen(function* () {
+        expired = yield* Effect.raceFirst(
+          Effect.as(limit, 'limit' as const),
+          Effect.as(stop, 'stop' as const),
+        )
+        // The silence clock starts before the first send has a receipt.
+        const working = clock.working() && (expired === 'limit' || prompted)
+        closeBeforeDrain =
+          expired === 'limit' || (working && !adapter.capabilities.interrupt)
         clock.idle()
         yield* Deferred.succeed(closing, undefined)
         if (working && adapter.capabilities.interrupt) {
@@ -933,9 +968,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
         return failed('budget_time')
       })
-      // A send receipt can arrive after the first event. Only a failed send ends the turn.
+      // A pending receipt says nothing about the end of a turn we interrupted.
       return yield* Effect.raceAllFirst([
-        Effect.andThen(prompt, Effect.never),
+        Effect.andThen(Effect.raceFirst(prompt, stop), Effect.never),
         runTurn,
         steer,
         expiry,
@@ -947,7 +982,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           ),
         ),
         watch,
-        limit,
+        interrupt,
       ])
     })
     // Subscribe before spawning. Give an already signalled loss priority over
@@ -968,15 +1003,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
-    if (expired === 'limit') yield* Scope.close(sessionScope, Exit.void)
+    if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
     yield* lock.withPermit(drain)
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
-    if (
-      expired === 'limit' &&
-      submission &&
-      (yield* api.callTool(submission)).ok
-    )
+    if (interrupting() && submission && (yield* api.callTool(submission)).ok)
       kept = true
     const omitted = messages - defaults.runs.messages
     if (omitted > 0)
@@ -1037,6 +1068,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
   if (kept) return { state: 'succeeded' } as const
+  if (expired === 'stop' && forced) return failed('interrupt_timeout')
+  if (expired === 'stop' || outcome.state === 'giveBack')
+    return 'giveBack' as const
   // A failure while stopping still gets its notice, but cannot buy a retry.
   if (expired === 'limit') return failed('budget_time')
   return outcome.state === 'pause' ? outcome.reason : outcome
@@ -1075,6 +1109,8 @@ export const startRunner = Effect.fn('startRunner')(function* (
   const { providers } = yield* SandboxProviders
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
+  const stopping = yield* Deferred.make<void>()
+  const claiming = yield* Semaphore.make(1)
   const heartbeat = Effect.gen(function* () {
     if (!held.size) return
     const now = yield* Clock.currentTimeMillis
@@ -1101,6 +1137,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
     }
   })
   const claim = Effect.gen(function* () {
+    if (Deferred.isDoneUnsafe(stopping)) return
     let chosen: Held | undefined
     // Both leases need a heartbeat. Count their shared place once, even
     // if the replacement is cancelled before its predecessor closes.
@@ -1124,6 +1161,8 @@ export const startRunner = Effect.fn('startRunner')(function* (
     const claimed = yield* api
       .claim({ runner, providers, harnesses, subAgents })
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
+    // Shutdown already stops the reserved session. A late reply needs no place.
+    if (Deferred.isDoneUnsafe(stopping)) chosen = undefined
     if (!claimed) {
       if (chosen?.busy === 'claim') {
         delete chosen.busy
@@ -1135,6 +1174,8 @@ export const startRunner = Effect.fn('startRunner')(function* (
     const one: Held = {
       run,
       attempt,
+      stop: stopping,
+      done: yield* Deferred.make<void>(),
       ended: yield* Deferred.make<void>(),
       place: yield* Deferred.make<void>(),
       ...(chosen && { predecessor: chosen.released }),
@@ -1152,7 +1193,10 @@ export const startRunner = Effect.fn('startRunner')(function* (
     }
     yield* Effect.gen(function* () {
       const start = one.predecessor
-        ? Deferred.await(one.predecessor)
+        ? Effect.raceFirst(
+            Deferred.await(one.predecessor),
+            Deferred.await(stopping),
+          )
         : Effect.void
       let outcome = yield* Effect.raceFirst(
         Effect.andThen(start, attemptWork(one, spec, environment)),
@@ -1217,15 +1261,28 @@ export const startRunner = Effect.fn('startRunner')(function* (
           // Count the replacement before removing the attempt it replaces.
           Deferred.doneUnsafe(one.released, Effect.void)
           held.delete(one)
+          Deferred.doneUnsafe(one.done, Effect.void)
         }),
       ),
       Effect.forkChild,
     )
   })
-  yield* Effect.forkScoped(
+  const beats = yield* Effect.forkScoped(
     Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
   )
-  yield* Effect.forkScoped(
-    Effect.repeat(claim, Schedule.fixed(defaults.runner.claimMs)),
+  const claims = yield* Effect.forkScoped(
+    Effect.repeat(
+      claiming.withPermit(claim),
+      Schedule.fixed(defaults.runner.claimMs),
+    ),
   )
+  const stop = Effect.gen(function* () {
+    yield* Deferred.succeed(stopping, undefined)
+    // A claim in flight may already own a lease. Join its report too.
+    yield* claiming.withPermit(Effect.void)
+    for (const one of held) yield* Deferred.await(one.done)
+    yield* Fiber.interrupt(claims)
+    yield* Fiber.interrupt(beats)
+  })
+  return { stop }
 })
