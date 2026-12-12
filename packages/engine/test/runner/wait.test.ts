@@ -7,6 +7,7 @@ import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
+import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -282,6 +283,77 @@ it.effect(
           (t) => t.state === 'finished' || t.runs[a.run]?.state === 'paused',
         )
         assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
+      }),
+    ),
+)
+
+it.effect.each(['pause', 'result'])(
+  'a tool call after handoff cannot defeat the pending %s',
+  (outcome) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const a = yield* asking()
+        const form = yield* inProcess
+        const flush = yield* Deferred.make<void>()
+        let claims = 0
+        let calls = 0
+        yield* runWithFakes(
+          [
+            ask,
+            { type: 'idle', background: ['build'], after: 2000 },
+            { type: 'say', text: 'Built.' },
+            { type: 'wait', duration: 3500 },
+            submit,
+          ],
+          {
+            places: 1,
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.gen(function* () {
+                  if (outcome === 'result' && claims === 1)
+                    yield* Effect.forkScoped(
+                      Effect.delay(
+                        spec.tools.call(submit.name, submit.args),
+                        3200,
+                      ),
+                    )
+                  return yield* fake.start(spec)
+                }),
+            }),
+            overrides: {
+              claim: (input) =>
+                ++claims === 2
+                  ? Effect.delay(form.claim(input), 3500)
+                  : form.claim(input),
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'agent.message')
+                  ? Effect.andThen(Deferred.await(flush), form.append(batch))
+                  : form.append(batch),
+              callTool: (input) =>
+                Effect.tap(form.callTool(input), () => {
+                  if (input.tool !== 'submit_result') return Effect.void
+                  calls++
+                  return Effect.sleep(1500)
+                }),
+            },
+          },
+        )
+        yield* a.waiting
+        const b = yield* asking()
+        yield* untilTask(b.id, (t) => t.runs[b.run]?.state === 'running')
+        yield* TestClock.adjust(2000)
+        yield* Deferred.succeed(flush, undefined)
+        yield* b.waiting
+        const state = yield* untilTask(
+          a.id,
+          (t) => t.runs[a.run]?.state !== 'running',
+        )
+        assert.strictEqual(
+          state.runs[a.run]?.state,
+          outcome === 'result' ? 'succeeded' : 'paused',
+        )
+        assert.strictEqual(calls, outcome === 'result' ? 1 : 0)
       }),
     ),
 )
@@ -1020,14 +1092,28 @@ it.effect(
           yield* Effect.scoped(
             Effect.gen(function* () {
               const { id, run, waiting, answer } = yield* asking('2s')
+              const transcripts = memoryTranscripts()
+              const reports: string[] = []
+              const form = yield* losing(yield* inProcess, [
+                { call: 'heartbeat', when: 'before' },
+                { call: 'heartbeat', when: 'before' },
+              ])
               const { sessions } = yield* runWithFakes(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
                 {
                   places: 1,
-                  overrides: yield* losing(yield* inProcess, [
-                    { call: 'heartbeat', when: 'before' },
-                    { call: 'heartbeat', when: 'before' },
-                  ]),
+                  transcripts,
+                  overrides: {
+                    ...form,
+                    pause: (input) => {
+                      if (transcripts.read(input)) reports.push('pause')
+                      return form.pause(input)
+                    },
+                    giveBack: (input) => {
+                      if (transcripts.read(input)) reports.push('giveBack')
+                      return form.giveBack(input)
+                    },
+                  },
                 },
               )
               yield* waiting
@@ -1043,6 +1129,10 @@ it.effect(
               }
               const done = yield* untilTask(id, (t) => t.state === 'finished')
               assert.strictEqual(done.runs[run]?.attempt, 2)
+              assert.deepStrictEqual(
+                reports,
+                confirmed ? ['pause', 'giveBack'] : ['pause'],
+              )
               assert.lengthOf(sessions[0]?.messages ?? [], 1)
               assert.include(sessions[1]?.messages[0], '8080.')
               assert.include(
