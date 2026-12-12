@@ -244,6 +244,8 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     { ...ticket(2), body: 'Stack base: #1', blockedBy: connection(blocker(1)) },
     ticket(3),
     ticket(4),
+    ticket(5),
+    ticket(6),
   ])
   observation.data.repository.pullRequests = connection({
     number: 90,
@@ -252,7 +254,10 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     baseRefName: 'previous',
     headRef: { name: 'next' },
     isCrossRepository: false,
-    body: 'Closes #1, resolves #4. Part of #3.\nFixes acme/web#3.\nDoes not fix #3.',
+    body: `Closes #1, resolves #4. Part of #3.
+This PR fixes #5. Closes https://github.com/acme/api/issues/6
+Fixes acme/web#3. Resolves https://github.com/acme/web/issues/3
+Does not fix #3.`,
   })
   const result = run([observation], '--json')
   assert.equal(result.status, 0, result.stdout)
@@ -262,6 +267,8 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
   assert.equal(rows[1].base, 'next')
   assert.equal(rows[2].status, 'ready')
   assert.equal(rows[3].status, 'claimed')
+  assert.equal(rows[4].status, 'claimed')
+  assert.equal(rows[5].status, 'claimed')
   observation.data.repository.pullRequests.totalCount = 2
   assert.equal(run([observation]).status, 1)
 })

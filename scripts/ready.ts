@@ -254,8 +254,9 @@ function report({
   for (const pr of pulls) {
     if (pr.baseRefName === defaultBase) continue
     const closing =
-      /(?:^[ \t]*(?:[-*] )?|[,;.]\s*(?:and[ \t]+)?)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/gim
-    for (const [, repo, number] of pr.body.matchAll(closing)) {
+      /\b(?<!(?:\bnot|\bnever|n['’]t)\s+)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:(?:([\w.-]+\/[\w.-]+))?#|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/gi
+    for (const [, shortRepo, urlRepo, number] of pr.body.matchAll(closing)) {
+      const repo = shortRepo ?? urlRepo
       if (repo && repo.toLowerCase() !== name.toLowerCase()) continue
       const claims = claimsByIssue.get(Number(number))
       if (claims && !claims.some((p) => reference(p) === reference(pr)))
