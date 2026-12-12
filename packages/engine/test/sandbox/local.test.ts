@@ -1,11 +1,15 @@
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
+  cpSync,
   existsSync,
+  mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import fs, { mkdtemp, rm } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -19,6 +23,66 @@ import { localSandboxProvider } from '../../src/sandbox/local.ts'
 const temporary = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(realpathSync(tmpdir()), 'nigel-'))),
   (root) => Effect.promise(() => rm(root, { recursive: true, force: true })),
+)
+
+it.live('a killed runner leaves neither the command nor its two children', () =>
+  Effect.gen(function* () {
+    const root = yield* temporary
+    const runner = spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, 'crashing-runner.ts')],
+      {
+        cwd: root,
+        env: {},
+        encoding: 'utf8',
+        timeout: 3000,
+      },
+    )
+    assert.strictEqual(runner.signal, 'SIGKILL', runner.stderr)
+    const pids = readFileSync(join(root, 'abandoned/workspace/pids'), 'utf8')
+      .trim()
+      .split(' ')
+      .map(Number)
+    assert.strictEqual(new Set(pids).size, 3)
+    yield* Effect.promise(() =>
+      vi.waitFor(
+        () => {
+          for (const pid of pids)
+            assert.throws(() => process.kill(pid, 0), /ESRCH/)
+        },
+        { timeout: 2000, interval: 10 },
+      ),
+    )
+  }),
+)
+
+it.live(
+  'on startup removes only marked sandbox folders without following links',
+  () =>
+    Effect.gen(function* () {
+      const outside = yield* temporary
+      const provider = yield* localSandboxProvider({ root: outside })
+      const box = yield* provider.create({ id: 'original' })
+      const folder = dirname(box.workspace)
+      const mark = '.nigel-sandbox'
+      const root = yield* temporary
+      for (const id of ['one', 'two'])
+        cpSync(folder, join(root, id), { recursive: true })
+      mkdirSync(join(root, 'keep'))
+      writeFileSync(join(root, 'file'), 'keep')
+      symlinkSync(folder, join(root, 'link'))
+      mkdirSync(join(root, 'other'))
+      symlinkSync(join(folder, mark), join(root, 'other', mark))
+      yield* localSandboxProvider({ root })
+      assert.deepStrictEqual(readdirSync(root).sort(), [
+        'file',
+        'keep',
+        'link',
+        'other',
+      ])
+      assert.strictEqual(readFileSync(join(root, 'file'), 'utf8'), 'keep')
+      assert.isTrue(existsSync(join(folder, mark)))
+    }),
 )
 
 for (const scenario of ['request', 'stop', 'incomplete', 'exhausted']) {
