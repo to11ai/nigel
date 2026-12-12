@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect'
+import { Schema } from 'effect'
 import { laterPlaces } from './later.ts'
 import { Budget, listOf, Text } from './values.ts'
 
@@ -38,28 +38,24 @@ export const AgentFile = Schema.Struct({
   }).annotate({ description: 'The harness that runs the agent.' }),
   capabilities: Schema.optionalKey(
     Schema.Struct({
-      files: Schema.Literals(['none', 'read', 'write']).pipe(
-        Schema.withDecodingDefaultKey(Effect.succeed('none' as const)),
-        Schema.annotateEncoded({
+      files: Schema.optionalKey(
+        Schema.Literals(['none', 'read', 'write']).annotate({
           description:
             'File access: none, read (including listing and search) or write (including read).',
         }),
       ),
-      shell: Schema.Boolean.pipe(
-        Schema.withDecodingDefaultKey(Effect.succeed(false)),
-        Schema.annotateEncoded({
+      shell: Schema.optionalKey(
+        Schema.Boolean.annotate({
           description: 'Whether the agent may use a shell, as a boolean.',
         }),
       ),
-      web: Schema.Literals(['none', 'search', 'fetch', 'both']).pipe(
-        Schema.withDecodingDefaultKey(Effect.succeed('none' as const)),
-        Schema.annotateEncoded({
+      web: Schema.optionalKey(
+        Schema.Literals(['none', 'search', 'fetch', 'both']).annotate({
           description: 'Web access: none, search, fetch or both.',
         }),
       ),
-      delegation: Schema.Literals(['auto', 'off', 'required']).pipe(
-        Schema.withDecodingDefaultKey(Effect.succeed('off' as const)),
-        Schema.annotateEncoded({
+      delegation: Schema.optionalKey(
+        Schema.Literals(['auto', 'off', 'required']).annotate({
           description:
             'Native delegation to sub-agents: auto, off or required.',
         }),
@@ -114,6 +110,18 @@ export const AgentFile = Schema.Struct({
 
 // An agent: its front matter, and the body of its file as its instructions.
 export type Agent = typeof AgentFile.Type & { readonly instructions: string }
+
+// The request with defaults, not a grant. Only omission selects the adapter baseline.
+export function requestedCapabilities(choices: Agent['capabilities']) {
+  if (choices === undefined) return undefined
+  return {
+    files: 'none',
+    shell: false,
+    web: 'none',
+    delegation: 'off',
+    ...choices,
+  } as const
+}
 
 // Splits an agent file at its first two lines `---`. The front matter keeps
 // the first `---`, so that its lines count from the top of the file. A file

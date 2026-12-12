@@ -3,6 +3,7 @@
 // docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect, Result } from 'effect'
+import { requestedCapabilities } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { pathFault } from '../definition/file-path.ts'
 import type { Project } from '../definition/project.ts'
@@ -131,12 +132,12 @@ export const buildSpec = Effect.fnUntraced(function* (
     // Why the written keys: no runner can select working tools yet. Even
     // `shell: false` needs that support, but an old empty map does not.
     if (
-      snapshot.read
-        .keysAt(`agents/${stage.agent}.md`, '/capabilities')
-        .some((key) => key !== 'delegation')
+      agent.capabilities !== undefined &&
+      Object.keys(agent.capabilities).some((key) => key !== 'delegation')
     )
       return undefined
-    const policy = agent.capabilities?.delegation ?? 'auto'
+    const policy =
+      requestedCapabilities(agent.capabilities)?.delegation ?? 'auto'
     const delegation = policy !== 'off' && subAgents.has(agent.harness.type)
     if (policy === 'required' && !delegation) return undefined
     const skills: Array<Skill> = []

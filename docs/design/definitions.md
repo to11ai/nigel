@@ -28,7 +28,7 @@ From 0.1 an agent file may name `capabilities` in its front matter. A stage cann
 | `web` | `none`, `search`, `fetch`, `both` | `none` |
 | `delegation` | `off`, `auto`, `required` | `off` |
 
-For example, `capabilities: { files: read }` asks for file search without a shell or web search. These choices describe requested tools. They do not prove that a sandbox enforces a restriction. The snapshot keeps the original files. Defaults apply when the engine reads them.
+For example, `capabilities: { files: read }` asks for file search without a shell or web search. The snapshot keeps the original files and its parsed `capabilities` contains only the keys the author wrote. `requestedCapabilities` supplies the defaults separately. Neither the declaration nor the request proves which tools a harness grants or which restrictions a sandbox enforces.
 
 `auto` permits native sub-agents if the harness qualifies. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
 
