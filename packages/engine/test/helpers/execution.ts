@@ -17,6 +17,20 @@ import {
 } from '../../src/sandbox/fake.ts'
 import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
+import { withProcess } from './engine.ts'
+import { applyFiles, fixtureFiles } from './snapshots.ts'
+
+export const applyTimedProcess = Effect.fnUntraced(function* (
+  budget: string,
+  process: string,
+) {
+  const files = yield* fixtureFiles
+  files['agents/planner.md'] = (files['agents/planner.md'] ?? '').replace(
+    '45m',
+    budget,
+  )
+  return yield* applyFiles(withProcess(files, process))
+})
 
 export const runWithFakes = Effect.fnUntraced(function* (
   steps:
@@ -78,7 +92,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
-  yield* startRunner(
+  const { stop } = yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
     places,
@@ -164,6 +178,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
   )
   return {
+    stop,
     sessions: adapter.record,
     sandboxes: provider.record,
     batches,

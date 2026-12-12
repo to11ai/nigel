@@ -9,17 +9,25 @@ import { canonicalLimits } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import {
+  applyTimedProcess,
+  runWithFakes,
+  untilTask,
+} from '../helpers/execution.ts'
 import { testRunner, withStore } from '../helpers/store.ts'
 
 const queued = Effect.gen(function* () {
-  const { project } = yield* applyProcess(`process:
+  // A tool can take 32 minutes before the 30 minutes of silence start.
+  const { project } = yield* applyTimedProcess(
+    '90m',
+    `process:
   start: plan
   stages:
     plan:
       agent: planner
       prompt: Write a plan.
-`)
+`,
+  )
   const { id } = yield* createTask(newTask(project))
   const run = yield* queuedRun(id)
   const ended = Effect.fnUntraced(function* (reason: string) {
@@ -624,7 +632,8 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, ended } = yield* queued
-      const { sessions } = yield* runWithFakes(
+      const lost = yield* Deferred.make<void>()
+      const { sessions, batches } = yield* runWithFakes(
         [
           {
             type: 'tool_call',
@@ -639,16 +648,23 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
           places: 1,
           provider: (fake) => ({
             ...fake,
-            create: (spec) =>
-              Effect.map(fake.create(spec), (sandbox) => ({
+            create: Effect.fnUntraced(function* (spec) {
+              const sandbox = yield* fake.create(spec)
+              if (yield* Deferred.isDone(lost)) return sandbox
+              return {
                 ...sandbox,
-                ended: Effect.as(Effect.sleep(400), {
+                ended: Effect.as(Deferred.await(lost), {
                   reason: 'killed' as const,
                 }),
-              })),
+              }
+            }),
           }),
         },
       )
+      yield* untilTask(id, () =>
+        batches.some((b) => b.events.some((e) => e.type === 'tool.call')),
+      )
+      yield* Deferred.succeed(lost, undefined)
       assert.match((yield* ended('could_not_run')).join(), /killed/)
       yield* TestClock.adjust('11 seconds')
       yield* untilTask(id, () => !!sessions[1]?.messages.length)

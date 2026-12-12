@@ -3,12 +3,15 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
+  Latch,
   Option,
   Pull,
   Queue,
   Result,
   Schedule,
+  Scope,
   Semaphore,
   Stream,
 } from 'effect'
@@ -25,6 +28,7 @@ import type { AttemptOver } from '../runs/confirm.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
 import type { SteeringMessage } from '../runs/heartbeat.ts'
 import type { FailureReason } from '../runs/reasons.ts'
+import type { ToolCall } from '../runs/tool-call.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { captureTranscript } from './capture.ts'
@@ -69,8 +73,9 @@ const resumesWork = (event: HarnessEvent) =>
   event.type !== 'usage' &&
   event.type !== 'compaction'
 
-function turnClock() {
+function turnClock(held: Held) {
   const open = new Set<string>()
+  const drained = Latch.makeUnsafe(true)
   let waiting = 0
   let warnAt = Infinity
   let failAt = Infinity
@@ -85,11 +90,14 @@ function turnClock() {
     failAt = now + silenceFailureMs
   }
   const tool = Effect.sync(() => {
+    if (held.busy === 'closing') return false
+    drained.closeUnsafe()
     waiting++
+    return true
   })
   const replied = Effect.gen(function* () {
     reset(yield* Clock.currentTimeMillis)
-    waiting--
+    if (--waiting === 0) drained.openUnsafe()
   })
   const activity = Effect.fnUntraced(function* (event: HarnessEvent) {
     const now = yield* Clock.currentTimeMillis
@@ -120,12 +128,25 @@ function turnClock() {
     warnAt = Infinity
     failAt = Infinity
   }
-  return { sent, idle, tool, replied, activity, wait, check }
+  const working = () => failAt !== Infinity || waiting > 0
+  return {
+    sent,
+    idle,
+    tool,
+    replied,
+    drained: drained.await,
+    activity,
+    wait,
+    check,
+    working,
+  }
 }
 
 interface Held {
   run: string
   attempt: number
+  stop: Deferred.Deferred<void>
+  done: Deferred.Deferred<void>
   ended: Deferred.Deferred<void>
   transcript?: {
     bytes: Effect.Effect<Stream.Stream<Uint8Array>>
@@ -134,6 +155,10 @@ interface Held {
   ready?: number
   stopped?: number
   idle?: number
+  busy?: 'claim' | 'send' | 'closing'
+  place: Deferred.Deferred<void>
+  predecessor?: Deferred.Deferred<void>
+  released: Deferred.Deferred<void>
   wake: Queue.Queue<void>
   answers: SteeringMessage[]
   sent: number
@@ -171,6 +196,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   { PATH, LANG, TERM }: BaseEnvironment,
 ) {
   const { run, attempt } = held
+  if (Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
+  const stop = Deferred.await(held.stop)
   const api = yield* RunnerApi
   const key = `${run}:${attempt}`
   let batches = 0
@@ -188,7 +215,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const values = new Map<string, string>()
   let missing: string | undefined
   for (const name of new Set([...claim.environment.secrets, ...runSecrets])) {
-    const value = yield* secrets.get(name)
+    const value = yield* Effect.raceFirst(secrets.get(name), stop)
+    if (Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
     if (value === undefined) missing ??= name
     else values.set(name, value)
   }
@@ -201,6 +229,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
   let kept = false
+  let expired: 'warm' | 'limit' | 'stop' | undefined
+  const interrupting = () => expired === 'limit' || expired === 'stop'
+  let afterResult = false
+  let forced = false
   const cleanup: string[] = []
   const abandoned = (resource: string) =>
     Effect.gen(function* () {
@@ -229,18 +261,24 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       claim.environment.provider,
     )
     const { image } = claim.environment
-    const sandbox = yield* provider.create(
-      {
-        id: `${run}-${attempt}`,
-        ...(image !== undefined && { image }),
-      },
-      abandoned('sandbox'),
+    const sandbox = yield* Effect.raceFirst(
+      stop,
+      provider.create(
+        {
+          id: `${run}-${attempt}`,
+          ...(image !== undefined && { image }),
+        },
+        abandoned('sandbox'),
+      ),
     )
+    if (!sandbox) return { state: 'giveBack' } as const
     let asked: number | undefined
+    const changed = yield* Queue.sliding<void>(1)
     const resume = (now: number) => {
       if (held.idle === undefined) return
       held.ready = now - beat(held, now).activeMs
       delete held.idle
+      Queue.offerUnsafe(changed, undefined)
     }
     const variables = Object.fromEntries(
       claim.variables.map(({ name, value }) => [name, value]),
@@ -254,22 +292,31 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
-    const clock = turnClock()
+    const clock = turnClock(held)
     let calls = 0
     let messages = 0
     const pending: SafeEvent[] = []
+    let submission: ToolCall | undefined
     // A tool call and the end must wait for an append already in flight.
     const lock = yield* Semaphore.make(1)
     const closing = yield* Deferred.make<void>()
+    const sessionScope = yield* Scope.fork(yield* Effect.scope)
     // An interrupted flush can already have committed. Reuse its batch key.
     let sending: ReturnType<typeof append> | undefined
-    const flush = Effect.gen(function* () {
+    const drain = Effect.gen(function* () {
       while (sending || pending.length) {
-        sending ??= append(pending.splice(0))
+        sending ??= append(pending.splice(0, defaults.runner.batchEvents))
         yield* sending
         sending = undefined
       }
     })
+    // During the interrupt wait the reader must be able to reach turn_end
+    // even if the engine has not acknowledged a full batch.
+    const flush = Effect.suspend(() =>
+      interrupting() || (!sending && !pending.length)
+        ? Effect.void
+        : Effect.raceFirst(drain, Deferred.await(closing)),
+    )
     const enqueue = Effect.fnUntraced(function* (
       events: ReadonlyArray<SafeEvent>,
     ) {
@@ -277,10 +324,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (counted.has(item.type) && ++messages > defaults.runs.messages)
           continue
         pending.push(item)
-        if (pending.length === defaults.runner.batchEvents) yield* flush
+        // Let the reader pass the blocked receipt once, then apply backpressure
+        // again. The interrupt deadline still cancels the drain independently.
+        if (pending.length >= defaults.runner.batchEvents)
+          yield* interrupting() ? drain : flush
       }
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
+    let closeBeforeDrain = false
     let actionEnd: ReportedOutcome | undefined
     let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
@@ -295,9 +346,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             phase,
             command,
             defaults.runner.setupMs,
+            held.stop,
             masker,
             enqueue,
           )
+          if (end === 'stopped') return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
           if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
@@ -306,9 +359,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       held.ready = yield* Clock.currentTimeMillis
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
-      const created = yield* Effect.result(
-        sandbox.writeFile(path, new Uint8Array()),
+      const created = yield* Effect.raceFirst(
+        stop,
+        Effect.result(sandbox.writeFile(path, new Uint8Array())),
       )
+      if (!created) return { state: 'giveBack' } as const
       if (Result.isFailure(created)) {
         if (created.failure.reason === 'ended') return yield* created.failure
         yield* enqueue(
@@ -327,9 +382,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         'action',
         target.command,
         target.timeLimitMs,
+        held.stop,
         masker,
         enqueue,
       )
+      if (end === 'stopped') return { state: 'giveBack' } as const
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
       if (end?.kind === 'signaled') return failed('outcome_unknown')
@@ -349,7 +406,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
     const drive = Effect.gen(function* () {
       const spec = yield* Effect.raceFirst(
-        Effect.tap(commands, () => lock.withPermit(flush)),
+        Effect.tap(commands, (result) =>
+          'state' in result ? lock.withPermit(flush) : Effect.void,
+        ),
         Effect.forever(
           Effect.andThen(
             Effect.sleep(defaults.runner.batchMs),
@@ -360,39 +419,46 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if ('state' in spec) return spec
       const { adapter } = spec
       const server = yield* ToolServer
-      const folder = adapter.skillsFolder ?? 'skills'
-      for (const skill of spec.skills) {
-        for (const path of [folder, skill.name, ...Object.keys(skill.files)]) {
-          const problem = pathFault(path)
-          if (problem)
-            return yield* fault(`Could not install skills: ${problem.message}`)
-        }
-      }
       const paths: string[] = []
-      const encoder = new TextEncoder()
-      for (const skill of spec.skills) {
-        const root = `${sandbox.config}/${folder}/${skill.name}`
-        for (const [path, text] of Object.entries(skill.files))
-          yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
-        paths.push(`${root}/SKILL.md`)
-      }
       const time = yield* Clock.Clock
-      let expired = false
+      let resultUntil = Infinity
+      // Admit one submission even when an earlier batch holds the append lock.
+      const resultSlot = yield* Semaphore.make(1)
+      const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
+        yield* flush
+        if (expired || (yield* Deferred.isDone(closing)))
+          return yield* Effect.interrupt
+        const reply = yield* Effect.raceFirst(
+          api.callTool(input),
+          Effect.andThen(Deferred.await(closing), Effect.interrupt),
+        )
+        if (input.tool === 'submit_result') submission = undefined
+        if (input.tool === 'submit_result' && reply.ok) {
+          kept = true
+          resultUntil =
+            time.currentTimeMillisUnsafe() + defaults.runner.afterResultMs
+          Queue.offerUnsafe(changed, undefined)
+        }
+        if (input.tool === 'ask' && reply.ok && 'questions' in reply)
+          asked = reply.questions?.at(-1)
+        return reply
+      }, lock.withPermit)
       let idleUntil: number | undefined
       let reminder: 'due' | number | undefined
       let receiptFault = Deferred.makeUnsafe<'not_delivered', HarnessError>()
       let receivedAt: number | undefined
       let delivered = 0
       let stopReminder: Effect.Effect<void> = Effect.void
+      let prompted = false
       const working = () => {
+        prompted = true
         idleUntil = undefined
         if (reminder === 'due') reminder = undefined
       }
-      const tools = yield* server.open(
+      const open = server.open(
         Effect.fnUntraced(
           function* (tool, args) {
             if (expired) return yield* Effect.interrupt
-            resume(time.currentTimeMillisUnsafe())
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -401,36 +467,46 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 fault: 'arguments',
                 message: safe.failure.message,
               } as const
-            yield* flush
-            const reply = yield* Effect.raceFirst(
-              api.callTool({
-                run,
-                attempt,
-                id,
-                tool,
-                arguments: safe.success.arguments,
-              }),
-              Effect.andThen(Deferred.await(closing), Effect.interrupt),
+            const input = {
+              run,
+              attempt,
+              id,
+              tool,
+              arguments: safe.success.arguments,
+            }
+            if (tool !== 'submit_result') return yield* dispatch(input)
+            submission = input
+            return yield* dispatch(input).pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  if (!expired) submission = undefined
+                }),
+              ),
             )
-            if (tool === 'submit_result' && reply.ok) kept = true
-            if (tool === 'ask' && reply.ok && 'questions' in reply)
-              asked = reply.questions?.at(-1)
-            return reply
           },
-          lock.withPermit,
+          (call, tool) =>
+            tool === 'submit_result' ? resultSlot.withPermit(call) : call,
           (call) =>
             Effect.tap(call, () =>
               asked || kept ? stopReminder : Effect.void,
             ),
-          // A call already waits for its reply while queued behind a flush.
+          // Admit the call before it queues behind a flush. A later handoff
+          // waits for that queue and must not discard an admitted result.
           (call) =>
             Effect.acquireUseRelease(
               clock.tool,
-              () => {
+              (admitted) => {
+                // Interrupting a late call can end the turn as cancelled.
+                if (!admitted)
+                  return Effect.andThen(
+                    Deferred.await(closing),
+                    Effect.interrupt,
+                  )
+                resume(time.currentTimeMillisUnsafe())
                 working()
                 return call
               },
-              () => clock.replied,
+              (admitted) => (admitted ? clock.replied : Effect.void),
             ),
           Effect.catch((fault) => {
             if (fault._tag !== 'AttemptRefusedError') return Effect.die(fault)
@@ -443,25 +519,27 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       const { model } = spec.harness
       const abandonedSession = yield* Deferred.make<void>()
-      const open = adapter.start(
-        {
-          sandbox,
-          instructions: spec.instructions,
-          delegation: spec.delegation,
-          ...(model !== undefined && { model }),
-          env: env(runSecrets),
-          tools,
-        },
-        Effect.andThen(
-          Deferred.succeed(abandonedSession, undefined),
-          abandoned('session'),
-        ),
-      )
       // A timeout or engine end can interrupt startup and connection, but
       // must not lose the reader once the adapter has returned a session.
       const start = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const session = yield* restore(open)
+          const tools = yield* restore(open)
+          const session = yield* restore(
+            adapter.start(
+              {
+                sandbox,
+                instructions: spec.instructions,
+                delegation: spec.delegation,
+                ...(model !== undefined && { model }),
+                env: env(runSecrets),
+                tools,
+              },
+              Effect.andThen(
+                Deferred.succeed(abandonedSession, undefined),
+                abandoned('session'),
+              ),
+            ),
+          )
           const raw = Stream.interruptWhen(
             session.raw,
             Deferred.await(abandonedSession),
@@ -477,11 +555,50 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             ),
           }
           if (adapter.engineTools === 'http') yield* restore(tools.connected)
-          return session
+          return { session, tools }
         }),
       )
-      const session = yield* Effect.timeout(start, startMs)
-      yield* append([yield* listedTools(masker, tools)])
+      const remaining = (now: number) =>
+        spec.timeLimitMs - beat(held, now).activeMs
+      const session = yield* Effect.gen(function* () {
+        // Active time already runs while the last setup batch awaits its receipt.
+        yield* lock.withPermit(flush)
+        const folder = adapter.skillsFolder ?? 'skills'
+        for (const skill of spec.skills) {
+          for (const path of [
+            folder,
+            skill.name,
+            ...Object.keys(skill.files),
+          ]) {
+            const problem = pathFault(path)
+            if (problem) return `Could not install skills: ${problem.message}`
+          }
+        }
+        const encoder = new TextEncoder()
+        for (const skill of spec.skills) {
+          const root = `${sandbox.config}/${folder}/${skill.name}`
+          for (const [path, text] of Object.entries(skill.files))
+            yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
+          paths.push(`${root}/SKILL.md`)
+        }
+        const { session, tools } = yield* Effect.timeout(
+          Scope.provide(sessionScope)(start),
+          startMs,
+        )
+        yield* append([yield* listedTools(masker, tools)])
+        return session
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: Math.max(0, remaining(time.currentTimeMillisUnsafe())),
+          orElse: () => Effect.undefined,
+        }),
+        Effect.raceFirst(stop),
+      )
+      if (Deferred.isDoneUnsafe(held.stop))
+        return { state: 'giveBack' } as const
+      if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
+        return failed('budget_time')
+      if (typeof session === 'string') return yield* fault(session)
       let sends = 0
       let recorded = 0
       // Either the receipt or the end of the delivered turn can arrive first.
@@ -502,7 +619,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const send = (text: string) =>
         session.send(text, `${key}:message:${++sends}`)
       clock.sent(time.currentTimeMillisUnsafe())
-      const prompt = send(spec.prompt + skillsSection(paths))
+      const prompt = Effect.map(
+        send(spec.prompt + skillsSection(paths)),
+        (way) => {
+          if (way !== 'not_delivered') prompted = true
+        },
+      )
       let reason: FailureReason | undefined
       const warmMs =
         spec.environment.warmMs ??
@@ -527,8 +649,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const left = warmUntil - (yield* Clock.currentTimeMillis)
           if (left > 0) yield* Effect.sleep(left)
           if (held.idle === start) {
-            expired = true
-            return { state: 'pause' } as const
+            expired = 'warm'
+            held.busy = 'closing'
+            return { state: 'pause', reason: 'warm_period' } as const
           }
         }
       })
@@ -536,8 +659,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const steer = Effect.gen(function* () {
         while (true) {
           yield* Queue.take(held.wake)
+          if (kept || expired) continue
           if (reminder === 'due') {
-            if (asked || kept) continue
+            if (asked) continue
             // Withdrawn messages consume a key but never count as delivered.
             const number = delivered + 1
             reminder = number
@@ -553,7 +677,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             stopReminder = Fiber.interrupt(sending)
             yield* Fiber.await(sending)
             stopReminder = Effect.void
-            if (!asked && !kept && delivered < number && reminder === number) {
+            if (
+              !expired &&
+              !asked &&
+              !kept &&
+              delivered < number &&
+              reminder === number
+            ) {
               const receipt = yield* Effect.result(Fiber.join(sending))
               if (Result.isFailure(receipt)) {
                 yield* Deferred.fail(receiptFault, receipt.failure)
@@ -579,9 +709,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             last.lastQuestion !== asked
           )
             continue
-          if ((yield* Clock.currentTimeMillis) >= warmUntil) continue
+          if (held.busy || time.currentTimeMillisUnsafe() >= warmUntil) continue
           // A silent turn may be ahead of the answers in the session's queue.
           // Its end still belongs to the wait, not to the answer turn.
+          held.busy = 'send'
           held.sent = last.id
           delivery = {
             question: asked,
@@ -606,13 +737,19 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               Effect.as('missing' as const),
             ),
           )
-          if (way === 'missing') return failed('could_not_run')
+          if (way === 'missing' && !expired) return failed('could_not_run')
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
+          // Warm expiry can close the attempt while the receipt is in flight.
+          if (held.busy === 'send') delete held.busy
         }
       })
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
+          if (interrupting() && event.type === 'turn_end') {
+            reason = 'budget_time'
+            return false
+          }
           if (
             event.type === 'turn_end' &&
             event.reason === 'end' &&
@@ -794,13 +931,61 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           })
         return failed(reason)
       })
-      // A send receipt can arrive after the first event. Only a failed send ends the turn.
+      const limit = Effect.gen(function* () {
+        while (true) {
+          const now = time.currentTimeMillisUnsafe()
+          const budget = remaining(now)
+          const work = resultUntil - now
+          if (budget <= 0 || work <= 0) {
+            afterResult = work <= budget
+            break
+          }
+          // Waiting can only move the budget later. Wake sooner on a result
+          // or when work resumes after the original deadline.
+          if (held.idle !== undefined) yield* Queue.take(changed)
+          else
+            yield* Effect.timeoutOption(
+              Queue.take(changed),
+              Math.min(budget, work),
+            )
+        }
+      })
+      const interrupt = Effect.gen(function* () {
+        expired = yield* Effect.raceFirst(
+          Effect.as(limit, 'limit' as const),
+          Effect.as(stop, 'stop' as const),
+        )
+        // The silence clock starts before the first send has a receipt.
+        const working = clock.working() && (expired === 'limit' || prompted)
+        closeBeforeDrain =
+          expired === 'limit' || (working && !adapter.capabilities.interrupt)
+        clock.idle()
+        yield* Deferred.succeed(closing, undefined)
+        if (working && adapter.capabilities.interrupt) {
+          // Keep the event reader running. Its turn end wins the race even
+          // when the adapter has not acknowledged the interrupt yet.
+          yield* Effect.andThen(session.interrupt(), Effect.never).pipe(
+            Effect.timeoutOption(defaults.runner.interruptMs),
+          )
+          forced = true
+        }
+        return failed('budget_time')
+      })
+      // A pending receipt says nothing about the end of a turn we interrupted.
       return yield* Effect.raceAllFirst([
-        Effect.andThen(prompt, Effect.never),
+        Effect.andThen(Effect.raceFirst(prompt, stop), Effect.never),
         runTurn,
         steer,
         expiry,
+        // A restart may have submitted a result whose reply is still in flight.
+        Effect.andThen(
+          Effect.andThen(Deferred.await(held.place), clock.drained),
+          lock.withPermit(
+            Effect.succeed({ state: 'pause', reason: 'place' } as const),
+          ),
+        ),
         watch,
+        interrupt,
       ])
     })
     // Subscribe before spawning. Give an already signalled loss priority over
@@ -817,9 +1002,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         (error) => Effect.succeed(error),
       ),
     )
+    held.busy = 'closing'
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
-    yield* lock.withPermit(flush)
+    // A missing batch receipt must not keep the harness alive past its limit.
+    if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
+    yield* lock.withPermit(drain)
+    // A submission may have committed before the interrupt cancelled its
+    // caller. Reuse its original id to get the same reply.
+    if (interrupting() && submission && (yield* api.callTool(submission)).ok)
+      kept = true
     const omitted = messages - defaults.runs.messages
     if (omitted > 0)
       yield* notice(
@@ -871,10 +1063,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       },
     }),
   )
+  if (afterResult)
+    yield* notice('The agent worked on after its result and was stopped.')
+  if (forced)
+    yield* notice(
+      'The turn did not end after the interrupt. The runner ended the harness process.',
+    )
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
   if (kept) return { state: 'succeeded' } as const
-  return outcome.state === 'pause' ? ('pause' as const) : outcome
+  if (expired === 'stop' && forced) return failed('interrupt_timeout')
+  if (expired === 'stop' || outcome.state === 'giveBack')
+    return 'giveBack' as const
+  // A failure while stopping still gets its notice, but cannot buy a retry.
+  if (expired === 'limit') return failed('budget_time')
+  return outcome.state === 'pause' ? outcome.reason : outcome
 })
 
 // A lost answer can leave the attempt over already. Confirm with the same
@@ -882,15 +1085,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
 export function reportAttempt(
   api: RunnerApi['Service'],
   attempt: AttemptOver,
-  outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'pause',
+  outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'warm_period' | 'place',
 ) {
   if (outcome === 'confirm') return api.confirm(attempt)
   const report =
     outcome === 'giveBack'
       ? api.giveBack(attempt)
-      : outcome === 'pause'
+      : typeof outcome === 'string'
         ? api
-            .pause({ ...attempt, reason: 'warm_period' })
+            .pause({ ...attempt, reason: outcome })
             .pipe(
               Effect.catchTag('PauseRefusedError', () => api.giveBack(attempt)),
             )
@@ -910,6 +1113,8 @@ export const startRunner = Effect.fn('startRunner')(function* (
   const { providers } = yield* SandboxProviders
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
+  const stopping = yield* Deferred.make<void>()
+  const claiming = yield* Semaphore.make(1)
   const heartbeat = Effect.gen(function* () {
     if (!held.size) return
     const now = yield* Clock.currentTimeMillis
@@ -936,28 +1141,79 @@ export const startRunner = Effect.fn('startRunner')(function* (
     }
   })
   const claim = Effect.gen(function* () {
-    if (held.size >= places) return
+    if (Deferred.isDoneUnsafe(stopping)) return
+    let chosen: Held | undefined
+    // Both leases need a heartbeat. Count their shared place once, even
+    // if the replacement is cancelled before its predecessor closes.
+    const occupied = Array.from(held).filter(
+      (one) =>
+        !Deferred.isDoneUnsafe(one.released) &&
+        (!one.predecessor || Deferred.isDoneUnsafe(one.predecessor)),
+    )
+    if (occupied.length >= places) {
+      for (const one of occupied) {
+        if (
+          !one.busy &&
+          one.idle !== undefined &&
+          one.idle < (chosen?.idle ?? Infinity)
+        )
+          chosen = one
+      }
+      if (!chosen) return
+      chosen.busy = 'claim'
+    }
     const claimed = yield* api
       .claim({ runner, providers, harnesses, subAgents })
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
-    if (!claimed) return
+    // Shutdown already stops the reserved session. A late reply needs no place.
+    if (Deferred.isDoneUnsafe(stopping)) chosen = undefined
+    if (!claimed) {
+      if (chosen?.busy === 'claim') {
+        delete chosen.busy
+        yield* Queue.offer(chosen.wake, undefined)
+      }
+      return
+    }
     const { run, attempt, spec } = claimed
     const one: Held = {
       run,
       attempt,
+      stop: stopping,
+      done: yield* Deferred.make<void>(),
       ended: yield* Deferred.make<void>(),
+      place: yield* Deferred.make<void>(),
+      ...(chosen && { predecessor: chosen.released }),
+      released: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
       answers: [],
       sent: 0,
       confirmed: [],
     }
+    // Renew the new lease even while the previous sandbox is closing.
     held.add(one)
+    if (chosen) {
+      chosen.busy = 'closing'
+      yield* Deferred.succeed(chosen.place, undefined)
+    }
     yield* Effect.gen(function* () {
+      const start = one.predecessor
+        ? Effect.raceFirst(
+            Deferred.await(one.predecessor),
+            Deferred.await(stopping),
+          )
+        : Effect.void
       let outcome = yield* Effect.raceFirst(
-        attemptWork(one, spec, environment),
+        Effect.andThen(start, attemptWork(one, spec, environment)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis
+      // Cleanup has finished. Only a success report may overlap the next run.
+      if (
+        outcome &&
+        typeof outcome !== 'string' &&
+        outcome.state === 'succeeded'
+      )
+        yield* Deferred.succeed(one.released, undefined)
       const report = beat(one, one.stopped)
       const remove = transcripts.delete({ run, attempt }).pipe(
         Effect.catch(() =>
@@ -1004,14 +1260,33 @@ export const startRunner = Effect.fn('startRunner')(function* (
           fault: fault._tag,
         }),
       ),
-      Effect.ensuring(Effect.sync(() => held.delete(one))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          // Count the replacement before removing the attempt it replaces.
+          Deferred.doneUnsafe(one.released, Effect.void)
+          held.delete(one)
+          Deferred.doneUnsafe(one.done, Effect.void)
+        }),
+      ),
       Effect.forkChild,
     )
   })
-  yield* Effect.forkScoped(
+  const beats = yield* Effect.forkScoped(
     Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
   )
-  yield* Effect.forkScoped(
-    Effect.repeat(claim, Schedule.fixed(defaults.runner.claimMs)),
+  const claims = yield* Effect.forkScoped(
+    Effect.repeat(
+      claiming.withPermit(claim),
+      Schedule.fixed(defaults.runner.claimMs),
+    ),
   )
+  const stop = Effect.gen(function* () {
+    yield* Deferred.succeed(stopping, undefined)
+    // A claim in flight may already own a lease. Join its report too.
+    yield* claiming.withPermit(Effect.void)
+    for (const one of held) yield* Deferred.await(one.done)
+    yield* Fiber.interrupt(claims)
+    yield* Fiber.interrupt(beats)
+  })
+  return { stop }
 })
