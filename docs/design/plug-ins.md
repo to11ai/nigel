@@ -117,6 +117,10 @@ A capability is true only when it works. The engine decides from the capabilitie
 
 `subAgents` stays false for real adapters until the installed combination passes the delegation contract. A protocol declaration alone does not qualify it. A helper works inside its parent's attempt and gets no run or lease of its own.
 
+From 0.1 `validateDefinition` can check [working tools](definitions.md#definition-files) offline. The deployment supplies `workingTools` by agent for the combination it qualified, including the adapter, harness and wrapper versions, model settings, sandbox provider, placement and services. The check matches the harness type, model and environment in the definition. A missing or mismatched entry is an error. Without the map the check makes no claim about working tools.
+
+Each group in `demonstrated` names all operations that one independently selectable tool grants. Only tested tools belong here. The check takes groups wholly within the request and reports every operation still missing, even for the adapter baseline. A combined reader that lists and searches files can satisfy `files: read`. A search tool that also grants a shell cannot. Permission rules and advertisements supply no evidence. The result gives available operations and the same delegation choice as a claim. It says nothing about sandbox enforcement.
+
 Three capabilities say what a harness can be trusted with (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)):
 
 - `isolatedSettings`: the harness starts with nothing but its spec. `nigel validate` names each agent whose harness cannot.
