@@ -209,6 +209,30 @@ describe('a condition', () => {
   )
 
   it.effect(
+    'records a read below a join of a value that cel.bind holds and the same value read plainly',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            process(
+              `      passes: 'cel.bind(x, result.details, (true ? x : result.details).size > 1.0)'`,
+            ),
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          const [condition] = yield* conditions(id)
+          assert.deepStrictEqual(
+            (condition?.payload as { reads: unknown } | undefined)?.reads,
+            [
+              { read: 'result.details', kind: 'map', size: 1 },
+              { read: 'result.details.size', kind: 'number' },
+            ],
+          )
+        }),
+      ),
+  )
+
+  it.effect(
     'records a value at an enum by its kind when it is none of its values',
     () =>
       withStore(() =>
