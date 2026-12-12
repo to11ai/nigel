@@ -1336,7 +1336,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     yield* notice(
       budgetExpired
         ? reason
-        : `${reason} The run starts again with the redirect.`,
+        : `${reason} The run starts again with the redirect unless it has reached a limit.`,
     )
   } else if (forced) yield* notice(forcedEnd)
   for (const name of cleanup)

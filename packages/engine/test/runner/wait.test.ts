@@ -1839,6 +1839,29 @@ it.effect(
     ),
 )
 
+it.effect('shutdown takes over a stuck redirect interrupt', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run } = yield* asking()
+      const { sessions, stop } = yield* runWithFakes([{ type: 'stuck' }])
+      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* redirectTask({
+        task: id,
+        actor: alice,
+        writer: 'person',
+        text: 'Change direction.',
+      })
+      yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+      yield* TestClock.adjust(1000)
+      yield* Effect.forkChild(stop, { startImmediately: true })
+      yield* TestClock.adjust(16_000)
+      const task = yield* untilTask(id, (t) => t.runs[run]?.state !== 'running')
+      assert.strictEqual(task.reason, 'run_failed:interrupt_timeout')
+      assert.strictEqual(task.runs[run]?.giveBacks, 0)
+    }),
+  ),
+)
+
 it.effect('the sixth failed redirect reaches the give-back limit', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -1863,6 +1886,10 @@ it.effect('the sixth failed redirect reaches the give-back limit', () =>
         lostAttempts: 0,
       })
       assert.lengthOf(sessions, 6)
+      const notices = (yield* eventsOf(id)).filter(
+        (e) => e.type === 'harness.notice',
+      )
+      assert.match(JSON.stringify(notices.at(-1)?.payload), /unless .*limit/)
     }),
   ),
 )
