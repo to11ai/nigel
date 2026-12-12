@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recovery after a local crash</title>
+<style>
+:root{color-scheme:light dark;--ink:light-dark(#1e2829,#eee);--muted:light-dark(#536368,#bac9ce);--line:light-dark(#d9dfdf,#475256);--accent:light-dark(#006857,#73dec5);font:15px/1.5 system-ui;color:var(--ink)}body{margin:0 auto;max-width:760px;padding:18px}h1{font-size:21px;line-height:1.25;margin:0}p{margin:8px 0 16px;color:var(--muted)}button{font:inherit;font-size:14px;padding:7px 11px;border:1px solid var(--line);border-radius:7px;background:transparent;color:inherit;cursor:pointer}nav,section{display:flex;flex-wrap:wrap;gap:6px}button[aria-pressed=true],#next{color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);border-color:var(--accent)}article{border-block:1px solid var(--line);padding:16px 0;margin:16px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 16px}dt,footer,small{font-size:13px;color:var(--muted)}dd{margin:0;font-weight:550}strong{font-size:18px}#reason{margin:4px 0 0}footer{margin-top:18px}label{display:block;margin:12px 0}input{accent-color:var(--accent)}#step{margin-right:10px}h2{font-size:14px;margin:18px 0 7px}
+</style>
+<h1>When is it safe to start a replacement?</h1>
+<p>After a crash, a missing process group can hide a live child. Compare two recovery rules, then try a second crash or a late result.</p>
+<nav aria-label="Examples"></nav>
+<label><input type="checkbox" id="strict" checked> Require evidence that the group covered all work</label>
+<small id="cost"></small>
+<article aria-live="polite"><dl></dl><strong></strong><p id="reason"></p></article>
+<small id="step"></small><button type="button" id="next"></button> <button type="button" id="reset">Reset</button>
+<h2>Try events in any order</h2><section></section>
+<footer>Policy simulation for #559. The Linux experiment observed a child writing after its group disappeared. The simulation shows that child to you, but the controller cannot see it. The example deadline is a decision point, never proof of termination.</footer>
+<script>
+const examples=[['Detached child',true,['Deadline passes','Verify shutdown','Try replacement']],['Ordinary crash',false,['Group disappears','Try replacement']],['Guard lost',false,['Deadline passes','Restart controller','Verify shutdown','Try replacement']],['Remote job',false,['Group disappears','Try replacement','Job settles','Try replacement']]]
+function initial(index){return {group:index!==0,covered:!examples[index][1],child:true,verified:false,expired:false,job:index===3,started:false,attempted:false}}
+function decision(s,strict){
+ if(s.started)return [s.child?'Unsafe overlap':'Replacement started',s.child?'The original child can still act. The group check missed it.':'The original execution stopped and no remote outcome is pending.']
+ if(!s.verified && (s.group||(!s.covered&&strict)))return [s.expired?'Needs a decision':'Hold replacement',s.group?'A process group is still visible. Inspect it again without signalling a saved number.':'The group is gone, but its coverage was never established. Seek independent stop evidence.']
+ if(s.job)return ['Wait for the job','Local cleanup succeeded. Continue observation without another submission.']
+ return ['Eligible to start',s.child?'The weaker rule would allow a second execution while the child is still active.':'The example has no remaining execution or external hold.']
+}
+function reduce(state,action,strict){const s={...state,attempted:false};if(s.started)return s
+ if(action==='Group disappears'){s.group=false;if(s.covered)s.child=false}
+ if(action==='Verify shutdown'){s.verified=true;s.group=false;s.child=false}
+ if(action==='Deadline passes')s.expired=true
+ if(action==='Job settles')s.job=false
+ if(action==='Try replacement'){s.attempted=true;s.started=decision(s,strict)[0]==='Eligible to start'}
+ return s}
+</script>
+<script>
+const el=q=>document.querySelector(q);let index=0,s,step
+function reset(){step=0;s=initial(index);render()}
+function act(a){s=reduce(s,a,el('#strict').checked);step=a===examples[index][2][step]?step+1:-1;render()}
+function render(){const strict=el('#strict').checked;const [verdict,why]=decision(s,strict)
+ el('#cost').textContent=strict?'Conservative: unknown coverage can require an operator.':'Group only: fewer holds, but detached work can be missed.'
+ document.querySelectorAll('nav button').forEach((b,i)=>{b.setAttribute('aria-pressed',i===index)})
+ el('dl').innerHTML=Object.entries({'Managed group':s.group?'Present':'Absent','Coverage':s.covered?'Established':'Unknown','Original child (actual)':s.child?'Still running':'Stopped','Remote obligation':s.job?'Pending':'None','Independent stop proof':s.verified?'Verified':'None','Recovery deadline':s.expired?'Passed':'Open'}).map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')
+ el('strong').textContent=(s.attempted&&!s.started?'Start refused · ':'')+verdict;el('#reason').textContent=why
+ const actions=examples[index][2];el('#next').hidden=!actions[step]||s.started;el('#next').textContent=actions[step]||'';el('#step').textContent=step<0?'Free play':step===actions.length?'Example complete':`Step ${step+1} of ${actions.length}`
+ document.querySelectorAll('section button').forEach(b=>{b.disabled=s.started})
+}
+function add(where,name,fn){const b=document.createElement('button');b.textContent=name;b.onclick=fn;el(where).append(b)}
+examples.forEach(([name],i)=>{add('nav',name,()=>{index=i;reset()})})
+for(const name of ['Group disappears','Restart controller','Deadline passes','Verify shutdown','Job settles','Try replacement'])add('section',name,()=>act(name))
+el('#next').onclick=()=>act(examples[index][2][step]);el('#reset').onclick=reset;el('#strict').onchange=reset;reset()
+</script></html>
