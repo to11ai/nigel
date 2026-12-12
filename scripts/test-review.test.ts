@@ -16,6 +16,10 @@ test('warns without vetoing a smaller suite and names missing quarantine details
     `it.effect('one', check)\nassert.strictEqual(a, b)\nconst numRuns = 100\n`,
   )
   writeFileSync(`${cwd}/result.golden`, 'old')
+  writeFileSync(
+    `${cwd}/loop.test.ts`,
+    'for (const n of [25, 100, 200]) check(n)',
+  )
   git('add', '.')
   const base = git('write-tree').toString().trim()
   const review = () =>
@@ -24,6 +28,8 @@ test('warns without vetoing a smaller suite and names missing quarantine details
       encoding: 'utf8',
     })
   assert.equal(review().stdout, '')
+  writeFileSync(`${cwd}/loop.test.ts`, 'for (const n of [25]) check(n)')
+  assert.match(review().stdout, /loop.test.ts:1 .*generator/)
   writeFileSync(
     file,
     `const numRuns = 10\ntest.skip('two', { timeout: 500 }, check) // owner: alice; reason: race\n`,

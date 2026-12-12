@@ -14,6 +14,7 @@ const pure = [
 export default defineConfig({
   test: {
     allowOnly: false,
+    tags: [{ name: 'tied-time' }],
     projects: [
       { extends: true, test: { name: 'pure', include: pure } },
       {

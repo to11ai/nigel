@@ -56,7 +56,7 @@ for (const path of git(...diff, '--name-only', '-z', base, '--').split('\0')) {
       warn('case removed or replaced')
     if (
       removed &&
-      /\b(?:numRuns|cases|iterations|samples|runs|length|limit|count)\s*[:=]|<\s*\d|\.each\(/i.test(
+      /\b(?:numRuns|cases|iterations|samples|runs|length|limit|count)\s*[:=]|<\s*\d|\.each\(|\bof\s*\[/i.test(
         line,
       )
     )

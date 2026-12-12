@@ -33,15 +33,21 @@ test('private-name', () => {
   }
 })`,
   )
+  const steering = `${engine}/test/runs/steering.test.ts`
   writeFileSync(
-    `${engine}/test/runs/steering.test.ts`,
-    `import { test } from 'vitest'\ntest('other', () => {})`,
+    `${engine}/vitest.config.ts`,
+    `export default { test: { tags: [{ name: 'tied-time' }] } }`,
   )
-  const result = spawnSync(
-    process.execPath,
-    [resolve('scripts/flake.ts'), '731'],
-    { cwd, encoding: 'utf8' },
-  )
+  const fixture = `import { test } from 'vitest'
+test('other', () => {})
+test('tie', { tags: ['tied-time'] }, () => {})`
+  writeFileSync(steering, fixture)
+  const runFlake = () =>
+    spawnSync(process.execPath, [resolve('scripts/flake.ts'), '731'], {
+      cwd,
+      encoding: 'utf8',
+    })
+  const result = runFlake()
   assert.equal(result.status, 1, result.stderr)
   const evidence = readFileSync(
     `${cwd}/${result.stdout.split('\n')[0]}`,
@@ -77,11 +83,12 @@ test('private-name', () => {
   assert.deepEqual(records.find((r) => r.state === 'failed').errors, [
     { assertion: true, actual: 500, expected: 0 },
   ])
-  rmSync(`${engine}/test/runs/steering.test.ts`)
-  const partial = spawnSync(
-    process.execPath,
-    [resolve('scripts/flake.ts'), '731'],
-    { cwd, encoding: 'utf8' },
-  )
+  writeFileSync(steering, `throw new Error('private-collection')`)
+  const broken = runFlake()
+  const log = readFileSync(`${cwd}/${broken.stdout.split('\n')[0]}`, 'utf8')
+  assert.doesNotMatch(log, /private-collection/)
+  assert.match(log, /"file":"test\/runs\/steering.test.ts","moduleErrors":1/)
+  writeFileSync(steering, fixture.replace("test('tie", "test.skip('tie"))
+  const partial = runFlake()
   assert.equal(partial.status, 1, partial.stdout)
 })

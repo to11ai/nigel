@@ -61,9 +61,14 @@ function run(workers: number, shuffle: boolean, retry: boolean) {
   )
   const complete =
     last.event === 'complete' &&
+    last.reason !== 'interrupted' &&
+    last.tiedTime &&
     files.every((file) => last.files.includes(file))
   if (!complete)
-    console.error('Incomplete fixture: expected tests from both', ...files)
+    console.error(
+      'Incomplete fixture: expected the tied-time case and both files',
+      ...files,
+    )
   const status = result.status === 0 && !complete ? 1 : (result.status ?? 1)
   appendFileSync(
     evidence,
