@@ -247,14 +247,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   let sent = 0
   const send = (text: string) => session.send(text, `${key}:message:${++sent}`)
   yield* send(spec.prompt + skillsSection(paths))
-  let delivering = false
   const remind = Effect.gen(function* () {
     yield* lock.withPermit(flush)
     if (kept) return false
     if (held.waiting) return true
     if (reminded) return false
     const delivery = yield* send(resultReminder(spec.result))
-    delivering = false
     if (delivery === 'not_delivered') return false
     reminded = true
     yield* lock.withPermit(
@@ -268,11 +266,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     return true
   })
   const turns = Effect.gen(function* () {
-    const pull = Effect.map(yield* Stream.toPull(session.events), (events) => ({
-      events,
-      beforeDelivery: delivering,
-    }))
+    const pull = yield* Stream.toPull(session.events)
     let sending: Fiber.Fiber<boolean, Effect.Error<typeof remind>> | undefined
+    let beforeReminder = sent
     let idleUntil: number | undefined
     const nextEvents = Effect.gen(function* () {
       if (idleUntil === undefined && !sending) return yield* pull
@@ -292,7 +288,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         )
         if (Option.isSome(events)) return events.value
         idleUntil = undefined
-        delivering = true
+        beforeReminder = sent
         sending = yield* Effect.forkChild(remind)
       }
       // A queued send can need us to handle a permission request or drain
@@ -302,19 +298,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Fiber.join(reading),
           Fiber.join(sending),
         )
-        if (typeof result !== 'boolean') {
-          if (result.beforeDelivery) return result
-          if (!(yield* Fiber.join(sending))) return
-        } else if (!result) return
+        if (typeof result !== 'boolean') return result
+        if (!result) return
         sending = undefined
-        delivering = false
       }
       return yield* Fiber.join(reading)
     })
     while (true) {
       const batch = yield* Pull.catchDone(nextEvents, () => Effect.void)
       if (!batch) return
-      for (const event of batch.events) {
+      for (const event of batch) {
         if (
           event.type !== 'notice' &&
           event.type !== 'usage' &&
@@ -322,12 +315,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         )
           idleUntil = undefined
         if (event.type === 'turn_end') {
+          if (sending && event.delivered > beforeReminder) {
+            if (!(yield* Fiber.join(sending))) return
+            sending = undefined
+          }
           if (event.reason !== 'end' || kept) return
           if (askedThisTurn) {
             askedThisTurn = false
             continue
           }
-          if (batch.beforeDelivery) continue
+          if (sending || event.delivered < sent) continue
           const background =
             !adapter.capabilities.backgroundList || event.background.length > 0
           if (background || held.waiting)

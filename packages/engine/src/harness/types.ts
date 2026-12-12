@@ -120,6 +120,7 @@ export type HarnessEvent =
   | { readonly type: 'compaction'; readonly summary?: string }
   | {
       readonly type: 'turn_end'
+      readonly delivered: number
       readonly reason: StopReason
       readonly detail?: string
       readonly resetAt?: string

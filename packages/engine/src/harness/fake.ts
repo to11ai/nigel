@@ -30,7 +30,7 @@ export interface SessionRecord {
   readonly ended: boolean
 }
 
-type TurnEnd = Extract<HarnessEvent, { type: 'turn_end' }>
+type TurnEnd = Omit<Extract<HarnessEvent, { type: 'turn_end' }>, 'delivered'>
 
 export type Step =
   | { readonly type: 'break'; readonly reason: HarnessError['reason'] }
@@ -252,7 +252,8 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         Effect.onExit((exit) =>
           Effect.sync(() => {
             permission = undefined
-            if (Exit.isSuccess(exit)) emit(exit.value)
+            if (Exit.isSuccess(exit))
+              emit({ ...exit.value, delivered: keys.length })
             else if (!Exit.hasInterrupts(exit)) {
               broken = Effect.failCause(exit.cause)
               Queue.failCauseUnsafe(events, exit.cause)
@@ -262,6 +263,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               emit({
                 type: 'turn_end',
                 reason: 'cancelled',
+                delivered: keys.length,
                 background: [],
               })
             }

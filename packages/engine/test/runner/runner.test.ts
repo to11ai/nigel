@@ -206,8 +206,10 @@ it.effect('the end before a queued reminder cannot fail its turn', () =>
               { type: 'idle', background: ['build'], after: '5 minutes' },
               { type: 'notice', text: 'Usage recorded.' },
               { type: 'wait', duration: '6 minutes' },
+              { type: 'notice', text: 'Build complete.' },
+              { type: 'notice', text: 'Logs ready.' },
             ]
-          : [submit],
+          : [{ type: 'wait', duration: '1 second' }, submit],
       )
       yield* untilTask(id, () => sessions[0]?.messages.length === 1)
       yield* TestClock.adjust('10 minutes')
