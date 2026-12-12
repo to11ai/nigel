@@ -921,12 +921,16 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       fallback: `${scope}:${parsed.text.slice(choice.start, choice.end)}`,
     }
   }
-  // Of the functions of CEL, dyn gives an unknown type. A nested orValue
-  // contributes its own reads and fallback, and cel.bind gives its body.
+  // A nested choice can supply null without any tracked reads, for
+  // example when an index of a list literal is missing.
   const unknownFallback = (node: ExpressionTree): boolean => {
     if (node.op === 'value') return node.args === null
     if (node.op === '?:')
       return unknownFallback(node.args[1]) || unknownFallback(node.args[2])
+    if (node.op === 'rcall' && node.args[0] === 'orValue') {
+      const [fallback] = node.args[2]
+      return fallback !== undefined && unknownFallback(fallback)
+    }
     if (node.op === 'rcall' && node.args[0] === 'bind') {
       const [variable, value, body] = node.args[2]
       return (
@@ -1106,7 +1110,11 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     const [name, receiver, args] = part.args
     if (name === 'bind' && receiver.op === 'id' && receiver.args === 'cel') {
       const [variable, value, body] = args
-      const values = visit(value, bound, use === passed ? passed : plain)
+      const values = visit(
+        value,
+        bound,
+        use === passed || use.fallback ? passed : plain,
+      )
       if (variable?.op !== 'id' || value === undefined) return []
       const inner = new Map(bound)
       inner.set(variable.args, values)
@@ -1116,7 +1124,11 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
         use.orValue || use.fallback || use === passed ? use : plain,
       )
     }
-    const walked = visit(receiver, bound, plain)
+    const walked = visit(
+      receiver,
+      bound,
+      name === 'map' && receiver.op === 'list' ? passed : plain,
+    )
     const [variable, ...rest] = args
     if (!macros.has(name) || variable?.op !== 'id' || rest.length === 0) {
       visit(args, bound, plain)

@@ -453,6 +453,13 @@ const passes = (expression: string) =>
   changes(nullable, planKey(`passes: '${expression}'`))
 
 describe('an optional read', () => {
+  test('an inner comparison does not guard another use in the outer fallback', async () => {
+    const inner = 'result.?flag.orValue(result.other) != null && !result.other'
+    expect(
+      said(await passes(`[true][?1].orValue(${inner})`)).message,
+    ).toContain('"other"')
+  })
+
   test('the same written fallback can have different receivers in two bindings', async () => {
     const choice = 'x.orValue(result.other)'
     const first = `cel.bind(x, result.?flag, ${choice} != null)`
@@ -476,6 +483,7 @@ describe('an optional read', () => {
   })
 
   test.each([
+    'result.?flag.orValue(cel.bind(x, result.other, x)) != null',
     '(true ? result.pull_request : result.pull_request).?url.hasValue()',
     'cel.bind(x, result.pull_request, x).?url.hasValue()',
     'result.?tags.orValue(result.tags)[?0].hasValue()',
@@ -806,6 +814,8 @@ describe('an item of a list that can be null', () => {
 
   test.each([
     'result.steps.filter(s, true)[?0].url.orValue("") != ""',
+    'result.steps.map(s, s.?url)[0].orValue("") != ""',
+    '[result.steps[0]].map(s, s.?url)[0].orValue("") != ""',
     'result.steps.map(s, s.?url).exists(u, u.orValue("") != "")',
   ])('keeps optional steps through a macro in %s', async (expression) => {
     expect(
