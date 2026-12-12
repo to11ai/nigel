@@ -8,6 +8,7 @@ import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { Secrets } from '../../src/runner/secrets.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
+import { memoryTranscripts, Transcripts } from '../../src/runner/transcripts.ts'
 import type { Batch } from '../../src/runs/append.ts'
 import type { Heartbeat, SteeringMessage } from '../../src/runs/heartbeat.ts'
 import {
@@ -16,6 +17,20 @@ import {
 } from '../../src/sandbox/fake.ts'
 import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
+import { withProcess } from './engine.ts'
+import { applyFiles, fixtureFiles } from './snapshots.ts'
+
+export const applyTimedProcess = Effect.fnUntraced(function* (
+  budget: string,
+  process: string,
+) {
+  const files = yield* fixtureFiles
+  files['agents/planner.md'] = (files['agents/planner.md'] ?? '').replace(
+    '45m',
+    budget,
+  )
+  return yield* applyFiles(withProcess(files, process))
+})
 
 export const runWithFakes = Effect.fnUntraced(function* (
   steps:
@@ -32,6 +47,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     answer,
     overrides,
     cleanup,
+    transcripts = memoryTranscripts(),
     connected,
     secrets = [
       ['GITHUB_TOKEN', 'setup-value'],
@@ -53,6 +69,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     replyAfter?: Effect.Effect<void>
     places?: number
     overrides?: Partial<RunnerForm>
+    transcripts?: Transcripts['Service']
     cleanup?: Effect.Effect<void>
     answer?: (command: string) => CommandAnswer
     secrets?: ReadonlyArray<readonly [string, string]>
@@ -75,12 +92,13 @@ export const runWithFakes = Effect.fnUntraced(function* (
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
-  yield* startRunner(
+  const { stop } = yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
     places,
   ).pipe(
     Effect.provideService(Secrets, Secrets.fromList(secrets)),
+    Effect.provideService(Transcripts, transcripts),
     Effect.provideService(
       RunnerApi,
       RunnerApi.make({
@@ -160,6 +178,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
   )
   return {
+    stop,
     sessions: adapter.record,
     sandboxes: provider.record,
     batches,

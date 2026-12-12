@@ -169,10 +169,21 @@ test('the events that a runner appends are limited as the table of default numbe
 })
 
 test('the runner uses the places and intervals of the table', () => {
+  expect(defaultOf('Wait for a turn to end after an interrupt')).toBe(
+    `${defaults.runner.interruptMs / 1000} s (\`runner.interruptMs\`)`,
+  )
+  expect(
+    defaultOf('A session that works on after its newest valid result'),
+  ).toContain(
+    `${defaults.runner.afterResultMs / 60_000} min (\`runner.afterResultMs\`)`,
+  )
   expect(defaultOf('Timeout of a setup or start command')).toBe(
     `${defaults.runner.setupMs / 60000} min`,
   )
   const { places, heartbeatMs, claimMs, batchMs, batchEvents } = defaults.runner
+  expect(defaultOf('Raw transcript of one attempt')).toContain(
+    `${defaults.runner.transcriptBytes / 1024 ** 2} MB after compression`,
+  )
   expect(defaultOf('Wait for a harness to take a reminder')).toBe(
     `${defaults.runner.reminderMs / 60_000} min`,
   )
