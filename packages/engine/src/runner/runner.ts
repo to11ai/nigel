@@ -23,6 +23,7 @@ import type { AttemptOver } from '../runs/confirm.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
 import type { SteeringMessage } from '../runs/heartbeat.ts'
 import type { FailureReason } from '../runs/reasons.ts'
+import type { ToolCall } from '../runs/tool-call.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
@@ -111,7 +112,8 @@ function turnClock() {
     warnAt = Infinity
     failAt = Infinity
   }
-  return { sent, idle, tool, replied, activity, wait, check }
+  const working = () => failAt !== Infinity || waiting > 0
+  return { sent, idle, tool, replied, activity, wait, check, working }
 }
 
 interface Held {
@@ -192,6 +194,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
   let kept = false
+  let expired: 'warm' | 'limit' | undefined
   let afterResult = false
   let forced = false
   const cleanup: string[] = []
@@ -242,20 +245,27 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let calls = 0
     let messages = 0
     const pending: SafeEvent[] = []
+    const submissions = new Set<ToolCall>()
     // A tool call and the end must wait for an append already in flight.
     const lock = yield* Semaphore.make(1)
     const closing = yield* Deferred.make<void>()
     const sessionScope = yield* Scope.fork(yield* Effect.scope)
-    let expired: 'warm' | 'limit' | undefined
     // An interrupted flush can already have committed. Reuse its batch key.
     let sending: ReturnType<typeof append> | undefined
-    const flush = Effect.gen(function* () {
+    const drain = Effect.gen(function* () {
       while (sending || pending.length) {
-        sending ??= append(pending.splice(0))
+        sending ??= append(pending.splice(0, defaults.runner.batchEvents))
         yield* sending
         sending = undefined
       }
     })
+    // During the interrupt wait the reader must be able to reach turn_end
+    // even if the engine has not acknowledged a full batch.
+    const flush = Effect.suspend(() =>
+      expired === 'limit' || (!sending && !pending.length)
+        ? Effect.void
+        : Effect.raceFirst(drain, Deferred.await(closing)),
+    )
     const enqueue = Effect.fnUntraced(function* (
       events: ReadonlyArray<SafeEvent>,
     ) {
@@ -298,6 +308,25 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (failure) return failed(failure)
       const time = yield* Clock.Clock
       let resultUntil = Infinity
+      const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
+        yield* flush
+        if (expired || (yield* Deferred.isDone(closing)))
+          return yield* Effect.interrupt
+        submissions.delete(input)
+        const reply = yield* Effect.raceFirst(
+          api.callTool(input),
+          Effect.andThen(Deferred.await(closing), Effect.interrupt),
+        )
+        if (input.tool === 'submit_result' && reply.ok) {
+          kept = true
+          resultUntil =
+            time.currentTimeMillisUnsafe() + defaults.runner.afterResultMs
+          Queue.offerUnsafe(changed, undefined)
+        }
+        if (input.tool === 'ask' && reply.ok && 'questions' in reply)
+          asked = reply.questions?.at(-1)
+        return reply
+      }, lock.withPermit)
       const open = server.open(
         Effect.fnUntraced(
           function* (tool, args) {
@@ -311,28 +340,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 fault: 'arguments',
                 message: safe.failure.message,
               } as const
-            yield* flush
-            const reply = yield* Effect.raceFirst(
-              api.callTool({
-                run,
-                attempt,
-                id,
-                tool,
-                arguments: safe.success.arguments,
-              }),
-              Effect.andThen(Deferred.await(closing), Effect.interrupt),
-            )
-            if (tool === 'submit_result' && reply.ok) {
-              kept = true
-              resultUntil =
-                time.currentTimeMillisUnsafe() + defaults.runner.afterResultMs
-              Queue.offerUnsafe(changed, undefined)
+            const input = {
+              run,
+              attempt,
+              id,
+              tool,
+              arguments: safe.success.arguments,
             }
-            if (tool === 'ask' && reply.ok && 'questions' in reply)
-              asked = reply.questions?.at(-1)
-            return reply
+            if (tool !== 'submit_result') return yield* dispatch(input)
+            submissions.add(input)
+            return yield* dispatch(input).pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  if (!expired) submissions.delete(input)
+                }),
+              ),
+            )
           },
-          lock.withPermit,
           // A call already waits for its reply while queued behind a flush.
           (call) =>
             Effect.acquireUseRelease(
@@ -619,8 +643,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
         }
         expired = 'limit'
+        const working = clock.working()
         clock.idle()
-        if (adapter.capabilities.interrupt) {
+        yield* Deferred.succeed(closing, undefined)
+        if (working && adapter.capabilities.interrupt) {
           // Keep the event reader running. Its turn end wins the race even
           // when the adapter has not acknowledged the interrupt yet.
           yield* Effect.andThen(session.interrupt(), Effect.never).pipe(
@@ -654,7 +680,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
     if (expired === 'limit') yield* Scope.close(sessionScope, Exit.void)
-    yield* lock.withPermit(flush)
+    yield* lock.withPermit(drain)
+    // An interrupt cancels the adapter's caller, not a submission already
+    // received and still queued behind the last batch.
+    if (expired === 'limit') {
+      for (const input of submissions) {
+        if ((yield* api.callTool(input)).ok) kept = true
+      }
+    }
     const omitted = messages - defaults.runs.messages
     if (omitted > 0)
       yield* notice(
@@ -708,6 +741,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
   if (kept) return { state: 'succeeded' } as const
+  // A failure while stopping still gets its notice, but cannot buy a retry.
+  if (expired === 'limit') return failed('budget_time')
   return outcome.state === 'pause' ? ('pause' as const) : outcome
 })
 

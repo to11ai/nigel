@@ -3,6 +3,8 @@ import { Deferred, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import type { Step } from '../../src/harness/fake.ts'
+import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import { eventsOf, newTask, queuedRun } from '../helpers/engine.ts'
 import {
@@ -130,6 +132,72 @@ it.effect(
     ),
 )
 
+for (const source of ['interrupt', 'stream'] as const)
+  for (const kept of [false, true])
+    it.effect(
+      `a failed ${source} during the interrupt wait preserves ${kept ? 'the kept result' : 'the budget stop'}`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { id, run, end } = yield* plan()
+            const failure = new HarnessError({
+              reason: source === 'interrupt' ? 'harness_gone' : 'protocol',
+              message: 'Connection closed.',
+              cause: undefined,
+            })
+            const { sessions } = yield* runWithFakes(
+              [...(kept ? [submit('ready')] : []), { type: 'stuck' }],
+              {
+                adapter: (fake) => ({
+                  ...fake,
+                  start: (spec) =>
+                    Effect.map(fake.start(spec), (session) => ({
+                      ...session,
+                      interrupt: () =>
+                        Effect.andThen(
+                          session.interrupt(),
+                          source === 'interrupt'
+                            ? Effect.fail(failure)
+                            : Effect.void,
+                        ),
+                      events:
+                        source === 'stream'
+                          ? Stream.fromEffect(
+                              Effect.andThen(
+                                Effect.sleep(6000),
+                                Effect.fail(failure),
+                              ),
+                            )
+                          : session.events,
+                    })),
+                }),
+              },
+            )
+            const task = yield* end
+            if (kept) {
+              assert.strictEqual(task.state, 'finished')
+              assert.deepInclude(task.runs[run], {
+                state: 'succeeded',
+                result: { plan: 'ready' },
+              })
+            } else {
+              assert.strictEqual(task.reason, 'run_failed:budget_time')
+              assert.strictEqual(task.runs[run]?.state, 'failed')
+            }
+            assert.deepInclude(sessions[0], { interrupts: 1, ended: true })
+            const events = yield* eventsOf(id)
+            assert.notInclude(
+              events.map((e) => e.type),
+              'run.retried',
+            )
+            assert.deepInclude(events, {
+              type: 'harness.notice',
+              payload: { text: 'Harness: Connection closed.' },
+            })
+          }),
+        ),
+    )
+
 it.effect('a late reminder refusal cannot replace a budget stop', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -152,29 +220,34 @@ it.effect('a late reminder refusal cannot replace a budget stop', () =>
   ),
 )
 
+const blockedBatch = Effect.fnUntraced(function* (steps: readonly Step[]) {
+  const api = yield* inProcess
+  const release = yield* Deferred.make<void>()
+  const { sessions } = yield* runWithFakes(steps, {
+    overrides: {
+      append: (batch) =>
+        batch.events.some((e) => e.type === 'agent.message')
+          ? Effect.andThen(Deferred.await(release), api.append(batch))
+          : api.append(batch),
+    },
+  })
+  return { sessions, release: Deferred.succeed(release, undefined) }
+})
+
 it.effect(
   'a missing batch receipt cannot hold the harness open after a forced end',
   () =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, end } = yield* plan()
-        const api = yield* inProcess
-        const release = yield* Deferred.make<void>()
-        const { sessions } = yield* runWithFakes(
-          [{ type: 'say', text: 'Working.' }, { type: 'stuck' }],
-          {
-            overrides: {
-              append: (batch) =>
-                batch.events.some((e) => e.type === 'agent.message')
-                  ? Effect.andThen(Deferred.await(release), api.append(batch))
-                  : api.append(batch),
-            },
-          },
-        )
+        const { sessions, release } = yield* blockedBatch([
+          { type: 'say', text: 'Working.' },
+          { type: 'stuck' },
+        ])
         yield* untilTask(id, () => !!sessions[0]?.messages.length)
         yield* TestClock.adjust(21_000)
         assert.isTrue(sessions[0]?.ended)
-        yield* Deferred.succeed(release, undefined)
+        yield* release
         assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
         assert.lengthOf(
           (yield* eventsOf(id)).filter((e) => e.type === 'agent.message'),
@@ -183,6 +256,66 @@ it.effect(
       }),
     ),
 )
+
+it.effect('a result received before expiry survives a blocked batch', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run, end } = yield* plan()
+      const { sessions, release } = yield* blockedBatch([
+        { type: 'say', text: 'Done.' },
+        { type: 'wait', duration: 1000 },
+        submit('ready'),
+      ])
+      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* TestClock.adjust(6000)
+      yield* release
+      const task = yield* end
+      assert.deepInclude(task.runs[run], {
+        state: 'succeeded',
+        result: { plan: 'ready' },
+      })
+      const events = (yield* eventsOf(id)).map((e) => e.type)
+      assert.deepEqual(
+        events.filter((type) =>
+          ['agent.message', 'result.submitted', 'run.ended'].includes(type),
+        ),
+        ['agent.message', 'result.submitted', 'run.ended'],
+      )
+    }),
+  ),
+)
+
+for (const idle of [false, true])
+  it.effect(
+    `a blocked batch cannot hide ${idle ? 'an idle session' : 'an acknowledged interrupt'}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, end } = yield* plan()
+          const { sessions, release } = yield* blockedBatch(
+            idle
+              ? [{ type: 'say', text: 'Done.' }]
+              : [
+                  ...Array.from({ length: 50 }, () => ({
+                    type: 'say' as const,
+                    text: 'Working.',
+                  })),
+                  { type: 'hang' },
+                ],
+          )
+          yield* untilTask(id, () => !!sessions[0]?.messages.length)
+          yield* TestClock.adjust(6000)
+          assert.strictEqual(sessions[0]?.interrupts, idle ? 0 : 1)
+          assert.isTrue(sessions[0]?.ended)
+          yield* release
+          assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
+          assert.notMatch(
+            JSON.stringify(yield* eventsOf(id)),
+            /interrupt.*process/,
+          )
+        }),
+      ),
+  )
 
 it.effect('the budget can expire before the harness connects', () =>
   withStore(() =>
