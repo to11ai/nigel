@@ -166,7 +166,7 @@ test('an unavailable command takes precedence over a rule failure in either orde
   }
 })
 
-test('a missing task exit is incomplete and a Windows missing command is a setup failure', (t) => {
+test('a summary distinguishes missing exits, missing commands and ordinary failures', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
@@ -176,6 +176,8 @@ test('a missing task exit is incomplete and a Windows missing command is a setup
     [null, 'incomplete', 'api#lint did not complete'],
     [undefined, 'incomplete', 'api#lint did not complete'],
     [9009, 'infrastructure_error', 'api#lint command unavailable'],
+    [255, 'failed', 'api#lint exited 255'],
+    [0xc0000005, 'failed', 'api#lint exited 3221225477'],
   ] as const) {
     const tasks = [
       { taskId: 'api#lint', directory: '', execution: { exitCode } },
@@ -186,7 +188,7 @@ test('a missing task exit is incomplete and a Windows missing command is a setup
 fs.mkdirSync('.turbo/runs', { recursive: true })
 fs.writeFileSync('.turbo/runs/fixture.json', '${JSON.stringify({ tasks })}')
 console.log('Summary: .turbo/runs/fixture.json')
-process.exitCode = 1`,
+process.exitCode = ${exitCode === 255 ? 255 : 1}`,
     )
     const result = run('--json')
     assert.equal(result.status, 1)
@@ -194,6 +196,28 @@ process.exitCode = 1`,
     assert.equal(row.status, status, result.stdout)
     assert.equal(row.observed, observed)
   }
+})
+
+test('engine type errors outside the package use repository paths', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `const fs = require('node:fs')
+fs.mkdirSync('.turbo/runs', { recursive: true })
+const tasks = [{ taskId: 'api#typecheck', directory: 'packages/engine', execution: { exitCode: 1 } }]
+fs.writeFileSync('.turbo/runs/types.json', JSON.stringify({ tasks }))
+console.log('api:typecheck: ../../scripts/ready.ts(7,3): error TS2322: incompatible type')
+console.log('Summary: .turbo/runs/types.json')
+process.exitCode = 1`,
+  )
+  assert.equal(
+    JSON.parse(run('--json').stdout).location,
+    'scripts/ready.ts:7:3',
+  )
 })
 
 test('an interrupted task cannot pass or count as a rule violation', (t) => {
@@ -204,38 +228,39 @@ test('an interrupted task cannot pass or count as a rule violation', (t) => {
   assert.equal(JSON.parse(result.stdout).status, 'incomplete', result.stdout)
 })
 
-test('interrupting the reporter signals the Unix check group', {
-  skip: process.platform === 'win32',
-}, async (t) => {
-  const { cwd, env } = checkout(t)
-  const path = join(cwd, 'package.json')
-  const manifest = JSON.parse(readFileSync(path, 'utf8'))
-  manifest.scripts.check = 'node lint.js'
-  writeFileSync(path, JSON.stringify(manifest))
-  writeFileSync(
-    join(cwd, 'lint.js'),
-    `process.on('SIGTERM', () => {
+for (const signal of ['SIGHUP', 'SIGTERM'] as const)
+  test(`${signal} reaches the Unix check group`, {
+    skip: process.platform === 'win32',
+  }, async (t) => {
+    const { cwd, env } = checkout(t)
+    const path = join(cwd, 'package.json')
+    const manifest = JSON.parse(readFileSync(path, 'utf8'))
+    manifest.scripts.check = 'node lint.js'
+    writeFileSync(path, JSON.stringify(manifest))
+    writeFileSync(
+      join(cwd, 'lint.js'),
+      `process.on('${signal}', () => {
   require('node:fs').writeFileSync('stopped', 'yes')
   process.exit(1)
 })
 console.error('lint: FAIL ready')
 setTimeout(() => process.exit(1), 5000)`,
-  )
-  const reporter = spawn(
-    process.execPath,
-    [resolve('scripts/check-report.ts'), '--json'],
-    { cwd, env },
-  )
-  let output = ''
-  reporter.stdout.setEncoding('utf8').on('data', (chunk) => {
-    output += chunk
+    )
+    const reporter = spawn(
+      process.execPath,
+      [resolve('scripts/check-report.ts'), '--json'],
+      { cwd, env },
+    )
+    let output = ''
+    reporter.stdout.setEncoding('utf8').on('data', (chunk) => {
+      output += chunk
+    })
+    reporter.stderr.once('data', () => reporter.kill(signal))
+    const [code] = await once(reporter, 'close')
+    assert.equal(code, 1)
+    assert.equal(JSON.parse(output).status, 'incomplete', output)
+    assert.equal(readFileSync(join(cwd, 'stopped'), 'utf8'), 'yes')
   })
-  reporter.stderr.once('data', () => reporter.kill('SIGTERM'))
-  const [code] = await once(reporter, 'close')
-  assert.equal(code, 1)
-  assert.equal(JSON.parse(output).status, 'incomplete', output)
-  assert.equal(readFileSync(join(cwd, 'stopped'), 'utf8'), 'yes')
-})
 
 test('the log keeps partial lines on different streams separate', (t) => {
   const { cwd, run } = checkout(t)

@@ -8,6 +8,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs'
+import { posix } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 
@@ -38,7 +39,12 @@ function compact(text: string) {
 const windowsCommandNotFound = 9009
 
 function interruptedExit(code: number) {
-  return code >= 128 && code !== windowsCommandNotFound
+  // Shell exits for HUP, INT, QUIT, KILL and TERM, plus Windows Ctrl+C.
+  return [129, 130, 131, 137, 143, 0xc000013a].includes(code)
+}
+
+function location(directory: string, file: string) {
+  return posix.join(directory.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
 }
 
 function diagnosis(task: Task, log: string) {
@@ -75,7 +81,7 @@ function diagnosis(task: Task, log: string) {
   const ts = detail.match(/^(.+)\((\d+),(\d+)\): error (TS\d+): (.+)/m)
   if (ts)
     return {
-      location: `${task.directory}/${ts[1]}:${ts[2]}:${ts[3]}`,
+      location: `${location(task.directory, ts[1] ?? '')}:${ts[2]}:${ts[3]}`,
       rule: ts[4],
       observed: ts[5],
     }
@@ -101,9 +107,7 @@ function diagnosis(task: Task, log: string) {
     failure?.match(/^FAIL .*?([\w.\\/-]+\.test\.ts)/)?.[1] ??
     detail.match(/^(?:test at |❯ ).*?([\w.\\/-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]
   return {
-    location: file
-      ? [task.directory, file].filter(Boolean).join('/').replaceAll('\\', '/')
-      : task.directory || null,
+    location: file ? location(task.directory, file) : task.directory || null,
     rule: task.taskId,
     observed: failure ?? `${task.taskId} exited ${task.execution?.exitCode}`,
   }
@@ -195,6 +199,7 @@ async function check() {
     }
     child.kill(signal)
   }
+  process.on('SIGHUP', interrupt)
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', interrupt)
   const [code, signal] = await once(child, 'close').finally(() => closeSync(fd))
