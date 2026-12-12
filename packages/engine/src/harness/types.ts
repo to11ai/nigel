@@ -1,4 +1,5 @@
 import { type Effect, Schema, type Scope, type Stream } from 'effect'
+import type { AttemptRefusedError } from '../runs/errors.ts'
 import type { ToolReply } from '../runs/tool-call.ts'
 import type { Sandbox } from '../sandbox/types.ts'
 import type { PayloadOf } from '../store/event-types.ts'
@@ -66,7 +67,10 @@ export interface EngineTools {
     readonly description: string
     readonly inputSchema: Readonly<Record<string, unknown>>
   }>
-  call(name: string, args: unknown): Effect.Effect<ToolReply>
+  call(
+    name: string,
+    args: unknown,
+  ): Effect.Effect<ToolReply, AttemptRefusedError>
   readonly connected: Effect.Effect<void>
 }
 

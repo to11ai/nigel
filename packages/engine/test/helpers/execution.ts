@@ -2,7 +2,7 @@ import { Clock, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
-import { inProcess, RunnerApi } from '../../src/runner/api.ts'
+import { inProcess, RunnerApi, type RunnerForm } from '../../src/runner/api.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
@@ -14,14 +14,17 @@ import { Database } from '../../src/store/database.ts'
 export const runWithFakes = Effect.fnUntraced(function* (
   steps: ReadonlyArray<Step>,
   places?: number,
+  overrides?: Partial<RunnerForm>,
+  cleanup?: Effect.Effect<void>,
 ) {
   const adapter = yield* fakeHarnessAdapter({
     name: 'claude-code',
+    ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
     script: () => steps,
   })
   const provider = yield* fakeSandboxProvider({ name: 'docker' })
-  const form = yield* inProcess
+  const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number })[] = []
   yield* startRunner('runner-1', places).pipe(
