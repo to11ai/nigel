@@ -10,6 +10,7 @@ import { RedirectRefusedError, TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
 import { addSteering, textFault } from './move.ts'
 import { retoldRedirect } from './prompt.ts'
+import { redirectWait } from './questions.ts'
 
 /** A redirect of an owner. */
 export const TaskRedirect = Schema.Struct({
@@ -24,11 +25,12 @@ export type TaskRedirect = typeof TaskRedirect.Type
 /**
  * Appends `redirect.requested` with the text, the actor and the level of the
  * writer, and writes a steering message of the kind `redirect` for each
- * running agent run of the task, in one change. A redirected run drops the
+ * running or waiting agent run. It skips open questions and queues a paused
+ * run again without a message. A redirected run drops the
  * result that it kept, and `result_dropped` says so. Until the runner
  * confirms the message, the run hands in no result and asks nothing. An
  * empty text, one of white space only and one above its limit are refused
- * with the input `text`, and a task with no running agent run with
+ * with the input `text`, and a task with no running, waiting or paused agent with
  * `no_live_run`. Nothing is written then. Only an owner may call it.
  */
 export const redirectTask = ownerInput(TaskRedirect, (input) =>
@@ -47,14 +49,14 @@ export const redirectTask = ownerInput(TaskRedirect, (input) =>
       // and the command of an action cannot.
       const runs = yield* tx.query(
         `update runs set result = null
-          where task = $1 and state = 'running' and kind = 'agent'
-          returning id, old.result is not null as dropped`,
+          where task = $1 and state in ('running', 'waiting', 'paused') and kind = 'agent'
+          returning id, state, old.result is not null as dropped`,
         [task.id],
       )
       if (runs.length === 0) {
         return yield* new RedirectRefusedError({
           why: 'no_live_run',
-          message: `no agent of the task ${task.id} is running; comment on the task or move it`,
+          message: `no agent of the task ${task.id} is running, waiting or paused; comment on the task or move it`,
         })
       }
       const dropped = runs.some((run) => run.dropped === true)
@@ -73,14 +75,18 @@ export const redirectTask = ownerInput(TaskRedirect, (input) =>
         input.text,
         trust,
       )
-      for (const { id } of runs) {
-        yield* addSteering(
-          context,
-          String(id),
-          'redirect',
-          retold,
-          requested.cursor,
-        )
+      for (const { id, state } of runs) {
+        if (state !== 'running') {
+          yield* redirectWait(context, String(id), input.actor, {
+            texts: retold,
+            cursor: requested.cursor,
+          })
+          continue
+        }
+        yield* addSteering(context, String(id), retold, {
+          kind: 'redirect',
+          cursor: requested.cursor,
+        })
       }
     }),
   ),

@@ -1,9 +1,13 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
+import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -565,6 +569,93 @@ const claimedImplement = Effect.gen(function* () {
 
 describe('get_task', () => {
   it.effect(
+    'answers what the attempt wrote and only the steering it was handed',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* claimedPlan
+          const by = { task, actor: alice, writer: 'unknown' } as const
+          const read = Effect.gen(function* () {
+            const reply = yield* call(attempt, 'get_task', {})
+            if (!('task' in reply)) return assert.fail('expected the task')
+            return reply.task.thread
+          })
+          yield* call(attempt, 'post_update', { text: 'Started.' })
+          yield* call(attempt, 'add_follow_up', {
+            key: 'docs',
+            title: 'Write docs',
+            reason: 'Private detail.',
+          })
+          yield* call(attempt, 'ask', {
+            questions: [{ text: 'Which port?' }, { text: 'Which host?' }],
+          })
+          yield* answerQuestion({ ...by, question: 1, text: '8080.' })
+          yield* skipQuestion({ ...by, question: 2 })
+          yield* commentTask({ ...by, text: 'Check the route.' })
+          yield* redirectTask({ ...by, writer: 'person', text: 'Use HTTPS.' })
+          const update = [
+            { text: 'Update from planner:', trust: 'person' },
+            { text: 'Started.', trust: 'agent' },
+          ] as const
+          const port = [
+            { text: 'Question 1:', trust: 'person' },
+            { text: 'Which port?', trust: 'agent' },
+          ] as const
+          const host = [
+            { text: 'Question 2:', trust: 'person' },
+            { text: 'Which host?', trust: 'agent' },
+          ] as const
+          const open = { text: '(Not answered yet.)', trust: 'person' } as const
+          const followUps = [
+            { text: 'Follow-up from plan:', trust: 'person' },
+            { text: 'docs: Write docs', trust: 'agent' },
+          ] as const
+          assert.deepStrictEqual(yield* read, {
+            notes: update,
+            questions: [...port, open, ...host, open],
+            followUps,
+          })
+          yield* heartbeat({
+            attempts: [
+              { run: attempt.run, attempt: attempt.attempt, activeMs: 0 },
+            ],
+          })
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(yield* read, {
+            notes: [
+              ...update,
+              { text: 'Comment from alice:', trust: 'external' },
+              { text: 'Check the route.', trust: 'external' },
+              { text: 'Redirect from alice:', trust: 'person' },
+              { text: 'Use HTTPS.', trust: 'person' },
+            ],
+            questions: [
+              ...port,
+              { text: 'Answer from alice:', trust: 'external' },
+              { text: '8080.', trust: 'external' },
+              ...host,
+              { text: 'Skipped by alice.', trust: 'external' },
+            ],
+            followUps,
+          })
+          assert.strictEqual(yield* countOf(task), before)
+          const comment = (yield* readThread(yield* Database, task)).find(
+            (event) => event.type === 'comment.added',
+          )
+          yield* removePayload(
+            task,
+            String(comment?.cursor),
+            'A secret.',
+            alice,
+          )
+          assert.deepStrictEqual((yield* read).notes.slice(2, 3), [
+            { text: '(a comment from alice was removed)', trust: 'external' },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
     'answers the texts of the task, each with its trust level, the stage and the latest result of each stage, and appends nothing',
     () =>
       withStore(() =>
@@ -579,6 +670,7 @@ describe('get_task', () => {
               body: { text: 'GET /health answers 200.', trust: 'person' },
               labels: { values: ['agent'], trust: 'person' },
               stage: 'implement',
+              thread: { notes: [], questions: [], followUps: [] },
               results: {
                 plan: { value: { plan: 'Add GET /health.' }, trust: 'agent' },
               },
@@ -635,6 +727,7 @@ describe('get_task', () => {
               body: { text: '', trust: 'person' },
               labels: { values: ['agent'], trust: 'person' },
               stage: 'implement',
+              thread: { notes: [], questions: [], followUps: [] },
               results: {},
               removed: { title: true, body: true, results: ['plan'] },
             },

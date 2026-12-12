@@ -52,6 +52,7 @@ export interface BuiltSpec {
   readonly spec: RunSpec
   /** In the order of the thread. */
   readonly events: ReadonlyArray<string>
+  readonly threadLines: ReadonlyArray<number>
 }
 
 /**
@@ -109,6 +110,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   }
   let keys: RunStageKeys
   let events: ReadonlyArray<string>
+  let threadLines: ReadonlyArray<number> = []
   let environmentName: string
   if (stage.kind === 'run') {
     events = files.map(({ event }) => event.cursor)
@@ -167,6 +169,7 @@ export const buildSpec = Effect.fnUntraced(function* (
       })
     }
     events = prompt.events
+    threadLines = prompt.threadLines
     keys = {
       kind: 'agent',
       env: stage.env,
@@ -214,7 +217,7 @@ export const buildSpec = Effect.fnUntraced(function* (
     given,
     files.map(({ file }) => file),
   )
-  return { spec, events } satisfies BuiltSpec
+  return { spec, events, threadLines } satisfies BuiltSpec
 })
 
 /**

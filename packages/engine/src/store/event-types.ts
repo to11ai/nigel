@@ -864,9 +864,14 @@ export const eventTypes = {
     v: 1,
     payload: Schema.Struct({
       number: questionNumber,
-      reason: Schema.Literals(['person', 'result', 'run_ended']).annotate({
+      reason: Schema.Literals([
+        'person',
+        'redirect',
+        'result',
+        'run_ended',
+      ]).annotate({
         description:
-          'A person skipped the question, the agent handed in a valid result, or the run ended.',
+          'A person skipped the question, an owner redirected the run, the agent handed in a valid result, or the run ended.',
       }),
       as_owner: asOwner,
     }),
