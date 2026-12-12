@@ -181,6 +181,8 @@ describe('a redirect', () => {
               { text: '(Not answered yet.)', trust: 'person' },
             ],
             followUps: [],
+            memories: [],
+            files: [],
           })
         }),
       ),
