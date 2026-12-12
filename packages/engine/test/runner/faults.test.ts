@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Sink, Stream } from 'effect'
+import { Deferred, Effect, Metric, Sink, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
@@ -9,7 +9,7 @@ import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
-import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
+import { applyProcess, chain, newTask, queuedRun } from '../helpers/engine.ts'
 import {
   applyTimedProcess,
   runWithFakes,
@@ -692,9 +692,107 @@ it.effect(
     ),
 )
 
+it.effect(
+  'startup labels exclude task ids, content and ambient attributes',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const tasks = yield* Effect.forEach(
+          Array.from({ length: 16 }, (_, i) => i),
+          (i) => createTask(newTask(project, { title: `planted-${i}` })),
+        )
+        yield* runWithFakes([{ type: 'stop', reason: 'quota' }], { places: 4 })
+        for (const { id } of tasks)
+          yield* untilTask(id, (task) => task.reason === 'run_failed:quota')
+        const metrics = yield* Metric.snapshot
+        assert.lengthOf(metrics, 1)
+        assert.deepStrictEqual(metrics[0]?.attributes, {
+          operation: 'startup',
+          outcome: 'success',
+        })
+        assert.deepInclude(metrics[0]?.state, { count: 16 })
+      }).pipe(
+        Effect.provideService(Metric.CurrentMetricAttributes, {
+          task: 'planted-text',
+        }),
+        Effect.provideService(Metric.MetricRegistry, new Map()),
+      ),
+    ),
+)
+
+it.effect('a broken registry leaves the run and its thread unchanged', () =>
+  Effect.gen(function* () {
+    const run = withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const { sessions } = yield* runWithFakes([
+          { type: 'stop', reason: 'quota' },
+        ])
+        const notices = yield* ended('quota')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        return {
+          notices,
+          events: (yield* readThread(yield* Database, id)).map((e) => e.type),
+        }
+      }),
+    )
+    const normal = yield* Effect.scoped(run)
+    const broken: Metric.MetricRegistry = new Map()
+    let tried = false
+    broken.set = () => {
+      tried = true
+      throw new Error('measurement unavailable')
+    }
+    const actual = yield* Effect.scoped(run).pipe(
+      Effect.provideService(Metric.MetricRegistry, broken),
+    )
+    assert.isTrue(tried)
+    assert.deepStrictEqual(actual, normal)
+  }),
+)
+
+for (const first of ['startup', 'readiness'])
+  it.effect(`the runner measures ${first} first`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { ended } = yield* queued
+        yield* runWithFakes([{ type: 'stop', reason: 'quota' }], {
+          adapter: (fake) => ({
+            ...fake,
+            engineTools: 'http',
+            start: (spec) =>
+              Effect.andThen(
+                Effect.sleep(first === 'startup' ? 300 : 800),
+                fake.start(spec),
+              ),
+          }),
+          connected: Effect.sleep(first === 'readiness' ? 300 : 800),
+        })
+        yield* ended('quota')
+        const metrics = yield* Metric.snapshot
+        assert.lengthOf(metrics, 2)
+        for (const operation of ['startup', 'readiness']) {
+          const sample = metrics.find(
+            (m) => m.attributes?.operation === operation,
+          )
+          assert.strictEqual(sample?.id, 'nigel.runner.duration_ms')
+          assert.deepStrictEqual(sample?.attributes, {
+            operation,
+            outcome: 'success',
+          })
+          assert.deepInclude(sample?.state, {
+            count: 1,
+            sum: operation === first ? 300 : 800,
+          })
+        }
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+  )
+
 for (const stalled of [true, false])
   it.effect(
-    `startup and HTTP share five minutes: ${stalled ? 'stalled start' : 'four plus two'}`,
+    `startup and HTTP share five minutes: ${stalled ? 'stalled start' : 'late discovery'}`,
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -710,7 +808,7 @@ for (const stalled of [true, false])
                   fake.start(spec),
                 ),
             }),
-            connected: Effect.sleep('2 minutes'),
+            connected: Effect.sleep(stalled ? '2 minutes' : '6 minutes'),
           })
           yield* untilTask(id, () => sandboxes.length === 1)
           yield* TestClock.adjust('5 minutes')
@@ -718,7 +816,24 @@ for (const stalled of [true, false])
           assert.isTrue(sandboxes[0]?.ended)
           if (!stalled)
             assert.deepInclude(sessions[0], { ended: true, messages: [] })
-        }),
+          const metrics = yield* Metric.snapshot
+          assert.lengthOf(metrics, 2)
+          const timeout = metrics.find(
+            (m) => m.attributes?.outcome === 'timeout',
+          )
+          assert.strictEqual(
+            timeout?.attributes?.operation,
+            stalled ? 'startup' : 'readiness',
+          )
+          assert.deepInclude(timeout?.state, { count: 1, sum: 300000 })
+          const success = metrics.find(
+            (m) => m.attributes?.outcome === 'success',
+          )
+          assert.deepInclude(success?.state, {
+            count: 1,
+            sum: stalled ? 120000 : 240000,
+          })
+        }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
       ),
   )
 

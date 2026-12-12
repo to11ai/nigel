@@ -6,6 +6,7 @@ import {
   Exit,
   Fiber,
   Latch,
+  Metric,
   MutableList,
   Option,
   Pull,
@@ -70,6 +71,21 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
 
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
+
+function recordDuration(
+  operation: 'startup' | 'readiness',
+  outcome: 'success' | 'timeout' | 'incomplete',
+  nanos: bigint,
+) {
+  const duration = Metric.histogram('nigel.runner.duration_ms', {
+    attributes: { operation, outcome },
+    boundaries: [10, 100, 1000, 5000, 10000, 30000, 60000, startMs],
+  })
+  return Metric.update(duration, Number(nanos) / 1e6).pipe(
+    Effect.provideService(Metric.CurrentMetricAttributes, {}),
+    Effect.ignoreCause,
+  )
+}
 
 const resumesWork = (event: HarnessEvent) =>
   event.type !== 'notice' &&
@@ -576,11 +592,27 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       const { model } = spec.harness
       const abandonedSession = yield* Deferred.make<void>()
+      let began: bigint | undefined
+      let started: bigint | undefined
+      let connected: bigint | undefined
       // A timeout or engine end can interrupt startup and connection, but
       // must not lose the reader once the adapter has returned a session.
       const start = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const tools = yield* restore(open)
+          began = time.currentTimeNanosUnsafe()
+          // Discovery can finish while the adapter is still starting.
+          const discovery =
+            adapter.engineTools === 'http'
+              ? yield* Effect.forkChild(
+                  restore(
+                    Effect.map(tools.connected, () => {
+                      connected = time.currentTimeNanosUnsafe()
+                    }),
+                  ),
+                  { startImmediately: true },
+                )
+              : undefined
           const session = yield* restore(
             adapter.start(
               {
@@ -597,6 +629,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             ),
           )
+          started = time.currentTimeNanosUnsafe()
           const raw = Stream.interruptWhen(
             session.raw,
             Deferred.await(abandonedSession),
@@ -611,7 +644,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               notice('Could not store the raw transcript of this attempt.'),
             ),
           }
-          if (adapter.engineTools === 'http') yield* restore(tools.connected)
+          if (discovery) yield* restore(Fiber.join(discovery))
           return { session, tools }
         }),
       )
@@ -641,6 +674,29 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         const { session, tools } = yield* Effect.timeout(
           Scope.provide(sessionScope)(start),
           startMs,
+        ).pipe(
+          Effect.onExit((exit) =>
+            Effect.gen(function* () {
+              if (began === undefined) return
+              const end = time.currentTimeNanosUnsafe()
+              const missing =
+                Option.getOrUndefined(Exit.findErrorOption(exit))?._tag ===
+                'TimeoutError'
+                  ? 'timeout'
+                  : 'incomplete'
+              yield* recordDuration(
+                'startup',
+                started === undefined ? missing : 'success',
+                (started ?? end) - began,
+              )
+              if (adapter.engineTools === 'http')
+                yield* recordDuration(
+                  'readiness',
+                  connected === undefined ? missing : 'success',
+                  (connected ?? end) - began,
+                )
+            }),
+          ),
         )
         yield* append([yield* listedTools(masker, tools)])
         return session
