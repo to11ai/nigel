@@ -615,15 +615,17 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
           writer: 'person',
           text: 'Change.',
         })
-        yield* untilTask(id, () =>
-          failure === 'early loss'
-            ? !!sessions[0]?.ended
-            : sessions[0]?.interrupts === 1,
-        )
         if (failure === 'timeout') {
+          yield* untilTask(id, () => sessions[0]?.interrupts === 1)
           yield* TestClock.adjust(14500)
           assert.isFalse(sessions[0]?.ended)
           yield* TestClock.adjust(600)
+        } else {
+          // The fake records the interrupt before the reader sees the loss.
+          const start = yield* Clock.currentTimeMillis
+          yield* untilTask(id, () => !!sessions[0]?.ended)
+          assert.isBelow((yield* Clock.currentTimeMillis) - start, 15000)
+          if (failure === 'loss') assert.strictEqual(sessions[0]?.interrupts, 1)
         }
         assert.isTrue(sessions[0]?.ended)
         yield* Deferred.succeed(reply, undefined)
