@@ -98,7 +98,11 @@ function turnClock(held: Held) {
   const replied = Effect.gen(function* () {
     // A reply can outlive its interrupted turn. Only activity starts work again.
     if (failAt !== Infinity) reset(yield* Clock.currentTimeMillis)
-    if (--waiting === 0) drained.openUnsafe()
+    if (--waiting === 0) {
+      drained.openUnsafe()
+      if (held.steering[0]?.kind === 'comment')
+        Queue.offerUnsafe(held.wake, undefined)
+    }
   })
   const activity = Effect.fnUntraced(function* (event: HarnessEvent) {
     const now = yield* Clock.currentTimeMillis
@@ -135,7 +139,7 @@ function turnClock(held: Held) {
     idle,
     tool,
     replied,
-    drained: drained.await,
+    drained,
     activity,
     wait,
     check,
@@ -724,14 +728,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         while (true) {
           const first = sends === 0
           if (!first) yield* Queue.take(held.wake)
-          // A tool may already have committed a question or a result while
-          // the runner still waits for its reply. Never hold the lock for send.
-          if (held.steering[0]?.kind === 'comment') yield* clock.drained
           if (expired) return yield* Effect.never
           if (held.busy) continue
           const messages = held.steering
           const redirect = messages.at(-1)?.kind === 'redirect'
-          if (kept && !redirect) continue
+          // Hold comments while a tool may have committed a question or result.
+          // Keep listening: a later redirect must interrupt before the reply.
+          const hold = kept || !clock.drained.isOpen()
+          if (!redirect && (kept || (hold && messages[0]?.kind === 'comment')))
+            continue
           if (first) {
             clock.sent(time.currentTimeMillisUnsafe())
             // Only a plain prompt can release the next send on a turn end
@@ -758,9 +763,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (first) count = messages.length
           else if (
             redirect &&
-            (kept ||
+            (hold ||
               asked ||
-              idle ||
+              !clock.working() ||
               messages[0]?.kind === 'redirect' ||
               !adapter.capabilities.injectMidTurn)
           ) {
@@ -786,7 +791,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 return failed('interrupt_timeout')
               }
               // Settle old replies before clearing the result and question.
-              yield* clock.drained
+              yield* clock.drained.await
               // A heartbeat may have replaced the offer during the interrupt.
               yield* Queue.offer(held.wake, undefined)
               continue
@@ -1177,7 +1182,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         expiry,
         // A restart may have submitted a result whose reply is still in flight.
         Effect.andThen(
-          Effect.andThen(Deferred.await(held.place), clock.drained),
+          Effect.andThen(Deferred.await(held.place), clock.drained.await),
           lock.withPermit(
             Effect.succeed({ state: 'pause', reason: 'place' } as const),
           ),

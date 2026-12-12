@@ -291,16 +291,16 @@ it.effect.each([0, 1800])(
     ),
 )
 
-it.effect(
-  'a late result reply cannot restore the result dropped by a redirect',
-  () =>
+it.effect.each([false, true])(
+  'a late result reply cannot block a redirect or restore its dropped result (earlier comment: %s)',
+  (earlier) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking()
         const form = yield* inProcess
         const tools = yield* Deferred.make<EngineTools>()
         const release = yield* Deferred.make<void>()
-        const { sessions } = yield* runWithFakes(
+        const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn === 1
               ? [{ type: 'hang' }]
@@ -308,6 +308,7 @@ it.effect(
                 ? [{ type: 'wait', duration: 3000 }]
                 : [submit],
           {
+            injectMidTurn: true,
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
@@ -327,6 +328,9 @@ it.effect(
           (yield* Deferred.await(tools)).call(submit.name, submit.args),
         )
         yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        yield* comment(id, 'Keep it small.')
+        if (earlier)
+          yield* untilTask(id, () => beats.some((b) => b.steering.length === 1))
         yield* redirectTask({
           task: id,
           writer: 'person',
@@ -341,6 +345,10 @@ it.effect(
         const done = yield* untilTask(id, (t) => t.state === 'finished')
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.strictEqual(
+          sessions[0]?.messages[1],
+          'Comment from alice:\n\nKeep it small.\n\nRedirect from alice:\n\nTry again.',
+        )
         assert.include(
           sessions[0]?.messages[2],
           'You ended your turn without handing in a result.',
