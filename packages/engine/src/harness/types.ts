@@ -1,0 +1,123 @@
+import { type Effect, Schema, type Scope, type Stream } from 'effect'
+import type { ToolReply } from '../runs/tool-call.ts'
+import type { Sandbox } from '../sandbox/types.ts'
+import type { PayloadOf } from '../store/event-types.ts'
+
+export class HarnessStartError extends Schema.TaggedError<HarnessStartError>()(
+  'HarnessStartError',
+  {
+    reason: Schema.Literals([
+      'harness_version',
+      'tool_server',
+      'mode_not_confirmed',
+      'not_started',
+    ]),
+    requestedMode: Schema.optionalKey(Schema.String),
+    foundMode: Schema.optionalKey(Schema.String),
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+export class HarnessError extends Schema.TaggedError<HarnessError>()(
+  'HarnessError',
+  {
+    reason: Schema.Literals(['harness_gone', 'protocol']),
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+export interface HarnessAdapter {
+  readonly name: string
+  readonly capabilities: {
+    readonly resume: boolean
+    readonly injectMidTurn: boolean
+    readonly interrupt: boolean
+    readonly permissionRequests: boolean
+    readonly usage: boolean
+    readonly isolatedSettings: boolean
+    readonly modelRoute: boolean
+    readonly clientTools: boolean
+    readonly backgroundList: boolean
+    readonly compaction: boolean
+  }
+  readonly engineTools: 'http' | 'call'
+  readonly skillsFolder?: string
+  readonly versions?: ReadonlyArray<string>
+  start(
+    spec: SessionSpec,
+  ): Effect.Effect<Session, HarnessStartError, Scope.Scope>
+}
+
+export interface SessionSpec {
+  readonly sandbox: Sandbox
+  readonly instructions: string
+  readonly model?: string
+  readonly env: Readonly<Record<string, string>>
+  readonly tools: EngineTools
+}
+
+export interface EngineTools {
+  readonly address: string
+  readonly token: string
+  readonly tools: ReadonlyArray<{
+    readonly name: string
+    readonly description: string
+    readonly inputSchema: Readonly<Record<string, unknown>>
+  }>
+  call(name: string, args: unknown): Effect.Effect<ToolReply>
+  readonly connected: Effect.Effect<void>
+}
+
+export interface Session {
+  readonly events: Stream.Stream<HarnessEvent, HarnessError>
+  readonly raw: Stream.Stream<Uint8Array>
+  send(
+    message: string,
+    key: string,
+  ): Effect.Effect<'during_turn' | 'next_turn' | 'not_delivered', HarnessError>
+  interrupt(): Effect.Effect<void, HarnessError>
+  decidePermission(
+    requestId: string,
+    decision: 'allow' | 'deny',
+  ): Effect.Effect<void, HarnessError>
+}
+
+export type StopReason =
+  | 'end'
+  | 'cancelled'
+  | 'refused'
+  | 'limit'
+  | 'login'
+  | 'quota'
+  | 'owner_limit'
+  | 'rate_limit'
+  | 'overloaded'
+  | 'unreachable'
+  | 'unsupported'
+  | 'error'
+
+export type HarnessEvent =
+  | { readonly type: 'message'; readonly text: string }
+  | ({
+      readonly type: 'tool_call'
+      readonly subAgent?: string
+    } & PayloadOf<'tool.call'>)
+  | ({ readonly type: 'usage' } & PayloadOf<'usage'>)
+  | {
+      readonly type: 'permission'
+      readonly id: string
+      readonly kind: PayloadOf<'tool.call'>['kind']
+      readonly subject: string
+      readonly title: string
+    }
+  | { readonly type: 'notice'; readonly text: string }
+  | { readonly type: 'compaction'; readonly summary?: string }
+  | {
+      readonly type: 'turn_end'
+      readonly reason: StopReason
+      readonly detail?: string
+      readonly resetAt?: string
+      readonly background: ReadonlyArray<string>
+    }
