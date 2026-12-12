@@ -428,7 +428,7 @@ const threadTypes = `'gate.answered', 'comment.added', 'redirect.requested',
 
 /**
  * The parts that retell the thread, each left out when it has no entry.
- * `# Memory` holds the current memories of the task that were not removed.
+ * `# Memory` holds the memories of the task that no later memory replaced.
  * `# Decisions and notes` holds, oldest first, each answer at an approval
  * that has a note, every comment, every redirect, and every update of a run
  * of the stage of the run, in any entry of it. Why that stage alone: other
@@ -436,8 +436,8 @@ const threadTypes = `'gate.answered', 'comment.added', 'redirect.requested',
  * `# Follow-ups` cover the whole task. A comment, a redirect, a note and an
  * answer have the level of their event, and so has the line that names who
  * wrote them. Memories, updates, questions and follow-ups have the level
- * `agent`. Except for memories, a removed entry stands as a line that says
- * so, with the structure the removal kept. Its event is not listed. It reads the
+ * `agent`. A removed entry stands as a line that says so, with the
+ * structure the removal kept. Its event is not listed. It reads the
  * newest updates whose texts can fit in `limits.chars` characters and
  * counts the older ones. Why: a stage can hold more updates than a prompt,
  * and the claim reads them under the lock of its task.
@@ -506,8 +506,14 @@ function threadEntries(read: ReadonlyArray<Placed>) {
   }
   const memories: Array<PromptEntry> = []
   for (const placed of memoriesOf(read)) {
-    if (wasRemoved(placed.event)) continue
     const { stage, key, text } = membersOf(placed.event)
+    if (wasRemoved(placed.event)) {
+      memories.push({
+        texts: [person(`(a memory from ${stage} was removed)`)],
+        events: [],
+      })
+      continue
+    }
     memories.push({
       texts: [
         person(`Memory from ${stage}:`),
