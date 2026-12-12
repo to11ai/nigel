@@ -138,6 +138,43 @@ it.effect(
     }),
 )
 
+it.effect(
+  'a due restart keeps its place ahead of the next prompt while messages can still join',
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* fakeHarnessAdapter({
+        injectMidTurn: true,
+        script: (turn) => {
+          if (turn === 1)
+            return [
+              { type: 'idle', background: ['checks'], after: '1 second' },
+              { type: 'say', text: 'checks passed' },
+            ]
+          if (turn === 2) return [{ type: 'hang' }]
+          return [{ type: 'say', text: 'next prompt' }]
+        },
+      })
+      const session = yield* fake.start(yield* spec)
+      yield* session.send('go', 'a')
+      yield* session.send('read', 'b')
+      yield* TestClock.adjust('2 seconds')
+      assert.strictEqual(yield* session.send('note', 'c'), 'during_turn')
+      const queued = yield* Effect.forkScoped(session.send('next', 'd'), {
+        startImmediately: true,
+      })
+      yield* session.interrupt()
+      assert.strictEqual(yield* Fiber.join(queued), 'next_turn')
+      const events = yield* Stream.runCollect(Stream.take(session.events, 6))
+      assert.deepStrictEqual(
+        events.filter((event) => event.type === 'message'),
+        [
+          { type: 'message', text: 'checks passed' },
+          { type: 'message', text: 'next prompt' },
+        ],
+      )
+    }),
+)
+
 it.effect('concurrent sends join the first turn when it hangs', () =>
   Effect.gen(function* () {
     const fake = yield* fakeHarnessAdapter({

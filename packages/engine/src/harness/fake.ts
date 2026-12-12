@@ -101,7 +101,8 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       type Work =
         | { message: string; key: string; answer: Answer }
         | { steps: Step[] }
-      const pending = yield* Queue.unbounded<Work>()
+      const pending = yield* Queue.unbounded<Work | 'finished'>()
+      const waiting: Work[] = []
       const events = yield* Queue.unbounded<
         HarnessEvent,
         Cause.Done | HarnessError
@@ -250,32 +251,35 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       yield* Effect.forkScoped(
         Effect.gen(function* () {
           while (!broken) {
-            const next = yield* Queue.take(pending)
-            const active = running?.pollUnsafe() ? undefined : running
-            if (active && !options.injectMidTurn) yield* Fiber.await(active)
+            const incoming = yield* Queue.take(pending)
             if (broken) return
-            if ('steps' in next) {
-              // A restart waits for its turn without blocking messages that can join.
-              if (active && options.injectMidTurn) {
-                yield* Effect.forkChild(
-                  Effect.andThen(
-                    Fiber.await(active),
-                    Queue.offer(pending, next),
-                  ),
+            if (incoming !== 'finished') {
+              if (running && options.injectMidTurn && 'message' in incoming) {
+                messages.push(incoming.message)
+                keys.push(incoming.key)
+                joined.push(incoming.message)
+                Deferred.doneUnsafe(
+                  incoming.answer,
+                  Effect.succeed('during_turn'),
                 )
                 continue
               }
-            } else {
+              // Only a message joining a live turn can pass an earlier restart.
+              waiting.push(incoming)
+            }
+            if (running) continue
+            const next = waiting.shift()
+            if (!next) continue
+            if ('message' in next) {
               messages.push(next.message)
               keys.push(next.key)
-              if (active && options.injectMidTurn) {
-                joined.push(next.message)
-                Deferred.doneUnsafe(next.answer, Effect.succeed('during_turn'))
-                continue
-              }
             }
             running = yield* Effect.forkChild(play(next), {
               startImmediately: true,
+            })
+            running.addObserver(() => {
+              running = undefined
+              if (waiting.length) Queue.offerUnsafe(pending, 'finished')
             })
           }
         }),
