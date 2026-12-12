@@ -69,7 +69,7 @@ echo "$PULL"
       },
     })
   }
-  return { run, evidence, pull, tip, git }
+  return { run, evidence, pull, tip, git, cwd }
 }
 
 test('verify the squash at its own revision after another merge advances main', (t) => {
@@ -79,6 +79,34 @@ test('verify the squash at its own revision after another merge advances main', 
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), { verified: true, ...evidence })
   assert.equal(git('rev-parse', 'HEAD'), tip)
+})
+
+test('signature display settings cannot change the landed tree', (t) => {
+  const { run, evidence, pull, git, cwd } = squash(t)
+  git('config', 'log.showSignature', 'true')
+  const input = git('cat-file', 'commit', evidence.landed).replace(
+    '\n\n',
+    '\ngpgsig -----BEGIN SSH SIGNATURE-----\n fixture\n -----END SSH SIGNATURE-----\n\n',
+  )
+  const landed = execFileSync(
+    'git',
+    ['hash-object', '-w', '-t', 'commit', '--stdin'],
+    { cwd, input, encoding: 'utf8' },
+  ).trim()
+  const result = run(
+    { ...evidence, landed },
+    { ...pull, merge_commit_sha: landed },
+  )
+  assert.equal(result.status, 0, result.stdout)
+})
+
+test('GitHub can return the same repository with canonical casing', (t) => {
+  const { run, evidence, pull } = squash(t)
+  const result = run(evidence, {
+    ...pull,
+    base: { ...pull.base, repo: { full_name: 'Acme/API' } },
+  })
+  assert.equal(result.status, 0, result.stdout)
 })
 
 test('a matching tree cannot establish provenance', (t) => {

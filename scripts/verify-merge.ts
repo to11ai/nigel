@@ -29,7 +29,7 @@ try {
     pull.merged !== true ||
     pull.state !== 'closed' ||
     pull.number !== number ||
-    pull.base?.repo?.full_name !== repository ||
+    pull.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
     pull.head?.sha !== head ||
     pull.base?.ref !== target ||
     pull.merge_commit_sha !== landed
@@ -40,11 +40,21 @@ try {
 
   const actual = execFileSync(
     'git',
-    ['--no-replace-objects', 'log', '-1', '--format=%H %T', landed, '--'],
-    { encoding: 'utf8', env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } },
+    [
+      '--no-replace-objects',
+      'cat-file',
+      '--batch-check=%(objectname) %(objecttype)',
+    ],
+    {
+      input: `${landed}\n${landed}^{tree}\n`,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    },
   ).trim()
-  if (actual !== `${landed} ${tree}`)
-    throw Error('Landed tree differs from the checked integration tree')
+  if (actual !== `${landed} commit\n${tree} tree`)
+    throw Error(
+      'Missing landed commit or tree, or tree differs from the checked integration tree',
+    )
   console.log(
     JSON.stringify({
       verified: true,

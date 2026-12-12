@@ -494,7 +494,7 @@ nigel task remove-payload <id> <cursor> --reason <text>
 
 After `merged`, `verify_merge` runs `node scripts/verify-merge.ts` from the recorded base in a repository that holds the landed commit. Local contributors use the same command. It reads one JSON object on standard input: `repository` (`owner/name`), `number` (the pull request number), `head` (the reviewed commit), `target` (the branch name), `landed` (the reported revision) and `tree` (the checked integration tree). The three object IDs are full lowercase GitHub SHA-1s.
 
-The command reads the pull request with `gh api`. GitHub must report it closed and merged, with the same repository, number, head, target and landed revision. The command reads that commit's tree from Git without checking it out and compares it with `tree`. **Why.** Squash and rebase can change the commit ID, and another merge can move the target. A matching tree alone cannot identify the pull request.
+The command reads the pull request with `gh api`. GitHub must report it closed and merged, with the same repository, number, head, target and landed revision. Only the owner and repository names ignore case. The command reads the commit and tree objects from Git without checking them out and compares the tree ID with `tree`. **Why.** Squash and rebase can change the commit ID, and another merge can move the target. A matching tree alone cannot identify the pull request.
 
 Success returns the evidence with `verified: true` as JSON. Missing or contradictory evidence returns `verified: false` with a `reason` and exit code 1. The command writes nothing to Git or GitHub and starts no harness.
 
