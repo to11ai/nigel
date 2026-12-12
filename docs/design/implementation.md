@@ -490,6 +490,14 @@ nigel task remove-payload <id> <cursor> --reason <text>
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
 
+### Verifying a merge in 0.1
+
+After `merged`, `verify_merge` runs `node scripts/verify-merge.ts` from the recorded base in a repository that holds the landed commit. Local contributors use the same command. It reads one JSON object on standard input: `repository` (`owner/name`), `number` (the pull request number), `head` (the reviewed commit), `target` (the branch name), `landed` (the reported revision) and `tree` (the checked integration tree). The three object IDs are full lowercase GitHub SHA-1s.
+
+The command reads the pull request with `gh api`. GitHub must report it closed and merged, with the same repository, number, head, target and landed revision. The command reads that commit's tree from Git without checking it out and compares it with `tree`. **Why.** Squash and rebase can change the commit ID, and another merge can move the target. A matching tree alone cannot identify the pull request.
+
+Success returns the evidence with `verified: true` as JSON. Missing or contradictory evidence returns `verified: false` with a `reason` and exit code 1. The command writes nothing to Git or GitHub and starts no harness.
+
 ## Upgrades
 
 nigel is built with nigel, so it restarts on new code while tasks are open. A task keeps its snapshot for as long as it lives, and that can be weeks.
