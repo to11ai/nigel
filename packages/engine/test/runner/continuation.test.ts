@@ -157,16 +157,20 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { task, blobs, attach, producers } = yield* assignment
-        yield* attach('draft', 'published')
-        const required = ['draft', 'source', 'reference']
+        const draft = yield* attach('draft', 'published')
+        const required = ['draft', 'source', 'reference', 'invalid', 'valid']
         const submitted = new Map([
           ['draft', 'draft'],
           ['reference', 'I saved it'],
+          ['invalid', `${draft.cursor}\u0000`],
+          ['valid', draft.cursor],
         ])
-        const problems = ['draft', 'source', 'reference'].map((input) => ({
-          input,
-          reason: 'missing',
-        }))
+        const problems = ['draft', 'source', 'reference', 'invalid'].map(
+          (input) => ({
+            input,
+            reason: 'missing',
+          }),
+        )
         for (const mode of ['automatic', 'assisted'] as const) {
           assert.deepStrictEqual(
             yield* checkContinuation(

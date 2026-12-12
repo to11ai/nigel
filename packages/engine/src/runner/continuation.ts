@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Effect, Stream } from 'effect'
 import type { TaskFile } from '../definition/run-spec.ts'
+import { holdsZero } from '../definition/words.ts'
 import { Database } from '../store/database.ts'
 import { readFileVersions } from '../store/thread.ts'
 import type { BlobStore } from './blobs.ts'
@@ -52,7 +53,7 @@ export const checkContinuation = Effect.fnUntraced(function* (
     cursor: contract.submitted.get(input),
   }))
   const cursors = bindings.flatMap(({ cursor }) =>
-    cursor === undefined ? [] : [cursor],
+    cursor === undefined || holdsZero(cursor) ? [] : [cursor],
   )
   const read = readFileVersions(yield* Database, task, cursors)
   const files = yield* read
