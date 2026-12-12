@@ -41,23 +41,23 @@ export const testDatabaseUpTo = (last?: string) =>
     const app = deadlockIsDefect(
       yield* Database.connect(inDatabase('databaseAppAddress', name)),
     )
-    const copy = last === undefined && inject('databaseTemplate')
+    const template = last === undefined ? inject('databaseTemplate') : null
     yield* Effect.acquireRelease(
       onServer(
-        `create database ${name}${copy ? ' template nigel_migrated' : ''}`,
+        `create database ${name}${template ? ` template ${template}` : ''}`,
       ),
       () => {
         const drop = onServer(`drop database ${name} with (force)`)
         // Why signal first: a forced drop that finds open connections waits
         // in 100 ms steps. Let them exit while the drop connects.
-        if (!copy) return drop.pipe(Effect.orDie)
+        if (!template) return drop.pipe(Effect.orDie)
         return onServer(
           'select pg_terminate_backend(pid) from pg_stat_activity where datname = $1',
           [name],
         ).pipe(Effect.orDie, Effect.ensuring(drop.pipe(Effect.orDie)))
       },
     )
-    if (!copy) {
+    if (!template) {
       const migrations = (yield* readMigrations).filter(
         (migration) => last === undefined || migration.name <= last,
       )

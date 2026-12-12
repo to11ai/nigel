@@ -28,7 +28,7 @@ declare module 'vitest' {
     databaseOwnerAddress: string
     /** Logs in as `nigel_app` to the same database. */
     databaseAppAddress: string
-    databaseTemplate: boolean
+    databaseTemplate: 'nigel_migrated' | null
   }
 }
 
@@ -38,14 +38,17 @@ export async function setup(project: TestProject): Promise<void> {
   // Why `||` and not `??`: an empty value starts the embedded server, and
   // does not turn the driver to the server that the machine has by default.
   let ownerAddress = process.env.NIGEL_TEST_DATABASE_URL || undefined
+  // Why only for a single run on our own server: a watch may see new
+  // migrations, and the contributor's server outlives the run.
+  const template =
+    ownerAddress === undefined && !project.config.watch
+      ? 'nigel_migrated'
+      : null
   if (ownerAddress === undefined) {
     server = await startServer()
     ownerAddress = server.address
   }
   const appPassword = randomBytes(16).toString('hex')
-  // Why only for a single run on our own server: a watch may see new
-  // migrations, and the contributor's server outlives the run.
-  const template = server !== undefined && !project.config.watch
   await Effect.runPromise(
     Effect.gen(function* () {
       const owner = yield* Database.connect(ownerAddress)
@@ -67,16 +70,14 @@ export async function setup(project: TestProject): Promise<void> {
         `${role.length === 1 ? 'alter' : 'create'} role nigel_app login password '${appPassword}'`,
       )
       if (template) {
-        yield* owner.query('create database nigel_migrated')
+        yield* owner.query(`create database ${template}`)
         const address = new URL(ownerAddress)
-        address.pathname = '/nigel_migrated'
+        address.pathname = `/${template}`
         yield* readMigrations.pipe(
           Effect.flatMap(migrate),
           Effect.provide(Database.layer(address.href)),
         )
-        yield* owner.query(
-          'alter database nigel_migrated allow_connections false',
-        )
+        yield* owner.query(`alter database ${template} allow_connections false`)
       }
     }).pipe(Effect.scoped),
   )

@@ -144,7 +144,8 @@ describe('a test database', () => {
 describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))(
   'the test server',
   () => {
-    if (inject('databaseTemplate')) {
+    const template = inject('databaseTemplate')
+    if (template) {
       it.effect('copies the migrated schema from a closed template', () =>
         Effect.gen(function* () {
           const a = yield* testDatabase
@@ -158,7 +159,8 @@ describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))(
           )
           assert.deepStrictEqual(
             yield* onServer(
-              `select datallowconn from pg_database where datname = 'nigel_migrated'`,
+              'select datallowconn from pg_database where datname = $1',
+              [template],
             ),
             [{ datallowconn: false }],
           )
