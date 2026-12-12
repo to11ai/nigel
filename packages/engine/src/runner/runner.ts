@@ -10,6 +10,7 @@ import {
   Semaphore,
   Stream,
 } from 'effect'
+import { pathFault } from '../definition/file-path.ts'
 import { resultReminder, skillsSection } from '../engine/prompt.ts'
 import {
   HarnessError,
@@ -281,11 +282,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         ),
       )
       if (failure) return failed(failure)
-      const folder = `${sandbox.config}/${adapter.skillsFolder ?? 'skills'}`
+      const folder = adapter.skillsFolder ?? 'skills'
+      for (const skill of spec.skills) {
+        for (const path of [folder, skill.name, ...Object.keys(skill.files)]) {
+          const problem = pathFault(path)
+          if (problem)
+            return yield* fault(`Could not install skills: ${problem.message}`)
+        }
+      }
       const paths: string[] = []
       const encoder = new TextEncoder()
       for (const skill of spec.skills) {
-        const root = `${folder}/${skill.name}`
+        const root = `${sandbox.config}/${folder}/${skill.name}`
         for (const [path, text] of Object.entries(skill.files))
           yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
         paths.push(`${root}/SKILL.md`)
@@ -465,14 +473,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               const background =
                 !adapter.capabilities.backgroundList ||
                 event.background.length > 0
-              if (background || held.waiting)
-                idleUntil =
-                  (yield* Clock.currentTimeMillis) +
-                  (background ? defaults.runner.backgroundIdleMs : 0)
-              else {
-                yield* lock.withPermit(flush)
-                if (!(yield* remind)) return failed('no_result')
-              }
+              // Even a zero wait must drain work already queued by the harness.
+              idleUntil =
+                (yield* Clock.currentTimeMillis) +
+                (background ? defaults.runner.backgroundIdleMs : 0)
               continue
             }
             if (event.type === 'permission') {

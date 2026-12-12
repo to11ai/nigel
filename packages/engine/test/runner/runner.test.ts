@@ -103,6 +103,28 @@ Where a skill and the section "Stage" disagree, the stage wins.`,
   )
 }
 
+it.effect('rejects an invalid relative skill path before writing it', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyFiles({
+        ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
+        'skills/lint/SKILL.md': 'Check style.',
+        'skills/lint/docs/../notes.md': 'Notes.',
+      })
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions, sandboxes } = yield* runWithFakes([submit])
+      const task = yield* untilTask(
+        id,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+      )
+      assert.strictEqual(task.runs[run]?.state, 'queued')
+      assert.isEmpty(sessions)
+      assert.strictEqual(sandboxes[0]?.files.size, 0)
+    }),
+  ),
+)
+
 for (const error of [
   new SandboxFileError({
     reason: 'not_a_file',
@@ -276,6 +298,38 @@ it.effect('the end before a queued reminder cannot fail its turn', () =>
       assert.lengthOf(sessions[0]?.messages ?? [], 2)
     }),
   ),
+)
+
+it.effect(
+  'work resumed during the immediate reminder flush gets no reminder',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const form = yield* inProcess
+        const { sessions } = yield* runWithFakes(
+          [
+            { type: 'notice', text: 'Build logs ready.' },
+            { type: 'idle', background: [], after: 100 },
+            { type: 'say', text: 'Build finished.' },
+            { type: 'wait', duration: '3 seconds' },
+            submit,
+          ],
+          {
+            injectMidTurn: true,
+            overrides: {
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'harness.notice')
+                  ? Effect.delay(form.append(batch), 2000)
+                  : form.append(batch),
+            },
+          },
+        )
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      }),
+    ),
 )
 
 it.effect(
