@@ -92,6 +92,39 @@ it.effect('only the longest idle wait gives its place to a claimed run', () =>
   ),
 )
 
+it.effect('a pending pause report blocks only its own place', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const a = yield* asking()
+      const form = yield* inProcess
+      const report = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        (turn) => (turn === 1 ? [ask] : [submit]),
+        {
+          places: 2,
+          overrides: {
+            pause: (input) =>
+              Effect.andThen(Deferred.await(report), form.pause(input)),
+          },
+        },
+      )
+      yield* a.waiting
+      const b = yield* asking()
+      yield* b.waiting
+      const c = yield* asking()
+      yield* untilTask(c.id, () => sessions[0]?.ended === true)
+      yield* b.answer
+      yield* untilTask(b.id, (t) => t.state === 'finished')
+      const d = yield* asking()
+      yield* d.waiting
+      assert.lengthOf(sessions, 3)
+      yield* Deferred.succeed(report, undefined)
+      yield* c.waiting
+      assert.lengthOf(sessions, 4)
+    }),
+  ),
+)
+
 it.effect.each(['early', 'late'])(
   'a restart blocks claims and frees the place after cleanup but before the report: %s result reply',
   (reply) =>

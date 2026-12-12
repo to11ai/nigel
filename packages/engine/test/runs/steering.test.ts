@@ -7,13 +7,16 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
+import { readSteering } from '../../src/engine/steering.ts'
+import { confirmOver } from '../../src/runs/confirm.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat, type SteeringMessage } from '../../src/runs/heartbeat.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { call, claimed, steer } from '../helpers/runner.ts'
+import { call, claimed, passing, steer } from '../helpers/runner.ts'
 import { alice, comment, withStore } from '../helpers/store.ts'
 
 const byAlice = { writer: 'person', actor: alice } as const
@@ -344,6 +347,93 @@ describe('a steering message', () => {
 
 describe('a confirmation', () => {
   it.effect(
+    'belongs only to the named run and task, even when another run uses the same id',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id: task } = yield* createTask(newTask(project))
+          const { run } = yield* claimed
+          const beat = { run, attempt: 1, activeMs: 0 }
+          yield* commentTask({ task, text: 'First.', ...byAlice })
+          yield* heartbeat({ attempts: [beat] })
+          yield* heartbeat({
+            attempts: [{ ...beat, confirmed: [{ id: 1, way: 'next_turn' }] }],
+          })
+          yield* moveTask({ task, stage: 'plan', ...byAlice })
+          yield* confirmOver(beat)
+          const second = yield* claimed
+          yield* commentTask({ task, text: 'Second.', ...byAlice })
+          const other = yield* createTask(newTask(project))
+          assert.deepStrictEqual(yield* readSteering({ task: other.id }), [])
+          assert.deepInclude(
+            yield* Effect.flip(readSteering({ task: 'tsk_missing' })),
+            { _tag: 'NotFoundError', what: 'task' },
+          )
+          const messages = yield* readSteering({ task })
+          assert.deepInclude(
+            messages.find((m) => m.run === run),
+            { id: 1, state: 'delivered', way: 'next_turn' },
+          )
+          assert.deepInclude(
+            messages.find((m) => m.run === second.run),
+            { id: 1, state: 'queued' },
+          )
+        }),
+      ),
+  )
+
+  for (const end of ['lease loss', 'give-back']) {
+    it.effect(
+      `distinguishes delivery from retirement after ${end} and a new claim`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { project } = yield* applyProcess(chain)
+            const { id: task } = yield* createTask(newTask(project))
+            const { run } = yield* claimed
+            const beat = { run, attempt: 1, activeMs: 0 }
+            yield* commentTask({ task, text: 'First.', ...byAlice })
+            yield* commentTask({ task, text: 'Second.', ...byAlice })
+            yield* heartbeat({ attempts: [beat] })
+            yield* heartbeat({
+              attempts: [
+                { ...beat, confirmed: [{ id: 1, way: 'during_turn' }] },
+              ],
+            })
+            yield* commentTask({ task, text: 'Never offered.', ...byAlice })
+            if (end === 'lease loss') yield* passing('75 seconds')
+            else yield* giveBack(beat)
+            const read = readSteering({ task })
+            const retired = yield* read
+            assert.deepStrictEqual(
+              retired.map(({ state }) => state),
+              [
+                'delivered',
+                'unconfirmed_at_attempt_end',
+                'unconfirmed_at_attempt_end',
+              ],
+            )
+            assert.deepInclude(retired[0], { run, id: 1, way: 'during_turn' })
+            assert.deepInclude(yield* claimed, { run, attempt: 2 })
+            for (const attempt of [1, 2]) {
+              yield* heartbeat({
+                attempts: [
+                  {
+                    ...beat,
+                    attempt,
+                    confirmed: [{ id: 2, way: 'next_turn' }],
+                  },
+                ],
+              })
+            }
+            assert.deepStrictEqual(yield* read, retired)
+          }),
+        ),
+    )
+  }
+
+  it.effect(
     'says for each message of a person whether it joined the running turn or started the next one',
     () =>
       withStore(() =>
@@ -361,9 +451,41 @@ describe('a confirmation', () => {
           })
           yield* commentTask({ task, text: 'Keep it small.', ...byAlice })
           yield* redirectTask({ task, text: 'Use port 80.', ...byAlice })
+          const thread = yield* readThread(yield* Database, task)
+          const cursors = (...types: string[]) =>
+            thread
+              .filter(({ type }) => types.includes(type))
+              .map(({ cursor }) => cursor)
+          const messages = [
+            {
+              run,
+              id: 1,
+              kind: 'answers',
+              events: cursors('question.asked', 'question.answered'),
+            },
+            { run, id: 2, kind: 'comment', events: cursors('comment.added') },
+            {
+              run,
+              id: 3,
+              kind: 'redirect',
+              events: cursors('redirect.requested'),
+            },
+          ] as const
+          const read = readSteering({ task })
+          assert.deepStrictEqual(
+            yield* read,
+            messages.map((message) => ({ ...message, state: 'queued' })),
+          )
+          yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
+          const pending = messages.map((message) => ({
+            ...message,
+            state: 'pending' as const,
+          }))
+          assert.deepStrictEqual(yield* read, pending)
           const [handed] = yield* heartbeat({
             attempts: [{ run, attempt: 1, activeMs: 0 }],
           })
+          assert.deepStrictEqual(yield* read, pending)
           assert.deepStrictEqual(
             handed?.alive
               ? handed.steering.map(({ id, kind }) => [id, kind])
@@ -406,6 +528,11 @@ describe('a confirmation', () => {
               },
             ],
           })
+          assert.deepStrictEqual(yield* read, [
+            { ...messages[0], state: 'delivered', way: 'next_turn' },
+            { ...messages[1], state: 'delivered', way: 'during_turn' },
+            { ...messages[2], state: 'delivered', way: 'next_turn' },
+          ])
           assert.deepStrictEqual(yield* delivered(task), [
             {
               payload: {
@@ -421,6 +548,25 @@ describe('a confirmation', () => {
             },
           ])
           assert.deepStrictEqual(yield* foldTask(yield* Database, task), fold)
+          const receipt = (yield* readThread(yield* Database, task)).find(
+            (event) => event.type === 'steering.delivered',
+          )
+          assert.isDefined(receipt)
+          const before = yield* read
+          yield* removePayload(
+            task,
+            receipt.cursor,
+            'Remove the receipt payload.',
+            alice,
+          )
+          assert.deepStrictEqual(yield* read, before)
+          const answer = cursors('question.answered')[0]
+          assert.isDefined(answer)
+          yield* removePayload(task, answer, 'Remove one source.', alice)
+          assert.deepStrictEqual(yield* read, [
+            { ...messages[0], state: 'removed' },
+            ...before.slice(1),
+          ])
         }),
       ),
   )

@@ -121,6 +121,7 @@ interface Held {
   idle?: number
   busy?: 'claim' | 'send' | 'closing'
   place: Deferred.Deferred<void>
+  predecessor?: Deferred.Deferred<void>
   released: Deferred.Deferred<void>
   wake: Queue.Queue<void>
   answers: SteeringMessage[]
@@ -710,9 +711,12 @@ export const startRunner = Effect.fn('startRunner')(function* (
   })
   const claim = Effect.gen(function* () {
     let chosen: Held | undefined
-    // A success report still needs a heartbeat, but no longer takes a place.
+    // Both leases need a heartbeat. Count their shared place once, even
+    // if the replacement is cancelled before its predecessor closes.
     const occupied = Array.from(held).filter(
-      (one) => !Deferred.isDoneUnsafe(one.released),
+      (one) =>
+        !Deferred.isDoneUnsafe(one.released) &&
+        (!one.predecessor || Deferred.isDoneUnsafe(one.predecessor)),
     )
     if (occupied.length >= places) {
       for (const one of occupied) {
@@ -742,6 +746,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       attempt,
       ended: yield* Deferred.make<void>(),
       place: yield* Deferred.make<void>(),
+      ...(chosen && { predecessor: chosen.released }),
       released: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
       answers: [],
@@ -753,11 +758,13 @@ export const startRunner = Effect.fn('startRunner')(function* (
     if (chosen) {
       chosen.busy = 'closing'
       yield* Deferred.succeed(chosen.place, undefined)
-      yield* Deferred.await(chosen.released)
     }
     yield* Effect.gen(function* () {
+      const start = one.predecessor
+        ? Deferred.await(one.predecessor)
+        : Effect.void
       const outcome = yield* Effect.raceFirst(
-        attemptWork(one, spec, environment),
+        Effect.andThen(start, attemptWork(one, spec, environment)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis
