@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { Context, Effect, Layer } from 'effect'
-import { inject, type ProvidedContext } from 'vitest'
+import { inject } from 'vitest'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
 import { driftOf, forget } from './fold.ts'
@@ -41,13 +41,28 @@ export const testDatabaseUpTo = (last?: string) =>
     const app = deadlockIsDefect(
       yield* Database.connect(inDatabase('databaseAppAddress', name)),
     )
-    yield* Effect.acquireRelease(onServer(`create database ${name}`), () =>
-      onServer(`drop database ${name} with (force)`).pipe(Effect.orDie),
+    const template = last === undefined ? inject('databaseTemplate') : null
+    yield* Effect.acquireRelease(
+      onServer(
+        `create database ${name}${template ? ` template ${template}` : ''}`,
+      ),
+      () => {
+        const drop = onServer(`drop database ${name} with (force)`)
+        // Why signal first: a forced drop that finds open connections waits
+        // in 100 ms steps. Let them exit while the drop connects.
+        if (!template) return drop.pipe(Effect.orDie)
+        return onServer(
+          'select pg_terminate_backend(pid) from pg_stat_activity where datname = $1',
+          [name],
+        ).pipe(Effect.orDie, Effect.ensuring(drop.pipe(Effect.orDie)))
+      },
     )
-    const migrations = (yield* readMigrations).filter(
-      (migration) => last === undefined || migration.name <= last,
-    )
-    yield* migrate(migrations).pipe(Effect.provideService(Database, owner))
+    if (!template) {
+      const migrations = (yield* readMigrations).filter(
+        (migration) => last === undefined || migration.name <= last,
+      )
+      yield* migrate(migrations).pipe(Effect.provideService(Database, owner))
+    }
     // Before the drop, every task of the database is folded and compared with
     // its rows: the thread gives the state again. Why only after all the
     // migrations: the fold reads columns that the latest ones add.
@@ -159,7 +174,10 @@ export const endingProxy = (name: string) =>
     (proxy) => Effect.sync(() => proxy.close()),
   )
 
-function inDatabase(address: keyof ProvidedContext, name: string): string {
+function inDatabase(
+  address: 'databaseOwnerAddress' | 'databaseAppAddress',
+  name: string,
+): string {
   const url = new URL(inject(address))
   url.pathname = `/${name}`
   return url.href

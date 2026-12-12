@@ -144,6 +144,30 @@ describe('a test database', () => {
 describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))(
   'the test server',
   () => {
+    const template = inject('databaseTemplate')
+    if (template) {
+      it.effect('copies the migrated schema from a closed template', () =>
+        Effect.gen(function* () {
+          const a = yield* testDatabase
+          const b = yield* testDatabase
+          // Why compare OIDs: a copy preserves the table identity, while a
+          // second migration of an empty database allocates a different one.
+          const catalog = `select 'migrations'::regclass::oid as relation`
+          assert.deepStrictEqual(
+            yield* a.owner.query(catalog),
+            yield* b.owner.query(catalog),
+          )
+          assert.deepStrictEqual(
+            yield* onServer(
+              'select datallowconn from pg_database where datname = $1',
+              [template],
+            ),
+            [{ datallowconn: false }],
+          )
+        }),
+      )
+    }
+
     // Why the short time: the server looks for a deadlock only after it,
     // and a test shall not wait a second to show one.
     it.effect('looks for a deadlock after 50 ms', () =>
