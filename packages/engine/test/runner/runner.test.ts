@@ -7,6 +7,7 @@ import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import type { AttemptOver } from '../../src/runs/confirm.ts'
+import { SandboxFileError } from '../../src/sandbox/types.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -101,6 +102,50 @@ Where a skill and the section "Stage" disagree, the stage wins.`,
       ),
   )
 }
+
+it.effect('reports a failed skill write before starting the harness', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyFiles({
+        ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
+        'skills/lint/SKILL.md': 'Check style.',
+      })
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes([submit], {
+        provider: (fake) => ({
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (sandbox) => ({
+              ...sandbox,
+              writeFile: () =>
+                Effect.fail(
+                  new SandboxFileError({
+                    reason: 'not_a_file',
+                    message: 'SKILL.md is a directory',
+                    cause: undefined,
+                  }),
+                ),
+            })),
+        }),
+      })
+      yield* untilTask(
+        id,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+      )
+      assert.isEmpty(sessions)
+      const events = yield* eventsOf(id)
+      assert.deepInclude(
+        events.find((e) => e.type === 'run.retried')?.payload,
+        { reason: 'could_not_run' },
+      )
+      assert.deepStrictEqual(
+        events.find((e) => e.type === 'harness.notice')?.payload,
+        { text: 'Could not install skills: SKILL.md is a directory' },
+      )
+    }),
+  ),
+)
 
 it.effect('reminds once, then fails two empty turns in a row', () =>
   withStore(() =>
@@ -372,6 +417,29 @@ it.effect('a delayed answer cannot close a newer question', () =>
       yield* Deferred.succeed(release, undefined)
       yield* untilTask(id, (t) => t.state === 'finished')
       assert.lengthOf(sessions[0]?.messages ?? [], 1)
+    }),
+  ),
+)
+
+it.effect('a notice after asking does not hide silence inside the turn', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      yield* runWithFakes([
+        {
+          type: 'call',
+          name: 'ask',
+          args: { questions: [{ text: 'Which port?' }] },
+        },
+        { type: 'notice', text: 'Still working.' },
+        { type: 'hang' },
+      ])
+      yield* untilTask(id, (t) => t.state === 'waiting')
+      yield* TestClock.adjust('31 minutes')
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.reason, 'run_failed:harness_silent')
     }),
   ),
 )

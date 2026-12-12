@@ -70,7 +70,7 @@ The runner listens for sandbox loss before the first command. A loss reported wi
 | What happens | The run ends as | Tried again |
 | --- | --- | --- |
 | A named secret has no value | `secret_missing`, and a notice names the secret | no |
-| The runner has no adapter for the harness type, or the sandbox is not created | `could_not_run`, with a notice | yes |
+| The runner has no adapter for the harness type, cannot create the sandbox or cannot write a skill file | `could_not_run`, with a notice | yes |
 | `setup` or `start` fails, or runs too long | `setup_failed`, `setup_timeout` | no |
 | The start fails for the version, a required tool server, the protocol or the login | `harness_version`, `tool_server`, `harness_protocol`, `login`, with a notice | no |
 | The start gives `not_started` or `mode_not_confirmed`, or startup including the connection takes too long | `could_not_run`, with a notice that names both modes when they differ | yes |

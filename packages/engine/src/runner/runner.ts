@@ -58,6 +58,11 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
+const resumesWork = (event: HarnessEvent) =>
+  event.type !== 'notice' &&
+  event.type !== 'usage' &&
+  event.type !== 'compaction'
+
 function turnClock() {
   const open = new Set<string>()
   let waiting = 0
@@ -86,7 +91,7 @@ function turnClock() {
       if (event.status === 'started') open.add(event.id)
       else open.delete(event.id)
     }
-    reset(now)
+    if (failAt !== Infinity || resumesWork(event)) reset(now)
     return true
   })
   const wait = Effect.gen(function* () {
@@ -440,13 +445,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
               continue
             if (!(yield* clock.activity(event))) return failed('harness_silent')
-            if (
-              event.type !== 'notice' &&
-              event.type !== 'usage' &&
-              event.type !== 'compaction'
-            )
-              idleUntil = undefined
-            else if (idleUntil !== undefined || held.waiting) clock.idle()
+            if (resumesWork(event)) idleUntil = undefined
             if (event.type === 'turn_end') {
               yield* recordDelivery(event.delivered)
               if (event.reason !== 'end') return failed(stopped[event.reason])
@@ -527,8 +526,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       Effect.map(sandbox.ended, (end) => ({ state: 'lost' as const, end })),
       Effect.ensuring(drive, Effect.yieldNow),
     ).pipe(
-      Effect.catchTag(['HarnessError', 'SandboxError'], (error) =>
-        Effect.succeed(error),
+      Effect.catchTag(
+        ['HarnessError', 'SandboxError', 'SandboxFileError'],
+        (error) => Effect.succeed(error),
       ),
     )
     // A lost sandbox cannot answer a tool that still holds the permit.
@@ -540,6 +540,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if ('_tag' in result) {
+      if (result._tag === 'SandboxFileError')
+        return yield* fault(`Could not install skills: ${result.message}`)
       if (result._tag === 'SandboxError')
         return yield* fault(`Sandbox ended: ${result.message}`)
       return yield* fault(
