@@ -14,7 +14,7 @@ import type {
 } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
-import { eventTypeOf } from './event-types.ts'
+import { eventTypeOf, type PayloadOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { Name, storeInput, Text } from './input.ts'
 import { NotFoundError } from './not-found.ts'
@@ -97,6 +97,37 @@ export const readThread = storeInput(
     const after = cursor === undefined ? 0 : yield* positionOf(task, cursor)
     const rows = yield* rowsAfter(on, task, after, options)
     return rows.map(eventOf)
+  }),
+)
+
+type FilePayload = Extract<PayloadOf<'artifact.added'>, { path: string }>
+
+/** Only the named attachments, including replaced versions and removal marks. */
+export const readFileVersions = storeInput(
+  Schema.Struct({ task: Name.task, cursor: Schema.Array(Text) }),
+  (_on: Statements, task: string, cursor: ReadonlyArray<string>) => ({
+    task,
+    cursor,
+  }),
+  Effect.fnUntraced(function* (
+    { task, cursor }: { task: string; cursor: ReadonlyArray<string> },
+    on: Statements,
+  ) {
+    yield* taskExists(on, task)
+    const rows = yield* on.query(
+      `select cursor, removed, payload from events
+        where task = $1 and type = 'artifact.added' and cursor = any($2::text[])
+          and (removed or payload ? 'path')`,
+      [task, cursor],
+    )
+    const files = new Map<string, FilePayload | 'removed'>()
+    for (const row of rows) {
+      files.set(
+        String(row.cursor),
+        row.removed ? 'removed' : (row.payload as FilePayload),
+      )
+    }
+    return files
   }),
 )
 

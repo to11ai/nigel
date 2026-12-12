@@ -31,6 +31,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/runner/blobs.ts': [
     'the bytes of a task file: removal takes the digest from the event and queues deletion of the last copy under that digest',
   ],
+  'src/runner/continuation.ts': [
+    'the bytes of a required file: compared with the attachment and never kept',
+  ],
   'src/runner/tools.ts': [
     'the definition of an engine tool, which run.tools records: it holds no task content and stays after removal',
   ],
