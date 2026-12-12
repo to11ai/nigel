@@ -864,6 +864,33 @@ describe('a batch of a runner', () => {
       ),
   )
 
+  it.effect(
+    'keeps a total beyond the safe integer range exact across attempts',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const first = yield* claimedPlan
+          const tokens = (count: number) => [
+            { model: 'opus', kind: 'input', count },
+          ]
+          yield* append(first, 'one', [
+            {
+              type: 'usage',
+              payload: { tokens: tokens(Number.MAX_SAFE_INTEGER) },
+            },
+          ])
+          yield* passing('70 seconds')
+          const second = yield* claimed
+          yield* append(second, 'two', [
+            { type: 'usage', payload: { tokens: tokens(2) } },
+          ])
+          yield* report(second, { state: 'failed', reason: 'setup_failed' })
+          const folded = yield* foldTask(yield* Database, first.task)
+          assert.strictEqual(folded.usage.tokens[0]?.count, '9007199254740993')
+        }),
+      ),
+  )
+
   it.effect('distinguishes a missing report from reported zero', () =>
     withStore(() =>
       Effect.gen(function* () {

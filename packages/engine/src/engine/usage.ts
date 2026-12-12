@@ -10,19 +10,24 @@ export interface AttemptUsage {
 }
 
 /** Counts of the same model and kind add, both within and across attempts. */
-export function tokenTotals(tokens: Usage['tokens']): Usage['tokens'] {
-  const counts = new Map<string, Usage['tokens'][number]>()
-  for (const count of tokens) {
-    const pair = JSON.stringify([count.model, count.kind])
-    const before = counts.get(pair)
-    counts.set(
-      pair,
-      before === undefined
-        ? count
-        : { ...before, count: before.count + count.count },
-    )
+export function tokenTotals<T extends number | string>(
+  tokens: Usage['tokens'],
+  format: (total: bigint) => T,
+) {
+  const counts = new Map<
+    string,
+    { model: string; kind: string; count: bigint }
+  >()
+  for (const { model, kind, count } of tokens) {
+    const pair = JSON.stringify([model, kind])
+    const before = counts.get(pair)?.count ?? 0n
+    counts.set(pair, { model, kind, count: before + BigInt(count) })
   }
-  return [...counts.values()]
+  return [...counts.values()].map(({ model, kind, count }) => ({
+    model,
+    kind,
+    count: format(count),
+  }))
 }
 
 /** Each attempt starts a fresh session and keeps its last cumulative cost. */
@@ -33,7 +38,11 @@ export function taskUsage(attempts: ReadonlyArray<AttemptUsage>) {
   }
   return {
     attempts,
-    tokens: tokenTotals(attempts.flatMap(({ usage }) => usage.tokens)),
+    tokens: tokenTotals(
+      attempts.flatMap(({ usage }) => usage.tokens),
+      (total) =>
+        total > Number.MAX_SAFE_INTEGER ? String(total) : Number(total),
+    ),
     usd,
   }
 }

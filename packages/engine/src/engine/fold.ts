@@ -220,36 +220,6 @@ export function foldEvents(
   for (const event of withStructure(events)) {
     if (event.class !== 'process' || !isObject(event.payload)) continue
     const payload = event.payload
-    if (
-      event.run !== undefined &&
-      event.attempt !== undefined &&
-      eventTypeOf(event.type)?.endsAttempt
-    ) {
-      const key = `${event.run}:${event.attempt}`
-      if (
-        !ended.has(key) &&
-        runs.get(event.run)?.kind === 'agent' &&
-        payload.usage !== undefined
-      ) {
-        const usage = payload.usage as Usage
-        const known = usage.tokens.length > 0 || usage.cost !== undefined
-        const cut =
-          event.type === 'run.lease_expired' ||
-          (event.type === 'run.ended' && event.actor.kind === 'engine')
-        attempts.push({
-          run: event.run,
-          attempt: event.attempt,
-          source: known ? 'harness' : null,
-          coverage: !known
-            ? 'unknown'
-            : cut || usage.partial
-              ? 'partial'
-              : 'complete',
-          usage,
-        })
-      }
-      ended.add(key)
-    }
     switch (event.type) {
       case 'sub_agent.started':
       case 'sub_agent.finished':
@@ -725,6 +695,39 @@ export function foldEvents(
         inside.clear()
         break
       }
+    }
+    const { run, attempt } = event
+    if (
+      run !== undefined &&
+      attempt !== undefined &&
+      eventTypeOf(event.type)?.endsAttempt
+    ) {
+      const key = `${run}:${attempt}`
+      const current = runs.get(run)
+      if (
+        !ended.has(key) &&
+        current?.kind === 'agent' &&
+        payload.usage !== undefined
+      ) {
+        const usage = payload.usage as Usage
+        const known = usage.tokens.length > 0 || usage.cost !== undefined
+        // Why the holder after the end: the engine also writes run.ended
+        // when a runner reports that it used the last of the task's time.
+        const cut =
+          event.type === 'run.lease_expired' || current.holder !== null
+        attempts.push({
+          run,
+          attempt,
+          source: known ? 'harness' : null,
+          coverage: !known
+            ? 'unknown'
+            : cut || usage.partial
+              ? 'partial'
+              : 'complete',
+          usage,
+        })
+      }
+      ended.add(key)
     }
   }
   return {

@@ -370,7 +370,7 @@ const added = (usage: Usage, report: PayloadOf<'usage'>): Usage => {
     ...usage,
     ...(report.partial && { partial: true }),
     ...(report.context === undefined ? {} : { context: report.context }),
-    tokens: tokenTotals([...usage.tokens, ...(report.tokens ?? [])]),
+    tokens: tokenTotals([...usage.tokens, ...(report.tokens ?? [])], Number),
     ...(report.cost === undefined ? {} : { cost: report.cost }),
   }
 }
