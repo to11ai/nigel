@@ -16,7 +16,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Duration, Effect, Exit, Scope, Stream } from 'effect'
+import { Duration, Effect, Exit, Fiber, Scope, Stream } from 'effect'
 import { vi } from 'vitest'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 
@@ -25,36 +25,166 @@ const temporary = Effect.acquireRelease(
   (root) => Effect.promise(() => rm(root, { recursive: true, force: true })),
 )
 
-it.live('a killed runner leaves neither the command nor its two children', () =>
-  Effect.gen(function* () {
-    const root = yield* temporary
-    const runner = spawnSync(
-      process.execPath,
-      [join(import.meta.dirname, 'crashing-runner.ts')],
-      {
-        cwd: root,
-        env: {},
-        encoding: 'utf8',
-        timeout: 3000,
-      },
-    )
-    assert.strictEqual(runner.signal, 'SIGKILL', runner.stderr)
-    const pids = readFileSync(join(root, 'abandoned/workspace/pids'), 'utf8')
-      .trim()
-      .split(' ')
-      .map(Number)
-    assert.strictEqual(new Set(pids).size, 3)
-    yield* Effect.promise(() =>
-      vi.waitFor(
-        () => {
-          for (const pid of pids)
-            assert.throws(() => process.kill(pid, 0), /ESRCH/)
-        },
-        { timeout: 2000, interval: 10 },
-      ),
-    )
-  }),
+function registrations(folder: string) {
+  return readdirSync(folder).filter((name) => name.startsWith('.nigel-work-'))
+}
+
+it.live(
+  'a command can see its own guard registration from its first instruction',
+  () =>
+    Effect.gen(function* () {
+      const root = yield* temporary
+      const provider = yield* localSandboxProvider({ root })
+      const box = yield* provider.create({ id: 'registered' })
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const child = yield* box.spawn(
+            [
+              '/bin/sh',
+              '-c',
+              'cat ../.nigel-work-* > record && echo "$PPID" > owner',
+            ],
+            { env: { PATH: '/bin:/usr/bin' } },
+          )
+          assert.deepStrictEqual(yield* child.end, { kind: 'exited', code: 0 })
+          const record = JSON.parse(
+            readFileSync(join(box.workspace, 'record'), 'utf8'),
+          )
+          assert.deepStrictEqual(record, {
+            sandbox: 'registered',
+            guard: Number(readFileSync(join(box.workspace, 'owner'), 'utf8')),
+            launch: record.launch,
+          })
+          assert.match(record.launch, /^[a-f0-9-]{36}$/)
+          const folder = dirname(box.workspace)
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const second = yield* box.spawn(['/bin/true'], { env: {} })
+              assert.deepStrictEqual(yield* second.end, {
+                kind: 'exited',
+                code: 0,
+              })
+              assert.lengthOf(registrations(folder), 2)
+            }),
+          )
+          assert.deepStrictEqual(registrations(folder), [
+            `.nigel-work-${record.launch}`,
+          ])
+        }),
+      )
+      assert.isEmpty(registrations(dirname(box.workspace)))
+    }),
 )
+
+for (const fault of ['shutdown', 'disk failure']) {
+  it.live(`a ${fault} during registration prevents dispatch`, () =>
+    Effect.gen(function* () {
+      const root = yield* temporary
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const provider = yield* localSandboxProvider({ root })
+      const box = yield* provider
+        .create({ id: 'race' })
+        .pipe(Scope.provide(scope))
+      const started = join(root, 'started')
+      const pending = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const { open } = fs
+      const spy = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (path, ...args) => {
+          if (path === root) {
+            pending.resolve()
+            await release.promise
+            if (fault === 'disk failure') throw new Error('disk failure')
+          }
+          return open(path, ...args)
+        })
+      syncBuiltinESMExports()
+      try {
+        const spawning = yield* Effect.forkChild(
+          box.spawn(['/bin/sh', '-c', 'echo started > "$STARTED"'], {
+            env: { STARTED: started },
+          }),
+        )
+        yield* Effect.promise(() => pending.promise)
+        const closing =
+          fault === 'shutdown'
+            ? yield* Effect.forkChild(Scope.close(scope, Exit.void), {
+                startImmediately: true,
+              })
+            : undefined
+        release.resolve()
+        const child = yield* Fiber.join(spawning)
+        if (closing) yield* Fiber.join(closing)
+        assert.strictEqual((yield* child.end).kind, 'not_started')
+        assert.isFalse(existsSync(started))
+      } finally {
+        release.resolve()
+        spy.mockRestore()
+        syncBuiltinESMExports()
+      }
+    }),
+  )
+}
+
+for (const phase of ['registering', 'running']) {
+  it.live(
+    `runner death while ${phase} preserves ownership and stops the group`,
+    () =>
+      Effect.gen(function* () {
+        const root = yield* temporary
+        const folder = join(root, 'abandoned')
+        writeFileSync(join(root, 'other'), 'keep')
+        const runner = spawnSync(
+          process.execPath,
+          [join(import.meta.dirname, 'crashing-runner.ts'), phase],
+          {
+            cwd: root,
+            env: {},
+            encoding: 'utf8',
+            timeout: 3000,
+          },
+        )
+        assert.strictEqual(runner.signal, 'SIGKILL', runner.stderr)
+        const records = registrations(folder)
+        assert.lengthOf(records, 1)
+        const file = join(folder, String(records[0]))
+        const evidence = readFileSync(file, 'utf8')
+        const { guard } = JSON.parse(evidence)
+        yield* localSandboxProvider({ root })
+        assert.strictEqual(readFileSync(file, 'utf8'), evidence)
+        assert.strictEqual(readFileSync(join(root, 'other'), 'utf8'), 'keep')
+        yield* Effect.promise(() =>
+          vi.waitFor(() =>
+            assert.throws(() => process.kill(guard, 0), /ESRCH/),
+          ),
+        )
+        const owner = join(folder, 'workspace/guard')
+        if (phase === 'registering') {
+          assert.isFalse(existsSync(owner))
+          return
+        }
+        assert.strictEqual(Number(readFileSync(owner, 'utf8')), guard)
+        const pids = readFileSync(
+          join(root, 'abandoned/workspace/pids'),
+          'utf8',
+        )
+          .trim()
+          .split(' ')
+          .map(Number)
+        assert.strictEqual(new Set(pids).size, 3)
+        yield* Effect.promise(() =>
+          vi.waitFor(
+            () => {
+              for (const pid of pids)
+                assert.throws(() => process.kill(pid, 0), /ESRCH/)
+            },
+            { timeout: 2000, interval: 10 },
+          ),
+        )
+      }),
+  )
+}
 
 it.live(
   'on startup removes only marked sandbox folders without following links',
@@ -647,6 +777,7 @@ it.live('fails closed when the group number stays occupied', () =>
       )
       assert.strictEqual((yield* box.ended).reason, 'killed')
       assert.isTrue(existsSync(box.workspace))
+      assert.lengthOf(registrations(dirname(box.workspace)), 1)
     } finally {
       spy.mockRestore()
     }
