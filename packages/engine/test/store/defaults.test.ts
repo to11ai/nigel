@@ -190,6 +190,21 @@ test('the runner uses the places and intervals of the table', () => {
   expect(defaultOf('A runner sends the events that it holds')).toBe(
     `after ${batchMs} ms, or at ${batchEvents} events`,
   )
+  const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs } =
+    defaults.runner
+  expect(
+    defaultOf(
+      'Wait for harness startup including its connection to the engine tool server',
+    ),
+  ).toBe(`${startMs / 60000} min`)
+  expect(defaultOf('Wait for the first event after the first send')).toBe(
+    `${firstEventMs / 60000} min`,
+  )
+  expect(
+    defaultOf('Silence inside a turn, while no tool call is in flight'),
+  ).toBe(
+    `the thread says so after ${silenceNoticeMs / 60000} min, and the run fails after ${silenceFailureMs / 60000} min`,
+  )
 })
 
 test('the one step of the runner masks and cuts as the table of default numbers says', () => {

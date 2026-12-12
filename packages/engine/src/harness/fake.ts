@@ -53,12 +53,15 @@ export type Step =
   | { readonly type: 'call'; readonly name: string; readonly args: unknown }
   | (Omit<Extract<HarnessEvent, { type: 'tool_call' }>, 'status'> & {
       readonly startOnly?: boolean
+      readonly duration?: Duration.Input
     })
 
 const encoder = new TextEncoder()
 
 type StartFailure = { readonly start?: number } & (
-  | { readonly reason: 'harness_version' | 'tool_server' }
+  | {
+      readonly reason: 'harness_version' | 'tool_server' | 'protocol' | 'login'
+    }
   | {
       readonly reason: 'mode_not_confirmed'
       readonly requestedMode: string
@@ -244,8 +247,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 )
                 break
               case 'tool_call': {
-                const { startOnly, ...call } = step
+                const { startOnly, duration, ...call } = step
                 emit({ ...call, status: 'started' })
+                if (duration !== undefined) yield* wait(duration)
                 if (!startOnly) emit({ ...call, status: 'completed' })
                 break
               }

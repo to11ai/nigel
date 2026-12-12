@@ -67,6 +67,7 @@ it.effect(
           (turn) =>
             turn === 1
               ? [
+                  { type: 'say', text: 'Starting.' },
                   { type: 'idle', background: ['build'], after: 100 },
                   { type: 'say', text: 'Built.' },
                 ]
@@ -82,6 +83,12 @@ it.effect(
         )
         yield* untilTask(id, (task) => task.state === 'finished')
         assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.deepEqual(
+          batches
+            .find((b) => b.events.some((e) => e.type === 'harness.notice'))
+            ?.events.map((e) => e.type),
+          ['agent.message', 'harness.notice'],
+        )
         assert.deepEqual(
           batches.flatMap((b) => b.events.map((e) => e.type)).slice(-2),
           ['harness.notice', 'agent.message'],
@@ -117,7 +124,7 @@ it.effect.each(['answer', 'reminder'])(
   (kind) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking()
+        const { id, run, waiting, answer } = yield* asking('3s')
         const { sessions } = yield* runWithFakes(
           (turn) =>
             kind === 'reminder'
@@ -127,7 +134,7 @@ it.effect.each(['answer', 'reminder'])(
                 : turn === 2
                   ? []
                   : [submit],
-          { ackDelay: 1000 },
+          { ackDelay: 4000 },
         )
         if (kind === 'answer') {
           yield* waiting
@@ -517,6 +524,40 @@ it.effect(
             }),
           )
         }
+      }),
+    ),
+)
+
+it.effect.each(['empty', 'instant message'])(
+  'an %s self-start cannot renew a wait without active time',
+  (kind) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting } = yield* asking('3s')
+        const { sessions, beats } = yield* runWithFakes([
+          ask,
+          { type: 'idle', background: ['build'], after: 1000 },
+          { type: 'idle', background: ['test'], after: 1000 },
+          ...(kind === 'empty'
+            ? []
+            : [{ type: 'say' as const, text: 'Nothing changed.' }]),
+          { type: 'idle', background: ['check'], after: 2000 },
+          submit,
+        ])
+        yield* waiting
+        const end = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.state === 'paused' || t.state === 'finished',
+        )
+        assert.isTrue(sessions[0]?.ended)
+        assert.include(
+          (yield* eventsOf(id)).map((e) => e.type),
+          'run.paused',
+        )
+        assert.strictEqual(
+          end.runs[run]?.activeMs,
+          beats[0]?.attempts[0]?.activeMs,
+        )
       }),
     ),
 )
