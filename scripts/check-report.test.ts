@@ -33,8 +33,11 @@ function checkout(t: TestContext) {
   )
   writeFileSync(join(cwd, '.gitignore'), 'node_modules/\n.turbo/\n')
   writeFileSync(join(cwd, 'lint.js'), `console.log('full evidence')`)
+  // Why: a hook can point Git at the caller's worktree and index despite cwd.
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key]
   const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+    execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   git('init', '-q')
   git('add', '.')
   git(
@@ -52,7 +55,7 @@ function checkout(t: TestContext) {
       cwd,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...env,
         PATH: `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`,
       },
     })
@@ -131,7 +134,10 @@ test('only an explicitly optional empty selection is not applicable', (t) => {
       result.stdout,
     )
     assert.equal(result.status, 1)
-    assert.match(row.reproducer, /absent/)
+    assert.equal(
+      row.reproducer,
+      `node scripts/check-report.ts "${filter}"${optional ? ' --optional' : ''}`,
+    )
     assert.match(row.observed, /no tasks/i)
   }
 })

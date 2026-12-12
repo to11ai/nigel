@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import {
@@ -15,9 +15,8 @@ const start = performance.now()
 const args = process.argv.slice(2)
 const filter = args.find((arg) => /^--filter=[@a-zA-Z0-9_./*-]+$/.test(arg))
 const optional = args.includes('--optional')
-const options = args.filter((arg) => arg !== '--json')
-const reproducer = options.length
-  ? `node scripts/check-report.ts ${options.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(' ')}`
+const reproducer = filter
+  ? `node scripts/check-report.ts "${filter}"${optional ? ' --optional' : ''}`
   : 'pnpm check'
 let revision = 'unknown'
 let evidence: string | null = null
@@ -125,7 +124,7 @@ async function check() {
       '--continue=dependencies-successful',
       ...(filter ? [filter] : []),
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
   )
   let reported = false
   for (const input of [child.stdout, child.stderr]) {
@@ -146,6 +145,20 @@ async function check() {
   let interrupted = false
   function interrupt(signal: NodeJS.Signals) {
     interrupted = true
+    if (
+      windows &&
+      child.pid &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
+      // Why: ending cmd.exe alone leaves pnpm and Turbo holding the output pipes.
+      const stopped = spawnSync(
+        `${process.env.SystemRoot}\\System32\\taskkill.exe`,
+        ['/pid', String(child.pid), '/t', '/f'],
+        { stdio: 'ignore', windowsHide: true },
+      )
+      if (stopped.status === 0) return
+    }
     child.kill(signal)
   }
   process.on('SIGINT', interrupt)
