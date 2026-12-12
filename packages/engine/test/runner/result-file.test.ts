@@ -76,6 +76,56 @@ const bytes = (text: string) => new TextEncoder().encode(text)
 const limit = defaults.run.resultBytes
 const irregular = 'The result file is a link or not a regular file.'
 
+it.effect(
+  'sandbox loss after reading a broken file keeps its notice behind pending output',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(action)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const form = yield* inProcess
+        const tick = defaults.runner.batchMs
+        const { sandboxes } = yield* runWithFakes([], {
+          answer: (command) =>
+            command === 'npm test'
+              ? { stdout: 'checking', file: bytes('{') }
+              : {},
+          overrides: {
+            append: (batch) => Effect.delay(form.append(batch), 4 * tick),
+          },
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                readFile: (path, max) =>
+                  Effect.delay(sandbox.readFile(path, max), 2 * tick),
+                ended: Effect.as(Effect.sleep(3 * tick), {
+                  reason: 'killed' as const,
+                }),
+              })),
+          }),
+        })
+        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        assert.isTrue(sandboxes[0]?.ended)
+        assert.strictEqual(task.state, 'needs_decision')
+        assert.strictEqual(task.runs[run]?.reason, 'result_invalid')
+        assert.deepStrictEqual(
+          (yield* eventsOf(id))
+            .filter(
+              (e) => e.type === 'action.output' || e.type === 'harness.notice',
+            )
+            .map((e) => e.payload),
+          [
+            { command: 'npm test', stream: 'out', text: 'checking' },
+            { text: 'The result file is not JSON.' },
+          ],
+        )
+      }),
+    ),
+)
+
 for (const code of [0, 1]) {
   const verdict = { ok: code === 0, exit_code: code }
   for (const [name, file] of [

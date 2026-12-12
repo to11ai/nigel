@@ -275,6 +275,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
     let actionEnd: ReportedOutcome | undefined
+    let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         const environment = env(
@@ -332,7 +333,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         actionEnd = result.ok
           ? failed('result_invalid')
           : { state: 'succeeded', result }
-        yield* enqueue(harnessNotice(masker, read).slice(0, 1))
+        // A sandbox loss can interrupt a wait for the output batch to finish.
+        resultNotice = read
       } else {
         actionEnd = { state: 'succeeded', result: { ...read, ...result } }
       }
@@ -793,6 +795,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       yield* notice(
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
+    if (resultNotice !== undefined) yield* notice(resultNotice)
     if ('_tag' in result) {
       if (
         result._tag === 'SandboxFileError' ||
