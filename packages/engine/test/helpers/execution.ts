@@ -37,6 +37,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
     | Parameters<typeof fakeHarnessAdapter>[0]['script'],
   {
     warmPeriod,
+    skillsFolder,
+    backgroundList = true,
     injectMidTurn,
     secondSend,
     ackDelay,
@@ -44,6 +46,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     answer,
     overrides,
     cleanup,
+    connected,
     secrets = [
       ['GITHUB_TOKEN', 'setup-value'],
       ['ANTHROPIC_API_KEY', 'auth-value'],
@@ -51,6 +54,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ...options
   }: {
     warmPeriod?: number | undefined
+    skillsFolder?: string
+    backgroundList?: boolean
     injectMidTurn?: boolean
     secondSend?: Effect.Effect<'not_delivered'>
     ackDelay?: number
@@ -67,7 +72,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     secrets?: ReadonlyArray<readonly [string, string]>
   } = {},
 ) {
-  const adapter = yield* fakeHarnessAdapter({
+  const { skillsFolder: _folder, ...adapter } = yield* fakeHarnessAdapter({
     name: 'claude-code',
     ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
@@ -126,6 +131,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
       yield* HarnessAdapters.fromList([
         options.adapter?.(adapter) ?? {
           ...adapter,
+          capabilities: { ...adapter.capabilities, backgroundList },
+          ...(skillsFolder !== undefined && { skillsFolder }),
           start: (spec) =>
             Effect.map(adapter.start(spec), (session) => {
               let sends = 0
@@ -151,25 +158,15 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
     Effect.provideService(
       ToolServer,
-      options.connected
+      connected
         ? {
             open: (call) =>
-              Effect.succeed({
-                call,
-                connected: options.connected ?? Effect.void,
-                address: '',
-                token: '',
-                tools: [],
-              }),
+              Effect.map(ToolServer.inProcess.open(call), (handle) => ({
+                ...handle,
+                connected,
+              })),
           }
-        : ToolServer.inProcess([
-            {
-              name: 'submit_result',
-              description: 'Submit',
-              inputSchema: { type: 'object' },
-            },
-            { name: 'post_update', description: 'Update', inputSchema: {} },
-          ]),
+        : ToolServer.inProcess,
     ),
   )
   return {

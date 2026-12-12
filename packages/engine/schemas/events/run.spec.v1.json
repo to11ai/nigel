@@ -14,6 +14,10 @@
           "type": "string",
           "description": "The agent of the stage."
         },
+        "delegation": {
+          "type": "boolean",
+          "description": "Whether the harness may delegate in this attempt. Absent on earlier attempts."
+        },
         "harness": {
           "type": "object",
           "properties": {

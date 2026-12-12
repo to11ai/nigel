@@ -20,7 +20,7 @@ const tools: EngineTools = {
 const spec = Effect.gen(function* () {
   const provider = yield* fakeSandboxProvider({ name: 'fake' })
   const sandbox = yield* provider.create({ id: 'session' })
-  return { sandbox, instructions: 'Check', env: {}, tools }
+  return { sandbox, instructions: 'Check', delegation: false, env: {}, tools }
 })
 
 it.effect(
@@ -71,7 +71,7 @@ it.effect(
       yield* session.send('go', 'a')
       assert.deepStrictEqual(
         yield* Stream.runCollect(Stream.take(session.events, 1)),
-        [{ type: 'turn_end', reason: 'error', background: [] }],
+        [{ type: 'turn_end', delivered: 1, reason: 'error', background: [] }],
       )
       yield* session.send('more', 'b')
       const held = yield* Effect.forkScoped(
@@ -122,9 +122,14 @@ it.effect(
       assert.strictEqual(yield* session.send('more', 'b'), 'next_turn')
       yield* TestClock.adjust('59 seconds')
       assert.deepStrictEqual(events, [
-        { type: 'turn_end', reason: 'end', background: ['checks'] },
+        {
+          type: 'turn_end',
+          delivered: 1,
+          reason: 'end',
+          background: ['checks'],
+        },
         { type: 'message', text: 'another turn' },
-        { type: 'turn_end', reason: 'end', background: [] },
+        { type: 'turn_end', delivered: 2, reason: 'end', background: [] },
       ])
       yield* TestClock.adjust('1 second')
       assert.lengthOf(events, 5)
@@ -134,6 +139,7 @@ it.effect(
         { type: 'message', text: 'checks passed' },
         {
           type: 'turn_end',
+          delivered: 2,
           reason: 'end',
           background: ['watch'],
           unprompted: true,
@@ -178,6 +184,232 @@ it.effect(
         ],
       )
     }),
+)
+
+it.effect('queueing a send does not insert it or confirm it', () =>
+  Effect.gen(function* () {
+    const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+    const fake = yield* fakeHarnessAdapter({
+      injectMidTurn: true,
+      delivery: (key) => (key === 'b' ? { insert } : {}),
+      script: () => [{ type: 'hang' }],
+    })
+    const session = yield* fake.start(yield* spec)
+    yield* session.send('go', 'a')
+    const send = () =>
+      Effect.forkScoped(session.send('note', 'b'), { startImmediately: true })
+    const first = yield* send()
+    const repeat = yield* send()
+    yield* TestClock.adjust('1 second')
+    assert.deepStrictEqual(fake.record[0]?.keys, ['a'])
+    assert.deepStrictEqual(fake.record[0]?.attempts, [
+      { message: 'go', key: 'a' },
+      { message: 'note', key: 'b' },
+      { message: 'note', key: 'b' },
+    ])
+    assert.isUndefined(first.pollUnsafe())
+    assert.isUndefined(repeat.pollUnsafe())
+    yield* Deferred.succeed(insert, 'insert')
+    assert.strictEqual(yield* Fiber.join(first), 'during_turn')
+    assert.strictEqual(yield* Fiber.join(repeat), 'during_turn')
+    assert.strictEqual(yield* session.send('note', 'c'), 'during_turn')
+    assert.deepStrictEqual(fake.record[0]?.joined, ['note', 'note'])
+    assert.deepStrictEqual(fake.record[0]?.keys, ['a', 'b', 'c'])
+  }),
+)
+
+it.effect(
+  'interrupting a send after insertion preserves its reply for a repeat',
+  () =>
+    Effect.gen(function* () {
+      const reply = yield* Deferred.make<void>()
+      const fake = yield* fakeHarnessAdapter({
+        delivery: () => ({ reply }),
+        script: () => [{ type: 'hang' }],
+      })
+      const session = yield* fake.start(yield* spec)
+      const first = yield* Effect.forkScoped(session.send('go', 'a'))
+      yield* TestClock.adjust('1 second')
+      assert.deepStrictEqual(fake.record[0]?.keys, ['a'])
+      yield* Fiber.interrupt(first)
+      yield* Deferred.succeed(reply, undefined)
+      assert.strictEqual(yield* session.send('go', 'a'), 'next_turn')
+    }),
+)
+
+it.effect.each(['reject', 'cancel'] as const)(
+  '%s before insertion leaves no prompt',
+  (decision) =>
+    Effect.gen(function* () {
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const fake = yield* fakeHarnessAdapter({
+        delivery: () => ({ insert }),
+        script: () => [],
+      })
+      const session = yield* fake.start(yield* spec)
+      const send = yield* Effect.forkScoped(session.send('go', 'a'), {
+        startImmediately: true,
+      })
+      yield* Deferred.succeed(insert, decision)
+      assert.strictEqual(yield* Fiber.join(send), 'not_delivered')
+      assert.strictEqual(yield* session.send('go', 'a'), 'not_delivered')
+      assert.isEmpty(fake.record[0]?.messages)
+    }),
+)
+
+it.effect(
+  'a late reply survives a permission decision, idle and an interrupt of resumed work',
+  () =>
+    Effect.gen(function* () {
+      const reply = yield* Deferred.make<void>()
+      const fake = yield* fakeHarnessAdapter({
+        injectMidTurn: true,
+        delivery: (key) => (key === 'b' ? { reply } : {}),
+        script: () => [
+          {
+            type: 'permission',
+            id: 'p',
+            kind: 'edit',
+            subject: 'draft',
+            title: 'write',
+            allow: [],
+            deny: [{ type: 'fail', text: 'denied' }],
+          },
+          { type: 'idle', background: ['checks'], after: '1 second' },
+          { type: 'say', text: 'resumed' },
+          { type: 'hang' },
+        ],
+      })
+      const session = yield* fake.start(yield* spec)
+      assert.strictEqual(yield* session.send('go', 'a'), 'next_turn')
+      const take = () => Stream.runCollect(Stream.take(session.events, 1))
+      assert.strictEqual((yield* take())[0]?.type, 'permission')
+      const note = yield* Effect.forkScoped(session.send('note', 'b'), {
+        startImmediately: true,
+      })
+      yield* TestClock.adjust('1 second')
+      assert.deepStrictEqual(fake.record[0]?.joined, ['note'])
+      assert.isUndefined(note.pollUnsafe())
+      yield* session.decidePermission('p', 'allow')
+      assert.deepStrictEqual(yield* take(), [
+        {
+          type: 'turn_end',
+          reason: 'end',
+          delivered: 2,
+          background: ['checks'],
+        },
+      ])
+      yield* TestClock.adjust('1 second')
+      assert.deepStrictEqual(yield* take(), [
+        { type: 'message', text: 'resumed' },
+      ])
+      yield* session.interrupt()
+      assert.deepStrictEqual(yield* take(), [
+        {
+          type: 'turn_end',
+          reason: 'cancelled',
+          delivered: 2,
+          background: [],
+          unprompted: true,
+        },
+      ])
+      assert.isUndefined(note.pollUnsafe())
+      yield* Deferred.succeed(reply, undefined)
+      assert.strictEqual(yield* Fiber.join(note), 'during_turn')
+      assert.deepStrictEqual(fake.record[0]?.keys, ['a', 'b'])
+    }),
+)
+
+it.effect.each(['harness_gone', 'protocol', 'close'] as const)(
+  '%s after insertion releases every sender without confirming',
+  (end) =>
+    Effect.gen(function* () {
+      const reply = yield* Deferred.make<void>()
+      const fake = yield* fakeHarnessAdapter({
+        delivery: () => ({ reply }),
+        script: () => [
+          { type: 'say', text: 'working' },
+          { type: 'wait', duration: '1 second' },
+          end === 'close' ? { type: 'hang' } : { type: 'break', reason: end },
+        ],
+      })
+      const scope = yield* Scope.make()
+      const session = yield* Scope.provide(scope)(fake.start(yield* spec))
+      const send = () =>
+        Effect.forkScoped(Effect.exit(session.send('go', 'a')), {
+          startImmediately: true,
+        })
+      const first = yield* send()
+      const repeat = yield* send()
+      assert.deepStrictEqual(
+        yield* Stream.runCollect(Stream.take(session.events, 1)),
+        [{ type: 'message', text: 'working' }],
+      )
+      yield* TestClock.adjust('1 second')
+      yield* Scope.close(scope, Exit.void)
+      yield* Deferred.succeed(reply, undefined)
+      const fault =
+        end === 'close'
+          ? undefined
+          : yield* Effect.flip(Stream.runDrain(session.events))
+      if (fault) assert.strictEqual(fault.reason, end)
+      for (const caller of [first, repeat]) {
+        const result = yield* Fiber.join(caller)
+        if (fault) assert.strictEqual(yield* Effect.flip(result), fault)
+        else assert.strictEqual(yield* result, 'not_delivered')
+      }
+      assert.deepStrictEqual(fake.record[0]?.keys, ['a'])
+    }),
+)
+
+it.effect(
+  'closing before insertion releases both senders and discards a late insertion',
+  () =>
+    Effect.gen(function* () {
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const fake = yield* fakeHarnessAdapter({
+        delivery: () => ({ insert }),
+        script: () => [],
+      })
+      const scope = yield* Scope.make()
+      const session = yield* Scope.provide(scope)(fake.start(yield* spec))
+      const send = () =>
+        Effect.forkScoped(session.send('go', 'a'), { startImmediately: true })
+      const first = yield* send()
+      const repeat = yield* send()
+      yield* TestClock.adjust('1 second')
+      assert.isUndefined(first.pollUnsafe())
+      assert.isUndefined(repeat.pollUnsafe())
+      yield* Scope.close(scope, Exit.void)
+      assert.strictEqual(yield* Fiber.join(first), 'not_delivered')
+      assert.strictEqual(yield* Fiber.join(repeat), 'not_delivered')
+      yield* Deferred.succeed(insert, 'insert')
+      yield* TestClock.adjust('1 second')
+      assert.deepStrictEqual(fake.record[0]?.messages, [])
+      assert.deepStrictEqual(fake.record[0]?.keys, [])
+    }),
+)
+
+it.effect('closing releases a pending reply before slow cleanup finishes', () =>
+  Effect.gen(function* () {
+    const reply = yield* Deferred.make<void>()
+    const cleanup = yield* Deferred.make<void>()
+    const fake = yield* fakeHarnessAdapter({
+      cleanup: Deferred.await(cleanup),
+      delivery: () => ({ reply }),
+      script: () => [],
+    })
+    const scope = yield* Scope.make()
+    const session = yield* Scope.provide(scope)(fake.start(yield* spec))
+    const send = yield* Effect.forkScoped(session.send('go', 'a'))
+    yield* Stream.runDrain(Stream.take(session.events, 1))
+    const close = yield* Effect.forkScoped(Scope.close(scope, Exit.void))
+    yield* TestClock.adjust('1 second')
+    const beforeCleanup = send.pollUnsafe()
+    yield* Deferred.succeed(cleanup, undefined)
+    yield* Fiber.join(close)
+    assert.deepStrictEqual(beforeCleanup, Exit.succeed('not_delivered'))
+  }),
 )
 
 it.effect('concurrent sends join the first turn when it hangs', () =>
@@ -226,9 +458,9 @@ it.effect(
       yield* TestClock.adjust('1 minute')
       assert.deepStrictEqual(yield* Fiber.join(events), [
         { type: 'message', text: 'turn 1' },
-        { type: 'turn_end', reason: 'end', background: [] },
+        { type: 'turn_end', delivered: 2, reason: 'end', background: [] },
         { type: 'message', text: 'turn 2' },
-        { type: 'turn_end', reason: 'end', background: [] },
+        { type: 'turn_end', delivered: 3, reason: 'end', background: [] },
       ])
       assert.deepStrictEqual(fake.record[0]?.joined, ['note'])
       assert.deepStrictEqual(fake.record[0]?.messages, ['go', 'note', 'more'])
@@ -269,7 +501,12 @@ it.effect(
         yield* Stream.runCollect(Stream.take(session.events, 3)),
         [
           { type: 'message', text: '1: go' },
-          { type: 'turn_end', reason: 'cancelled', background: [] },
+          {
+            type: 'turn_end',
+            delivered: 1,
+            reason: 'cancelled',
+            background: [],
+          },
           { type: 'message', text: '2: second' },
         ],
       )
@@ -321,6 +558,7 @@ it.effect(
             ? [
                 {
                   type: 'turn_end',
+                  delivered: 1,
                   reason: 'error',
                   detail: 'denied',
                   background: [],
@@ -329,7 +567,12 @@ it.effect(
             : [
                 { type: 'message', text: 'allowed' },
                 { type: 'message', text: 'done' },
-                { type: 'turn_end', reason: 'end', background: [] },
+                {
+                  type: 'turn_end',
+                  delivered: 2,
+                  reason: 'end',
+                  background: [],
+                },
               ]
         assert.deepStrictEqual(
           yield* Stream.runCollect(
@@ -382,6 +625,7 @@ it.effect(
             { type: 'usage', tokens: [] },
             {
               type: 'turn_end',
+              delivered: 1,
               reason,
               detail: 'done',
               resetAt,
@@ -449,6 +693,7 @@ it.effect(
         adapter.start({
           sandbox,
           instructions: 'Check',
+          delegation: false,
           env: { STAGE: 'build' },
           tools,
         }),
@@ -456,7 +701,9 @@ it.effect(
       assert.deepStrictEqual(fake.record, [
         {
           env: { STAGE: 'build' },
+          delegation: false,
           config: sandbox.config,
+          attempts: [],
           messages: [],
           joined: [],
           keys: [],
@@ -468,7 +715,7 @@ it.effect(
       assert.strictEqual(yield* session.send('go', 'k'), 'next_turn')
       const expected: HarnessEvent[] = [
         { type: 'message', text: `1: go\nbuild in ${sandbox.config}` },
-        { type: 'turn_end', reason: 'end', background: [] },
+        { type: 'turn_end', reason: 'end', background: [], delivered: 1 },
       ]
       const events = yield* Stream.runCollect(Stream.take(session.events, 2))
       assert.deepStrictEqual(events, expected)
@@ -482,7 +729,9 @@ it.effect(
       assert.deepStrictEqual(fake.record, [
         {
           env: { STAGE: 'build' },
+          delegation: false,
           config: sandbox.config,
+          attempts: [{ message: 'go', key: 'k' }],
           messages: ['go'],
           joined: [],
           keys: ['k'],
@@ -518,6 +767,7 @@ it.effect(
         clientTools: false,
         backgroundList: true,
         compaction: true,
+        subAgents: false,
       })
       const plain: HarnessAdapter = yield* fakeHarnessAdapter({ script })
       assert.strictEqual(plain.name, 'fake')
@@ -556,6 +806,7 @@ it.effect(
       const session = yield* adapter.start({
         sandbox,
         instructions: 'Check',
+        delegation: false,
         env: {},
         tools: {
           ...tools,
@@ -603,7 +854,7 @@ it.effect(
           title: 'draft',
           status: 'started',
         },
-        { type: 'turn_end', reason: 'end', background: [] },
+        { type: 'turn_end', delivered: 1, reason: 'end', background: [] },
       ])
     }),
 )
@@ -624,6 +875,7 @@ it.effect('an interrupt ends a turn waiting for a tool exactly once', () =>
         const active = yield* adapter.start({
           sandbox,
           instructions: 'Check',
+          delegation: false,
           env: {},
           tools: {
             ...tools,
@@ -639,7 +891,7 @@ it.effect('an interrupt ends a turn waiting for a tool exactly once', () =>
       }),
     )
     assert.deepStrictEqual(yield* Stream.runCollect(session.events), [
-      { type: 'turn_end', reason: 'cancelled', background: [] },
+      { type: 'turn_end', delivered: 1, reason: 'cancelled', background: [] },
     ])
   }),
 )

@@ -24,6 +24,22 @@
       "additionalProperties": false,
       "description": "The harness that runs the agent."
     },
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "delegation": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "off",
+            "required"
+          ],
+          "description": "Native delegation to sub-agents: auto, off or required."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The capabilities of the agent, as a map."
+    },
     "environment": {
       "type": "string",
       "description": "The name of the environment file that the runs of the agent use, as text."

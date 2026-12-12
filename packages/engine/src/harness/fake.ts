@@ -20,8 +20,13 @@ import type {
 import { HarnessError, HarnessStartError } from './types.ts'
 
 export interface SessionRecord {
+  readonly delegation: boolean
   readonly env: Readonly<Record<string, string>>
   readonly config: string
+  readonly attempts: ReadonlyArray<{
+    readonly message: string
+    readonly key: string
+  }>
   readonly messages: ReadonlyArray<string>
   readonly joined: ReadonlyArray<string>
   readonly keys: ReadonlyArray<string>
@@ -30,7 +35,7 @@ export interface SessionRecord {
   readonly ended: boolean
 }
 
-type TurnEnd = Extract<HarnessEvent, { type: 'turn_end' }>
+type TurnEnd = Omit<Extract<HarnessEvent, { type: 'turn_end' }>, 'delivered'>
 
 export type Step =
   | { readonly type: 'break'; readonly reason: HarnessError['reason'] }
@@ -77,6 +82,15 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
     readonly injectMidTurn?: boolean
+    readonly subAgents?: boolean
+    readonly delivery?: (
+      key: string,
+      message: string,
+      session: SessionRecord,
+    ) => {
+      readonly insert?: Deferred.Deferred<'insert' | 'reject' | 'cancel'>
+      readonly reply?: Deferred.Deferred<void>
+    }
     readonly script: (
       turn: number,
       message: string,
@@ -107,8 +121,29 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       const answers = new Map<string, Answer>()
       const scope = yield* Effect.scope
       type Work =
-        | { message: string; key: string; answer: Answer }
+        | {
+            message: string
+            key: string
+            answer: Answer
+            reply: Deferred.Deferred<void> | undefined
+          }
         | { steps: Step[] }
+      const acknowledge = Effect.fnUntraced(function* (
+        work: Extract<Work, { message: string }>,
+        way: 'next_turn' | 'during_turn',
+      ) {
+        if (!work.reply) {
+          Deferred.doneUnsafe(work.answer, Effect.succeed(way))
+          return
+        }
+        yield* Effect.forkIn(
+          Effect.andThen(
+            Deferred.await(work.reply),
+            Deferred.succeed(work.answer, way),
+          ),
+          scope,
+        )
+      })
       const pending = yield* Queue.unbounded<Work | 'finished'>()
       const waiting: Work[] = []
       const events = yield* Queue.unbounded<
@@ -116,13 +151,16 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         Cause.Done | HarnessError
       >()
       const raw = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      const attempts: { message: string; key: string }[] = []
       const messages: string[] = []
       const joined: string[] = []
       const keys: string[] = []
       const entry: { -readonly [K in keyof SessionRecord]: SessionRecord[K] } =
         {
           env: spec.env,
+          delegation: spec.delegation,
           config: spec.sandbox.config,
+          attempts,
           messages,
           joined,
           keys,
@@ -133,13 +171,19 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           entry.ended = true
-          for (const answer of answers.values())
-            Deferred.doneUnsafe(answer, Effect.succeed('not_delivered'))
           Queue.endUnsafe(events)
           Queue.endUnsafe(raw)
         }),
       )
       if (options.cleanup) yield* Scope.addFinalizer(scope, options.cleanup)
+      // Why: a slow cleanup must not hold senders after the session stops.
+      yield* Scope.addFinalizer(
+        scope,
+        Effect.sync(() => {
+          for (const answer of answers.values())
+            Deferred.doneUnsafe(answer, Effect.succeed('not_delivered'))
+        }),
+      )
 
       let emitted = false
       let unprompted = false
@@ -165,7 +209,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           if ('steps' in next) steps = next.steps
           else {
             steps = options.script(++turn, next.message, entry).toReversed()
-            Deferred.doneUnsafe(next.answer, Effect.succeed('next_turn'))
+            yield* acknowledge(next, 'next_turn')
           }
           while (true) {
             const step = steps.pop()
@@ -259,7 +303,8 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         Effect.onExit((exit) =>
           Effect.sync(() => {
             permission = undefined
-            if (Exit.isSuccess(exit)) emit(exit.value)
+            if (Exit.isSuccess(exit))
+              emit({ ...exit.value, delivered: keys.length })
             else if (!Exit.hasInterrupts(exit)) {
               broken = Effect.failCause(exit.cause)
               Queue.failCauseUnsafe(events, exit.cause)
@@ -269,6 +314,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               emit({
                 type: 'turn_end',
                 reason: 'cancelled',
+                delivered: keys.length,
                 background: [],
               })
             }
@@ -283,22 +329,30 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
             const incoming = yield* Queue.take(pending)
             if (broken) return
             if (incoming !== 'finished') {
+              if (
+                'message' in incoming &&
+                Deferred.isDoneUnsafe(incoming.answer)
+              )
+                continue
               if (running && options.injectMidTurn && 'message' in incoming) {
                 unprompted = false
                 messages.push(incoming.message)
                 keys.push(incoming.key)
                 joined.push(incoming.message)
-                Deferred.doneUnsafe(
-                  incoming.answer,
-                  Effect.succeed('during_turn'),
-                )
+                yield* acknowledge(incoming, 'during_turn')
                 continue
               }
               // Only a message joining a live turn can pass an earlier restart.
               waiting.push(incoming)
             }
             if (running) continue
-            const next = waiting.shift()
+            let next = waiting.shift()
+            while (
+              next &&
+              'message' in next &&
+              Deferred.isDoneUnsafe(next.answer)
+            )
+              next = waiting.shift()
             if (!next) continue
             unprompted = 'steps' in next
             if ('message' in next) {
@@ -325,14 +379,34 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         ),
         raw: Stream.fromQueue(raw),
         send: Effect.fn('fake.send')(function* (message: string, key: string) {
+          attempts.push({ message, key })
           const previous = answers.get(key)
           if (previous) return yield* Deferred.await(previous)
-          if (entry.ended) return 'not_delivered' as const
+          if (scope.state._tag === 'Closed') return 'not_delivered' as const
           if (broken) return yield* broken
+          const { insert, reply } =
+            options.delivery?.(key, message, entry) ?? {}
           const answer: Answer = Deferred.makeUnsafe()
           answers.set(key, answer)
-          Queue.offerUnsafe(pending, { message, key, answer })
-          return yield* Deferred.await(answer)
+          const work = { message, key, answer, reply }
+          if (insert) {
+            yield* Effect.forkIn(
+              Effect.gen(function* () {
+                const decision = yield* Deferred.await(insert)
+                if (decision === 'insert') Queue.offerUnsafe(pending, work)
+                else
+                  Deferred.doneUnsafe(answer, Effect.succeed('not_delivered'))
+              }),
+              scope,
+            )
+          } else Queue.offerUnsafe(pending, work)
+          return yield* Deferred.await(answer).pipe(
+            Effect.onInterrupt(() =>
+              keys.includes(key)
+                ? Effect.void
+                : Deferred.succeed(answer, 'not_delivered'),
+            ),
+          )
         }),
         interrupt: () =>
           Effect.suspend(() => {
@@ -366,6 +440,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         clientTools: false,
         backgroundList: true,
         compaction: true,
+        subAgents: options.subAgents ?? false,
       },
     } satisfies HarnessAdapter & {
       readonly record: ReadonlyArray<SessionRecord>
