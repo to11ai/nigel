@@ -180,6 +180,179 @@ it.effect(
     }),
 )
 
+it.effect('queueing a send does not insert it or confirm it', () =>
+  Effect.gen(function* () {
+    const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+    const fake = yield* fakeHarnessAdapter({
+      injectMidTurn: true,
+      delivery: (key) => (key === 'b' ? { insert } : {}),
+      script: () => [{ type: 'hang' }],
+    })
+    const session = yield* fake.start(yield* spec)
+    yield* session.send('go', 'a')
+    const send = () =>
+      Effect.forkScoped(session.send('note', 'b'), { startImmediately: true })
+    const first = yield* send()
+    const repeat = yield* send()
+    yield* TestClock.adjust('1 second')
+    assert.deepStrictEqual(fake.record[0]?.keys, ['a'])
+    assert.deepStrictEqual(fake.record[0]?.attempts, [
+      { message: 'go', key: 'a' },
+      { message: 'note', key: 'b' },
+      { message: 'note', key: 'b' },
+    ])
+    assert.isUndefined(first.pollUnsafe())
+    assert.isUndefined(repeat.pollUnsafe())
+    yield* Deferred.succeed(insert, 'insert')
+    assert.strictEqual(yield* Fiber.join(first), 'during_turn')
+    assert.strictEqual(yield* Fiber.join(repeat), 'during_turn')
+    assert.strictEqual(yield* session.send('note', 'c'), 'during_turn')
+    assert.deepStrictEqual(fake.record[0]?.joined, ['note', 'note'])
+    assert.deepStrictEqual(fake.record[0]?.keys, ['a', 'b', 'c'])
+  }),
+)
+
+it.effect.each(['reject', 'cancel'] as const)(
+  '%s before insertion leaves no prompt',
+  (decision) =>
+    Effect.gen(function* () {
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const fake = yield* fakeHarnessAdapter({
+        delivery: () => ({ insert }),
+        script: () => [],
+      })
+      const session = yield* fake.start(yield* spec)
+      const send = yield* Effect.forkScoped(session.send('go', 'a'), {
+        startImmediately: true,
+      })
+      yield* Deferred.succeed(insert, decision)
+      assert.strictEqual(yield* Fiber.join(send), 'not_delivered')
+      assert.strictEqual(yield* session.send('go', 'a'), 'not_delivered')
+      assert.isEmpty(fake.record[0]?.messages)
+    }),
+)
+
+it.effect(
+  'a late reply survives a permission decision, idle and an interrupt of resumed work',
+  () =>
+    Effect.gen(function* () {
+      const reply = yield* Deferred.make<void>()
+      const fake = yield* fakeHarnessAdapter({
+        injectMidTurn: true,
+        delivery: (key) => (key === 'b' ? { reply } : {}),
+        script: () => [
+          {
+            type: 'permission',
+            id: 'p',
+            kind: 'edit',
+            subject: 'draft',
+            title: 'write',
+            allow: [],
+            deny: [{ type: 'fail', text: 'denied' }],
+          },
+          { type: 'idle', background: ['checks'], after: '1 second' },
+          { type: 'say', text: 'resumed' },
+          { type: 'hang' },
+        ],
+      })
+      const session = yield* fake.start(yield* spec)
+      assert.strictEqual(yield* session.send('go', 'a'), 'next_turn')
+      const take = () => Stream.runCollect(Stream.take(session.events, 1))
+      assert.strictEqual((yield* take())[0]?.type, 'permission')
+      const note = yield* Effect.forkScoped(session.send('note', 'b'), {
+        startImmediately: true,
+      })
+      yield* TestClock.adjust('1 second')
+      assert.deepStrictEqual(fake.record[0]?.joined, ['note'])
+      assert.isUndefined(note.pollUnsafe())
+      yield* session.decidePermission('p', 'allow')
+      assert.deepStrictEqual(yield* take(), [
+        { type: 'turn_end', reason: 'end', background: ['checks'] },
+      ])
+      yield* TestClock.adjust('1 second')
+      assert.deepStrictEqual(yield* take(), [
+        { type: 'message', text: 'resumed' },
+      ])
+      yield* session.interrupt()
+      assert.deepStrictEqual(yield* take(), [
+        {
+          type: 'turn_end',
+          reason: 'cancelled',
+          background: [],
+          unprompted: true,
+        },
+      ])
+      assert.isUndefined(note.pollUnsafe())
+      yield* Deferred.succeed(reply, undefined)
+      assert.strictEqual(yield* Fiber.join(note), 'during_turn')
+      assert.deepStrictEqual(fake.record[0]?.keys, ['a', 'b'])
+    }),
+)
+
+it.effect.each(['harness_gone', 'protocol', 'close'] as const)(
+  '%s after insertion releases every sender without confirming',
+  (end) =>
+    Effect.gen(function* () {
+      const reply = yield* Deferred.make<void>()
+      const fake = yield* fakeHarnessAdapter({
+        delivery: () => ({ reply }),
+        script: () => [
+          { type: 'say', text: 'working' },
+          { type: 'wait', duration: '1 second' },
+          end === 'close' ? { type: 'hang' } : { type: 'break', reason: end },
+        ],
+      })
+      const scope = yield* Scope.make()
+      const session = yield* Scope.provide(scope)(fake.start(yield* spec))
+      const send = () =>
+        Effect.forkScoped(Effect.exit(session.send('go', 'a')), {
+          startImmediately: true,
+        })
+      const first = yield* send()
+      const repeat = yield* send()
+      assert.deepStrictEqual(
+        yield* Stream.runCollect(Stream.take(session.events, 1)),
+        [{ type: 'message', text: 'working' }],
+      )
+      yield* TestClock.adjust('1 second')
+      yield* Scope.close(scope, Exit.void)
+      yield* Deferred.succeed(reply, undefined)
+      const fault =
+        end === 'close'
+          ? undefined
+          : yield* Effect.flip(Stream.runDrain(session.events))
+      if (fault) assert.strictEqual(fault.reason, end)
+      for (const caller of [first, repeat]) {
+        const result = yield* Fiber.join(caller)
+        if (fault) assert.strictEqual(yield* Effect.flip(result), fault)
+        else assert.strictEqual(yield* result, 'not_delivered')
+      }
+      assert.deepStrictEqual(fake.record[0]?.keys, ['a'])
+    }),
+)
+
+it.effect('closing releases a pending reply before slow cleanup finishes', () =>
+  Effect.gen(function* () {
+    const reply = yield* Deferred.make<void>()
+    const cleanup = yield* Deferred.make<void>()
+    const fake = yield* fakeHarnessAdapter({
+      cleanup: Deferred.await(cleanup),
+      delivery: () => ({ reply }),
+      script: () => [],
+    })
+    const scope = yield* Scope.make()
+    const session = yield* Scope.provide(scope)(fake.start(yield* spec))
+    const send = yield* Effect.forkScoped(session.send('go', 'a'))
+    yield* Stream.runDrain(Stream.take(session.events, 1))
+    const close = yield* Effect.forkScoped(Scope.close(scope, Exit.void))
+    yield* TestClock.adjust('1 second')
+    const beforeCleanup = send.pollUnsafe()
+    yield* Deferred.succeed(cleanup, undefined)
+    yield* Fiber.join(close)
+    assert.deepStrictEqual(beforeCleanup, Exit.succeed('not_delivered'))
+  }),
+)
+
 it.effect('concurrent sends join the first turn when it hangs', () =>
   Effect.gen(function* () {
     const fake = yield* fakeHarnessAdapter({
@@ -457,6 +630,7 @@ it.effect(
         {
           env: { STAGE: 'build' },
           config: sandbox.config,
+          attempts: [],
           messages: [],
           joined: [],
           keys: [],
@@ -483,6 +657,7 @@ it.effect(
         {
           env: { STAGE: 'build' },
           config: sandbox.config,
+          attempts: [{ message: 'go', key: 'k' }],
           messages: ['go'],
           joined: [],
           keys: ['k'],
