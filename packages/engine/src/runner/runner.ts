@@ -798,7 +798,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const steer = Effect.gen(function* () {
         while (true) {
           const first = sends === 0
-          if (!first) yield* Queue.take(held.wake)
+          if (commentState === 'redirect') {
+            // Keep late calls fenced through the handoff. Read the latest
+            // offer and reserve the replacement without yielding after drain.
+            while (!clock.drained.isOpen()) yield* clock.drained.await
+            commentState = undefined
+          } else if (!first) yield* Queue.take(held.wake)
           if (expired) return yield* Effect.never
           if (held.busy) continue
           const messages = held.steering
@@ -1006,11 +1011,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 settled.value === 'missing'
               )
                 return { state: 'giveBack' } as const
-              yield* clock.drained.await
               way =
                 settled.value === 'not_delivered' ? 'withdrawn' : settled.value
-            } else way = result
-            commentState = undefined
+            } else {
+              commentState = undefined
+              way = result
+            }
           } else way = yield* receipt
           if (way === 'missing' && !expired) return failed('could_not_run')
           if (way === 'withdrawn') {
@@ -1025,7 +1031,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           delivery = undefined
           // Warm expiry can close the attempt while the receipt is in flight.
           if (held.busy === 'send') delete held.busy
-          if (held.steering.length || reminder === 'due')
+          if (
+            commentState !== 'redirect' &&
+            (held.steering.length || reminder === 'due')
+          )
             yield* Queue.offer(held.wake, undefined)
         }
       })
