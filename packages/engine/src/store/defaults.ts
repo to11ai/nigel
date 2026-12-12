@@ -83,6 +83,7 @@ export const defaults = {
     places: 4,
     heartbeatMs: 1000,
     claimMs: 1000,
+    setupMs: 30 * 60 * 1000,
     batchMs: 500,
     batchEvents: 50,
     maskedChars: 8,

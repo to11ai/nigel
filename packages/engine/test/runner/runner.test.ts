@@ -11,8 +11,10 @@ import {
   eventsOf,
   newTask,
   queuedRun,
+  withProcess,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const plan = `process:
@@ -30,6 +32,187 @@ const submit = {
 } as const
 
 it.effect(
+  'setup, start and the harness get only their own variables and mask the whole attempt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles({
+          ...withProcess(yield* fixtureFiles, plan),
+          'agents/planner.md': `---
+harness: { type: claude-code, auth: AUTH }
+environment: docker-node
+secrets: [ACCESS]
+---
+Plan.`,
+          'environments/docker-node.yaml': `sandbox: docker
+env: { PATH: /tools, HOME: /ignored, TMPDIR: /ignored, ACCESS: public }
+secrets: [INSTALL]
+setup: [prepare, install]
+start: [fetch, checkout]`,
+        })
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes, sessions, beats } = yield* runWithFakes(
+          [{ type: 'say', text: 'setup-value agent-value auth-value' }, submit],
+          {
+            secrets: [
+              ['INSTALL', 'setup-value'],
+              ['ACCESS', 'agent-value'],
+              ['AUTH', 'auth-value'],
+            ],
+            answer: (command) =>
+              command === 'install'
+                ? { stdout: ['setup-', 'value'] }
+                : command === 'checkout'
+                  ? { takes: 3000, stderr: [new Uint8Array([255, 0])] }
+                  : {},
+          },
+        )
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        const root = `/fake/${run}-1`
+        const key = sessions[0]?.env.NIGEL_IDEMPOTENCY_KEY
+        assert.isDefined(key)
+        const base = {
+          PATH: '/tools',
+          LANG: 'C',
+          TERM: 'dumb',
+          HOME: `${root}/home`,
+          TMPDIR: `${root}/temp`,
+          ACCESS: 'public',
+          NIGEL_PROJECT: project,
+          NIGEL_TASK_ID: id,
+          NIGEL_RUN_ID: run,
+          NIGEL_STAGE: 'plan',
+          NIGEL_ATTEMPT: '1',
+          NIGEL_IDEMPOTENCY_KEY: key,
+        }
+        assert.deepStrictEqual(
+          sandboxes[0]?.commands,
+          ['prepare', 'install', 'fetch', 'checkout'].map((command, i) => ({
+            command: ['/bin/sh', '-c', command],
+            env: i < 2 ? { ...base, INSTALL: 'setup-value' } : base,
+            cwd: `${root}/workspace`,
+            input: [],
+          })),
+        )
+        assert.deepStrictEqual(sessions[0]?.env, {
+          ...base,
+          ACCESS: 'agent-value',
+          AUTH: 'auth-value',
+        })
+        assert.isAtLeast(beats.length, 2)
+        assert.strictEqual(beats[1]?.attempts[0]?.activeMs, 0)
+        assert.isBelow(task.runs[run]?.activeMs ?? Infinity, 3000)
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(
+          events.filter((e) => e.type === 'setup.output').map((e) => e.payload),
+          [
+            { command: 'install', phase: 'setup', stream: 'out', text: '***' },
+            {
+              command: 'checkout',
+              phase: 'start',
+              stream: 'error',
+              text: '��',
+            },
+          ],
+        )
+        assert.deepStrictEqual(
+          events.find((e) => e.type === 'agent.message')?.payload,
+          { text: '*** *** ***' },
+        )
+      }),
+    ),
+)
+
+for (const end of [
+  { kind: 'exited', code: 17 },
+  { kind: 'signaled', signal: 'SIGTERM' },
+  { kind: 'not_started', detail: 'No shell' },
+] as const) {
+  it.effect(
+    `a failed command stops preparation before the session: ${end.kind}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(plan)
+          const { id } = yield* createTask(newTask(project))
+          const run = yield* queuedRun(id)
+          const { sessions, sandboxes } = yield* runWithFakes([], {
+            answer: () => ({ end, stderr: 'failure' }),
+          })
+          const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+          assert.strictEqual(task.runs[run]?.state, 'failed')
+          const events = yield* eventsOf(id)
+          assert.deepInclude(
+            events.find((e) => e.type === 'run.ended')?.payload,
+            { reason: 'setup_failed', active_ms: 0 },
+          )
+          assert.deepInclude(
+            events.find((e) => e.type === 'setup.output')?.payload,
+            { text: 'failure' },
+          )
+          assert.lengthOf(sandboxes[0]?.commands ?? [], 1)
+          assert.isEmpty(sessions)
+        }),
+      ),
+  )
+}
+
+it.effect(
+  'a start command still running after thirty minutes ends the attempt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions, sandboxes } = yield* runWithFakes([], {
+          answer: (command) =>
+            command === 'git fetch origin' ? { takes: '31 minutes' } : {},
+        })
+        yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
+        yield* TestClock.adjust('30 minutes')
+        const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+        assert.strictEqual(task.runs[run]?.state, 'failed')
+        assert.deepInclude(
+          (yield* eventsOf(id)).find((e) => e.type === 'run.ended')?.payload,
+          { reason: 'setup_timeout', active_ms: 0 },
+        )
+        assert.isTrue(sandboxes[0]?.ended)
+        assert.lengthOf(sandboxes[0]?.commands ?? [], 3)
+        assert.isEmpty(sessions)
+      }),
+    ),
+)
+
+it.effect(
+  'a missing auth secret fails before sandbox creation without a retry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes } = yield* runWithFakes([], {
+          secrets: [['GITHUB_TOKEN', 'setup-value']],
+        })
+        const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+        assert.deepInclude(task.runs[run], { state: 'failed', attempt: 1 })
+        const events = yield* eventsOf(id)
+        assert.deepInclude(
+          events.find((e) => e.type === 'run.ended')?.payload,
+          { reason: 'secret_missing', active_ms: 0 },
+        )
+        assert.deepStrictEqual(
+          events.find((e) => e.type === 'harness.notice')?.payload,
+          { text: 'Missing secret: ANTHROPIC_API_KEY' },
+        )
+        assert.isEmpty(sandboxes)
+      }),
+    ),
+)
+
+it.effect(
   'a heartbeat ends a cancelled hanging attempt and frees its place',
   () =>
     withStore(() =>
@@ -39,7 +222,7 @@ it.effect(
         const run = yield* queuedRun(id)
         const { sessions, sandboxes } = yield* runWithFakes(
           [submit, { type: 'hang' }],
-          1,
+          { places: 1 },
         )
         yield* untilTask(id, (t) => t.runs[run]?.result != null)
         const next = yield* createTask(newTask(project))
@@ -120,7 +303,7 @@ it.effect(
                 submit,
                 { type: 'wait', duration: 3000 },
               ],
-              2,
+              { places: 2 },
             )
             yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
             assert.strictEqual(

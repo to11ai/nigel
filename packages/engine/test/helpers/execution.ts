@@ -5,26 +5,49 @@ import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
 import { inProcess, RunnerApi } from '../../src/runner/api.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
+import { Secrets } from '../../src/runner/secrets.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import type { Batch } from '../../src/runs/append.ts'
 import type { Heartbeat } from '../../src/runs/heartbeat.ts'
-import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import {
+  type CommandAnswer,
+  fakeSandboxProvider,
+} from '../../src/sandbox/fake.ts'
 import { Database } from '../../src/store/database.ts'
 
 export const runWithFakes = Effect.fnUntraced(function* (
   steps: ReadonlyArray<Step>,
-  places?: number,
+  {
+    places,
+    answer,
+    secrets = [
+      ['GITHUB_TOKEN', 'setup-value'],
+      ['ANTHROPIC_API_KEY', 'auth-value'],
+    ],
+  }: {
+    places?: number
+    answer?: (command: string) => CommandAnswer
+    secrets?: ReadonlyArray<readonly [string, string]>
+  } = {},
 ) {
   const adapter = yield* fakeHarnessAdapter({
     name: 'claude-code',
     versions: ['1.2.3'],
     script: () => steps,
   })
-  const provider = yield* fakeSandboxProvider({ name: 'docker' })
+  const provider = yield* fakeSandboxProvider({
+    name: 'docker',
+    answer: ({ command }) => answer?.(command[2] ?? '') ?? {},
+  })
   const form = yield* inProcess
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number })[] = []
-  yield* startRunner('runner-1', places).pipe(
+  yield* startRunner(
+    'runner-1',
+    { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
+    places,
+  ).pipe(
+    Effect.provideService(Secrets, Secrets.fromList(secrets)),
     Effect.provideService(
       RunnerApi,
       RunnerApi.make({
