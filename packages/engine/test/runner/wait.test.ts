@@ -594,6 +594,7 @@ it.effect.each(['blocked', 'refused'])(
             prompt.includes('8080.')
               ? [submit]
               : [
+                  { type: 'wait', duration: 1500 },
                   ask,
                   { type: 'idle', background: ['build'], after: 100 },
                   { type: 'hang' },
@@ -622,7 +623,11 @@ it.effect.each(['blocked', 'refused'])(
         )
         assert.deepInclude(
           events.find((e) => e.type === 'run.paused')?.payload,
-          { reason: 'warm_period', active_ms: beats[0]?.attempts[0]?.activeMs },
+          {
+            reason: 'warm_period',
+            active_ms: beats.find((b) => b.steering.length)?.attempts[0]
+              ?.activeMs,
+          },
         )
       }),
     ),
@@ -906,11 +911,17 @@ it.effect(
         const { id, run, waiting, answer } = yield* asking()
         const { sessions, beats } = yield* runWithFakes((turn) =>
           turn === 1
-            ? [ask, { type: 'idle', background: ['build'] }]
+            ? [
+                { type: 'wait', duration: 1500 },
+                ask,
+                { type: 'idle', background: ['build'] },
+              ]
             : [submit, { type: 'wait', duration: 2500 }],
         )
         yield* waiting
-        yield* TestClock.adjust(4000)
+        // Let the heartbeat queries finish between ticks of the test clock.
+        const idle = beats.length
+        yield* untilTask(id, () => beats.length >= idle + 4)
         yield* answer
         const at = yield* Clock.currentTimeMillis
         yield* untilTask(id, (t) => t.runs[run]?.result != null)
@@ -922,9 +933,10 @@ it.effect(
         assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
           beats[sent]?.steering[0]?.text,
         ])
-        assert.deepStrictEqual(beats[sent + 1]?.attempts[0]?.confirmed, [
-          { id: 1, way: 'next_turn' },
-        ])
+        assert.deepStrictEqual(
+          beats.slice(sent + 1).flatMap((b) => b.attempts[0]?.confirmed ?? []),
+          [{ id: 1, way: 'next_turn' }],
+        )
         assert.deepStrictEqual(
           (yield* eventsOf(id))
             .filter((e) => e.type === 'steering.delivered')
