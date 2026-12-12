@@ -267,6 +267,8 @@ type DecisionReason =
                              // and from 0.2 out_of_memory, out_of_disk, image_not_pulled, sandbox_killed, …
 ```
 
+`session.compacted` records the attempt even when the harness kept no summary. In that case the event leaves out `summary`. A summary that is present has the limit in [Default numbers](#default-numbers).
+
 `condition.evaluated` names the key of the stage that holds its expression: `when`, `passes` or `stops`, or `with` together with the variable, for a value of `with` that a claim cannot work out. An event with `with` holds the fault and no value, because it is written for a fault only (see [The event contract](tasks-and-process.md#the-event-contract)).
 
 `artifact.added` has three forms, and never two of them in one event: a link (`url`), a document (`document`, a reference to stored content) and a file. A link can have a `title`, and a document has one. A file has `path`, `digest`, `size` and `stage`, an optional `title`, and `replaces` when it takes the place of the file of its path. `path` is the name of the file among the files of its task, `digest` the SHA-256 of its bytes in hex, `size` its bytes, `stage` the stage that kept it, and `replaces` the cursor of the file that it takes the place of. The title, the URL, the reference, the path and the digest are content, and a removal empties them. The size, the stage and `replaces` are structure, so the removal event keeps them (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)).

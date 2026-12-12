@@ -139,6 +139,7 @@ describe('a batch of a runner', () => {
               type: 'session.compacted',
               payload: { attempt: 7, summary: 'what was done so far' },
             },
+            { type: 'session.compacted', payload: {} },
           ])
           const written = yield* writtenFrom(plan.task, from)
           assert.deepStrictEqual<unknown>(
@@ -157,6 +158,7 @@ describe('a batch of a runner', () => {
               ['harness.notice', 'stream', runner, 'external'],
               ['run.tools', 'process', runner, 'external'],
               ['session.compacted', 'process', planner, 'agent'],
+              ['session.compacted', 'process', planner, 'agent'],
             ].map(([type, kind, actor, trust]) => ({
               type,
               kind,
@@ -173,6 +175,7 @@ describe('a batch of a runner', () => {
             attempt: 1,
             summary: 'what was done so far',
           })
+          assert.deepStrictEqual(written[7]?.payload, { attempt: 1 })
         }),
       ),
   )

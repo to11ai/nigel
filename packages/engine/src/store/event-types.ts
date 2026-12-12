@@ -1268,9 +1268,11 @@ export const eventTypes = {
     // The control plane fills the attempt from the attempt of the call.
     payload: Schema.Struct({
       attempt: attemptNumber,
-      summary: Schema.String.annotate({
-        description: 'The summary that the harness kept of the context.',
-      }),
+      summary: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The summary that the harness kept of the context.',
+        }),
+      ),
     }),
     content: ['summary'],
     endsAttempt: false,
