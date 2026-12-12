@@ -53,6 +53,12 @@ export const expressionLimits = {
   depth: 32,
   // The items of a list in a value that an expression reads.
   listItems: 1_000,
+  // The values that one part of an expression can stand for, which the
+  // checks of a definition follow through a form such as `+`, `? :` or a
+  // list. Why: a form inside a form can double them at each level, and
+  // the checks then grow with the size of the expression only up to this
+  // number for each read.
+  followedValues: 64,
   // The characters of a text that `matches` reads, counted as code points.
   matchesCharacters: 1_000,
   // The bytes of a text that an evaluation gives, such as a value of
