@@ -69,7 +69,11 @@ export function localFiles(
           (cause as NodeJS.ErrnoException).code !== 'ENOENT'
         )
           throw cause
-        await mkdir(name)
+        await mkdir(name).catch(async (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EEXIST') throw error
+          if (!(await lstat(name)).isDirectory())
+            throw fault(path, 'not_a_file')
+        })
       }
       if (part === '..') name = dirname(name)
       else if (part !== '.') name += `/${part}`

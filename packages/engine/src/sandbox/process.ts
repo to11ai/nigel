@@ -77,13 +77,22 @@ export function guardedProcess(
   })
   const end: Effect.Effect<ProcessEnd> = Effect.promise(() => result.promise)
   // Node can run out of descriptors before it creates any pipes.
-  const [control, input, stdout, stderr] = child.stdio.slice(3)
+  const pipes = child.stdio ?? []
+  const [control, input, stdout, stderr] = pipes.slice(3)
   if (
     !(input instanceof Socket) ||
     !(stdout instanceof Socket) ||
     !(stderr instanceof Socket) ||
     !(control instanceof Socket)
-  )
+  ) {
+    for (const pipe of pipes) pipe?.destroy()
+    // No request has left the runner. Only the newly spawned guard can
+    // exist, and a failed spawn without a pid reports its own error.
+    if (child.pid) {
+      result.resolve({ kind: 'not_started', detail: 'Incomplete guard pipes.' })
+      child.once('exit', () => closed.resolve())
+      child.kill('SIGKILL')
+    }
     return {
       handle: {
         stdin: Sink.fail(pipeError(undefined)),
@@ -91,8 +100,9 @@ export function guardedProcess(
         stderr: Stream.empty,
         end,
       },
-      stop: Effect.void,
+      stop: Effect.promise(() => closed.promise),
     }
+  }
   const pid = child.pid
   // Readline detaches at EOF, before a pending write can emit EPIPE.
   // The guard's exit still settles the result and the scope.

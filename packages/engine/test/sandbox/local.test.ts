@@ -7,7 +7,8 @@ import {
   rmSync,
   symlinkSync,
 } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import fs, { mkdtemp, rm } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, it } from '@effect/vitest'
@@ -20,12 +21,17 @@ const temporary = Effect.acquireRelease(
   (root) => Effect.promise(() => rm(root, { recursive: true, force: true })),
 )
 
-for (const write of ['request', 'stop']) {
-  it.live(`the runner survives a broken control pipe during ${write}`, () =>
+for (const scenario of ['request', 'stop', 'incomplete', 'exhausted']) {
+  it.live(`the runner closes a guard with broken pipes: ${scenario}`, () =>
     Effect.gen(function* () {
-      const runner = spawnSync(
+      const args = [
         process.execPath,
-        [join(import.meta.dirname, 'closed-control.ts'), write],
+        join(import.meta.dirname, 'closed-control.ts'),
+        scenario,
+      ]
+      const runner = spawnSync(
+        '/bin/sh',
+        ['-c', 'ulimit -n 48 && exec "$@"', 'runner', ...args],
         {
           cwd: yield* temporary,
           env: {},
@@ -111,6 +117,37 @@ it.live('removes a folder a command left unreadable', () =>
       }),
     )
     assert.isFalse(existsSync(join(root, 'locked')))
+  }),
+)
+
+it.live('rechecks a parent created between lookup and mkdir', () =>
+  Effect.gen(function* () {
+    const root = yield* temporary
+    const provider = yield* localSandboxProvider({ root })
+    const box = yield* provider.create({ id: 'race' })
+    const { mkdir } = fs
+    const race = vi
+      .spyOn(fs, 'mkdir')
+      .mockImplementationOnce(async (path) => {
+        await mkdir(path)
+        await mkdir(path)
+      })
+      .mockImplementationOnce(async (path) => {
+        symlinkSync(root, path)
+        await mkdir(path)
+      })
+    syncBuiltinESMExports()
+    try {
+      const bytes = Uint8Array.of(42)
+      yield* box.writeFile('folder/result', bytes)
+      assert.deepStrictEqual(yield* box.readFile('folder/result', 1), bytes)
+      const error = yield* Effect.flip(box.writeFile('link/result', bytes))
+      assert.strictEqual(error.reason, 'not_a_file')
+      assert.isFalse(existsSync(join(root, 'result')))
+    } finally {
+      race.mockRestore()
+      syncBuiltinESMExports()
+    }
   }),
 )
 
