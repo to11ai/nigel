@@ -60,8 +60,7 @@ export const listenForTools = Effect.gen(function* () {
     const token = randomBytes(32).toString('hex')
     const tools = catalogue()
     const ready = yield* Deferred.make<void>()
-    yield* Effect.addFinalizer(() => Effect.sync(() => attempts.delete(token)))
-    attempts.set(token, async (request, { outgoing }) => {
+    const serve = async (request: Request, { outgoing }: HttpBindings) => {
       const mcp = createMcpHandler(
         () => {
           const server = new Server(
@@ -104,7 +103,11 @@ export const listenForTools = Effect.gen(function* () {
       )
       outgoing.once('close', () => void mcp.close())
       return mcp.fetch(request)
-    })
+    }
+    yield* Effect.acquireRelease(
+      Effect.sync(() => attempts.set(token, serve)),
+      () => Effect.sync(() => attempts.delete(token)),
+    )
     return { address, token, tools, call, connected: Deferred.await(ready) }
   })
 })
