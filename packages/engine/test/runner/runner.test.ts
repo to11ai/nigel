@@ -112,6 +112,37 @@ Where a skill and the section "Stage" disagree, the stage wins.`,
   )
 }
 
+it.effect('the active budget bounds a stalled skill write', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const files = yield* fixtureFiles
+      const { project } = yield* applyFiles({
+        ...withProcess(files, `${plan}      skills: [lint]\n`),
+        'agents/planner.md': (files['agents/planner.md'] ?? '').replace(
+          '45m',
+          '5s',
+        ),
+        'skills/lint/SKILL.md': 'Check style.',
+      })
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes([submit], {
+        provider: (fake) => ({
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (sandbox) => ({
+              ...sandbox,
+              writeFile: () => Effect.never,
+            })),
+        }),
+      })
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.reason, 'run_failed:budget_time')
+      assert.lengthOf(sessions, 0)
+    }),
+  ),
+)
+
 it.effect('rejects an invalid relative skill path before writing it', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -122,7 +153,10 @@ it.effect('rejects an invalid relative skill path before writing it', () =>
       })
       const { id } = yield* createTask(newTask(project))
       const run = yield* queuedRun(id)
-      const { sessions, sandboxes } = yield* runWithFakes([submit])
+      const { sessions, sandboxes } = yield* runWithFakes([submit], {
+        answer: (command) =>
+          command === 'npm ci' ? { stdout: ['Installed.'] } : {},
+      })
       const task = yield* untilTask(
         id,
         (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
@@ -130,6 +164,14 @@ it.effect('rejects an invalid relative skill path before writing it', () =>
       assert.strictEqual(task.runs[run]?.state, 'queued')
       assert.isEmpty(sessions)
       assert.strictEqual(sandboxes[0]?.files.size, 0)
+      assert.deepStrictEqual(
+        (yield* eventsOf(id))
+          .map((e) => e.type)
+          .filter(
+            (type) => type === 'setup.output' || type === 'harness.notice',
+          ),
+        ['setup.output', 'harness.notice'],
+      )
     }),
   ),
 )
