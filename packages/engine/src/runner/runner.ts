@@ -247,12 +247,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   let sent = 0
   const send = (text: string) => session.send(text, `${key}:message:${++sent}`)
   yield* send(spec.prompt + skillsSection(paths))
+  let delivering = false
   const remind = Effect.gen(function* () {
     yield* lock.withPermit(flush)
     if (kept) return false
     if (held.waiting) return true
     if (reminded) return false
     const delivery = yield* send(resultReminder(spec.result))
+    delivering = false
     if (delivery === 'not_delivered') return false
     reminded = true
     yield* lock.withPermit(
@@ -266,32 +268,53 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     return true
   })
   const turns = Effect.gen(function* () {
-    const pull = yield* Stream.toPull(session.events)
+    const pull = Effect.map(yield* Stream.toPull(session.events), (events) => ({
+      events,
+      beforeDelivery: delivering,
+    }))
+    let sending: Fiber.Fiber<boolean, Effect.Error<typeof remind>> | undefined
     let idleUntil: number | undefined
     const nextEvents = Effect.gen(function* () {
-      if (idleUntil === undefined) return yield* pull
+      if (idleUntil === undefined && !sending) return yield* pull
       // A turn that restarted can end before the heartbeat brings its answers.
       // Race the wait, not the read. The same stream carries the reply.
-      const deadline = idleUntil
       const reading = yield* Effect.forkChild(pull)
-      const events = yield* Effect.raceFirst(
-        Effect.asSome(Fiber.join(reading)),
-        Effect.gen(function* () {
-          if (held.waiting) yield* Deferred.await(held.waiting.closed)
-          const remaining = deadline - (yield* Clock.currentTimeMillis)
-          if (remaining > 0) yield* Effect.sleep(remaining)
-          return Option.none()
-        }),
-      )
-      if (Option.isSome(events)) return events.value
-      idleUntil = undefined
-      if (!(yield* remind)) return
+      if (idleUntil !== undefined) {
+        const deadline = idleUntil
+        const events = yield* Effect.raceFirst(
+          Effect.asSome(Fiber.join(reading)),
+          Effect.gen(function* () {
+            if (held.waiting) yield* Deferred.await(held.waiting.closed)
+            const remaining = deadline - (yield* Clock.currentTimeMillis)
+            if (remaining > 0) yield* Effect.sleep(remaining)
+            return Option.none()
+          }),
+        )
+        if (Option.isSome(events)) return events.value
+        idleUntil = undefined
+        delivering = true
+        sending = yield* Effect.forkChild(remind)
+      }
+      // A queued send can need us to handle a permission request or drain
+      // the old turn before the harness can accept the next prompt.
+      if (sending) {
+        const result = yield* Effect.raceFirst(
+          Fiber.join(reading),
+          Fiber.join(sending),
+        )
+        if (typeof result !== 'boolean') {
+          if (result.beforeDelivery) return result
+          if (!(yield* Fiber.join(sending))) return
+        } else if (!result) return
+        sending = undefined
+        delivering = false
+      }
       return yield* Fiber.join(reading)
     })
     while (true) {
-      const events = yield* Pull.catchDone(nextEvents, () => Effect.void)
-      if (!events) return
-      for (const event of events) {
+      const batch = yield* Pull.catchDone(nextEvents, () => Effect.void)
+      if (!batch) return
+      for (const event of batch.events) {
         if (
           event.type !== 'notice' &&
           event.type !== 'usage' &&
@@ -304,6 +327,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             askedThisTurn = false
             continue
           }
+          if (batch.beforeDelivery) continue
           const background =
             !adapter.capabilities.backgroundList || event.background.length > 0
           if (background || held.waiting)

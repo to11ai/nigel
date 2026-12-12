@@ -194,6 +194,32 @@ it.effect('a trailing notice leaves the original idle deadline in place', () =>
   ),
 )
 
+it.effect('the end before a queued reminder cannot fail its turn', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes((turn) =>
+        turn === 1
+          ? [
+              { type: 'idle', background: ['build'], after: '5 minutes' },
+              { type: 'notice', text: 'Usage recorded.' },
+              { type: 'wait', duration: '6 minutes' },
+            ]
+          : [submit],
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* TestClock.adjust('10 minutes')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      yield* TestClock.adjust('1 minute')
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.state, 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+    }),
+  ),
+)
+
 it.effect('counts ten idle minutes with background work before reminding', () =>
   withStore(() =>
     Effect.gen(function* () {
