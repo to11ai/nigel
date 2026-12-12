@@ -317,6 +317,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let expired = false
       let idleUntil: number | undefined
       let reminder: 'due' | number | undefined
+      let receiptFault = Deferred.makeUnsafe<'not_delivered', HarnessError>()
+      let receivedAt: number | undefined
       let delivered = 0
       let stopReminder: Effect.Effect<void> = Effect.void
       const working = () => {
@@ -465,15 +467,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* Fiber.await(sending)
             stopReminder = Effect.void
             if (!asked && !kept && delivered < number && reminder === number) {
-              const way = yield* Fiber.join(sending)
-              if (way === 'not_delivered')
-                return yield* lock.withPermit(
-                  Effect.andThen(
-                    flush,
-                    fault('The harness did not take the reminder.'),
-                  ),
-                )
-              clock.sent(time.currentTimeMillisUnsafe())
+              const receipt = yield* Effect.result(Fiber.join(sending))
+              if (Result.isFailure(receipt)) {
+                yield* Deferred.fail(receiptFault, receipt.failure)
+                continue
+              }
+              if (receipt.success === 'not_delivered') {
+                yield* Deferred.succeed(receiptFault, receipt.success)
+                continue
+              }
+              receivedAt = time.currentTimeMillisUnsafe()
+              clock.sent(receivedAt)
               yield* recordReminder(number)
             }
             continue
@@ -529,8 +533,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             !asked &&
             typeof reminder === 'number' &&
             event.delivered < reminder
-          )
+          ) {
+            clock.idle()
+            if (receivedAt !== undefined) clock.sent(receivedAt)
             return true
+          }
           if (!(yield* clock.activity(event))) {
             reason = 'harness_silent'
             return false
@@ -639,8 +646,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       const runTurn = Effect.gen(function* () {
         const pull = yield* Stream.toPull(session.events)
+        // Drain ready events before accepting a fault from a late receipt.
+        const awaitingReceipt = () =>
+          typeof reminder === 'number' &&
+          delivered < reminder &&
+          !kept &&
+          !asked
         const nextEvents = Effect.gen(function* () {
-          if (idleUntil === undefined) return yield* pull
+          if (idleUntil === undefined) {
+            if (!awaitingReceipt()) return yield* pull
+            return yield* Effect.raceFirst(pull, Deferred.await(receiptFault))
+          }
           const remaining = idleUntil - time.currentTimeMillisUnsafe()
           // Race the wait, not the read. The same stream carries the reply.
           const reading = yield* Effect.forkChild(pull, {
@@ -663,11 +679,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return
           }
           reminder = 'due'
+          receiptFault = Deferred.makeUnsafe()
+          receivedAt = undefined
           yield* Queue.offer(held.wake, undefined)
-          return yield* Fiber.join(reading)
+          return yield* Effect.raceFirst(
+            Fiber.join(reading),
+            Deferred.await(receiptFault),
+          )
         })
         while (!reason) {
           const batch = yield* Pull.catchDone(nextEvents, () => Effect.void)
+          if (batch === 'not_delivered')
+            return yield* lock.withPermit(
+              Effect.andThen(
+                flush,
+                fault('The harness did not take the reminder.'),
+              ),
+            )
           if (!batch) break
           for (const event of batch) if (!(yield* handle(event))) break
         }
