@@ -52,20 +52,34 @@ const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
 
 function turnClock() {
   const open = new Set<string>()
+  let waiting = false
   let warnAt = Infinity
   let failAt = Infinity
   const sent = Effect.gen(function* () {
     warnAt = Infinity
     failAt = (yield* Clock.currentTimeMillis) + firstEventMs
   })
-  const activity = Effect.fnUntraced(function* (event?: HarnessEvent) {
-    if (event?.type === 'tool_call') {
+  const reset = (now: number) => {
+    warnAt = now + silenceNoticeMs
+    failAt = now + silenceFailureMs
+  }
+  const tool = Effect.sync(() => {
+    waiting = true
+  })
+  const replied = Effect.gen(function* () {
+    reset(yield* Clock.currentTimeMillis)
+    waiting = false
+  })
+  const activity = Effect.fnUntraced(function* (event: HarnessEvent) {
+    const now = yield* Clock.currentTimeMillis
+    // A batch receipt can still hold the permit when a late event arrives.
+    if (!waiting && !open.size && now >= failAt) return false
+    if (event.type === 'tool_call') {
       if (event.status === 'started') open.add(event.id)
       else open.delete(event.id)
     }
-    const now = yield* Clock.currentTimeMillis
-    warnAt = now + silenceNoticeMs
-    failAt = now + silenceFailureMs
+    reset(now)
+    return true
   })
   const wait = Effect.gen(function* () {
     const next = open.size ? Infinity : Math.min(warnAt, failAt)
@@ -80,7 +94,7 @@ function turnClock() {
     warnAt = Infinity
     return 'warn' as const
   })
-  return { sent, activity, wait, check }
+  return { sent, tool, replied, activity, wait, check }
 }
 
 interface Held {
@@ -164,6 +178,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
+            yield* clock.tool
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -184,9 +199,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               Effect.andThen(Deferred.await(closing), Effect.interrupt),
             )
             if (tool === 'submit_result' && reply.ok) kept = true
-            yield* clock.activity()
             return reply
           },
+          Effect.ensuring(clock.replied),
           lock.withPermit,
           Effect.catch((fault) => {
             if (fault._tag !== 'AttemptRefusedError') return Effect.die(fault)
@@ -219,7 +234,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let reason: FailureReason | undefined
       const turn = Stream.runForEachWhile(session.events, (event) =>
         Effect.gen(function* () {
-          yield* clock.activity(event)
+          if (!(yield* clock.activity(event))) {
+            reason = 'harness_silent'
+            return false
+          }
           if (event.type === 'turn_end') {
             reason =
               event.reason === 'end' ? 'no_result' : stopped[event.reason]

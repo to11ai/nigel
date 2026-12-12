@@ -85,7 +85,8 @@ export type AttemptEnd = typeof AttemptEnd.Type
 /**
  * Ends a running attempt through the fence. The reply says whether the run
  * was queued again. When the runner reports success for an agent run, the
- * run ends with its kept result. Without one, the report counts as a
+ * run ends with its kept result. A kept result also wins over a failure
+ * report. Without one, the success report counts as a
  * give-back if it crossed a redirect, and otherwise fails the run with
  * `no_result`. A result of an action that fails a check appends
  * `result.rejected` and fails the run with `result_invalid`. A run that
@@ -130,17 +131,25 @@ export const endAttempt = runnerInput(
       return yield* withAttempt(end.run, end.attempt, (context, run) =>
         Effect.gen(function* () {
           const actor: Actor = { kind: 'runner', id: String(run.holder) }
-          if (reported.state === 'failed') {
+          // Why check under the lock: submit_result may have committed even
+          // when the runner lost its reply. A redirect clears that result.
+          const effective =
+            reported.state === 'failed' &&
+            run.kind === 'agent' &&
+            run.result !== null
+              ? { state: 'succeeded' as const }
+              : reported
+          if (effective.state === 'failed') {
             const reply = yield* tryAgain(
               context,
               run,
               end,
-              reported.reason,
+              effective.reason,
               actor,
             )
             if (reply !== undefined) return reply
           }
-          const outcome = yield* outcomeOf(context, run, reported, actor)
+          const outcome = yield* outcomeOf(context, run, effective, actor)
           if (outcome === 'give_back') {
             return yield* recordGiveBack(context, run, end)
           }

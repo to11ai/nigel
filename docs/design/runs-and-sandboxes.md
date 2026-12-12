@@ -85,7 +85,7 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 
 - **Silence.** Each event starts the [intervals](implementation.md#default-numbers) again. A tool call from its start to its completion or failure, and the wait for an engine tool's reply, count as work. The last reply or end starts a fresh interval. The runner gives one notice per stretch of silence. A stream that closes without a turn end or a typed fault counts as `harness_protocol`.
 - **Why a process that died is tried again.** It is the most common fault that a second try cures, and the next prompt names the tool calls that were open. The time for the tries and the budget of the task bound the cost. A message that an adapter cannot read would break the next try as well.
-- **A valid result wins.** Once the engine kept a valid result, none of these ends fails the run (see "A result that was stored counts" below).
+- **A valid result wins.** Before it retries or fails an agent run, the engine checks under the task lock whether the run still holds a result. A kept result wins even if the runner lost the reply to `submit_result`. A redirect clears that result (see "A result that was stored counts" below).
 
 **How a command ends an action run.** An action has no session, so only the rows of the table for an agent run that speak of a secret, of the sandbox and of `setup` and `start` hold for it. After them the end of the command decides.
 

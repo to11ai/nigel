@@ -3,7 +3,9 @@ import { Deferred, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
+import { inProcess, losing } from '../../src/runner/api.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
+import { canonicalLimits } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
@@ -48,6 +50,64 @@ const queued = Effect.gen(function* () {
   })
   return { id, run, ended }
 })
+
+it.effect(
+  'a sandbox lost during the retry of an accepted result cannot restart the work',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* queued
+        const form = yield* losing(yield* inProcess, [
+          { call: 'callTool', when: 'after' },
+        ])
+        const lost = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          [
+            { type: 'call', name: 'submit_result', args: { result: {} } },
+            { type: 'hang' },
+          ],
+          1,
+          {
+            callTool: (input) =>
+              form
+                .callTool(input)
+                .pipe(
+                  Effect.tapErrorTag('NoAnswerError', () =>
+                    Deferred.succeed(lost, undefined),
+                  ),
+                ),
+            provider: (fake) => ({
+              ...fake,
+              create: (spec) =>
+                Effect.map(fake.create(spec), (sandbox) => ({
+                  ...sandbox,
+                  ended: Effect.as(
+                    Effect.andThen(Deferred.await(lost), Effect.sleep(100)),
+                    { reason: 'killed' as const },
+                  ),
+                })),
+            }),
+          },
+        )
+        const task = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        const events = yield* readThread(yield* Database, id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'result.submitted'),
+          1,
+        )
+        assert.lengthOf(
+          events.filter((e) => e.type === 'run.retried'),
+          0,
+        )
+        assert.strictEqual(task.state, 'finished')
+        assert.strictEqual(task.runs[run]?.state, 'succeeded')
+        assert.isTrue(sessions[0]?.ended)
+      }),
+    ),
+)
 
 it.effect('a kept result wins even when the harness then disappears', () =>
   withStore(() =>
@@ -354,6 +414,67 @@ it.effect(
 )
 
 const say = { type: 'say', text: 'working' } as const
+it.effect('a tool reply refused by the one step restarts silence', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, ended } = yield* queued
+      let args: unknown = null
+      for (let i = 0; i <= canonicalLimits.nesting; i++) args = [args]
+      const { sessions } = yield* runWithFakes(
+        [
+          { type: 'wait', duration: '4 minutes' },
+          { type: 'call', name: 'post_update', args },
+          { type: 'wait', duration: '2 minutes' },
+          { type: 'stop', reason: 'quota' },
+        ],
+        1,
+      )
+      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* TestClock.adjust('6 minutes')
+      assert.isEmpty(yield* ended('quota'))
+    }),
+  ),
+)
+
+it.effect(
+  'a late event cannot reset silence while a notice awaits its receipt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const form = yield* inProcess
+        let delayed = false
+        const { sessions, batches } = yield* runWithFakes(
+          [
+            say,
+            { type: 'wait', duration: '31 minutes' },
+            { type: 'stop', reason: 'quota' },
+          ],
+          1,
+          {
+            append: (batch) =>
+              Effect.tap(form.append(batch), () => {
+                if (
+                  delayed ||
+                  !batch.events.some((e) => e.type === 'harness.notice')
+                )
+                  return Effect.void
+                delayed = true
+                return Effect.sleep('27 minutes')
+              }),
+          },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* TestClock.adjust('1 second')
+        yield* untilTask(id, () => batches.length === 2)
+        yield* TestClock.adjust('5 minutes')
+        yield* untilTask(id, () => delayed)
+        yield* TestClock.adjust('26 minutes')
+        assert.lengthOf(yield* ended('harness_silent'), 1)
+      }),
+    ),
+)
+
 it.effect(
   'a late event cannot beat an expired silence deadline between batches',
   () =>
