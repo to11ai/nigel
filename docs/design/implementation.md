@@ -508,6 +508,8 @@ For nigel's own [issue process](../roadmap.md#01-nigel-builds-nigel), contributo
 
 Git compares the merge base with the pushed head, using the merge base's attributes (`git --attr-source`) without external diffs or text conversion. The command pins the Myers algorithm so a contributor's choice of diff algorithm cannot change the counts. A rename counts as deletion and addition. The JSON report names all three commits, the paths, additions, deletions, `small` and `security`. Counts of `null` mean Git could not count that path. Totals sum the counts Git supplied.
 
+The command reads Git's output one record at a time. When a path is not valid UTF-8, `path` shows replacement characters and `pathHex` gives the exact bytes of the whole path. Such a change is never small. **Why.** Different paths can have the same displayed name.
+
 The rules match exact paths, directory prefixes ending in `/` and sensitive file names at any depth. A nonempty change is small only within the inclusive line limit, with every path allowed, no sensitive path and only countable regular files. A zero byte anywhere on either side rules it out, even beyond the part Git samples. A sensitive path calls for security review regardless of the line count.
 
 ## Testing

@@ -1,14 +1,18 @@
+import { isUtf8 } from 'node:buffer'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path/posix'
 
+const gitOptions = [
+  '--no-replace-objects',
+  '-c',
+  'core.attributesFile=/dev/null',
+]
+const env = { ...process.env, GIT_ATTR_NOSYSTEM: '1' }
+
 function git(...args: string[]) {
-  const bytes = execFileSync(
-    'git',
-    ['--no-replace-objects', '-c', 'core.attributesFile=/dev/null', ...args],
-    { env: { ...process.env, GIT_ATTR_NOSYSTEM: '1' } },
-  )
+  const bytes = execFileSync('git', [...gitOptions, ...args], { env })
   return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes)
 }
 
@@ -61,56 +65,105 @@ async function measure(base: string, head: string) {
     throw new Error('Invalid measurement rules')
   const mergeBase = git('merge-base', '--all', base, head).trim()
   if (mergeBase.includes('\n')) throw new Error('Multiple merge bases')
-  const diff = git(
-    `--attr-source=${mergeBase}`,
-    'diff',
-    '--raw',
-    '--no-abbrev',
-    '--numstat',
-    '-z',
-    '--diff-algorithm=myers',
-    '--no-renames',
-    '--no-ext-diff',
-    '--no-textconv',
-    '--no-relative',
-    '--ignore-submodules=none',
-    mergeBase,
-    head,
-    '--',
+  const report = await changes(mergeBase, head, rules)
+  return { base, head, mergeBase, ...report }
+}
+
+async function* diffRecords(mergeBase: string, head: string) {
+  const child = spawn(
+    'git',
+    [
+      ...gitOptions,
+      `--attr-source=${mergeBase}`,
+      'diff',
+      '--raw',
+      '--no-abbrev',
+      '--numstat',
+      '-z',
+      '--diff-algorithm=myers',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-relative',
+      '--ignore-submodules=none',
+      mergeBase,
+      head,
+      '--',
+    ],
+    { env, stdio: ['ignore', 'pipe', 'inherit'] },
   )
-  // Git writes all mode records before the line counts. Each raw record has one path without rename detection.
-  const rows = diff.split('\0').slice(0, -1)
-  let i = 0
+  const closed = once(child, 'close')
+  let pending: Buffer = Buffer.alloc(0)
+  for await (const chunk of child.stdout) {
+    const bytes = pending.length
+      ? Buffer.concat([pending, chunk])
+      : (chunk as Buffer)
+    let start = 0
+    for (
+      let end = bytes.indexOf(0);
+      end !== -1;
+      end = bytes.indexOf(0, start)
+    ) {
+      yield bytes.subarray(start, end)
+      start = end + 1
+    }
+    pending = bytes.subarray(start)
+  }
+  if ((await closed)[0] !== 0 || pending.length)
+    throw new Error('Incomplete Git diff')
+}
+
+async function changes(
+  mergeBase: string,
+  head: string,
+  rules: {
+    limit: number
+    allowed: string[]
+    sensitiveNames: string[]
+    sensitivePaths: string[]
+  },
+) {
   let regular = true
   const blobs = new Set<string>()
-  while (rows[i]?.startsWith(':')) {
-    const record = rows[i] ?? ''
-    if (!/^:(000000|100644|100755) (000000|100644|100755) /.test(record))
-      regular = false
-    for (const id of record.split(' ').slice(2, 4)) {
-      if (!/^0+$/.test(id)) blobs.add(id)
-    }
-    i += 2
-  }
   let additions = 0
   let deletions = 0
-  const files = rows.slice(i).map((row) => {
-    const [added, deleted, ...name] = row.split('\t')
-    const path = name.join('\t')
+  const files = []
+  const records = diffRecords(mergeBase, head)
+  for await (const row of records) {
+    // Each raw mode record has one path without rename detection. The numstat records repeat it.
+    if (row.indexOf(':') === 0) {
+      const record = row.toString('ascii')
+      if (!/^:(000000|100644|100755) (000000|100644|100755) /.test(record))
+        regular = false
+      for (const id of record.split(' ').slice(2, 4)) {
+        if (!/^0+$/.test(id)) blobs.add(id)
+      }
+      if ((await records.next()).done) throw new Error('Missing raw diff path')
+      continue
+    }
+    const first = row.indexOf('\t')
+    const second = row.indexOf('\t', first + 1)
+    if (first < 1 || second <= first + 1)
+      throw new Error('Invalid Git line counts')
+    const added = row.toString('ascii', 0, first)
+    const deleted = row.toString('ascii', first + 1, second)
+    const name = row.subarray(second + 1)
+    const path = name.toString('utf8')
+    const pathHex = isUtf8(name) ? undefined : name.toString('hex')
     const security =
       rules.sensitiveNames.includes(basename(path)) ||
       matches(path, rules.sensitivePaths)
-    if (added === '-')
-      return { path, additions: null, deletions: null, security }
-    additions += Number(added)
-    deletions += Number(deleted)
-    return {
+    const file = {
       path,
-      additions: Number(added),
-      deletions: Number(deleted),
+      pathHex,
+      additions: added === '-' ? null : Number(added),
+      deletions: deleted === '-' ? null : Number(deleted),
       security,
     }
-  })
+    additions += file.additions ?? 0
+    deletions += file.deletions ?? 0
+    files.push(file)
+  }
   const security = files.some((file) => file.security)
   const small =
     files.length > 0 &&
@@ -118,10 +171,13 @@ async function measure(base: string, head: string) {
     !security &&
     additions + deletions <= rules.limit &&
     files.every(
-      (file) => file.additions !== null && matches(file.path, rules.allowed),
+      (file) =>
+        !file.pathHex &&
+        file.additions !== null &&
+        matches(file.path, rules.allowed),
     ) &&
     !(await containsZero(blobs))
-  return { base, head, mergeBase, additions, deletions, small, security, files }
+  return { additions, deletions, small, security, files }
 }
 
 const [base, head] = process.argv.slice(2)

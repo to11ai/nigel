@@ -97,6 +97,34 @@ test('a late zero byte on either side prevents a small change', (t) => {
   assert.equal(measure(binary, commit()).small, false)
 })
 
+test('the full list survives more than a MiB of Git output', (t) => {
+  const { write, commit, measure } = repository(t)
+  const base = commit()
+  const prefix = `docs/${'a'.repeat(220)}/`
+  for (let i = 0; i < 2000; i++) write(`${prefix}${i}`, 'line\n')
+  const report = measure(base, commit())
+  assert.equal(report.files.length, 2000)
+  assert.equal(report.additions, 2000)
+  assert.equal(report.small, false)
+})
+
+test('non-UTF-8 paths retain their exact bytes and cannot pass as small', (t) => {
+  const { cwd, commit, measure } = repository(t)
+  const base = commit()
+  mkdirSync(join(cwd, 'docs'))
+  for (const byte of [0xfe, 0xff]) {
+    writeFileSync(
+      Buffer.concat([Buffer.from(`${cwd}/docs/`), Buffer.from([byte])]),
+      'line\n',
+    )
+  }
+  const report = measure(base, commit())
+  assert.equal(report.small, false)
+  assert.equal(report.additions, 2)
+  assert.equal(report.files[0].pathHex, '646f63732ffe')
+  assert.equal(report.files[1].pathHex, '646f63732fff')
+})
+
 test('a rename deletes and adds the whole file, including unusual path bytes', (t) => {
   const { git, write, commit, measure } = repository(t)
   write('docs/old', 'text\n'.repeat(21))
