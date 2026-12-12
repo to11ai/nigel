@@ -96,12 +96,26 @@ export interface Prompt {
 // prompt.
 const person = (text: string): PromptText => ({ text, trust: 'person' })
 
-export const resultReminder = (result: unknown) =>
+export const resultReminder = (schema: unknown) =>
   `You ended your turn without handing in a result. Do not repeat the work. Hand in the result now with the tool submit_result, or ask a person with the tool ask.
 
 The result must match this JSON Schema:
 
-${JSON.stringify(result, null, 2)}`
+${JSON.stringify(schema, null, 2)}`
+
+export const skillsSection = (paths: ReadonlyArray<string>) =>
+  paths.length === 0
+    ? ''
+    : `
+
+# Skills
+
+Read each of these files before you start, and follow it:
+
+${paths.map((path) => `- ${path}`).join('\n')}
+
+Where a skill speaks of "the user", it means the people on this task. You reach them only with the tool ask.
+Where a skill and the section "Stage" disagree, the stage wins.`
 
 const finish = `When your work is complete, hand in your result with \`submit_result\`. Report progress on the way with \`post_update\`, and hand in work that this task should not do with \`add_follow_up\`.
 
