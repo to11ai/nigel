@@ -88,7 +88,7 @@ describe('result_not_needed', () => {
       column: 13,
       message:
         '"plan" does not need "implement", so the result of "implement" may not be there when this expression is read',
-      hint: 'Guard the read with has(task.results.implement), or let "plan" follow from "implement".',
+      hint: 'Guard the read with has(task.results.implement) or task.results.?implement, or let "plan" follow from "implement".',
     })
   })
 
@@ -173,6 +173,25 @@ describe('result_not_needed', () => {
 describe('skippable_result', () => {
   const implementWhen = implementKey(`when: '"code" in task.labels'`)
 
+  test.each(['.?implement', '[?"implement"]'])(
+    'guards only the read of the stage at %s',
+    async (step) => {
+      const read = `task.results${step}.pr_url.orValue("") != ""`
+      const files = await changes(implementWhen, planKey(`passes: '${read}'`))
+      expect(found(files)).toEqual([])
+      expect(
+        found(
+          await changes(
+            implementWhen,
+            planKey(
+              `passes: '${read} && task.results.implement.?pr_url.hasValue()'`,
+            ),
+          ),
+        ),
+      ).toHaveLength(2)
+    },
+  )
+
   test('a read without has() of a stage that has a when is an error at the key', async () => {
     const files = await changes(
       implementWhen,
@@ -187,7 +206,7 @@ describe('skippable_result', () => {
     expect(problem).toMatchObject({
       message:
         '"implement" can be skipped by its "when", so its result may not be there when this expression is read',
-      hint: 'Guard the read with has(task.results.implement).',
+      hint: 'Guard the read with has(task.results.implement) or task.results.?implement.',
     })
   })
 

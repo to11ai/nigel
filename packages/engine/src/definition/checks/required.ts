@@ -67,7 +67,7 @@ function optionalOn(
     const field = at.fields.get(step.name)
     if (field === undefined) break
     written = written === '' ? step.name : `${written}.${step.name}`
-    const asked = guarded && index === steps.length - 1
+    const asked = step.optional || (guarded && index === steps.length - 1)
     // A `filter` whose condition demands `has()` of the field kept only
     // the items that have it.
     const kept = steps[index - 1]?.has?.includes(step.name) === true

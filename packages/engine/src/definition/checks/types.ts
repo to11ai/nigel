@@ -97,7 +97,7 @@ export const types: CrossCheck = ({ read }) => {
       if (found === undefined) continue
       const mayBeNull = () => comparisons.set(withNull.at, undefined)
       const root = variables.get(variable)
-      if (root === undefined) {
+      if (root === undefined || withNull.unknownFallback) {
         mayBeNull()
         continue
       }
@@ -182,6 +182,14 @@ export const types: CrossCheck = ({ read }) => {
     const [kind, words] = wanted[key]
     if (whole.kind === 'unknown' || whole.kind === kind) continue
     const message = `${words}, and this one is ${whole.words}`
+    if (whole.kind === 'optional') {
+      problems.push({
+        ...problem,
+        message,
+        hint: 'End the read with orValue() to give a fallback.',
+      })
+      continue
+    }
     problems.push(
       key === 'with' && writable.includes(whole.kind)
         ? {

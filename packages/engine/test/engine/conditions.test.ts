@@ -66,6 +66,26 @@ const conditions = (task: string) =>
   )
 
 describe('a condition', () => {
+  it.effect('records a skipped stage as missing at the optional step', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(
+          process(
+            `      when: 'false'`,
+            `      when: 'task.results[?"plan"].?plan.orValue("") == ""'`,
+          ),
+        )
+        const { id } = yield* createTask(newTask(project))
+        const [, condition] = yield* conditions(id)
+        assert.deepStrictEqual(
+          (condition?.payload as { reads: unknown } | undefined)?.reads,
+          [{ read: 'task.results.plan', kind: 'missing' }],
+        )
+        assert.deepInclude(condition?.payload as object, { value: true })
+      }),
+    ),
+  )
+
   it.effect(
     'skips a stage whose when is false, without a run, and the stage after it starts',
     () =>

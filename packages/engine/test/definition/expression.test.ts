@@ -29,6 +29,38 @@ const variables = (
 // A list of that many numbers.
 const numbers = (count: number) => Array.from({ length: count }, (_, i) => i)
 
+it.effect(
+  'an optional read replaces a missing value but keeps a final null',
+  () =>
+    Effect.gen(function* () {
+      const input = variables({
+        result: { link: null, flags: [false] },
+        results: { other: numbers(1001) },
+      })
+      assert.isNull(yield* evaluateValue('result.?link.orValue("")', input))
+      assert.strictEqual(
+        yield* evaluateText('result.?link.url.orValue("none")', input),
+        'none',
+      )
+      assert.isFalse(
+        yield* evaluateCondition(
+          'result.?unset.or(result.flags[?0]).orValue(true)',
+          input,
+        ),
+      )
+      for (const stage of ['.?plan', '[?"plan"]']) {
+        assert.isFalse(
+          yield* evaluateCondition(
+            `task.results${stage}.summary.hasValue()`,
+            input,
+          ),
+        )
+      }
+      const fault = yield* Effect.flip(evaluateValue('result.?link', input))
+      assert.strictEqual(fault.code, 'type_mismatch')
+    }),
+)
+
 describe('a conditional inside a conditional', () => {
   // Each expression with what it gives for the five values, as the same
   // conditional gives it in TypeScript.

@@ -264,6 +264,77 @@ describe('one problem for each expression and result', () => {
   })
 })
 
+test.each([
+  'size("")',
+  '"".size()',
+  'true ? size("") : 1',
+  'result.?count.orValue(1)',
+])('a non-null fallback %s cannot test presence', async (fallback) => {
+  const fields = withFields({ plan: text, count: { type: 'integer' } }, [
+    'plan',
+  ])
+  const files = await changes(
+    fields,
+    planKey(`passes: 'result.?count.orValue(${fallback}) != null'`),
+  )
+  const errors = validateDefinition(files).problems.filter(
+    (p) => p.level === 'error',
+  )
+  expect(errors).toMatchObject([
+    {
+      code: 'type_mismatch',
+      message: expect.stringContaining('can never be null'),
+    },
+  ])
+})
+
+test.each([
+  ['dyn(null)', 0],
+  ['true ? false : dyn(null)', 0],
+  ['result.?blocking.orValue(dyn(null))', 0],
+  ['[false][?1].orValue(dyn(null))', 0],
+  ['result.?blocking.hasValue()', 1],
+  ['result.?blocking.orValue(false)', 1],
+  ['false', 1],
+] as const)(
+  'a null comparison accounts for the fallback %s',
+  async (fallback, errors) => {
+    const fields = withFields({ plan: text, blocking: flag }, ['plan'])
+    const files = await changes(
+      fields,
+      planKey(`passes: 'result.?blocking.orValue(${fallback}) != null'`),
+    )
+    expect(
+      validateDefinition(files)
+        .problems.filter((p) => p.level === 'error')
+        .map((p) => p.code),
+    ).toEqual(errors ? ['type_mismatch'] : [])
+  },
+)
+
+test.each(['[result][?0]', '{"k": result}[?"k"]', '{"k": result}.?k'])(
+  'a selection from %s keeps the following field optional',
+  async (selected) => {
+    const fields = withFields({ plan: text, note: text }, ['plan'])
+    const files = await changes(
+      fields,
+      planKey(`passes: '${selected}.note.orValue("") != ""'`),
+    )
+    expect(found(files)).toEqual([])
+  },
+)
+
+test('an optional step guards that field and later fields, not an earlier field', async () => {
+  const fields = withFields(
+    { plan: text, details: { type: 'object', properties: { note: text } } },
+    ['plan'],
+  )
+  const read = (path: string) =>
+    changes(fields, planKey(`passes: 'result${path}.orValue("") != ""'`))
+  expect(found(await read('.?details.note'))).toEqual([])
+  expect(found(await read('.details[?"note"]'))).toHaveLength(1)
+})
+
 describe('has() of the field is its guard', () => {
   const optional = withFields({ plan: text, blocking: flag, note: text }, [
     'plan',
