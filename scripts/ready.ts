@@ -254,7 +254,7 @@ function report({
   for (const pr of pulls) {
     if (pr.baseRefName === defaultBase) continue
     const closing =
-      /^[ \t]*(?:[-*] )?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/gim
+      /(?:^[ \t]*(?:[-*] )?|[,;.]\s*(?:and[ \t]+)?)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/gim
     for (const [, repo, number] of pr.body.matchAll(closing)) {
       if (repo && repo.toLowerCase() !== name.toLowerCase()) continue
       const claims = claimsByIssue.get(Number(number))
