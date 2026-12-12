@@ -455,6 +455,7 @@ it.effect(
           messages: [],
           joined: [],
           keys: [],
+          interrupts: 0,
           ended: false,
         },
       ])
@@ -480,6 +481,7 @@ it.effect(
           messages: ['go'],
           joined: [],
           keys: ['k'],
+          interrupts: 0,
           ended: true,
         },
       ])
