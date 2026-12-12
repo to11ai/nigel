@@ -61,7 +61,8 @@ export const runCommand = Effect.fn('runner.runCommand')(
       {
         stdout: drain('out'),
         stderr: drain('error'),
-        stdin: Stream.run(Stream.empty, process.stdin),
+        // A provider can close input before it reports that the command never started.
+        stdin: Effect.result(Stream.run(Stream.empty, process.stdin)),
         end: Effect.ensuring(
           Effect.timeoutOption(process.end, timeoutMs),
           Scope.close(scope, Exit.void),
@@ -73,7 +74,13 @@ export const runCommand = Effect.fn('runner.runCommand')(
       Effect.catchTag(['SandboxError', 'SandboxFileError'], () => Effect.void),
     )
     if (!result) return 'lost' as const
-    return Option.isNone(result.end) ? ('timeout' as const) : result.end.value
+    if (Option.isNone(result.end)) return 'timeout' as const
+    if (
+      Result.isFailure(result.stdin) &&
+      result.end.value.kind !== 'not_started'
+    )
+      return 'lost' as const
+    return result.end.value
   },
   Effect.scoped,
   Effect.catchTag(['SandboxError', 'SandboxFileError'], (error) =>

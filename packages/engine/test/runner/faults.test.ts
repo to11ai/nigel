@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Stream } from 'effect'
+import { Deferred, Effect, Sink, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
@@ -457,6 +457,60 @@ for (const loss of ['sandbox loss', 'command pipe failure'])
       }),
     ),
   )
+
+it.effect('a closed input does not hide a command that never started', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(`process:
+  start: publish
+  stages:
+    publish:
+      run: publish
+      environment: docker-node
+`)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      yield* runWithFakes([], {
+        answer: (name) =>
+          name === 'publish'
+            ? { takes: 100, end: { kind: 'not_started', detail: 'no pipes' } }
+            : {},
+        provider: (fake) => ({
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (sandbox) => ({
+              ...sandbox,
+              spawn: (command, options) =>
+                Effect.map(sandbox.spawn(command, options), (process) =>
+                  command[2] === 'publish'
+                    ? {
+                        ...process,
+                        stdin: Sink.fail(
+                          new SandboxError({
+                            reason: 'ended',
+                            message: 'closed input',
+                            cause: undefined,
+                          }),
+                        ),
+                      }
+                    : process,
+                ),
+            })),
+        }),
+      })
+      const task = yield* untilTask(
+        id,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+      )
+      assert.strictEqual(task.runs[run]?.state, 'queued')
+      const events = yield* readThread(yield* Database, id)
+      assert.deepInclude(
+        events.find((e) => e.type === 'run.retried')?.payload,
+        { reason: 'could_not_run' },
+      )
+    }),
+  ),
+)
 
 it.effect('a result read denied after exit is not a lost sandbox', () =>
   withStore(() =>
