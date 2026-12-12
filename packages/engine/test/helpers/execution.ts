@@ -60,7 +60,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     secondSend?: Effect.Effect<'not_delivered'>
     ackDelay?: number
     harness?: Partial<Parameters<typeof fakeHarnessAdapter>[0]>
-    adapter?: (fake: HarnessAdapter) => HarnessAdapter
+    adapter?: ((fake: HarnessAdapter) => HarnessAdapter) | null
     provider?: (fake: SandboxProvider) => SandboxProvider
     sandboxCleanup?: Effect.Effect<void>
     connected?: Effect.Effect<void>
@@ -128,27 +128,31 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
     Effect.provideService(
       HarnessAdapters,
-      yield* HarnessAdapters.fromList([
-        options.adapter?.(adapter) ?? {
-          ...adapter,
-          capabilities: { ...adapter.capabilities, backgroundList },
-          ...(skillsFolder !== undefined && { skillsFolder }),
-          start: (spec) =>
-            Effect.map(adapter.start(spec), (session) => {
-              let sends = 0
-              return {
-                ...session,
-                send: (text, key) => {
-                  if (++sends !== 2) return session.send(text, key)
-                  if (secondSend) return secondSend
-                  return Effect.tap(session.send(text, key), () =>
-                    ackDelay ? Effect.sleep(ackDelay) : Effect.void,
-                  )
-                },
-              }
-            }),
-        },
-      ]),
+      yield* HarnessAdapters.fromList(
+        options.adapter === null
+          ? []
+          : [
+              options.adapter?.(adapter) ?? {
+                ...adapter,
+                capabilities: { ...adapter.capabilities, backgroundList },
+                ...(skillsFolder !== undefined && { skillsFolder }),
+                start: (spec) =>
+                  Effect.map(adapter.start(spec), (session) => {
+                    let sends = 0
+                    return {
+                      ...session,
+                      send: (text, key) => {
+                        if (++sends !== 2) return session.send(text, key)
+                        if (secondSend) return secondSend
+                        return Effect.tap(session.send(text, key), () =>
+                          ackDelay ? Effect.sleep(ackDelay) : Effect.void,
+                        )
+                      },
+                    }
+                  }),
+              },
+            ],
+      ),
     ),
     Effect.provideService(
       SandboxProviders,

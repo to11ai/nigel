@@ -30,9 +30,9 @@ import type { FailureReason } from '../runs/reasons.ts'
 import type { ToolCall } from '../runs/tool-call.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
+import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
 import { Secrets } from './secrets.ts'
-import { runCommand } from './setup.ts'
 import {
   harnessNotice,
   maskerOf,
@@ -165,7 +165,7 @@ type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
-  spec: Claimed['spec'],
+  claim: Claimed['spec'],
   { PATH, LANG, TERM }: BaseEnvironment,
 ) {
   const { run, attempt } = held
@@ -179,18 +179,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       key: `${key}:batch:${++batches}`,
       events,
     })
-  if (spec.kind === 'action') {
-    yield* append(
-      harnessNotice(maskerOf([]), 'This runner runs no action yet.'),
-    )
-    return failed('could_not_run')
-  }
   const secrets = yield* Secrets
-  const agent = new Set(spec.secrets)
-  if (spec.harness.auth !== undefined) agent.add(spec.harness.auth)
+  const runSecrets = new Set(claim.secrets)
+  if (claim.kind === 'agent' && claim.harness.auth !== undefined)
+    runSecrets.add(claim.harness.auth)
   const values = new Map<string, string>()
   let missing: string | undefined
-  for (const name of new Set([...spec.environment.secrets, ...agent])) {
+  for (const name of new Set([...claim.environment.secrets, ...runSecrets])) {
     const value = yield* secrets.get(name)
     if (value === undefined) missing ??= name
     else values.set(name, value)
@@ -217,14 +212,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
     })
   const work = Effect.gen(function* () {
-    const adapter = yield* (yield* HarnessAdapters).get(spec.harness.type)
-    if (spec.delegation && !adapter.capabilities.subAgents)
+    const target =
+      claim.kind === 'action'
+        ? claim
+        : {
+            ...claim,
+            adapter: yield* (yield* HarnessAdapters).get(claim.harness.type),
+          }
+    if (
+      target.kind === 'agent' &&
+      target.delegation &&
+      !target.adapter.capabilities.subAgents
+    )
       return yield* fault('The harness cannot delegate to sub-agents.')
     const provider = yield* (yield* SandboxProviders).get(
-      spec.environment.provider,
+      claim.environment.provider,
     )
-    const server = yield* ToolServer
-    const { image } = spec.environment
+    const { image } = claim.environment
     const sandbox = yield* provider.create(
       {
         id: `${run}-${attempt}`,
@@ -241,7 +245,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       Queue.offerUnsafe(changed, undefined)
     }
     const variables = Object.fromEntries(
-      spec.variables.map(({ name, value }) => [name, value]),
+      claim.variables.map(({ name, value }) => [name, value]),
     )
     const env = (names: ReadonlySet<string>) => ({
       PATH,
@@ -256,7 +260,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let calls = 0
     let messages = 0
     const pending: SafeEvent[] = []
-    const submissions = new Set<ToolCall>()
+    let submission: ToolCall | undefined
     // A tool call and the end must wait for an append already in flight.
     const lock = yield* Semaphore.make(1)
     const closing = yield* Deferred.make<void>()
@@ -290,28 +294,73 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           yield* expired === 'limit' ? drain : flush
       }
     }, lock.withPermit)
-    const prepare = Effect.gen(function* () {
+    let lossReason: FailureReason = 'could_not_run'
+    let actionEnd: ReportedOutcome | undefined
+    const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         const environment = env(
-          new Set(phase === 'setup' ? spec.environment.secrets : []),
+          new Set(phase === 'setup' ? claim.environment.secrets : []),
         )
-        for (const command of spec.environment[phase]) {
-          const failure = yield* runCommand(
+        for (const command of claim.environment[phase]) {
+          const end = yield* runCommand(
             sandbox,
             environment,
             phase,
             command,
+            defaults.runner.setupMs,
             masker,
             enqueue,
           )
-          if (failure) return failure
+          if (end === 'timeout') return failed('setup_timeout')
+          if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
+            return failed('setup_failed')
         }
       }
       held.ready = yield* Clock.currentTimeMillis
+      if (target.kind === 'agent') return target
+      const path = `${sandbox.temp}/result.json`
+      const created = yield* Effect.result(
+        sandbox.writeFile(path, new Uint8Array()),
+      )
+      if (Result.isFailure(created)) {
+        if (created.failure.reason === 'ended') return yield* created.failure
+        yield* enqueue(
+          harnessNotice(
+            masker,
+            `Could not create result file: ${created.failure.message}`,
+          ).slice(0, 1),
+        )
+        return failed('could_not_run')
+      }
+      // A loss can race the spawn reply, even after the command changed something.
+      if (!target.repeatable) lossReason = 'outcome_unknown'
+      const end = yield* runCommand(
+        sandbox,
+        { ...env(runSecrets), NIGEL_RESULT_FILE: path },
+        'action',
+        target.command,
+        target.timeLimitMs,
+        masker,
+        enqueue,
+      )
+      if (end === 'timeout') return failed('timeout')
+      if (end === 'lost') return failed(lossReason)
+      if (end?.kind === 'signaled') return failed('outcome_unknown')
+      if (end?.kind !== 'exited') return failed('could_not_run')
+      const result = { ok: end.code === 0, exit_code: end.code }
+      const read = yield* readResult(sandbox, path, masker)
+      actionEnd =
+        read === 'invalid' && result.ok
+          ? failed('result_invalid')
+          : {
+              state: 'succeeded',
+              result: read === 'invalid' ? result : { ...read, ...result },
+            }
+      return actionEnd
     })
     const drive = Effect.gen(function* () {
-      const failure = yield* Effect.raceFirst(
-        Effect.tap(prepare, () => lock.withPermit(flush)),
+      const spec = yield* Effect.raceFirst(
+        Effect.tap(commands, () => lock.withPermit(flush)),
         Effect.forever(
           Effect.andThen(
             Effect.sleep(defaults.runner.batchMs),
@@ -319,7 +368,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           ),
         ),
       )
-      if (failure) return failed(failure)
+      if ('state' in spec) return spec
+      const { adapter } = spec
+      const server = yield* ToolServer
       const folder = adapter.skillsFolder ?? 'skills'
       for (const skill of spec.skills) {
         for (const path of [folder, skill.name, ...Object.keys(skill.files)]) {
@@ -331,6 +382,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const paths: string[] = []
       const time = yield* Clock.Clock
       let resultUntil = Infinity
+      // Admit one submission even when an earlier batch holds the append lock.
+      const resultSlot = yield* Semaphore.make(1)
       const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
         yield* flush
         if (expired || (yield* Deferred.isDone(closing)))
@@ -339,7 +392,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           api.callTool(input),
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
-        submissions.delete(input)
+        if (input.tool === 'submit_result') submission = undefined
         if (input.tool === 'submit_result' && reply.ok) {
           kept = true
           resultUntil =
@@ -381,15 +434,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               arguments: safe.success.arguments,
             }
             if (tool !== 'submit_result') return yield* dispatch(input)
-            submissions.add(input)
+            submission = input
             return yield* dispatch(input).pipe(
               Effect.onInterrupt(() =>
                 Effect.sync(() => {
-                  if (!expired) submissions.delete(input)
+                  if (!expired) submission = undefined
                 }),
               ),
             )
           },
+          (call, tool) =>
+            tool === 'submit_result' ? resultSlot.withPermit(call) : call,
           (call) =>
             Effect.tap(call, () =>
               asked || kept ? stopReminder : Effect.void,
@@ -422,7 +477,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             instructions: spec.instructions,
             delegation: spec.delegation,
             ...(model !== undefined && { model }),
-            env: env(agent),
+            env: env(runSecrets),
             tools,
           },
           abandoned('session'),
@@ -822,7 +877,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // Subscribe before spawning. Give an already signalled loss priority over
     // the command exit or harness fault it caused.
     const result = yield* Effect.raceFirst(
-      Effect.map(sandbox.ended, (end) => ({ state: 'lost' as const, end })),
+      Effect.map(
+        sandbox.ended,
+        (end) => actionEnd ?? { state: 'lost' as const, end },
+      ),
       Effect.ensuring(drive, Effect.yieldNow),
     ).pipe(
       Effect.catchTag(
@@ -836,12 +894,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     if (expired === 'limit') yield* Scope.close(sessionScope, Exit.void)
     yield* lock.withPermit(drain)
     // A submission may have committed before the interrupt cancelled its
-    // caller. Reuse the original id for every unanswered submission.
-    if (expired === 'limit') {
-      for (const input of submissions) {
-        if ((yield* api.callTool(input)).ok) kept = true
-      }
-    }
+    // caller. Reuse its original id to get the same reply.
+    if (
+      expired === 'limit' &&
+      submission &&
+      (yield* api.callTool(submission)).ok
+    )
+      kept = true
     const omitted = messages - defaults.runs.messages
     if (omitted > 0)
       yield* notice(
@@ -854,7 +913,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
         return yield* fault(`Could not install skills: ${result.message}`)
       if (result._tag === 'SandboxError')
-        return yield* fault(`Sandbox ended: ${result.message}`)
+        return yield* fault(`Sandbox ended: ${result.message}`, lossReason)
       return yield* fault(
         `Harness: ${result.message}`,
         result.reason === 'protocol' ? 'harness_protocol' : 'could_not_run',
@@ -863,6 +922,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     if (result.state === 'lost')
       return yield* fault(
         `Sandbox ended: ${result.end.reason}. ${result.end.detail ?? ''}`,
+        lossReason,
       )
     return result
   })

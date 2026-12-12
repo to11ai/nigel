@@ -312,6 +312,50 @@ it.effect(
     ),
 )
 
+it.effect(
+  'expiry retries only the admitted call when submissions overlap',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { run, end } = yield* plan()
+        const api = yield* inProcess
+        const ids: string[] = []
+        yield* runWithFakes([submit('ready')], {
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              fake.start({
+                ...spec,
+                tools: {
+                  ...spec.tools,
+                  call: (name, args) =>
+                    Effect.all(
+                      [
+                        spec.tools.call(name, args),
+                        spec.tools.call(name, { result: {} }),
+                      ],
+                      { concurrency: 'unbounded' },
+                    ).pipe(Effect.map(([reply]) => reply)),
+                },
+              }),
+          }),
+          overrides: {
+            callTool: (input) => {
+              ids.push(input.id)
+              return ids.length === 1 ? Effect.never : api.callTool(input)
+            },
+          },
+        })
+        assert.deepInclude((yield* end).runs[run], {
+          state: 'succeeded',
+          result: { plan: 'ready' },
+        })
+        assert.lengthOf(ids, 2)
+        assert.strictEqual(ids[0], ids[1])
+      }),
+    ),
+)
+
 for (const when of ['before', 'after'] as const)
   it.effect(
     `expiry ${when} the result commits repeats the unanswered call once with its id`,

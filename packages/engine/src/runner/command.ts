@@ -1,0 +1,89 @@
+import { Effect, Exit, Option, Result, Scope, Stream } from 'effect'
+import type { Sandbox } from '../sandbox/types.ts'
+import { defaults } from '../store/defaults.ts'
+import type { RunnerCalls } from './api.ts'
+import { type Masker, outputStream, type SafeEvent, safeJson } from './step.ts'
+
+export const readResult = Effect.fn('runner.readResult')(function* (
+  sandbox: Sandbox,
+  path: string,
+  masker: Masker,
+) {
+  const read = yield* Effect.result(
+    sandbox.readFile(path, defaults.run.resultBytes),
+  )
+  if (Result.isFailure(read)) {
+    if (read.failure.reason === 'ended') return yield* read.failure
+    if (read.failure.reason === 'not_found') return {}
+    return 'invalid' as const
+  }
+  const text = new TextDecoder().decode(read.success).trim()
+  if (!text) return {}
+  const file = Result.flatMap(
+    Result.try((): unknown => JSON.parse(text)),
+    (value) => safeJson(masker, value),
+  )
+  return Result.isFailure(file) ? ('invalid' as const) : { file: file.success }
+})
+
+export const runCommand = Effect.fn('runner.runCommand')(
+  function* (
+    sandbox: Sandbox,
+    env: Readonly<Record<string, string>>,
+    phase: 'setup' | 'start' | 'action',
+    command: string,
+    timeoutMs: number,
+    masker: Masker,
+    enqueue: (
+      events: ReadonlyArray<SafeEvent>,
+    ) => Effect.Effect<void, Effect.Error<ReturnType<RunnerCalls['append']>>>,
+  ) {
+    const scope = yield* Scope.fork(yield* Effect.scope)
+    const process = yield* Scope.provide(scope)(
+      sandbox.spawn(['/bin/sh', '-c', command], {
+        env,
+        cwd: sandbox.workspace,
+      }),
+    )
+    const drain = Effect.fnUntraced(function* (stream: 'out' | 'error') {
+      const output = outputStream(
+        masker,
+        phase === 'action' ? { command, stream } : { command, phase, stream },
+      )
+      yield* Stream.runForEach(
+        stream === 'out' ? process.stdout : process.stderr,
+        (bytes) => enqueue(output.read(bytes)),
+      )
+      yield* enqueue(output.end())
+    })
+    // Descendants can keep the pipes open. Stop them on exit, before waiting for EOF.
+    const result = yield* Effect.all(
+      {
+        stdout: drain('out'),
+        stderr: drain('error'),
+        // A provider can close input before it reports that the command never started.
+        stdin: Effect.result(Stream.run(Stream.empty, process.stdin)),
+        end: Effect.ensuring(
+          Effect.timeoutOption(process.end, timeoutMs),
+          Scope.close(scope, Exit.void),
+        ),
+      },
+      { concurrency: 'unbounded' },
+    ).pipe(
+      // Once spawned, 'ended' can mean just a closed command pipe.
+      Effect.catchTag(['SandboxError', 'SandboxFileError'], () => Effect.void),
+    )
+    if (!result) return 'lost' as const
+    if (Option.isNone(result.end)) return 'timeout' as const
+    if (
+      Result.isFailure(result.stdin) &&
+      result.end.value.kind !== 'not_started'
+    )
+      return 'lost' as const
+    return result.end.value
+  },
+  Effect.scoped,
+  Effect.catchTag(['SandboxError', 'SandboxFileError'], (error) =>
+    error.reason === 'ended' ? Effect.fail(error) : Effect.void,
+  ),
+)

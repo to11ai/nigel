@@ -1278,36 +1278,159 @@ it.effect(
     ),
 )
 
-it.effect(
-  'explains why an action could not run before reporting the failure',
-  () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const { project } = yield* applyProcess(`process:
+const action = `process:
   start: check
   stages:
     check:
       run: npm test
       environment: docker-node
-`)
+      secrets: [ACCESS]
+      env: { NIGEL_RESULT_FILE: ignored }
+`
+
+it.effect('an action needs its secret before opening a sandbox', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(action)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sandboxes } = yield* runWithFakes([], { adapter: null })
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.runs[run]?.reason, 'secret_missing')
+      assert.deepStrictEqual(
+        (yield* eventsOf(id)).find((e) => e.type === 'harness.notice')?.payload,
+        { text: 'Missing secret: ACCESS' },
+      )
+      assert.isEmpty(sandboxes)
+    }),
+  ),
+)
+
+it.effect(
+  'an action streams masked output without an adapter and reads its own file after exit',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles({
+          ...withProcess(yield* fixtureFiles, action),
+          'environments/docker-node.yaml': `sandbox: docker
+secrets: [INSTALL]
+setup: [prepare]
+start: [fetch]`,
+        })
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { sandboxes } = yield* runWithFakes([])
-        yield* untilTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+        const { sandboxes, beats } = yield* runWithFakes([], {
+          adapter: null,
+          secrets: [
+            ['INSTALL', 'setup-value'],
+            ['ACCESS', 'action-value'],
+          ],
+          answer: (command) =>
+            command === 'npm test'
+              ? {
+                  takes: 4000,
+                  stderr: ['action-', 'value\n'],
+                  result: { ok: false, exit_code: 7, note: 'action-value' },
+                }
+              : { stdout: [command] },
+        })
+        yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
+        const box = sandboxes[0]
+        assert.isDefined(box)
+        const [setup, start, check] = box.commands
+        const root = `/fake/${run}-1`
+        const path = check?.env.NIGEL_RESULT_FILE
+        assert.isDefined(path)
+        assert.isTrue(path.startsWith(`${root}/temp/`))
+        assert.strictEqual(box.files.get(path)?.length, 0)
+        assert.strictEqual(setup?.env.INSTALL, 'setup-value')
+        assert.isUndefined(setup?.env.ACCESS)
+        assert.isUndefined(start?.env.INSTALL)
+        assert.isUndefined(start?.env.ACCESS)
+        assert.deepStrictEqual(check, {
+          command: ['/bin/sh', '-c', 'npm test'],
+          cwd: `${root}/workspace`,
+          input: [],
+          env: {
+            ...start?.env,
+            ACCESS: 'action-value',
+            NIGEL_RESULT_FILE: path,
+          },
+        })
+        yield* untilTask(id, () =>
+          beats.some((b) =>
+            b.attempts.some((a) => a.run === run && a.activeMs > 0),
+          ),
         )
-        const events = yield* eventsOf(id)
-        const retry = events.findIndex((e) => e.type === 'run.retried')
-        assert.deepInclude(events[retry]?.payload, {
-          reason: 'could_not_run',
-          active_ms: 0,
+        assert.isFalse(box.ended)
+        assert.deepStrictEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type.endsWith('.output'))
+            .map((e) => e.payload),
+          [
+            {
+              command: 'prepare',
+              phase: 'setup',
+              stream: 'out',
+              text: 'prepare',
+            },
+            { command: 'fetch', phase: 'start', stream: 'out', text: 'fetch' },
+            { command: 'npm test', stream: 'error', text: '***\n' },
+          ],
+        )
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(task.runs[run]?.result, {
+          ok: true,
+          exit_code: 0,
+          note: '***',
         })
-        assert.deepStrictEqual(events[retry - 1], {
-          type: 'harness.notice',
-          payload: { text: 'This runner runs no action yet.' },
+        assert.isTrue(box.ended)
+      }),
+    ),
+)
+
+it.effect(
+  'a failed check ends the round and the next implementation passes',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: build
+  stages:
+    build:
+      loop:
+        stages:
+          implement:
+            agent: planner
+            prompt: Implement the plan.
+          check:
+            needs: implement
+            run: npm test
+            environment: docker-node
+`)
+        const { id } = yield* createTask(newTask(project))
+        let checks = 0
+        const { sessions } = yield* runWithFakes([submit], {
+          answer: (command) =>
+            command === 'npm test'
+              ? {
+                  end: { kind: 'exited', code: ++checks === 1 ? 1 : 0 },
+                  stdout: ['{"ok":true,"ignored":1}'],
+                }
+              : {},
         })
-        assert.isEmpty(sandboxes)
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions, 2)
+        assert.deepStrictEqual(
+          Object.values(task.runs).map((r) => [r.stage, r.state, r.result]),
+          [
+            ['implement', 'succeeded', {}],
+            ['check', 'succeeded', { ok: false, exit_code: 1 }],
+            ['implement', 'succeeded', {}],
+            ['check', 'succeeded', { ok: true, exit_code: 0 }],
+          ],
+        )
       }),
     ),
 )
