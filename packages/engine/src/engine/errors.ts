@@ -41,7 +41,7 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
 
 /**
  * A redirect that the engine refuses: `no_live_run` when no agent of the
- * task is running. Nothing was written.
+ * task is running, waiting or paused. Nothing was written.
  */
 export class RedirectRefusedError extends Schema.TaggedError<RedirectRefusedError>()(
   'RedirectRefusedError',

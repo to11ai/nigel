@@ -7,7 +7,7 @@ import { engine } from './enter.ts'
 
 // Why sort: an update returns its rows in no fixed order. The thread
 // names questions in the order in which the agent asked them.
-const endQuestions = Effect.fnUntraced(function* (
+export const endQuestions = Effect.fnUntraced(function* (
   context: TaskContext,
   state: 'closed' | 'skipped',
   actor: Actor,
@@ -16,10 +16,15 @@ const endQuestions = Effect.fnUntraced(function* (
   const rows = yield* context.tx.query(
     `update questions set state = $2, closed_by = $3
       where task = $1 and state = 'open' and ($4::text is null or run = $4)
-      returning number`,
+      returning number, asked`,
     [context.task.id, state, JSON.stringify(actor), run ?? null],
   )
-  return rows.map((row) => Number(row.number)).sort((a, b) => a - b)
+  return rows
+    .map((row) => ({
+      number: Number(row.number),
+      asked: row.asked as ReadonlyArray<string> | null,
+    }))
+    .sort((a, b) => a.number - b.number)
 })
 
 /** The move or cancel itself names the questions it closed. */
@@ -28,7 +33,9 @@ export const closeQuestions = Effect.fnUntraced(function* (
   actor: Actor,
 ) {
   const questions = yield* endQuestions(context, 'closed', actor)
-  return questions.length === 0 ? {} : { questions }
+  return questions.length === 0
+    ? {}
+    : { questions: questions.map((q) => q.number) }
 })
 
 /**
@@ -42,7 +49,7 @@ export const skipRunQuestions = Effect.fnUntraced(function* (
 ) {
   const questions = yield* endQuestions(context, 'skipped', engine, run)
   if (questions.length === 0) return
-  for (const number of questions) {
+  for (const { number } of questions) {
     yield* context.append({
       type: 'question.skipped',
       payload: { number, reason },
