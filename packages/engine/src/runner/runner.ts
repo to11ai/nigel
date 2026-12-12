@@ -317,6 +317,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let expired = false
       let idleUntil: number | undefined
       let reminder: 'due' | number | undefined
+      let delivered = 0
+      let stopReminder: Effect.Effect<void> = Effect.void
       const working = () => {
         idleUntil = undefined
         if (reminder === 'due') reminder = undefined
@@ -351,6 +353,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return reply
           },
           lock.withPermit,
+          (call) =>
+            Effect.tap(call, () =>
+              asked || kept ? stopReminder : Effect.void,
+            ),
           // A call already waits for its reply while queued behind a flush.
           (call) =>
             Effect.acquireUseRelease(
@@ -443,16 +449,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           yield* Queue.take(held.wake)
           if (reminder === 'due') {
             if (asked || kept) continue
-            const sending = send(resultReminder(spec.result))
-            const number = sends
+            // Withdrawn messages consume a key but never count as delivered.
+            const number = delivered + 1
             reminder = number
-            const way = yield* sending.pipe(
-              Effect.timeoutOrElse({
-                duration: defaults.runner.reminderMs,
-                orElse: () => Effect.succeed('not_delivered' as const),
-              }),
+            const sending = yield* Effect.forkChild(
+              send(resultReminder(spec.result)).pipe(
+                Effect.timeoutOrElse({
+                  duration: defaults.runner.reminderMs,
+                  orElse: () => Effect.succeed('not_delivered' as const),
+                }),
+              ),
+              { startImmediately: true },
             )
-            if (recorded < number && reminder === number) {
+            stopReminder = Fiber.interrupt(sending)
+            yield* Fiber.await(sending)
+            stopReminder = Effect.void
+            if (!asked && !kept && recorded < number && reminder === number) {
+              const way = yield* Fiber.join(sending)
               if (way === 'not_delivered')
                 return yield* lock.withPermit(
                   Effect.andThen(
@@ -512,6 +525,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (
             event.type === 'turn_end' &&
             event.reason === 'end' &&
+            !kept &&
+            !asked &&
             typeof reminder === 'number' &&
             event.delivered < reminder
           )
@@ -527,8 +542,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           if (event.type === 'turn_end') {
             clock.idle()
-            if (typeof reminder === 'number' && event.delivered >= reminder)
+            delivered = event.delivered
+            if (typeof reminder === 'number' && event.delivered >= reminder) {
               yield* recordReminder(reminder)
+              yield* stopReminder
+            }
             // A prompted end proves the answer arrived. Only a terminal end
             // waits for its delivery method; a restart may already be working.
             if (delivery && !event.unprompted) {

@@ -72,6 +72,7 @@ interface Session {
 ```
 
 - **One way to send.** `send` returns when the agent has the message. It says whether the message joined the running turn or started the next one, and the engine records that in the thread and tells the sender. An adapter without `injectMidTurn` holds a message that arrives while the agent works and sends it when the session is idle. The `key` names the message, so a `send` that is repeated after a lost reply does not reach the agent twice.
+- Interrupting a `send` withdraws a message the adapter still holds. A message the agent already received stays delivered. **Why.** A turn can ask a question or hand in a result while a reminder waits in the queue.
 - **Why one method.** With one method for the next turn and one for the running turn, the engine had to know whether a turn runs before it called, and a turn can end between the check and the call.
 - **State.** A session reports that the agent works, that it waits for a decision, or that it is idle. With idle it gives the reason why the work stopped and what still runs in the background. It marks a turn end `unprompted` when the turn started by itself and took no message. **Why.** That turn can end ahead of a queued send. The runner must distinguish it from a short reply that ends before the sender sees the receipt.
 - Each `turn_end` gives `delivered`, the number of distinct message keys the agent had received in the session when the turn ended. **Why.** The runner can read the end of a turn after the harness has already delivered a queued reminder for the next one.

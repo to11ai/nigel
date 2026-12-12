@@ -285,6 +285,11 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
             const incoming = yield* Queue.take(pending)
             if (broken) return
             if (incoming !== 'finished') {
+              if (
+                'message' in incoming &&
+                Deferred.isDoneUnsafe(incoming.answer)
+              )
+                continue
               if (running && options.injectMidTurn && 'message' in incoming) {
                 unprompted = false
                 messages.push(incoming.message)
@@ -300,7 +305,13 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               waiting.push(incoming)
             }
             if (running) continue
-            const next = waiting.shift()
+            let next = waiting.shift()
+            while (
+              next &&
+              'message' in next &&
+              Deferred.isDoneUnsafe(next.answer)
+            )
+              next = waiting.shift()
             if (!next) continue
             unprompted = 'steps' in next
             if ('message' in next) {
@@ -334,7 +345,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           const answer: Answer = Deferred.makeUnsafe()
           answers.set(key, answer)
           Queue.offerUnsafe(pending, { message, key, answer })
-          return yield* Deferred.await(answer)
+          return yield* Deferred.await(answer).pipe(
+            Effect.onInterrupt(() => Deferred.succeed(answer, 'not_delivered')),
+          )
         }),
         interrupt: () =>
           Effect.suspend(() => {

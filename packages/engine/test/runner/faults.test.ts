@@ -505,6 +505,49 @@ it.effect(
     ),
 )
 
+it.effect('a confirmed reminder survives a late receipt failure', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { ended } = yield* queued
+      yield* runWithFakes(
+        (turn) =>
+          turn === 1
+            ? []
+            : [
+                { type: 'idle', background: ['build'], after: 2000 },
+                { type: 'stop', reason: 'quota' },
+              ],
+        {
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                send: (message, key) =>
+                  key.endsWith(':1')
+                    ? session.send(message, key)
+                    : Effect.andThen(
+                        session.send(message, key),
+                        Effect.delay(
+                          Effect.fail(
+                            new HarnessError({
+                              reason: 'protocol',
+                              message: 'late failure',
+                              cause: undefined,
+                            }),
+                          ),
+                          1000,
+                        ),
+                      ),
+              })),
+          }),
+        },
+      )
+      assert.match((yield* ended('quota')).join(), /Sent a reminder/)
+    }),
+  ),
+)
+
 it.effect('a reminder can end before either send receipt arrives', () =>
   withStore(() =>
     Effect.gen(function* () {

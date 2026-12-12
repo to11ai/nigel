@@ -272,6 +272,63 @@ it.effect('a trailing notice leaves the original idle deadline in place', () =>
   ),
 )
 
+it.effect(
+  'a result ahead of a queued reminder finishes at its own turn end',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const { sessions } = yield* runWithFakes((turn) =>
+          turn === 1
+            ? [
+                { type: 'idle', background: ['build'], after: '5 minutes' },
+                { type: 'wait', duration: '6 minutes' },
+                submit,
+              ]
+            : [{ type: 'hang' }],
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('10 minutes')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* TestClock.adjust('1 minute')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.isTrue(sessions[0]?.ended)
+      }),
+    ),
+)
+
+it.effect(
+  'a question ahead of a queued reminder starts the warm wait instead',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: '5 minutes' },
+                  { type: 'wait', duration: '6 minutes' },
+                  {
+                    type: 'call',
+                    name: 'ask',
+                    args: { questions: [{ text: 'Which port?' }] },
+                  },
+                ]
+              : [{ type: 'hang' }],
+          { warmPeriod: 3000 },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('11 minutes')
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      }),
+    ),
+)
+
 it.effect('the end before a queued reminder cannot fail its turn', () =>
   withStore(() =>
     Effect.gen(function* () {
