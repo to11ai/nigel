@@ -2,12 +2,7 @@ import { Clock, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
-import {
-  inProcess,
-  type LostAnswer,
-  losing,
-  RunnerApi,
-} from '../../src/runner/api.ts'
+import { inProcess, RunnerApi, type RunnerForm } from '../../src/runner/api.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
@@ -21,11 +16,13 @@ export const runWithFakes = Effect.fnUntraced(function* (
     | ReadonlyArray<Step>
     | Parameters<typeof fakeHarnessAdapter>[0]['script'],
   places?: number,
+  overrides?: Partial<RunnerForm>,
+  cleanup?: Effect.Effect<void>,
   warmPeriod?: number,
-  lost: ReadonlyArray<LostAnswer> = [],
 ) {
   const adapter = yield* fakeHarnessAdapter({
     name: 'claude-code',
+    ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
     script: typeof steps === 'function' ? steps : () => steps,
   })
@@ -33,7 +30,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     name: 'docker',
     ...(warmPeriod !== undefined && { warmPeriod }),
   })
-  const form = yield* losing(yield* inProcess, lost)
+  const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
   yield* startRunner('runner-1', places).pipe(

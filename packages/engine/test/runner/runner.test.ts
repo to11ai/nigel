@@ -1,18 +1,22 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Logger } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
-import { cancelTask } from '../../src/engine/move.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
+import { inProcess, losing } from '../../src/runner/api.ts'
+import type { AttemptOver } from '../../src/runs/confirm.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import {
   applyProcess,
+  chain,
   eventsOf,
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { passing } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const plan = `process:
@@ -28,6 +32,191 @@ const submit = {
   name: 'submit_result',
   args: { result: {} },
 } as const
+
+it.effect(
+  'a refused tool call fails toward the adapter and frees the place before another heartbeat',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [{ type: 'wait', duration: 1500 }, submit],
+          1,
+          {
+            heartbeat: () => Effect.never,
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* cancelTask({ task: id, writer: 'person', actor: alice })
+        yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        assert.deepInclude(sessions[0]?.refusal, {
+          _tag: 'AttemptRefusedError',
+          why: 'ended',
+        })
+        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
+          way: 'confirmed',
+        })
+      }),
+    ),
+)
+
+it.effect(
+  'a lost end reply keeps the first outcome and confirms without charging the retry delay',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const form = yield* losing(yield* inProcess, [
+          { call: 'end', when: 'after' },
+        ])
+        const confirmations: AttemptOver[] = []
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [{ type: 'wait', duration: 1200 }, submit],
+          1,
+          {
+            ...form,
+            confirm: (input) =>
+              Effect.tap(form.confirm(input), (reply) =>
+                Effect.sync(() => {
+                  assert.isFalse(reply.held)
+                  confirmations.push(input)
+                }),
+              ),
+          },
+        )
+        const task = yield* untilTask(id, () => confirmations.length > 0)
+        assert.strictEqual(task.state, 'finished')
+        assert.strictEqual(task.runs[run]?.state, 'succeeded')
+        assert.deepStrictEqual(confirmations, [
+          { run, attempt: 1, activeMs: task.activeMs },
+        ])
+        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        assert.lengthOf(
+          (yield* eventsOf(id)).filter((e) => e.type === 'run.ended'),
+          1,
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'after a lease expires a late heartbeat closes the attempt and logs abandoned cleanup without a notice',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const form = yield* inProcess
+        const online = yield* Deferred.make<void>()
+        const replies: boolean[] = []
+        const logs: unknown[] = []
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          1,
+          {
+            claim: (input) =>
+              replies.length ? Effect.succeed(undefined) : form.claim(input),
+            heartbeat: (input) =>
+              Effect.andThen(Deferred.await(online), form.heartbeat(input)),
+            confirm: (input) =>
+              Effect.tap(form.confirm(input), (reply) =>
+                Effect.sync(() => {
+                  replies.push(reply.held)
+                }),
+              ),
+          },
+          Effect.sleep(16_000),
+        ).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ message }) => {
+                logs.push(message)
+              }),
+            ]),
+          ),
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* passing('65 seconds')
+        const expired = yield* eventsOf(id)
+        assert.strictEqual(expired.at(-1)?.type, 'run.lease_expired')
+        assert.isFalse(sessions[0]?.ended)
+        yield* Deferred.succeed(online, undefined)
+        yield* untilTask(id, () => replies.length > 0)
+        assert.deepStrictEqual(replies, [false])
+        assert.isTrue(sandboxes[0]?.ended)
+        assert.deepStrictEqual(yield* eventsOf(id), expired)
+        assert.deepInclude(logs, [
+          'Attempt cleanup timed out',
+          { run, attempt: 1, resource: 'session' },
+        ])
+        yield* TestClock.adjust(1000)
+        assert.isTrue(sessions[0]?.ended)
+      }),
+    ),
+)
+
+it.effect(
+  'a refused batch after a move ends the waiting run without interrupting and releases the next stage',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [
+            {
+              type: 'call',
+              name: 'ask',
+              args: { questions: [{ text: 'Which port?' }] },
+            },
+            { type: 'wait', duration: 1500 },
+            { type: 'say', text: 'obsolete' },
+            { type: 'hang' },
+          ],
+          1,
+          { heartbeat: () => Effect.never },
+        )
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting')
+        yield* moveTask({
+          task: id,
+          stage: 'implement',
+          writer: 'person',
+          actor: alice,
+        })
+        const task = yield* untilTask(id, (t) =>
+          Object.values(t.runs).some(
+            (r) => r.stage === 'implement' && r.holder === 'runner-1',
+          ),
+        )
+        assert.deepInclude(task.runs[run], { over: true, holder: null })
+        assert.isAtLeast(task.runs[run]?.activeMs ?? 0, 1500)
+        assert.isTrue(sessions[0]?.ended)
+        assert.strictEqual(sessions[0]?.interrupts, 0)
+        assert.isTrue(sandboxes[0]?.ended)
+        const events = yield* eventsOf(id)
+        const over = events.findIndex((e) => e.type === 'run.over')
+        assert.deepInclude(events[over]?.payload, { way: 'confirmed' })
+        assert.isAbove(
+          events.findLastIndex((e) => e.type === 'run.queued'),
+          over,
+        )
+        assert.isFalse(
+          events.some(
+            (e) => e.type === 'agent.message' || e.type === 'harness.notice',
+          ),
+        )
+      }),
+    ),
+)
 
 it.effect(
   'a heartbeat ends a cancelled hanging attempt and frees its place',

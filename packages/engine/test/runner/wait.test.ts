@@ -3,8 +3,10 @@ import { Clock, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
+import { inProcess, losing } from '../../src/runner/api.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
@@ -53,6 +55,39 @@ const submit = {
   name: 'submit_result',
   args: { result: {} },
 } as const
+
+it.effect(
+  'cancelling an idle warm wait closes both scopes and confirms without charging idle time',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting } = yield* asking()
+        const { sessions, sandboxes, beats } = yield* runWithFakes([ask])
+        yield* waiting
+        yield* TestClock.adjust(5000)
+        assert.isFalse(sessions[0]?.ended)
+        yield* cancelTask({ task: id, writer: 'person', actor: alice })
+        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        assert.strictEqual(task.state, 'cancelled')
+        assert.deepInclude(task.runs[run], {
+          state: 'cancelled',
+          holder: null,
+          activeMs: beats.at(-1)?.attempts[0]?.activeMs,
+        })
+        assert.isBelow(task.runs[run]?.activeMs ?? 0, 1000)
+        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        const events = yield* eventsOf(id)
+        assert.deepInclude(events.find((e) => e.type === 'run.over')?.payload, {
+          way: 'confirmed',
+        })
+        assert.notInclude(
+          events.map((e) => e.type),
+          'run.paused',
+        )
+      }),
+    ),
+)
 
 it.effect(
   'repeated answers start only one turn and neither comments nor redirects are confirmed',
@@ -128,15 +163,14 @@ it.effect(
         for (const confirmed of [false, true]) {
           yield* Effect.scoped(
             Effect.gen(function* () {
-              const { id, run, waiting, answer } = yield* asking()
+              const { id, run, waiting, answer } = yield* asking('2s')
               const { sessions } = yield* runWithFakes(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
                 1,
-                1500,
-                [
+                yield* losing(yield* inProcess, [
                   { call: 'heartbeat', when: 'before' },
                   { call: 'heartbeat', when: 'before' },
-                ],
+                ]),
               )
               yield* waiting
               yield* answer
@@ -253,6 +287,8 @@ it.effect.each([
                   { type: 'idle', background: ['build'] },
                 ],
           1,
+          undefined,
+          undefined,
           provider,
         )
         yield* waiting
