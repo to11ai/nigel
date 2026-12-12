@@ -165,6 +165,7 @@ it.effect(
         adapter.start({
           sandbox,
           instructions: '',
+          delegation: false,
           env: {},
           tools: {
             address: '',

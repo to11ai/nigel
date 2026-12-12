@@ -31,6 +31,7 @@ const words: Partial<Record<RunnerInput, string>> = {
   runner: 'the id of the runner',
   providers: 'a provider',
   harnesses: 'a type or a version of a harness',
+  subAgents: 'a harness type qualified for delegation',
   key: 'the key of a batch',
   id: 'the id of a tool call',
   file: 'the digest of a file',

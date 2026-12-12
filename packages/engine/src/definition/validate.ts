@@ -25,14 +25,17 @@ export function validateDefinition(
     // The names of the secrets that the deployment has stored. Each place
     // that names another secret then gets a warning.
     readonly storedSecrets?: ReadonlyArray<string>
+    /** Harness types qualified for native delegation in this deployment. */
+    readonly subAgents?: ReadonlyArray<string> | undefined
   } = {},
 ): ValidatedDefinition {
   const { definition, problems, read } = parseDefinition(files)
   const { storedSecrets } = deployment
+  const subAgents = new Set(deployment.subAgents)
   // A problem of a cross-check gets the position of its key, or of the
   // nearest key above it that the file holds.
   const crossProblems = crossChecks
-    .flatMap((check) => check({ read, storedSecrets }))
+    .flatMap((check) => check({ read, storedSecrets, subAgents }))
     .map((problem) => {
       if (problem.file === undefined || problem.line !== undefined) {
         return problem

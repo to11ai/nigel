@@ -20,6 +20,7 @@ import type {
 import { HarnessError, HarnessStartError } from './types.ts'
 
 export interface SessionRecord {
+  readonly delegation: boolean
   readonly env: Readonly<Record<string, string>>
   readonly config: string
   readonly attempts: ReadonlyArray<{
@@ -81,6 +82,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
     readonly injectMidTurn?: boolean
+    readonly subAgents?: boolean
     readonly delivery?: (
       key: string,
       message: string,
@@ -156,6 +158,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       const entry: { -readonly [K in keyof SessionRecord]: SessionRecord[K] } =
         {
           env: spec.env,
+          delegation: spec.delegation,
           config: spec.sandbox.config,
           attempts,
           messages,
@@ -418,6 +421,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         clientTools: false,
         backgroundList: true,
         compaction: true,
+        subAgents: options.subAgents ?? false,
       },
     } satisfies HarnessAdapter & {
       readonly record: ReadonlyArray<SessionRecord>
