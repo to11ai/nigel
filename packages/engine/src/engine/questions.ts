@@ -328,11 +328,17 @@ const tellAnswers = Effect.fnUntraced(function* (
     if (answered !== undefined) named.push(answered.position)
   }
   yield* tx.query(
-    `insert into steering (task, run, number, kind, text, events)
+    `insert into steering (task, run, number, kind, text, events, questions)
      values ($1, $2,
              (select coalesce(max(number), 0) + 1 from steering
                where run = $2),
-             'answers', $3, $4::bigint[])`,
-    [task.id, run, yield* messageOf(texts), named.sort((a, b) => a - b)],
+             'answers', $3, $4::bigint[], $5)`,
+    [
+      task.id,
+      run,
+      yield* messageOf(texts),
+      named.sort((a, b) => a - b),
+      numbers,
+    ],
   )
 })

@@ -35,6 +35,8 @@ export interface PromptEvent {
 export interface PromptEntry {
   readonly texts: ReadonlyArray<PromptText>
   readonly events: ReadonlyArray<PromptEvent>
+  /** Position of an entry retold from structure alone. */
+  readonly threadLine?: number
   /** An update of an agent, which a prompt above its limit leaves out. */
   readonly update?: true
   /**
@@ -85,6 +87,7 @@ export const promptLimits: PromptLimits = {
 /** A prompt and the cursors of the events whose text it holds. */
 export interface Prompt {
   readonly text: string
+  readonly threadLines: ReadonlyArray<number>
   /** In the order of the thread. */
   readonly events: ReadonlyArray<string>
 }
@@ -418,6 +421,11 @@ const outputEnd = Effect.fnUntraced(function* (
 const recordNone =
   'The follow-ups above are recorded on this task. Record none of them again with `add_follow_up`.'
 
+// The entries common to a prompt and get_task, apart from stage updates.
+const threadTypes = `'gate.answered', 'comment.added', 'redirect.requested',
+                     'question.asked', 'question.answered', 'question.skipped',
+                     'task.moved', 'task.cancelled', 'follow_up.added'`
+
 /**
  * The parts that retell the thread, each left out when it has no entry.
  * `# Memory` holds the current memories of the task that were not removed.
@@ -451,10 +459,7 @@ const threadParts = Effect.fnUntraced(function* (
   const read = yield* structured(
     tx,
     task,
-    `e.type in ('gate.answered', 'comment.added', 'redirect.requested',
-                'memory.recorded',
-                'question.asked', 'question.answered', 'question.skipped',
-                'task.moved', 'task.cancelled', 'follow_up.added')
+    `e.type in (${threadTypes}, 'memory.recorded')
      or (${ofStage} and e.position in (
            select position from (
              select e.position,
@@ -477,6 +482,10 @@ const threadParts = Effect.fnUntraced(function* (
   const older =
     Number(counted?.updates ?? 0) -
     read.filter(({ event }) => event.type === 'update.posted').length
+  return retoldParts(threadEntries(read), older)
+})
+
+function threadEntries(read: ReadonlyArray<Placed>) {
   const removals = new Map(
     read
       .filter(({ event }) => event.type === 'payload.removed')
@@ -520,12 +529,14 @@ const threadParts = Effect.fnUntraced(function* (
     const removed = wasRemoved(event)
     const held = (texts: ReadonlyArray<PromptText>): PromptEntry => ({
       texts,
-      events: removed ? [] : [placedEvent(placed)],
+      ...(removed
+        ? { events: [], threadLine: placed.position }
+        : { events: [placedEvent(placed)] }),
     })
-    // The line of an entry whose payload a removal emptied.
-    const gone = (text: PromptText): PromptEntry => ({
+    const lineOf = (text: PromptText): PromptEntry => ({
       texts: [text],
       events: [],
+      threadLine: placed.position,
     })
     // A line that names the actor of an event of a person. Why the level of
     // the event: its writer can choose the name.
@@ -542,21 +553,21 @@ const threadParts = Effect.fnUntraced(function* (
             ]),
           )
         } else if (removed && noteRemoved(event)) {
-          notes.push(gone(named(`${decided}. (The note was removed.)`)))
+          notes.push(lineOf(named(`${decided}. (The note was removed.)`)))
         }
         break
       }
       case 'comment.added':
         notes.push(
           removed
-            ? gone(named(`(a comment from ${name} was removed)`))
+            ? lineOf(named(`(a comment from ${name} was removed)`))
             : held(retoldComment(name, String(payload.text), event.trust)),
         )
         break
       case 'redirect.requested':
         notes.push(
           removed
-            ? gone(named(`(a redirect from ${name} was removed)`))
+            ? lineOf(named(`(a redirect from ${name} was removed)`))
             : held(retoldRedirect(name, String(payload.text), event.trust)),
         )
         break
@@ -565,7 +576,7 @@ const threadParts = Effect.fnUntraced(function* (
       case 'update.posted':
         notes.push({
           ...(removed
-            ? gone(person(`(an update from ${name} was removed)`))
+            ? lineOf(person(`(an update from ${name} was removed)`))
             : held([
                 person(`Update from ${name}:`),
                 { text: String(payload.text), trust: 'agent' },
@@ -593,10 +604,10 @@ const threadParts = Effect.fnUntraced(function* (
         break
       }
       case 'question.skipped':
-        replies.set(Number(payload.number), {
-          texts: [retoldSkip(event.actor, event.trust)],
-          events: [],
-        })
+        replies.set(
+          Number(payload.number),
+          lineOf(retoldSkip(event.actor, event.trust)),
+        )
         break
       case 'task.moved':
       case 'task.cancelled':
@@ -606,7 +617,7 @@ const threadParts = Effect.fnUntraced(function* (
               ? 'Closed by a move.'
               : 'Closed by a cancel.'
           for (const number of payload.questions) {
-            replies.set(number, { texts: [person(line)], events: [] })
+            replies.set(number, lineOf(person(line)))
           }
         }
         break
@@ -614,7 +625,7 @@ const threadParts = Effect.fnUntraced(function* (
         const stage = String(payload.stage)
         followUps.push(
           removed
-            ? gone(person(`(a follow-up from ${stage} was removed)`))
+            ? lineOf(person(`(a follow-up from ${stage} was removed)`))
             : held([
                 person(`Follow-up from ${stage}:`),
                 {
@@ -627,6 +638,24 @@ const threadParts = Effect.fnUntraced(function* (
       }
     }
   }
+  return {
+    memories,
+    notes,
+    followUps,
+    questions: [...questions].flatMap(([number, question]) => [
+      question,
+      replies.get(number) ?? {
+        texts: [person('(Not answered yet.)')],
+        events: [],
+      },
+    ]),
+  }
+}
+
+function retoldParts(
+  { memories, notes, questions, followUps }: ReturnType<typeof threadEntries>,
+  older: number,
+) {
   return [
     ...(memories.length === 0
       ? []
@@ -640,20 +669,9 @@ const threadParts = Effect.fnUntraced(function* (
             ...(older === 0 ? {} : { olderUpdates: older }),
           },
         ]),
-    ...(questions.size === 0
+    ...(questions.length === 0
       ? []
-      : [
-          {
-            heading: 'Questions and answers',
-            entries: [...questions].flatMap(([number, question]) => [
-              question,
-              replies.get(number) ?? {
-                texts: [person('(Not answered yet.)')],
-                events: [],
-              },
-            ]),
-          },
-        ]),
+      : [{ heading: 'Questions and answers', entries: questions }]),
     ...(followUps.length === 0
       ? []
       : [
@@ -666,6 +684,66 @@ const threadParts = Effect.fnUntraced(function* (
           },
         ]),
   ] satisfies ReadonlyArray<PromptPart>
+}
+
+/** The thread texts of `get_task`, without the marks of a prompt. */
+export const threadOfAttempt = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  run: string,
+  attempt: number,
+) {
+  const specs = yield* structured(
+    tx,
+    task,
+    `e.type = 'run.spec' and e.run = $2 and e.attempt = $3`,
+    [run, attempt],
+  )
+  const spec = specs.find(({ event }) => event.type === 'run.spec')
+  if (!spec) return yield* Effect.die(new Error('the attempt has no run.spec'))
+  const messages = yield* tx.query(
+    `select events, questions from steering
+      where task = $1 and run = $2 and handed_at is not null`,
+    [task, run],
+  )
+  const handed = messages.flatMap((row) => row.events as string[])
+  const told = new Set(messages.flatMap((row) => row.questions as number[]))
+  // Why the attempt on a write: an update from a former attempt of this
+  // same run can be among those that the cut left out.
+  const read = yield* structured(
+    tx,
+    task,
+    `e.type in (${threadTypes}, 'update.posted')
+     and (e.cursor = any($2::text[]) or e.position = any($3::bigint[])
+          or (e.run = $4 and e.attempt = $5 and e.type in
+              ('question.asked', 'follow_up.added', 'update.posted'))
+          or e.position in (select unnest(thread_lines) from runs where id = $4)
+          or (e.position > $6 and (e.type = 'question.skipped' or
+              (e.type = 'question.answered' and e.removed))))`,
+    [membersOf(spec.event).events, handed, run, attempt, spec.position],
+  )
+  // A message lists no position for a skip or an already removed answer.
+  // In the latter case it gave the name at the lowest level as well.
+  const positions = new Set(handed.map(Number))
+  const visible: Placed[] = []
+  for (const placed of read) {
+    const { event, position } = placed
+    if (
+      position > spec.position &&
+      !positions.has(position) &&
+      (event.type === 'question.skipped' || event.type === 'question.answered')
+    ) {
+      if (told.has(Number(membersOf(event).number)))
+        visible.push({ position, event: { ...event, trust: 'external' } })
+    } else visible.push(placed)
+  }
+  const { notes, questions, followUps } = threadEntries(visible)
+  const texts = (entry: PromptEntry) => entry.texts
+  return {
+    notes: notes.flatMap(texts),
+    questions: questions.flatMap(texts),
+    followUps: followUps.flatMap(texts),
+  }
 })
 
 /**
@@ -1131,8 +1209,10 @@ export const promptOf = (
       )
       .join('\n\n')
     const events = new Map<number, string>()
+    const threadLines = new Set<number>()
     for (const { entries } of kept) {
       for (const entry of entries) {
+        if (entry.threadLine !== undefined) threadLines.add(entry.threadLine)
         for (const { position, cursor } of entry.events) {
           events.set(position, cursor)
         }
@@ -1140,6 +1220,7 @@ export const promptOf = (
     }
     return {
       text,
+      threadLines: [...threadLines],
       events: [...events].sort(([a], [b]) => a - b).map(([, cursor]) => cursor),
     }
   })

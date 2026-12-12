@@ -1481,6 +1481,16 @@ describe('the parts that retell the thread', () => {
           yield* remove(ofType('update.posted')[1])
           yield* remove(ofType('follow_up.added')[0])
           yield* remove(ofType('action.output')[2])
+          const readNotes = (attempt: typeof first) =>
+            Effect.gen(function* () {
+              const reply = yield* call(attempt, 'get_task', {})
+              if (!('task' in reply)) return assert.fail('expected the task')
+              return reply.task.thread.notes.map(({ trust, text }) => ({
+                level: trust,
+                text,
+              }))
+            })
+          const removedNotes = yield* readNotes(first)
           yield* passing('1 minute')
           const second = yield* claimed
           assert.deepInclude(second, { run: first.run, attempt: 2 })
@@ -1514,6 +1524,11 @@ describe('the parts that retell the thread', () => {
               { level: 'person', text: '(an update from builder was removed)' },
             ],
           )
+          assert.deepStrictEqual(
+            removedNotes,
+            paragraphsOf(prompt, '# Decisions and notes'),
+          )
+          assert.deepStrictEqual(yield* readNotes(second), removedNotes)
           assert.deepStrictEqual(paragraphsOf(prompt, '# Follow-ups'), [
             { level: 'person', text: '(a follow-up from plan was removed)' },
             { level: 'person', text: 'Follow-up from implement:' },
@@ -2435,6 +2450,15 @@ describe('the questions and answers in a prompt', () => {
             { level: 'person', text: '(This answer was removed.)' },
           ])
           checkEvents(yield* threadOf(task), removed)
+          const reply = yield* call(next, 'get_task', {})
+          if (!('task' in reply)) return assert.fail('expected the task')
+          assert.deepStrictEqual(
+            reply.task.thread.questions.map(({ trust, text }) => ({
+              level: trust,
+              text,
+            })),
+            questionsOf(next),
+          )
         }),
       ),
   )
@@ -2460,6 +2484,32 @@ describe('the questions and answers in a prompt', () => {
           assert.include(textOf(cut), '`get_task` returns it whole')
           assert.deepStrictEqual(questionsOf(cut), whole)
           checkEvents(yield* threadOf(task))
+          const reply = yield* call(cut, 'get_task', {})
+          if (!('task' in reply)) return assert.fail('expected the task')
+          assert.deepStrictEqual(
+            {
+              ...reply.task.thread,
+              questions: reply.task.thread.questions.map(({ trust, text }) => ({
+                level: trust,
+                text,
+              })),
+            },
+            {
+              notes: [
+                { text: 'Comment from alice:', trust: 'person' },
+                { text: 'Keep it small.', trust: 'person' },
+              ],
+              questions: whole,
+              followUps: [
+                { text: 'Follow-up from plan:', trust: 'person' },
+                { text: 'old-router: Drop the old router', trust: 'agent' },
+              ],
+            },
+          )
+          assert.deepStrictEqual(reply.task.results.plan, {
+            trust: 'agent',
+            value: { plan: 'Add GET /health. '.repeat(20) },
+          })
         }),
       ),
   )
