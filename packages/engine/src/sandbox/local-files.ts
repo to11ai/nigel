@@ -164,12 +164,14 @@ export function localFiles(
         yield* transfer(path, source, expectedBytes, (part) =>
           active(fileOperation(path, () => handle.writeFile(part))),
         )
-        yield* active(
+        const name = yield* active(
           fileOperation(path, async () => {
             await handle.close()
-            await rename(temp, await taskDestination(path))
+            return taskDestination(path)
           }),
         )
+        // Honor interruption during close or revalidation before committing.
+        yield* active(fileOperation(path, () => rename(temp, name)))
       }),
     )
   return {

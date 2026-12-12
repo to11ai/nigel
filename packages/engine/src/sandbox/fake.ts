@@ -118,8 +118,7 @@ function fakeFiles(
   const roots = Object.values(paths)
   const folders = new Set(roots)
 
-  // Why walk before simplifying: a link followed by `..` still names a link.
-  const locate = Effect.fnUntraced(function* (path: string) {
+  const active = Effect.gen(function* () {
     if (entry.ended) {
       return yield* new SandboxError({
         reason: 'ended',
@@ -127,6 +126,11 @@ function fakeFiles(
         cause: undefined,
       })
     }
+  })
+
+  // Why walk before simplifying: a link followed by `..` still names a link.
+  const locate = Effect.fnUntraced(function* (path: string) {
+    yield* active
     const absolute = path.startsWith('/') ? path : `${paths.workspace}/${path}`
     const base = roots.find(
       (dir) => absolute === dir || absolute.startsWith(`${dir}/`),
@@ -208,7 +212,9 @@ function fakeFiles(
               yield data.slice(i, i + defaults.fileChunkBytes)
           }
         }
-        return Stream.fromIterable(parts(), { chunkSize: 1 })
+        return Stream.fromIterable(parts(), { chunkSize: 1 }).pipe(
+          Stream.tap(() => active),
+        )
       }),
     )
   const writeTaskFile: Sandbox['writeTaskFile'] = (
@@ -222,7 +228,8 @@ function fakeFiles(
       const chunks: Uint8Array[] = []
       let current = new Uint8Array(0)
       yield* transfer(path, source, expectedBytes, (part, offset) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
+          yield* active
           const size = defaults.fileChunkBytes
           let start = 0
           while (start < part.length) {

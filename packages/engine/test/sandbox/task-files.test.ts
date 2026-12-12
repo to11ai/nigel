@@ -5,11 +5,13 @@ import {
   symlinkSync,
   truncateSync,
 } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import fs, { mkdtemp, rm } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Scope, Stream } from 'effect'
+import { vi } from 'vitest'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 
@@ -33,7 +35,22 @@ for (const [name, provider] of Object.entries({
   local,
 })) {
   const create = Effect.flatMap(provider, (p) => p.create({ id: 'transfer' }))
-  it.live(
+  it.effect(
+    `${name} stops a reader when its sandbox closes between pulls`,
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.fork(yield* Effect.scope)
+        const box = yield* Scope.provide(create, scope)
+        yield* box.writeFile(path, recording)
+        const read = Stream.runForEach(
+          box.readTaskFile(path, recording.length),
+          () => Scope.close(scope, Exit.void),
+        )
+        assert.strictEqual((yield* Effect.flip(read)).reason, 'ended')
+      }),
+  )
+
+  it.effect(
     `${name} confines both directions to regular files at task paths`,
     () =>
       Effect.gen(function* () {
@@ -81,7 +98,7 @@ for (const [name, provider] of Object.entries({
       }),
   )
 
-  it.live(
+  it.effect(
     `${name} releases a paused reader and an interrupted replacement`,
     () =>
       Effect.gen(function* () {
@@ -129,7 +146,7 @@ for (const [name, provider] of Object.entries({
       }),
   )
 
-  it.live(
+  it.effect(
     `${name} propagates source failure without reserving the declared length`,
     () =>
       Effect.gen(function* () {
@@ -146,7 +163,7 @@ for (const [name, provider] of Object.entries({
       }),
   )
 
-  it.live(`${name} streams binary and empty task files`, () =>
+  it.effect(`${name} streams binary and empty task files`, () =>
     Effect.gen(function* () {
       const box = yield* create
       const source = Stream.make(
@@ -171,7 +188,7 @@ for (const [name, provider] of Object.entries({
     }),
   )
 
-  it.live(
+  it.effect(
     `${name} rejects a short or oversized restoration before replacement`,
     () =>
       Effect.gen(function* () {
@@ -193,8 +210,37 @@ for (const [name, provider] of Object.entries({
   )
 }
 
+it.effect('local honors interruption during the final destination check', () =>
+  Effect.gen(function* () {
+    const provider = yield* local
+    const box = yield* provider.create({ id: 'replace' })
+    const original = Uint8Array.of(1)
+    yield* box.writeFile(path, original)
+    const { lstat } = fs
+    const check = vi.spyOn(fs, 'lstat')
+    syncBuiltinESMExports()
+    try {
+      const source = Stream.fromEffect(
+        Effect.sync((): Uint8Array => {
+          check.mockImplementationOnce(async (name) => {
+            writer.interruptUnsafe()
+            return lstat(name)
+          })
+          return Uint8Array.of(2)
+        }),
+      )
+      const writer = yield* Effect.forkChild(box.writeTaskFile(path, source, 1))
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(writer)))
+      assert.deepStrictEqual(yield* box.readFile(path, 1), original)
+    } finally {
+      check.mockRestore()
+      syncBuiltinESMExports()
+    }
+  }),
+)
+
 for (const change of ['grow', 'shrink']) {
-  it.live(
+  it.effect(
     `local counts bytes when a file starts to ${change} during a read`,
     () =>
       Effect.gen(function* () {
