@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Clock, Deferred, Effect } from 'effect'
+import { Clock, Deferred, Effect, Queue } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -590,28 +590,33 @@ it.effect.each(['blocked', 'refused'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting, answer } = yield* asking('4s')
-        const { sessions, beats } = yield* runWithFakes(
+        const { sessions, beats, nextBeat } = yield* delayedAsk(
           (_, prompt) =>
             prompt.includes('8080.')
               ? [submit]
               : [
-                  { type: 'wait', duration: 1500 },
                   ask,
                   { type: 'idle', background: ['build'], after: 100 },
                   { type: 'hang' },
                 ],
+          undefined,
           failure === 'refused'
-            ? {
-                secondSend: Effect.delay(
-                  Effect.succeed('not_delivered' as const),
-                  200,
-                ),
-              }
-            : {},
+            ? Effect.delay(Effect.succeed('not_delivered' as const), 200)
+            : undefined,
         )
         yield* waiting
-        yield* TestClock.adjust(500)
+        yield* nextBeat
+        yield* TestClock.adjust(100)
         yield* answer
+        // Hold virtual time still while each heartbeat reads the answer.
+        yield* TestClock.adjust(400)
+        yield* nextBeat
+        yield* TestClock.adjust(1000)
+        yield* nextBeat
+        yield* TestClock.adjust(2499)
+        assert.isFalse(sessions[0]?.ended)
+        yield* TestClock.adjust(1)
+        assert.isTrue(sessions[0]?.ended)
         const done = yield* untilTask(id, (task) => task.state === 'finished')
         assert.strictEqual(done.runs[run]?.attempt, 2)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
@@ -837,12 +842,17 @@ it.effect(
 const delayedAsk = Effect.fnUntraced(function* (
   steps: Parameters<typeof runWithFakes>[0],
   warmPeriod?: number,
+  secondSend?: Effect.Effect<'not_delivered'>,
 ) {
   const form = yield* inProcess
   const committed = yield* Deferred.make<void>()
+  const replies = yield* Queue.unbounded<void>()
   const runner = yield* runWithFakes(steps, {
     warmPeriod,
+    ...(secondSend && { secondSend }),
     overrides: {
+      heartbeat: (beat) =>
+        Effect.tap(form.heartbeat(beat), () => Queue.offer(replies, undefined)),
       callTool: (input) =>
         Effect.tap(form.callTool(input), () =>
           input.tool === 'ask'
@@ -857,7 +867,7 @@ const delayedAsk = Effect.fnUntraced(function* (
   yield* Deferred.await(committed)
   yield* TestClock.adjust(1500)
   assert.strictEqual(runner.beats[0]?.attempts[0]?.activeMs, 1000)
-  return runner
+  return { ...runner, nextBeat: Queue.take(replies) }
 })
 
 it.effect(

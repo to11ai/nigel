@@ -344,7 +344,7 @@ The table gives the current file limits. Once the whole [file handoff](runs-and-
 | Wait between SIGTERM and SIGKILL for a local process group | 5 s |
 | Unread bytes drained per local pipe at cleanup | 1 MB |
 | Wait for a session or sandbox to clean up, then for the remaining processes to stop together | 15 s per wait |
-| Wait for a turn to end after an interrupt | 15 s |
+| Wait for a turn to end after an interrupt | 15 s (`runner.interruptMs`) |
 | A runner that stops waits for the running command of an action | 15 s |
 | Wait for harness startup including its connection to the engine tool server | 5 min |
 | Wait for the first event after the first send | 5 min |
@@ -354,7 +354,7 @@ The table gives the current file limits. Once the whole [file handoff](runs-and-
 | Silence inside a turn, while no tool call is in flight | the thread says so after 5 min, and the run fails after 30 min |
 | Time limit of an agent run whose agent names no budget | 2 h |
 | A session that is idle with background work and without a result | 10 min, then the reminder |
-| A session that works on after its newest valid result | 10 min, then the runner interrupts the turn, and the run ends as succeeded |
+| A session that works on after its newest valid result | 10 min (`runner.afterResultMs`), then the runner interrupts the turn, and the run ends as succeeded |
 | The clocks of the relay and the database may differ by (from 0.2) | 5 s |
 | Timeout of a setup or start command | 30 min |
 | Follow-ups of one task | 50 |
