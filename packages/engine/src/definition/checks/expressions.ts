@@ -5,7 +5,7 @@ import {
   parseExpression,
 } from '../expression.ts'
 import type { Partly, ReadDefinition } from '../parse.ts'
-import { type Problem, pointer, segmentsOf } from '../problem.ts'
+import { type Problem, pointer, segmentsOf, withHint } from '../problem.ts'
 import type { CrossCheck } from './check.ts'
 import { everyStage, type ReadStage } from './stages.ts'
 
@@ -67,13 +67,18 @@ export const expressions: CrossCheck = ({ read }) => {
   const problems: Array<Problem> = []
   for (const { path, parsed } of everyExpression(read)) {
     if (Result.isSuccess(parsed)) continue
-    problems.push({
-      level: 'error',
-      code: 'expression',
-      file: 'project.yaml',
-      path,
-      message: parsed.failure.message,
-    })
+    problems.push(
+      withHint(
+        {
+          level: 'error',
+          code: 'expression',
+          file: 'project.yaml',
+          path,
+          message: parsed.failure.message,
+        },
+        parsed.failure.hint,
+      ),
+    )
   }
   return problems
 }

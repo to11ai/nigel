@@ -355,6 +355,12 @@ describe('unknown_name', () => {
 })
 
 describe('loop_result', () => {
+  test('an optional read of a loop is still an error', async () => {
+    expect(found(await checkWhen('task.results.?build.hasValue()'))).toEqual([
+      `error loop_result project.yaml ${check}/when`,
+    ])
+  })
+
   test('a read of task.results.<loop> is an error, and the hint names the stages inside it', async () => {
     expect(nameProblems(await checkWhen('task.results.build.ok'))).toEqual([
       {

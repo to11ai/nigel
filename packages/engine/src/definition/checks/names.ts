@@ -156,7 +156,15 @@ function analyse(read: ReadDefinition): Analysis {
   const nearField = (shape: ValueShape & { type: 'object' }, given: string) => {
     const near = nearFields.get(shape) ?? nearWords([...shape.fields.keys()])
     nearFields.set(shape, near)
-    return near(given)
+    const hint = near(given)
+    // A swap costs two edits, beyond the threshold for a short name such as url.
+    if (hint || given.length < 3 || given.length > 4) return hint
+    for (let i = 1; i < given.length; i++) {
+      const swapped =
+        given.slice(0, i - 1) + given[i] + given[i - 1] + given.slice(i + 1)
+      if (shape.fields.has(swapped)) return `Did you mean ${quoted(swapped)}?`
+    }
+    return undefined
   }
 
   const task: ValueShape = object([

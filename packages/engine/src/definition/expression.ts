@@ -1,5 +1,6 @@
 import vm from 'node:vm'
 import {
+  type AccessOperator,
   type ASTNode,
   TypeError as CelTypeError,
   Environment,
@@ -29,6 +30,7 @@ export interface ParsedExpression {
 export interface ExpressionFault {
   readonly code: Extract<ExpressionError['code'], 'parse' | 'limit'>
   readonly message: string
+  readonly hint?: string
 }
 
 // An expression that cannot be evaluated. The code says why, and code tells
@@ -94,6 +96,9 @@ export type ReadStep =
     // another, also of a macro that walks what another one gives.
     | { readonly kind: 'each'; readonly macro: number }
   ) & {
+    // An optional step keeps the next step optional until orValue() takes
+    // its value. The step itself still guards a missing key in either case.
+    readonly optional?: true | 'unwrapped'
     // True when the value after this step is not `null`: a `filter` whose
     // condition demands `!= null` of its items kept only such ones.
     readonly notNull?: true
@@ -605,10 +610,9 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     for (const value of values) {
       switch (value.kind) {
         case 'chain': {
-          const next: ReadStep =
-            value.moved === true && step.kind === 'index'
-              ? { kind: 'index' }
-              : step
+          const placed =
+            value.moved === true && step.kind === 'index' ? anyIndex : step
+          const next = optionalStep(node, placed, value.steps)
           const { moved: _, ...below } = value
           found.push({
             ...below,
@@ -620,16 +624,20 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
         case 'items': {
           if (step.kind === 'field') break
           const item = withFlags(
-            step.kind === 'index' ? { kind: 'index' } : step,
+            step.kind === 'index' ? anyIndex : step,
             value.flags,
           )
           const { list, tail } = value
+          // An index of a mapped list selects the end of the mapped chain.
+          const selected = [item, ...tail]
+          const last = selected.length - 1
+          selected[last] = optionalStep(node, tail.at(-1) ?? item, [])
           found.push({
             ...list,
-            steps: [...list.steps, item, ...tail],
+            steps: [...list.steps, ...selected],
             written: [
               ...list.written,
-              ...[item, ...tail].map((_, index) =>
+              ...selected.map((_, index) =>
                 index === tail.length ? text : undefined,
               ),
             ],
@@ -743,11 +751,15 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           return [value]
       }
     })
-  // The step that a `.` or a `[]` takes.
+  const isAccess = (
+    node: ExpressionTree,
+  ): node is Extract<ExpressionTree, { op: AccessOperator }> =>
+    node.op === '.' || node.op === '[]' || node.op === '.?' || node.op === '[?]'
   const stepOf = (
-    node: Extract<ExpressionTree, { readonly op: '.' | '[]' }>,
+    node: Extract<ExpressionTree, { readonly op: AccessOperator }>,
   ): ReadStep => {
-    if (node.op === '.') return { kind: 'field', name: node.args[1] }
+    if (node.op === '.' || node.op === '.?')
+      return { kind: 'field', name: node.args[1] }
     const index = node.args[1]
     return index.op !== 'value'
       ? { kind: 'index' }
@@ -759,8 +771,15 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           ? { kind: 'index', at: String(index.args) }
           : { kind: 'index' }
   }
-  const isChain = (node: ExpressionTree) =>
-    node.op === 'id' || node.op === '.' || node.op === '[]'
+  const isChain = (node: ExpressionTree) => node.op === 'id' || isAccess(node)
+  const optionalStep = (
+    node: ExpressionTree,
+    step: ReadStep,
+    above: ReadonlyArray<ReadStep>,
+  ): ReadStep =>
+    node.op === '.?' || node.op === '[?]' || above.at(-1)?.optional === true
+      ? { ...step, optional: true }
+      : step
   // The steps of a chain below the variable `name`, such as `s.inner` for
   // `s`. Nothing for a part that is no such chain.
   const tailOf = (
@@ -768,9 +787,11 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     name: string,
   ): ReadonlyArray<ReadStep> | undefined => {
     if (node.op === 'id') return node.args === name ? [] : undefined
-    if (node.op !== '.' && node.op !== '[]') return undefined
+    if (!isAccess(node)) return undefined
     const above = tailOf(node.args[0], name)
-    return above === undefined ? undefined : [...above, stepOf(node)]
+    return above === undefined
+      ? undefined
+      : [...above, optionalStep(node, stepOf(node), above)]
   }
   // What the condition of a `filter` demands of each item that it keeps:
   // `name != null`, and `has(name.field)`, as the whole condition or as a
@@ -831,12 +852,13 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       }
       return held(stands, node)
     }
-    if (node.op !== '.' && node.op !== '[]') return []
+    if (!isAccess(node)) return []
     const [below] = node.args
     const values = isChain(below)
       ? access(below, bound, later)
       : visit(below, bound, plain)
-    if (node.op === '[]') later.push(() => visit(node.args[1], bound, plain))
+    if (node.op === '[]' || node.op === '[?]')
+      later.push(() => visit(node.args[1], bound, plain))
     return stepInto(node, values, stepOf(node), textOf(node))
   }
   // An operand of `==` or `!=`, beside the other one.
@@ -859,10 +881,11 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     node: ExpressionTree,
     sides: ReadonlyArray<ExpressionTree>,
     bound: Bound,
+    use: Use = plain,
   ): Values => {
     const id = forms++
     const given = sides.map(
-      (side) => [visit(side, bound, plain), textOf(side)] as const,
+      (side) => [visit(side, bound, use), textOf(side)] as const,
     )
     join(id, given)
     return bounded(
@@ -878,7 +901,19 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     if (!isNode(part)) return []
     if (isChain(part)) {
       const later: Array<() => void> = []
-      const values = access(part, bound, later)
+      const values = access(part, bound, later).map((value): Value => {
+        if (!use.orValue || value.kind !== 'chain') return value
+        const last = value.steps.at(-1)
+        if (last?.optional !== true) return value
+        return {
+          ...value,
+          steps: [
+            ...value.steps.slice(0, -1),
+            { ...last, optional: 'unwrapped' },
+          ],
+          written: [...value.written.slice(0, -1), textOf(use.orValue)],
+        }
+      })
       for (const value of values) {
         if (value.kind === 'opaque') {
           // A `map` that passes the item on as it is uses nothing of it.
@@ -887,7 +922,8 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
         }
         if (value.kind !== 'chain') continue
         const { kind: _, moved: __, ...read } = value
-        reads.push({ ...read, ...use })
+        const { orValue: _orValue, ...usage } = use
+        reads.push({ ...read, ...usage })
       }
       for (const each of later) each()
       return values
@@ -911,7 +947,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       case '?:': {
         const [condition, then, otherwise] = part.args
         visit(condition, bound, plain)
-        return joined(part, [then, otherwise], bound)
+        return joined(part, [then, otherwise], bound, use.orValue ? use : plain)
       }
       case 'list': {
         const id = forms++
@@ -966,8 +1002,19 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
         visit(args, bound, plain)
         return []
       }
-      case 'rcall':
-        return call(part, bound)
+      case 'rcall': {
+        const [name, receiver, args] = part.args
+        if ((name === 'or' || name === 'orValue') && args.length === 1) {
+          const left = visit(
+            receiver,
+            bound,
+            name === 'or' ? use : { ...use, orValue: part },
+          )
+          const right = visit(args[0], bound, use)
+          return bounded(part, [...left, ...right])
+        }
+        return call(part, bound, use)
+      }
       default:
         visit(part.args, bound, plain)
         return []
@@ -977,6 +1024,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
   const call = (
     part: Extract<ExpressionTree, { readonly op: 'rcall' }>,
     bound: Bound,
+    use: Use,
   ): Values => {
     const [name, receiver, args] = part.args
     if (name === 'bind' && receiver.op === 'id' && receiver.args === 'cel') {
@@ -985,7 +1033,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       if (variable?.op !== 'id' || value === undefined) return []
       const inner = new Map(bound)
       inner.set(variable.args, values)
-      return visit(body, inner, plain)
+      return visit(body, inner, use.orValue ? use : plain)
     }
     const walked = visit(receiver, bound, plain)
     const [variable, ...rest] = args
@@ -1042,7 +1090,9 @@ export function stepsKey(steps: ReadonlyArray<ReadStep>): string {
 }
 
 // How a read is used, as far as it says whether `null` fails the use.
-type Use = Pick<ExpressionRead, 'guarded' | 'compared' | 'withNull'>
+type Use = Pick<ExpressionRead, 'guarded' | 'compared' | 'withNull'> & {
+  readonly orValue?: ExpressionTree
+}
 const plain: Use = { guarded: false, compared: false }
 const asked: Use = { guarded: true, compared: false }
 const compared: Use = { guarded: false, compared: true }
@@ -1119,6 +1169,7 @@ export const evaluateValue = (
 // The environment of every expression. Why one: making an environment costs
 // far more than parsing.
 const environment = new Environment({
+  enableOptionalTypes: true,
   // The parser counts the whole expression as one level more.
   limits: { maxDepth: expressionLimits.depth + 1 },
 })
@@ -1376,6 +1427,7 @@ function withOwnComparisons(text: string, tree: ExpressionTree): string {
 // value, as at run time. Each check takes a copy and declares its variables
 // there.
 const checker = new Environment({
+  enableOptionalTypes: true,
   limits: { maxDepth: expressionLimits.depth + 1 },
 }).registerFunction(matchesSignature, matches)
 for (const pair of ['int == double', 'int == uint', 'uint == double']) {
@@ -1387,11 +1439,8 @@ for (const pair of ['int == double', 'int == uint', 'uint == double']) {
 
 // For a call on a value of which nothing is known, the checker takes the
 // type of the result from every function of that name. `of` and `none` are
-// functions of the namespace `optional` of the library only, and `value`
-// is one of an optional value only. So the checker would read every such
-// value as that namespace or as an optional value, neither of which an
-// expression has, and give the call an optional type or a type that it
-// never fills in, on which it then fails. With a second function of each
+// functions of the namespace `optional` of the library only. So the checker
+// would read every such value as that namespace. With a second function of each
 // name whose result is not known, nothing is known of what such a call
 // gives. The type that these functions belong to is one that no value has,
 // so on a value of a known type they stay no function of it. They are
@@ -1401,7 +1450,6 @@ checker
   .registerType({ name: noValue, fields: {} })
   .registerFunction(`${noValue}.of(dyn): dyn`, () => null)
   .registerFunction(`${noValue}.none(): dyn`, () => null)
-  .registerFunction(`${noValue}.value(): dyn`, () => null)
 
 // What the checker knows about the type of a whole expression.
 export interface ExpressionType {
@@ -1411,6 +1459,7 @@ export interface ExpressionType {
     | 'text'
     | 'integer'
     | 'fraction'
+    | 'optional'
     | 'other'
   // The type in words, such as "a whole number".
   readonly words: string
@@ -1746,6 +1795,8 @@ function typeOfWhole(type: string | undefined): ExpressionType {
     return { kind: 'fraction', words: 'a number with a fraction' }
   }
   if (type === 'null') return { kind: 'other', words: 'null' }
+  if (type.startsWith('optional<'))
+    return { kind: 'optional', words: 'an optional value' }
   if (type.startsWith('list<')) return { kind: 'other', words: 'a list' }
   if (type.startsWith('map<') || type.startsWith(objectType)) {
     return { kind: 'other', words: 'a map' }
@@ -1767,9 +1818,9 @@ function compile(text: string) {
   } catch (error) {
     return Result.fail(parseFault(error))
   }
-  const refused = refusedMatches(program.ast)
+  const refused = refusedCall(program.ast)
   if (refused !== undefined) {
-    return Result.fail<ExpressionFault>({ code: 'parse', message: refused })
+    return Result.fail<ExpressionFault>({ code: 'parse', ...refused })
   }
   return Result.succeed(program)
 }
@@ -1780,13 +1831,16 @@ function codePoints(text: string): number {
   return count
 }
 
-// Why a `matches` of an expression is refused, or nothing when each is
-// taken. The form of the library, `text.matches(pattern)`, runs on the
+// Why a call is refused, or nothing when each is taken.
+// The form of the library, `text.matches(pattern)`, runs on the
 // pattern engine of the runtime, and the library takes no other function
 // for it. The pattern of nigel's `matches` is a literal, so it is checked
 // before a task runs.
-function refusedMatches(tree: ExpressionTree): string | undefined {
+function refusedCall(
+  tree: ExpressionTree,
+): Omit<ExpressionFault, 'code'> | undefined {
   let refused: string | undefined
+  let hint: string | undefined
   const visit = (part: unknown): void => {
     if (refused !== undefined) return
     if (Array.isArray(part)) {
@@ -1794,6 +1848,18 @@ function refusedMatches(tree: ExpressionTree): string | undefined {
       return
     }
     if (!isNode(part)) return
+    if (part.op === 'rcall') {
+      const [name, receiver] = part.args
+      if (name === 'value') {
+        refused = 'value() fails when the optional value is missing'
+        hint = 'Use orValue() with a fallback instead.'
+        return
+      }
+      if ((name === 'of' || name === 'none') && isId(receiver, 'optional')) {
+        refused = `optional.${name}() is not allowed in an expression`
+        return
+      }
+    }
     if (part.op === 'rcall' && part.args[0] === 'matches') {
       refused =
         'the form text.matches(pattern) runs on another pattern engine and is refused; write matches(text, pattern)'
@@ -1806,7 +1872,9 @@ function refusedMatches(tree: ExpressionTree): string | undefined {
     visit(part.args)
   }
   visit(tree)
-  return refused
+  return refused === undefined
+    ? undefined
+    : { message: refused, ...(hint && { hint }) }
 }
 
 // Why the pattern of `matches(text, pattern)` is refused, or nothing.
@@ -2054,8 +2122,8 @@ function isId(node: ExpressionTree, name: string): boolean {
 function fieldOf(
   node: ExpressionTree,
 ): readonly [ExpressionTree, string] | undefined {
-  if (node.op === '.') return node.args
-  if (node.op !== '[]') return undefined
+  if (node.op === '.' || node.op === '.?') return node.args
+  if (node.op !== '[]' && node.op !== '[?]') return undefined
   const [of, index] = node.args
   return index.op === 'value' && typeof index.args === 'string'
     ? [of, index.args]

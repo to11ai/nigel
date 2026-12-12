@@ -451,6 +451,55 @@ const nullable = withFields({
 const passes = (expression: string) =>
   changes(nullable, planKey(`passes: '${expression}'`))
 
+describe('an optional read', () => {
+  test.each([
+    'result.pull_request.?url.orValue("") != ""',
+    'result[?"pull_request"].url.hasValue()',
+    'result.tags[?0].orValue("") == ""',
+    'result.?flag.hasValue()',
+    'result.?flag.orValue(true) != null && !result.?flag.orValue(true)',
+  ])('%s needs no other guard', async (expression) => {
+    expect(
+      validateDefinition(await passes(expression)).problems.filter(
+        (p) => p.level === 'error',
+      ),
+    ).toEqual([])
+  })
+
+  test.each([
+    'result.?flag',
+    'result.?flag.or(result.?flag)',
+    '(true ? result.?flag : result.?flag)',
+    'cel.bind(x, result.?flag, x)',
+  ])('orValue does not guard a final null of %s', async (read) => {
+    const problem = said(await passes(`!${read}.orValue(true)`))
+    expect(problem.message).toContain(
+      'orValue() replaces a missing value, not null',
+    )
+    expect(problem.hint).toContain('null')
+    if (read === 'result.?flag')
+      expect(problem.hint).toContain('result.?flag.orValue(true) != null')
+  })
+
+  test.each(['result.pull_request.?ulr', 'result.?pull_request[?"ulr"]'])(
+    'checks names in %s',
+    async (expression) => {
+      expect(
+        said(await passes(`${expression}.hasValue()`), 'unknown_name').hint,
+      ).toContain('url')
+    },
+  )
+
+  test.each(['result.?flag', 'result.?flag.or(result.?flag)'])(
+    'refuses %s as the whole value',
+    async (expression) => {
+      expect(said(await passes(expression), 'type_mismatch').hint).toContain(
+        'orValue()',
+      )
+    },
+  )
+})
+
 describe('a read through a field that can be null', () => {
   test('is an error at the key, with the field and a guard made from the expression', async () => {
     const files = await passes('result.pull_request.url != ""')
@@ -458,7 +507,7 @@ describe('a read through a field that can be null', () => {
     expect(said(files)).toEqual({
       message:
         'the field "pull_request" of the result of "plan" can be null, so this expression fails when it is',
-      hint: 'Compare it with null first, such as result.pull_request != null && result.pull_request.url != "".',
+      hint: 'Compare it with null first, such as result.pull_request != null && result.pull_request.url != "". Or read through it with .? and end with orValue().',
     })
     expect(validateDefinition(files).ok).toBe(false)
   })
@@ -470,7 +519,7 @@ describe('a read through a field that can be null', () => {
     )
     expect(found(files)).toEqual([`error ${code} project.yaml ${check}/when`])
     expect(said(files).hint).toBe(
-      'Compare it with null first, such as task.results.plan.pull_request != null && task.results.plan.pull_request.url != "".',
+      'Compare it with null first, such as task.results.plan.pull_request != null && task.results.plan.pull_request.url != "". Or read through it with .? and end with orValue().',
     )
   })
 
@@ -643,7 +692,7 @@ describe('one problem for each expression and result', () => {
     ).toEqual({
       message:
         'the fields "flag" and "pull_request" of the result of "plan" can be null, so this expression fails when one of them is',
-      hint: 'Compare each with null first, such as result.flag != null && result.pull_request != null && !result.flag && result.pull_request.url != "" && result.pull_request.url != "x".',
+      hint: 'Compare each with null first, such as result.flag != null && result.pull_request != null && !result.flag && result.pull_request.url != "" && result.pull_request.url != "x". Or read through it with .? and end with orValue().',
     })
   })
 
@@ -726,13 +775,28 @@ describe('an item of a list that can be null', () => {
   const stepsPass = (expression: string) =>
     changes(steps, planKey(`passes: '${expression}'`))
 
+  test.each([
+    'result.steps.filter(s, true)[?0].url.orValue("") != ""',
+    'result.steps.map(s, s.?url).exists(u, u.orValue("") != "")',
+  ])('keeps optional steps through a macro in %s', async (expression) => {
+    expect(
+      found(
+        await stepsPass(expression),
+        code,
+        'expression',
+        'type_mismatch',
+        'read_unchecked',
+      ),
+    ).toEqual([])
+  })
+
   test('needs the guard inside the macro that walks it', async () => {
     const files = await stepsPass('result.steps.exists(s, s.url == "a")')
     expect(found(files)).toEqual([`error ${code} project.yaml ${plan}/passes`])
     expect(said(files)).toEqual({
       message:
         'the field "steps[]" of the result of "plan" can be null, so this expression fails when it is',
-      hint: 'Compare it with null first, where it is read, such as s != null && ...',
+      hint: 'Compare it with null first, where it is read, such as s != null && ... Or read through it with .? and end with orValue().',
     })
   })
 
@@ -772,7 +836,7 @@ describe('an item of a list that can be null', () => {
     )
     expect(found(files)).toEqual([`error ${code} project.yaml ${plan}/passes`])
     expect(said(files).hint).toBe(
-      'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+      'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it. Or read through it with .? and end with orValue().',
     )
   })
 
@@ -794,7 +858,7 @@ describe('an item of a list that can be null', () => {
         ),
       ).hint,
     ).toBe(
-      'Compare it with null first, such as result.steps[0] != null && ... No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+      'Compare it with null first, such as result.steps[0] != null && ... No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it. Or read through it with .? and end with orValue().',
     )
   })
 
@@ -805,7 +869,7 @@ describe('an item of a list that can be null', () => {
     expect(said(files)).toEqual({
       message:
         'the field "steps[]" of the result of "plan" can be null, so this expression fails when it is',
-      hint: 'Compare it with null first, such as result.steps[0] != null && ... Compare it with null first, where it is read, such as s != null && ...',
+      hint: 'Compare it with null first, such as result.steps[0] != null && ... Compare it with null first, where it is read, such as s != null && ... Or read through it with .? and end with orValue().',
     })
   })
 
@@ -829,7 +893,7 @@ describe('an item of a list that can be null', () => {
         ),
       ).hint,
     ).toBe(
-      'Compare it with null first, where it is read, such as s != null && ...',
+      'Compare it with null first, where it is read, such as s != null && ... Or read through it with .? and end with orValue().',
     )
   })
 
@@ -866,7 +930,7 @@ describe('an item of a list that can be null', () => {
     expect(said(files)).toEqual({
       message:
         'the fields "flag" and "steps[]" of the result of "plan" can be null, so this expression fails when one of them is',
-      hint: 'Compare it with null first, such as result.flag != null && ... No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+      hint: 'Compare it with null first, such as result.flag != null && ... No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it. Or read through it with .? and end with orValue().',
     })
   })
 

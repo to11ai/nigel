@@ -152,6 +152,8 @@ export const canBeNull: CrossCheck = ({ read }) => {
     // by its place. Those that no comparison guards have no place, and
     // those of one name in a message are one value here.
     const unguarded = new Map<GraphStage, Map<string, Unguarded>>()
+    const throughNull = new Set<GraphStage>()
+    const unwrapped = new Set<GraphStage>()
     for (const each of expression.reads) {
       const { stage, field } = each
       if (stage === undefined) continue
@@ -168,10 +170,14 @@ export const canBeNull: CrossCheck = ({ read }) => {
         // The value that the read ends with is used as the read is. Every
         // value above it has a field or an item read from it.
         const whole = index === field.length - 1
+        if (field[index + 1]?.optional || field[index]?.optional === true)
+          continue
         if (whole && (each.guarded || each.compared)) continue
         const steps = field.slice(0, index + 1)
         const at = place(stage, steps)
         if (at !== undefined && guards.has(at)) continue
+        if (!whole) throughNull.add(stage)
+        if (field[index]?.optional === 'unwrapped') unwrapped.add(stage)
         const values = unguarded.get(stage) ?? new Map<string, Unguarded>()
         unguarded.set(stage, values)
         const name = writtenBelow(steps)
@@ -197,6 +203,12 @@ export const canBeNull: CrossCheck = ({ read }) => {
       const has = values.some(({ asked }) => asked)
         ? '; has() is true for null, so it is no guard here'
         : ''
+      const fallback = unwrapped.has(stage)
+        ? '; orValue() replaces a missing value, not null'
+        : ''
+      const optional = throughNull.has(stage)
+        ? ' Or read through it with .? and end with orValue().'
+        : ''
       problems.push({
         level: 'error',
         code,
@@ -205,8 +217,8 @@ export const canBeNull: CrossCheck = ({ read }) => {
         message: `the ${one ? 'field' : 'fields'} ${listed(
           names.map((name) => quoted(name)),
           'and',
-        )} of the result of ${quoted(stage.name)} can be null, so this expression fails when ${one ? 'it' : 'one of them'} is${has}`,
-        hint: hint(values, expression),
+        )} of the result of ${quoted(stage.name)} can be null, so this expression fails when ${one ? 'it' : 'one of them'} is${has}${fallback}`,
+        hint: hint(values, expression) + optional,
       })
     }
   }

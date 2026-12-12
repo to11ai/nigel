@@ -264,6 +264,17 @@ describe('one problem for each expression and result', () => {
   })
 })
 
+test('an optional step guards that field and later fields, not an earlier field', async () => {
+  const fields = withFields(
+    { plan: text, details: { type: 'object', properties: { note: text } } },
+    ['plan'],
+  )
+  const read = (path: string) =>
+    changes(fields, planKey(`passes: 'result${path}.orValue("") != ""'`))
+  expect(found(await read('.?details.note'))).toEqual([])
+  expect(found(await read('.details[?"note"]'))).toHaveLength(1)
+})
+
 describe('has() of the field is its guard', () => {
   const optional = withFields({ plan: text, blocking: flag, note: text }, [
     'plan',
