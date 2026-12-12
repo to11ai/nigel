@@ -7,6 +7,7 @@ import {
   Semaphore,
   Stream,
 } from 'effect'
+import { counted } from '../runs/append.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { AttemptOver } from '../runs/confirm.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
@@ -18,6 +19,7 @@ import { runCommand } from './setup.ts'
 import {
   harnessNotice,
   maskerOf,
+  permissionDecided,
   type SafeEvent,
   sessionEvents,
   toolArguments,
@@ -37,6 +39,22 @@ const beat = ({ run, attempt, ready, stopped }: Held, now: number) => ({
   attempt,
   activeMs: ready === undefined ? 0 : Math.max(0, (stopped ?? now) - ready),
 })
+
+// Anchor the ends and find the intervening literals in order. Nothing
+// in the pattern except a star has special meaning.
+const matches = (pattern: string, subject: string) => {
+  const [first = '', ...parts] = pattern.split('*')
+  if (!parts.length) return subject === first
+  const last = parts.pop() ?? ''
+  if (!subject.startsWith(first) || !subject.endsWith(last)) return false
+  let next = first.length
+  for (const part of parts) {
+    const at = subject.indexOf(part, next)
+    if (at < 0) return false
+    next = at + part.length
+  }
+  return next <= subject.length - last.length
+}
 
 type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
 
@@ -109,6 +127,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     HOME: sandbox.home,
     TMPDIR: sandbox.temp,
   })
+  let messages = 0
   let pending: SafeEvent[] = []
   // A tool call and the end must wait for an append already in flight.
   const lock = yield* Semaphore.make(1)
@@ -122,6 +141,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     events: ReadonlyArray<SafeEvent>,
   ) {
     for (const item of events) {
+      if (counted.has(item.type) && ++messages > defaults.runs.messages)
+        continue
       pending.push(item)
       if (pending.length === defaults.runner.batchEvents) yield* flush
     }
@@ -202,14 +223,44 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const turn = Stream.runForEachWhile(session.events, (event) =>
     Effect.gen(function* () {
       if (event.type === 'turn_end') return false
-      if (event.type === 'permission')
-        yield* session.decidePermission(event.id, 'deny')
-      else yield* enqueue(sessionEvents(masker, event))
+      if (event.type === 'permission') {
+        const { kind, subject, title } = event
+        const index = spec.permissions.findIndex(
+          (rule) =>
+            (rule.kind === '*' || rule.kind === kind) &&
+            matches(rule.match, subject),
+        )
+        const decision =
+          index < 0 || spec.permissions[index]?.decision === 'allow'
+            ? 'allow'
+            : 'deny'
+        yield* enqueue([
+          permissionDecided(masker, {
+            kind,
+            subject,
+            title,
+            decision,
+            ...(index >= 0 && { rule: index + 1 }),
+          }),
+        ])
+        yield* session.decidePermission(event.id, decision)
+      } else yield* enqueue(sessionEvents(masker, event))
       return true
     }),
   )
+  const finish = Effect.gen(function* () {
+    const omitted = messages - defaults.runs.messages
+    if (omitted > 0)
+      pending.push(
+        ...harnessNotice(
+          masker,
+          `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
+        ),
+      )
+    yield* flush
+  })
   yield* Effect.raceFirst(
-    Effect.andThen(turn, lock.withPermit(flush)),
+    Effect.andThen(turn, lock.withPermit(finish)),
     Effect.forever(tick),
   )
   const outcome: ReportedOutcome = kept

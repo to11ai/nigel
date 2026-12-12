@@ -276,6 +276,7 @@ describe('the registry of event types', () => {
           'harness.notice',
           'run.tools',
           'session.compacted',
+          'permission.decided',
         ] as const
       ).map((type) => {
         const { payload: _, ...entry } = eventTypes[type]
@@ -292,7 +293,11 @@ describe('the registry of event types', () => {
       'setup.output': stream(['text']),
       'action.output': stream(['text']),
       'agent.message': stream(['text']),
-      'tool.call': stream(['title']),
+      'tool.call': stream(['title', 'sub_agent']),
+      'permission.decided': {
+        ...stream(['subject', 'title']),
+        class: 'process',
+      },
       usage: stream([]),
       'harness.notice': stream(['text']),
       'run.tools': { ...stream([]), class: 'process' },

@@ -432,8 +432,16 @@ export function sessionEvents(
     case 'compaction':
       return [sessionCompacted(masker, event.summary)]
     case 'tool_call': {
-      const { id, kind, title, status } = event
-      return [toolCall(masker, { id, kind, title, status })]
+      const { id, kind, title, status, subAgent } = event
+      return [
+        toolCall(masker, {
+          id,
+          kind,
+          title,
+          status,
+          ...(subAgent !== undefined && { sub_agent: subAgent }),
+        }),
+      ]
     }
     case 'usage': {
       const { context, tokens, cost } = event
@@ -490,8 +498,29 @@ const cutTo = (text: string, room: number) => {
   return text.slice(0, index) + cutMark
 }
 
-// The room of an id in a tool call: what the event leaves with the longest
-// kind, the longest status and a title that is only the mark.
+// Keep the second text unless even the mark of the first would not fit.
+// JSON.stringify escapes strings as the canonical form does.
+const fitTexts = (empty: object, first: string, second: string) => {
+  const room = defaults.runner.toolCallBytes - bytes(JSON.stringify(empty))
+  const left = room - formBytes(second)
+  if (formBytes(first) <= left) return [first, second] as const
+  if (left >= formBytes(cutMark)) return [cutTo(first, left), second] as const
+  return [cutMark, cutTo(second, room - formBytes(cutMark))] as const
+}
+
+export const permissionDecided = (
+  masker: Masker,
+  call: PayloadOf<'permission.decided'>,
+) => {
+  const [subject, title] = fitTexts(
+    { ...call, subject: '', title: '' },
+    safe(masker, call.subject),
+    safe(masker, call.title),
+  )
+  return made('permission.decided', { ...call, subject, title })
+}
+
+// Leave room for both marks even if only one end names a sub-agent.
 const idRoom =
   defaults.runner.toolCallBytes -
   bytes(
@@ -499,6 +528,7 @@ const idRoom =
       id: '',
       kind: 'execute',
       title: cutMark,
+      sub_agent: cutMark,
       status: 'completed',
     } satisfies PayloadOf<'tool.call'>),
   )
@@ -514,15 +544,13 @@ const idRoom =
 export const toolCall = (masker: Masker, call: PayloadOf<'tool.call'>) => {
   const mendedId = mended(call.id)
   const id = formBytes(mendedId) > idRoom ? cutTo(mendedId, idRoom) : mendedId
-  const payload = { ...call, id, title: '' }
-  const title = safe(masker, call.title)
-  // Why the length of `JSON.stringify`: the canonical form writes a string
-  // as it does, and the members of a tool call are strings.
-  const room = defaults.runner.toolCallBytes - bytes(JSON.stringify(payload))
-  return made('tool.call', {
-    ...payload,
-    title: formBytes(title) <= room ? title : cutTo(title, room),
-  })
+  const named = call.sub_agent !== undefined
+  const [title, sub_agent] = fitTexts(
+    { ...call, id, title: '', ...(named && { sub_agent: '' }) },
+    safe(masker, call.title),
+    safe(masker, call.sub_agent ?? ''),
+  )
+  return made('tool.call', { ...call, id, title, ...(named && { sub_agent }) })
 }
 
 /**
