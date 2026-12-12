@@ -8,6 +8,7 @@ import {
   Stream,
 } from 'effect'
 import type { Claimed } from '../runs/claim.ts'
+import type { AttemptOver } from '../runs/confirm.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
@@ -28,12 +29,13 @@ interface Held {
   attempt: number
   ended: Deferred.Deferred<void>
   ready?: number
+  stopped?: number
 }
 
-const beat = ({ run, attempt, ready }: Held, now: number) => ({
+const beat = ({ run, attempt, ready, stopped }: Held, now: number) => ({
   run,
   attempt,
-  activeMs: ready === undefined ? 0 : Math.max(0, now - ready),
+  activeMs: ready === undefined ? 0 : Math.max(0, (stopped ?? now) - ready),
 })
 
 type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
@@ -75,11 +77,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     spec.environment.provider,
   )
   const server = yield* ToolServer
+  const cleanup = new Map<string, Effect.Effect<boolean>>()
+  // Register first so both plug-in scopes have closed before reading their results.
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      for (const [resource, cleanedUp] of cleanup) {
+        if (!(yield* cleanedUp))
+          yield* Effect.logError('Attempt cleanup timed out', {
+            run,
+            attempt,
+            resource,
+          })
+      }
+    }),
+  )
   const { image } = spec.environment
   const sandbox = yield* provider.create({
     id: `${run}-${attempt}`,
     ...(image !== undefined && { image }),
   })
+  cleanup.set('sandbox', sandbox.cleanedUp)
   const variables = Object.fromEntries(
     spec.variables.map(({ name, value }) => [name, value]),
   )
@@ -162,12 +179,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         return reply
       },
       lock.withPermit,
-      // The handle has no error channel. Signal the owner and let the
-      // session close cancel the call instead of inventing a tool reply.
-      Effect.catchTag('AttemptRefusedError', () =>
-        Effect.andThen(Deferred.succeed(held.ended, undefined), Effect.never),
-      ),
-      Effect.orDie,
+      Effect.catch((fault) => {
+        if (fault._tag !== 'AttemptRefusedError') return Effect.die(fault)
+        return Effect.andThen(
+          Deferred.succeed(held.ended, undefined),
+          Effect.fail(fault),
+        )
+      }),
     ),
   )
   const { model } = spec.harness
@@ -178,6 +196,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     env: env(agent),
     tools,
   })
+  cleanup.set('session', session.cleanedUp)
   yield* append([yield* listedTools(masker, tools)])
   yield* session.send(spec.prompt, `${key}:message:1`)
   const turn = Stream.runForEachWhile(session.events, (event) =>
@@ -198,6 +217,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     : { state: 'failed', reason: 'no_result' }
   return outcome
 })
+
+// A lost answer can leave the attempt over already. Confirm with the same
+// active time even when the report took several tries.
+export function reportAttempt(
+  api: RunnerApi['Service'],
+  attempt: AttemptOver,
+  outcome: ReportedOutcome | 'giveBack' | 'confirm',
+) {
+  if (outcome === 'confirm') return api.confirm(attempt)
+  const report =
+    outcome === 'giveBack'
+      ? api.giveBack(attempt)
+      : api.end({ ...attempt, outcome })
+  return Effect.catchTag(report, 'AttemptRefusedError', () =>
+    api.confirm(attempt),
+  )
+}
 
 export const startRunner = Effect.fn('startRunner')(function* (
   runner: string,
@@ -230,26 +266,18 @@ export const startRunner = Effect.fn('startRunner')(function* (
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
     if (!claimed) return
     const { run, attempt, spec } = claimed
-    const one = { run, attempt, ended: yield* Deferred.make<void>() }
+    const one: Held = { run, attempt, ended: yield* Deferred.make<void>() }
     held.add(one)
-    const confirm = Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      api.confirm(beat(one, now)),
-    )
     yield* Effect.gen(function* () {
       const outcome = yield* Effect.scoped(
         Effect.raceFirst(
           attemptWork(one, spec, environment),
           Deferred.await(one.ended),
         ),
-      )
-      if (outcome)
-        yield* api.end({
-          ...beat(one, yield* Clock.currentTimeMillis),
-          outcome,
-        })
-      else yield* confirm
+      ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
+      one.stopped = yield* Clock.currentTimeMillis
+      yield* reportAttempt(api, beat(one, one.stopped), outcome ?? 'confirm')
     }).pipe(
-      Effect.catchTag('AttemptRefusedError', () => confirm),
       Effect.catch((fault) =>
         Effect.logError('An attempt stopped before its report', {
           run,

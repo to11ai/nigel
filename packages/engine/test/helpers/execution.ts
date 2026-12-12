@@ -2,7 +2,7 @@ import { Clock, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
-import { inProcess, RunnerApi } from '../../src/runner/api.ts'
+import { inProcess, RunnerApi, type RunnerForm } from '../../src/runner/api.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { Secrets } from '../../src/runner/secrets.ts'
@@ -20,18 +20,23 @@ export const runWithFakes = Effect.fnUntraced(function* (
   {
     places,
     answer,
+    overrides,
+    cleanup,
     secrets = [
       ['GITHUB_TOKEN', 'setup-value'],
       ['ANTHROPIC_API_KEY', 'auth-value'],
     ],
   }: {
     places?: number
+    overrides?: Partial<RunnerForm>
+    cleanup?: Effect.Effect<void>
     answer?: (command: string) => CommandAnswer
     secrets?: ReadonlyArray<readonly [string, string]>
   } = {},
 ) {
   const adapter = yield* fakeHarnessAdapter({
     name: 'claude-code',
+    ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
     script: () => steps,
   })
@@ -39,7 +44,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     name: 'docker',
     answer: ({ command }) => answer?.(command[2] ?? '') ?? {},
   })
-  const form = yield* inProcess
+  const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number })[] = []
   yield* startRunner(
