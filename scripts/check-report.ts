@@ -79,18 +79,18 @@ function diagnosis(task: Task, log: string) {
       rule: ts[4],
       observed: ts[5],
     }
-  let failure =
-    detail.match(/^(?:FAIL|[✖×]) .+\n\w*Error(?: \[\w+\])?: .+/m)?.[0] ??
-    lines.find((line) => line.startsWith('FAIL '))
-  if (!failure) {
-    // Why: stderr can deliver the assertion before stdout delivers the test title.
-    const titles = lines.filter((line) => /^[✖×] /.test(line))
-    const errors = lines.filter((line) => /^\w*Error(?: \[\w+\])?:/.test(line))
-    failure =
-      titles.length === 1 && errors.length === 1
-        ? `${titles[0]}: ${errors[0]}`
-        : (titles[0] ?? errors[0])
-  }
+  // Why: a progress line can arrive between the FAIL heading and its assertion.
+  const title = /^FAIL /m.test(detail) ? /^FAIL / : /^[✖×] /
+  const error = /^\w*Error(?: \[\w+\])?:/
+  const titles = lines.filter((line) => title.test(line))
+  const errors = lines.filter((line) => error.test(line))
+  const pair = lines.findIndex(
+    (line, i) => title.test(line) && error.test(lines[i + 1] ?? ''),
+  )
+  let failure = titles[0] ?? errors[0]
+  if (pair >= 0) failure = `${lines[pair]}: ${lines[pair + 1]}`
+  else if (titles.length === 1 && errors.length === 1)
+    failure = `${titles[0]}: ${errors[0]}`
   if (!failure && missing)
     return {
       status: 'infrastructure_error',
@@ -105,9 +105,7 @@ function diagnosis(task: Task, log: string) {
       ? [task.directory, file].filter(Boolean).join('/').replaceAll('\\', '/')
       : task.directory || null,
     rule: task.taskId,
-    observed:
-      failure?.replace('\n', ': ') ??
-      `${task.taskId} exited ${task.execution?.exitCode}`,
+    observed: failure ?? `${task.taskId} exited ${task.execution?.exitCode}`,
   }
 }
 

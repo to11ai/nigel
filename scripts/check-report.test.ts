@@ -266,19 +266,27 @@ test('a broken Turbo configuration reports an infrastructure error', (t) => {
 
 test('a test failure names the failed file even when another file passed first', (t) => {
   const { cwd, run } = checkout(t)
-  writeFileSync(
-    join(cwd, 'lint.js'),
-    `console.log('✓ test/first.test.ts (2 tests)')
-console.log('× keeps the original result')
-console.error('FAIL  |pure| test\\\\second.test.ts > keeps the original result')
-console.error('')
-console.error('AssertionError: expected 3 to equal 4')
-process.exitCode = 1`,
-  )
-  const row = JSON.parse(run('--json').stdout)
-  assert.equal(row.location, 'test/second.test.ts')
-  assert.match(row.observed, /keeps the original result/)
-  assert.match(row.observed, /expected 3 to equal 4/)
+  const heading =
+    'FAIL  |pure| test\\second.test.ts > keeps the original result'
+  const progress = [
+    '✓ test/first.test.ts (2 tests)',
+    '× keeps the original result',
+  ]
+  for (const lines of [
+    [...progress, heading],
+    [heading, ...progress],
+  ]) {
+    lines.push('', 'AssertionError: expected 3 to equal 4')
+    writeFileSync(
+      join(cwd, 'lint.js'),
+      `console.error(${JSON.stringify(lines.join('\n'))})\nprocess.exitCode = 1`,
+    )
+    const result = run('--json')
+    const row = JSON.parse(result.stdout)
+    assert.equal(row.location, 'test/second.test.ts', result.stdout)
+    assert.match(row.observed, /keeps the original result/)
+    assert.match(row.observed, /expected 3 to equal 4/)
+  }
   assert.match(run().stdout, /expected 3 to equal 4/)
 })
 
