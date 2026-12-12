@@ -6,7 +6,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
-import type { EngineTools } from '../../src/harness/types.ts'
+import { type EngineTools, HarnessError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
@@ -410,6 +410,208 @@ it.effect('a blocked batch cannot hide the end of a redirected turn', () =>
       )
     }),
   ),
+)
+
+it.effect(
+  'a refusal on the redirect heartbeat goes before the instruction',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+          injectMidTurn: true,
+          secondSend: Effect.succeed('not_delivered'),
+        })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Pending.')
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change.',
+        })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        assert.strictEqual(
+          sessions[0]?.messages[1],
+          'Comment from alice:\n\nPending.\n\nRedirect from alice:\n\nChange.',
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'a comment inserted after idle starts work the redirect must stop',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+          injectMidTurn: true,
+          harness: {
+            delivery: (_, text) =>
+              text.endsWith('Pending.') ? { insert } : {},
+          },
+        })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Pending.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* TestClock.adjust(1000)
+        yield* Deferred.succeed(insert, 'insert')
+        yield* TestClock.adjust(2000)
+        assert.strictEqual(sessions[0]?.interrupts, 2)
+        assert.lengthOf(sessions[0]?.messages ?? [], 3)
+        assert.isEmpty(sessions[0]?.joined ?? [])
+      }),
+    ),
+)
+
+it.effect.each(['timeout', 'loss'])(
+  'a redirect with an uncertain comment gives the run back on %s',
+  (failure) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const reply = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+          injectMidTurn: true,
+          harness: {
+            delivery: (_, text) => (text.endsWith('Pending.') ? { reply } : {}),
+          },
+          adapter: (base) => ({
+            ...base,
+            start: (spec) =>
+              Effect.map(base.start(spec), (session) => ({
+                ...session,
+                events: Stream.tap(session.events, (event) =>
+                  failure === 'loss' && event.type === 'turn_end'
+                    ? Effect.fail(
+                        new HarnessError({
+                          reason: 'protocol',
+                          message: 'Unreadable reply.',
+                          cause: undefined,
+                        }),
+                      )
+                    : Effect.void,
+                ),
+              })),
+          }),
+        })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Pending.')
+        yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        if (failure === 'timeout') {
+          yield* TestClock.adjust(14500)
+          assert.isFalse(sessions[0]?.ended)
+          yield* TestClock.adjust(600)
+        }
+        assert.isTrue(sessions[0]?.ended)
+        yield* Deferred.succeed(reply, undefined)
+        yield* untilTask(id, () => sessions.length === 2)
+        assert.lengthOf(sessions[0]?.attempts ?? [], 2)
+        assert.isEmpty(
+          (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
+        )
+      }),
+    ),
+)
+
+it.effect.each(['idle', 'receipt'] as const)(
+  'a redirect interrupts a pending comment and waits for both replies (%s first)',
+  (first) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const idle = yield* Deferred.make<void>()
+        const reply = yield* Deferred.make<void>()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        const inserted = first === 'idle'
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn < 3
+              ? [{ type: 'hang' }]
+              : [{ type: 'wait', duration: 3000 }, submit],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('First.')
+                  ? inserted
+                    ? { reply }
+                    : { insert }
+                  : {},
+            },
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.tap(session.events, (event) =>
+                    event.type === 'turn_end'
+                      ? Deferred.await(idle)
+                      : Effect.void,
+                  ),
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'First.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        yield* comment(id, 'Second.')
+        const by = { task: id, actor: alice, writer: 'person' } as const
+        yield* redirectTask({ ...by, text: 'Change.' })
+        yield* redirectTask({ ...by, text: 'Again.' })
+        yield* untilTask(id, () => beats.some((b) => b.steering.length === 4))
+        yield* TestClock.adjust(100)
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        if (inserted) yield* Deferred.succeed(idle, undefined)
+        else yield* Deferred.succeed(insert, 'cancel')
+        yield* TestClock.adjust(2000)
+        assert.lengthOf(sessions[0]?.attempts ?? [], 2)
+        if (inserted) yield* Deferred.succeed(reply, undefined)
+        else yield* Deferred.succeed(idle, undefined)
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions, 1)
+        assert.strictEqual(sessions[0]?.interrupts, 2)
+        const one = 'Comment from alice:\n\nFirst.'
+        const two =
+          'Comment from alice:\n\nSecond.\n\nRedirect from alice:\n\nChange.'
+        assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+          ...(inserted ? [one, two] : [`${one}\n\n${two}`]),
+          'Redirect from alice:\n\nAgain.',
+        ])
+        assert.deepStrictEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'steering.delivered')
+            .flatMap((e) => (e.payload as { messages: unknown[] }).messages),
+          [
+            {
+              id: 1,
+              kind: 'comment',
+              way: inserted ? 'during_turn' : 'next_turn',
+            },
+            { id: 2, kind: 'comment', way: 'next_turn' },
+            { id: 3, kind: 'redirect', way: 'next_turn' },
+            { id: 4, kind: 'redirect', way: 'next_turn' },
+          ],
+        )
+      }),
+    ),
 )
 
 it.effect(

@@ -387,6 +387,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
+    let resolvingComment = false
     let actionEnd: ReportedOutcome | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
@@ -768,6 +769,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       let redirected: Deferred.Deferred<void> | undefined
+      const stopTurn = Effect.gen(function* () {
+        if (!adapter.capabilities.interrupt) return false
+        redirected = Deferred.makeUnsafe()
+        redirecting.openUnsafe()
+        yield* Effect.raceFirst(
+          Deferred.await(redirected),
+          Effect.andThen(session.interrupt(), Effect.never),
+        )
+        redirecting.closeUnsafe()
+        redirected = undefined
+        yield* clock.drained.await
+        return true
+      })
+      const waitForRedirect = Effect.gen(function* () {
+        // Give a comment in the same offer its dispatch before the interrupt.
+        if (held.steering.at(-1)?.kind === 'redirect') yield* Effect.yieldNow
+        while (held.steering.at(-1)?.kind !== 'redirect')
+          yield* Queue.take(held.wake)
+        return 'redirect' as const
+      })
       // A send can wait for the session. Keep reading events and renewing leases.
       const steer = Effect.gen(function* () {
         while (true) {
@@ -820,23 +841,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
               continue
             if (clock.working()) {
-              redirected = Deferred.makeUnsafe()
-              redirecting.openUnsafe()
-              const ended =
-                adapter.capabilities.interrupt &&
-                (yield* Effect.raceFirst(
-                  Deferred.await(redirected),
-                  Effect.andThen(session.interrupt(), Effect.never),
-                ).pipe(Effect.timeoutOption(defaults.runner.interruptMs)))
-              redirecting.closeUnsafe()
-              redirected = undefined
-              if (!ended || Option.isNone(ended)) {
+              const ended = yield* Effect.timeoutOption(
+                stopTurn,
+                defaults.runner.interruptMs,
+              )
+              if (Option.isNone(ended) || !ended.value) {
                 forced = true
                 kept = false
                 return failed('interrupt_timeout')
               }
-              // Settle old replies before clearing the result and question.
-              yield* clock.drained.await
               // A heartbeat may have replaced the offer during the interrupt.
               yield* Queue.offer(held.wake, undefined)
               continue
@@ -899,7 +912,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             }
           }
           refusedComment = false
-          const way = yield* Effect.raceFirst(
+          const receipt = Effect.raceFirst(
             Effect.map(sending, (way) => {
               // Record acceptance before the race interrupts its timer.
               if (way === 'not_delivered') {
@@ -908,12 +921,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 return way
               }
               confirm(way)
-              if (question === undefined || asked !== question) return
+              if (question === undefined || asked !== question) return way
               const now = time.currentTimeMillisUnsafe()
               if (held.idle !== undefined) clock.sent(now)
               resume(now)
               asked = undefined
               activeAtWait = undefined
+              return way
             }),
             Effect.flatMap(Deferred.await(delivery.ended), (end) =>
               end === 'withdraw'
@@ -924,6 +938,51 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   ),
             ),
           )
+          let way: Effect.Success<typeof receipt>
+          if (last.kind === 'comment' && !first) {
+            // Race only the join. Cancelling the send would withdraw a comment
+            // whose insertion the harness has not yet decided.
+            const pending = yield* Effect.forkChild(receipt, {
+              startImmediately: true,
+            })
+            const result = yield* Effect.raceFirst(
+              Fiber.join(pending),
+              waitForRedirect,
+            )
+            if (
+              result === 'redirect' ||
+              (result === 'not_delivered' &&
+                held.steering.at(-1)?.kind === 'redirect')
+            ) {
+              resolvingComment = true
+              const settled = yield* Effect.gen(function* () {
+                if (clock.working() && !(yield* stopTurn))
+                  return 'uncertain' as const
+                const outcome = yield* Fiber.join(pending)
+                // An insertion after the interrupted end started another turn.
+                if (outcome === 'next_turn') {
+                  yield* Effect.yieldNow
+                  if (delivered < expected && !(yield* stopTurn))
+                    return 'uncertain' as const
+                }
+                return outcome
+              }).pipe(Effect.timeoutOption(defaults.runner.interruptMs))
+              if (
+                Option.isNone(settled) ||
+                settled.value === 'uncertain' ||
+                settled.value === 'missing'
+              )
+                return { state: 'giveBack' } as const
+              resolvingComment = false
+              way = settled.value
+              if (way === 'not_delivered') {
+                refusedComment = false
+                held.sent = priorId
+                held.steering.unshift(...batch)
+                delivery.startsTurn = false
+              }
+            } else way = result
+          } else way = yield* receipt
           if (way === 'missing' && !expired) return failed('could_not_run')
           if (way === 'withdraw') {
             // The older turn end cannot prove withdrawal. Repeating the same
@@ -946,7 +1005,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           delivery = undefined
           // Warm expiry can close the attempt while the receipt is in flight.
           if (held.busy === 'send') delete held.busy
-          if (held.steering.length) yield* Queue.offer(held.wake, undefined)
+          if (held.steering.length || reminder === 'due')
+            yield* Queue.offer(held.wake, undefined)
         }
       })
       const handle = (event: HarnessEvent) =>
@@ -1252,11 +1312,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       ),
     )
     held.busy = 'closing'
+    // Either the send or the event reader can report a lost session first.
+    const uncertain =
+      resolvingComment &&
+      !expired &&
+      ('_tag' in result
+        ? result._tag === 'HarnessError'
+        : result.state === 'giveBack')
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
-    if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
+    if (closeBeforeDrain || forced || uncertain)
+      yield* Scope.close(sessionScope, Exit.void)
     yield* finishOutput
+    if (uncertain) {
+      kept = false
+      yield* notice(
+        'The runner could not settle the pending comment and interrupt. The run starts again with the redirect.',
+      )
+      return { state: 'giveBack' } as const
+    }
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
     if (interrupting() && submission && (yield* api.callTool(submission)).ok)
