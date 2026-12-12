@@ -331,7 +331,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       }
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
-    let preparing = true
     let closeBeforeDrain = false
     let actionEnd: ReportedOutcome | undefined
     const commands = Effect.gen(function* () {
@@ -346,9 +345,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             phase,
             command,
             defaults.runner.setupMs,
+            held.stop,
             masker,
             enqueue,
           )
+          if (end === 'stopped') return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
           if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
@@ -356,11 +357,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       }
       held.ready = yield* Clock.currentTimeMillis
       if (target.kind === 'agent') return target
-      preparing = false
       const path = `${sandbox.temp}/result.json`
-      const created = yield* Effect.result(
-        sandbox.writeFile(path, new Uint8Array()),
+      const created = yield* Effect.raceFirst(
+        stop,
+        Effect.result(sandbox.writeFile(path, new Uint8Array())),
       )
+      if (!created) return { state: 'giveBack' } as const
       if (Result.isFailure(created)) {
         if (created.failure.reason === 'ended') return yield* created.failure
         yield* enqueue(
@@ -379,9 +381,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         'action',
         target.command,
         target.timeLimitMs,
+        held.stop,
         masker,
         enqueue,
       )
+      if (end === 'stopped') return { state: 'giveBack' } as const
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
       if (end?.kind === 'signaled') return failed('outcome_unknown')
@@ -585,11 +589,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           duration: Math.max(0, remaining(time.currentTimeMillisUnsafe())),
           orElse: () => Effect.undefined,
         }),
+        Effect.raceFirst(stop),
       )
+      if (Deferred.isDoneUnsafe(held.stop))
+        return { state: 'giveBack' } as const
       if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
         return failed('budget_time')
       if (typeof session === 'string') return yield* fault(session)
-      preparing = false
       let sends = 0
       let recorded = 0
       // Either the receipt or the end of the delivered turn can arrive first.
@@ -981,18 +987,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
     // Subscribe before spawning. Give an already signalled loss priority over
     // the command exit or harness fault it caused.
-    const result = yield* Effect.raceAllFirst([
+    const result = yield* Effect.raceFirst(
       Effect.map(
         sandbox.ended,
         (end) => actionEnd ?? { state: 'lost' as const, end },
       ),
-      Effect.gen(function* () {
-        yield* stop
-        if (!preparing) return yield* Effect.never
-        return { state: 'giveBack' } as const
-      }),
       Effect.ensuring(drive, Effect.yieldNow),
-    ]).pipe(
+    ).pipe(
       Effect.catchTag(
         ['HarnessError', 'SandboxError', 'SandboxFileError'],
         (error) => Effect.succeed(error),

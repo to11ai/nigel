@@ -1,4 +1,4 @@
-import { Effect, Exit, Option, Result, Scope, Stream } from 'effect'
+import { Deferred, Effect, Exit, Option, Result, Scope, Stream } from 'effect'
 import type { Sandbox } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import type { RunnerCalls } from './api.ts'
@@ -33,18 +33,25 @@ export const runCommand = Effect.fn('runner.runCommand')(
     phase: 'setup' | 'start' | 'action',
     command: string,
     timeoutMs: number,
+    stopping: Deferred.Deferred<void>,
     masker: Masker,
     enqueue: (
       events: ReadonlyArray<SafeEvent>,
     ) => Effect.Effect<void, Effect.Error<ReturnType<RunnerCalls['append']>>>,
   ) {
     const scope = yield* Scope.fork(yield* Effect.scope)
-    const process = yield* Scope.provide(scope)(
+    const spawn = Scope.provide(scope)(
       sandbox.spawn(['/bin/sh', '-c', command], {
         env,
         cwd: sandbox.workspace,
       }),
     )
+    if (Deferred.isDoneUnsafe(stopping)) return 'stopped' as const
+    const stop = Deferred.await(stopping)
+    const process = yield* phase === 'action'
+      ? spawn
+      : Effect.raceFirst(spawn, stop)
+    if (!process) return 'stopped' as const
     const drain = Effect.fnUntraced(function* (stream: 'out' | 'error') {
       const output = outputStream(
         masker,
@@ -56,7 +63,8 @@ export const runCommand = Effect.fn('runner.runCommand')(
       )
       yield* enqueue(output.end())
     })
-    // Descendants can keep the pipes open. Stop them on exit, before waiting for EOF.
+    // End the command on stop, but let both readers reach EOF and flush masked text.
+    const end = Effect.timeoutOption(process.end, timeoutMs)
     const result = yield* Effect.all(
       {
         stdout: drain('out'),
@@ -64,7 +72,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
         // A provider can close input before it reports that the command never started.
         stdin: Effect.result(Stream.run(Stream.empty, process.stdin)),
         end: Effect.ensuring(
-          Effect.timeoutOption(process.end, timeoutMs),
+          phase === 'action' ? end : Effect.raceFirst(end, stop),
           Scope.close(scope, Exit.void),
         ),
       },
@@ -74,6 +82,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
       Effect.catchTag(['SandboxError', 'SandboxFileError'], () => Effect.void),
     )
     if (!result) return 'lost' as const
+    if (!result.end) return 'stopped' as const
     if (Option.isNone(result.end)) return 'timeout' as const
     if (
       Result.isFailure(result.stdin) &&

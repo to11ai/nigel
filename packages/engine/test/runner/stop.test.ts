@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
@@ -243,6 +243,48 @@ it.effect(
     ),
 )
 
+it.effect('stop during result file creation never launches the action', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(`process:
+  start: check
+  stages:
+    check:
+      run: npm test
+      environment: docker-node
+`)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const writing = yield* Deferred.make<void>()
+      const { sandboxes, stop } = yield* runWithFakes([], {
+        provider: (fake) => ({
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (sandbox) => ({
+              ...sandbox,
+              writeFile: (path, bytes) =>
+                Effect.andThen(
+                  Deferred.succeed(writing, undefined),
+                  Effect.delay(sandbox.writeFile(path, bytes), 1000),
+                ),
+            })),
+        }),
+      })
+      yield* Deferred.await(writing)
+      const stopping = yield* Effect.forkChild(stop)
+      yield* TestClock.adjust(1500)
+      yield* Fiber.join(stopping)
+      assert.isFalse(
+        sandboxes[0]?.commands.some((c) => c.command[2] === 'npm test'),
+      )
+      assert.strictEqual(
+        (yield* foldTask(yield* Database, id)).runs[run]?.state,
+        'queued',
+      )
+    }),
+  ),
+)
+
 for (const command of ['npm ci', 'git fetch origin'])
   it.effect(
     `stop ends ${command} and flushes its output before give-back`,
@@ -253,8 +295,26 @@ for (const command of ['npm ci', 'git fetch origin'])
           const { sessions, sandboxes, stop } = yield* runWithFakes([], {
             answer: (name) =>
               name === command
-                ? { takes: '5 minutes', stdout: 'preparing\n' }
+                ? { takes: '5 minutes', stdout: 'preparing\n', stderr: 'wait' }
                 : {},
+            provider: (fake) => ({
+              ...fake,
+              create: (spec) =>
+                Effect.map(fake.create(spec), (sandbox) => ({
+                  ...sandbox,
+                  spawn: (args, options) =>
+                    Effect.map(sandbox.spawn(args, options), (process) => {
+                      const eof = Stream.drain(
+                        Stream.fromEffect(Effect.result(process.end)),
+                      )
+                      return {
+                        ...process,
+                        stdout: Stream.concat(process.stdout, eof),
+                        stderr: Stream.concat(process.stderr, eof),
+                      }
+                    }),
+                })),
+            }),
           })
           yield* untilTask(
             id,
@@ -267,9 +327,16 @@ for (const command of ['npm ci', 'git fetch origin'])
             state: 'queued',
             lostAttempts: 0,
           })
-          assert.deepStrictEqual(
-            (yield* eventsOf(id)).map((e) => e.type).slice(-2),
-            ['setup.output', 'run.released'],
+          const events = yield* eventsOf(id)
+          assert.strictEqual(events.at(-1)?.type, 'run.released')
+          const output = events.filter((e) => e.type === 'setup.output')
+          const phase = command === 'npm ci' ? 'setup' : 'start'
+          assert.sameDeepMembers(
+            output.map((e) => e.payload),
+            [
+              { phase, command, stream: 'out', text: 'preparing\n' },
+              { phase, command, stream: 'error', text: 'wait' },
+            ],
           )
         }),
       ),
