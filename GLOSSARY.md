@@ -68,7 +68,7 @@ A stage at which a task can begin. It stands at the top level of the process and
 The typed value that a stage ends with. Expressions read it. A loop has none.
 
 **Subject**:
-What a person, or from 0.2 an agent, is asked to approve at an approval: the result of a stage, or one field of it.
+What a person, or from 0.2 an agent, is asked to approve at a gate. An approval can bind an exact file version as well as a result or a field of it.
 
 **Question**:
 What an agent asks people in words while it works on a stage. Its run waits until every question that it asked is answered or skipped.
@@ -146,6 +146,15 @@ _Avoid_: cleanup, expiry, purge
 
 **Artifact**:
 A result attached to a task: a link, a file, a document.
+
+**File version**:
+The file a stage attached on one occasion. A replacement at the same path is another version, even if the bytes are the same.
+
+**File catalogue**:
+The list of files an attempt knows about, including those it can identify but cannot open in its workspace.
+
+**File handoff**:
+The set of file versions the runner puts in the workspace for an attempt.
 
 **Memory**:
 A short text that an agent records under a key for the later stages of its task. A new memory under the same key takes the place of the one before it.
@@ -250,6 +259,16 @@ _Avoid_: slot
 
 **Harness**:
 The agent runtime, for example Claude Code or Codex.
+
+**Engine tool**:
+An operation that nigel offers an agent for one attempt of a run.
+
+**Engine tool server**:
+The part of the runner that makes the engine tools of an attempt available to its harness.
+
+**User tool**:
+An operation that nigel offers an assistant acting for a person, within the rights that person grants it. The assistant is a client of nigel and holds no attempt.
+_Avoid_: operator tool, because an operator runs a deployment
 
 **Sandbox**:
 The isolated place where a run's commands execute.
