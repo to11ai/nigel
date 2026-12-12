@@ -468,13 +468,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         )
       const send = (text: string) =>
         session.send(text, `${key}:message:${++sends}`)
-      clock.sent(time.currentTimeMillisUnsafe())
       const prompt = spec.prompt + skillsSection(paths)
-      // A plain prompt needs no steering receipt. Its turn can end first.
-      const plainPrompt = held.steering.length
-        ? Effect.never
-        : Effect.andThen(send(prompt), Effect.never)
-      let expected = sends
+      const promptFault = yield* Deferred.make<never, HarnessError>()
+      let expected = 0
       let reason: FailureReason | undefined
       const warmMs =
         spec.environment.warmMs ??
@@ -542,13 +538,27 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       // A send can wait for the session. Keep reading events and renewing leases.
       const steer = Effect.gen(function* () {
         while (true) {
-          yield* Queue.take(held.wake)
+          const first = sends === 0
+          if (!first) yield* Queue.take(held.wake)
           // A tool may already have committed a question or a result while
           // the runner still waits for its reply. Never hold the lock for send.
           if (held.steering[0]?.kind === 'comment')
             yield* lock.withPermit(Effect.void)
-          const first = sends === 0
           const messages = held.steering
+          if (first) {
+            clock.sent(time.currentTimeMillisUnsafe())
+            // A plain prompt needs no steering receipt. Its turn can end first.
+            if (!messages.length) {
+              expected = 1
+              yield* Effect.forkChild(
+                Effect.catchCause(send(prompt), (cause) =>
+                  Deferred.failCause(promptFault, cause),
+                ),
+                { startImmediately: true },
+              )
+              continue
+            }
+          }
           if (reminder === 'due' && messages[0]?.kind !== 'comment') {
             if (asked || kept) continue
             reminder = delivered + 1
@@ -593,8 +603,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           delivery = {
             question: asked,
             startsTurn: first || idle,
-            ended: yield* Deferred.make<'accepted' | 'withdraw'>(),
-            received: yield* Deferred.make<void>(),
+            ended: Deferred.makeUnsafe<'accepted' | 'withdraw'>(),
+            received: Deferred.makeUnsafe<void>(),
           }
           const question = delivery.question
           const way = yield* Effect.raceFirst(
@@ -844,7 +854,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       // A send receipt can arrive after the first event. Only a failed send ends the turn.
       return yield* Effect.raceAllFirst([
-        plainPrompt,
+        Deferred.await(promptFault),
         runTurn,
         remind,
         steer,
