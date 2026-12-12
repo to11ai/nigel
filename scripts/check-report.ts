@@ -1,15 +1,23 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
+import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 
 const start = performance.now()
 const args = process.argv.slice(2)
 const filter = args.find((arg) => /^--filter=[@a-zA-Z0-9_./*-]+$/.test(arg))
 const optional = args.includes('--optional')
-const reproducer = filter
-  ? `node scripts/check-report.ts '${filter}'${optional ? ' --optional' : ''}`
+const options = args.filter((arg) => arg !== '--json')
+const reproducer = options.length
+  ? `node scripts/check-report.ts ${options.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(' ')}`
   : 'pnpm check'
 let revision = 'unknown'
 let evidence: string | null = null
@@ -20,6 +28,12 @@ type Task = {
   execution?: { exitCode?: number }
 }
 
+function compact(text: string) {
+  return stripVTControlCharacters(text)
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' ')
+    .slice(0, 400)
+}
+
 function diagnosis(task: Task, log: string) {
   const prefix = `${task.taskId.replace('#', ':')}: `
   const lines = log
@@ -27,6 +41,19 @@ function diagnosis(task: Task, log: string) {
     .filter((line) => line.startsWith(prefix))
     .map((line) => line.slice(prefix.length).trim())
   const detail = lines.join('\n')
+  const missing = lines.find((line) =>
+    /^(?:\/bin\/)?(?:ba)?sh: .*: (?:command )?not found$/.test(line),
+  )
+  if (
+    missing ||
+    task.execution?.exitCode === 126 ||
+    task.execution?.exitCode === 127
+  )
+    return {
+      status: 'infrastructure_error',
+      rule: task.taskId,
+      observed: missing ?? `${task.taskId} command unavailable`,
+    }
   const biome = detail.match(
     /^(.+?) (lint\/\S+|assist\/\S+|format|parse) .*━.*\n\s*× (.+)/m,
   )
@@ -39,7 +66,7 @@ function diagnosis(task: Task, log: string) {
       observed: ts[5],
     }
   const failure =
-    lines.find((line) => line.startsWith('FAIL ')) ??
+    detail.match(/^FAIL .+(?:\n\w*Error: .+)?/m)?.[0].replace('\n', ': ') ??
     lines.find((line) => /^(✖ |× |AssertionError|Error:)/.test(line))
   const file = detail.match(
     /^(?:FAIL\s+(?:\|[^|]+\|\s+)?|test at )([\w./-]+\.test\.ts(?::\d+:\d+)?)/m,
@@ -76,12 +103,28 @@ async function check() {
     [
       'check',
       '--summarize',
+      '--log-order=stream',
       '--continue=dependencies-successful',
       ...(filter ? [filter] : []),
     ],
-    { stdio: ['ignore', fd, fd] },
+    { stdio: ['ignore', 'pipe', 'pipe'] },
   )
-  closeSync(fd)
+  let reported = false
+  for (const input of [child.stdout, child.stderr]) {
+    input.on('data', (chunk) => writeFileSync(fd, chunk))
+    createInterface({ input }).on('line', (line) => {
+      if (reported) return
+      const message = compact(line)
+      if (
+        /:\s+(?:× |✖ |FAIL |ERROR |\[ELIFECYCLE\]|.*: error TS\d+:)/.test(
+          message,
+        )
+      ) {
+        console.error(message)
+        reported = true
+      }
+    })
+  }
   let interrupted = false
   function interrupt(signal: NodeJS.Signals) {
     interrupted = true
@@ -89,7 +132,7 @@ async function check() {
   }
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', interrupt)
-  const [code, signal] = await once(child, 'close')
+  const [code, signal] = await once(child, 'close').finally(() => closeSync(fd))
   if (interrupted || signal || code >= 128)
     return {
       status: 'incomplete',
@@ -105,13 +148,21 @@ async function check() {
         'Missing Turbo run summary',
     )
   const { tasks }: { tasks: Task[] } = JSON.parse(readFileSync(summary, 'utf8'))
-  const failed = tasks.find((task) => task.execution?.exitCode)
-  if ((failed?.execution?.exitCode ?? 0) >= 128)
-    return { status: 'incomplete', observed: `${failed?.taskId} interrupted` }
-  if ([126, 127].includes(failed?.execution?.exitCode ?? 0))
-    throw Error(`${failed?.taskId} command unavailable`)
-  if (failed) return { status: 'failed', ...diagnosis(failed, log) }
-  if (code !== 0 || !tasks.every((task) => task.execution?.exitCode === 0))
+  let failed: ReturnType<typeof diagnosis> | undefined
+  for (const task of tasks) {
+    const exit = task.execution?.exitCode
+    if (exit === undefined || exit >= 128)
+      return {
+        status: 'incomplete',
+        observed: `${task.taskId} did not complete`,
+      }
+    if (exit !== 0) {
+      const problem = diagnosis(task, log)
+      if (!failed || problem.status === 'infrastructure_error') failed = problem
+    }
+  }
+  if (failed) return { status: 'failed', ...failed }
+  if (code !== 0)
     return { status: 'incomplete', observed: 'Check did not complete' }
   if (!tasks.length)
     return {
@@ -125,10 +176,7 @@ const result = await check().catch((error: Error) => ({
   status: 'infrastructure_error',
   observed: error.message,
 }))
-result.observed =
-  result.observed
-    ?.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' ')
-    .slice(0, 400) ?? 'No diagnostic'
+result.observed = compact(result.observed ?? 'No diagnostic')
 const row = {
   check: 'check',
   rule: 'pnpm check',

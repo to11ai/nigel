@@ -99,6 +99,7 @@ process.exitCode = 1`,
   assert.equal(row.rule, 'lint/style/noVar')
   assert.equal(row.location, 'src/api.ts:8:2')
   assert.match(row.observed, /Use let instead/)
+  assert.match(result.stderr, /lint: .*Use let instead/)
   assert.match(readFileSync(join(cwd, row.evidence), 'utf8'), /more evidence/)
   const human = run()
   assert.equal(human.status, 1)
@@ -131,6 +132,26 @@ test('only an explicitly optional empty selection is not applicable', (t) => {
   }
 })
 
+test('an unavailable command takes precedence over a rule failure in either order', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  for (const missing of ['lint', 'typecheck']) {
+    manifest.scripts.lint = 'exit 1'
+    manifest.scripts.typecheck = 'exit 1'
+    manifest.scripts[missing] = 'acme-missing-command'
+    writeFileSync(path, JSON.stringify(manifest))
+    const result = run('--json')
+    assert.equal(result.status, 1)
+    const row = JSON.parse(result.stdout)
+    assert.equal(
+      row.status,
+      'infrastructure_error',
+      result.stdout + readFileSync(join(cwd, row.evidence), 'utf8'),
+    )
+  }
+})
+
 test('an interrupted task cannot pass or count as a rule violation', (t) => {
   const { cwd, run } = checkout(t)
   writeFileSync(join(cwd, 'lint.js'), `process.exit(130)`)
@@ -156,9 +177,12 @@ test('a test failure names the failed file even when another file passed first',
     `console.log('✓ test/first.test.ts (2 tests)')
 console.log('× keeps the original result')
 console.error('FAIL  |pure| test/second.test.ts > keeps the original result')
+console.error('AssertionError: expected 3 to equal 4')
 process.exitCode = 1`,
   )
   const row = JSON.parse(run('--json').stdout)
   assert.equal(row.location, 'test/second.test.ts')
   assert.match(row.observed, /keeps the original result/)
+  assert.match(row.observed, /expected 3 to equal 4/)
+  assert.match(run().stdout, /expected 3 to equal 4/)
 })
