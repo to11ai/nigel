@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Stream } from 'effect'
+import { Deferred, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
@@ -514,39 +514,60 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, end } = yield* plan('45m')
-        const { sessions, batches } = yield* runWithFakes([
-          submit('first'),
-          { type: 'wait', duration: 60_000 },
-          submit('second'),
-          { type: 'wait', duration: 60_000 },
-          { type: 'call', name: 'submit_result', args: { result: {} } },
-          { type: 'say', text: 'Still working.' },
-          { type: 'stuck' },
-        ])
-        yield* untilTask(id, (t) => t.runs[run]?.result != null)
-        yield* TestClock.adjust(60_000)
-        yield* untilTask(
-          id,
-          (t) => (t.runs[run]?.result as { plan: string })?.plan === 'second',
+        const api = yield* inProcess
+        const replies = yield* Queue.unbounded<boolean>()
+        const reported = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          [
+            submit('first'),
+            { type: 'wait', duration: 60_000 },
+            submit('second'),
+            { type: 'wait', duration: 60_000 },
+            { type: 'call', name: 'submit_result', args: { result: {} } },
+            { type: 'say', text: 'Still working.' },
+            { type: 'stuck' },
+          ],
+          {
+            overrides: {
+              callTool: (input) =>
+                Effect.tap(api.callTool(input), (reply) =>
+                  Queue.offer(replies, reply.ok),
+                ),
+              end: (input) =>
+                Effect.tap(api.end(input), () =>
+                  Deferred.succeed(reported, undefined),
+                ),
+            },
+          },
         )
+        // Advance only between replies. Database latency is not scripted work.
+        assert.isTrue(yield* Queue.take(replies))
         yield* TestClock.adjust(60_000)
-        yield* untilTask(id, () =>
-          batches.some((b) => b.events.some((e) => e.type === 'agent.message')),
-        )
-        yield* TestClock.adjust(535_000)
+        assert.isTrue(yield* Queue.take(replies))
+        yield* TestClock.adjust(60_000)
+        assert.isFalse(yield* Queue.take(replies))
+        yield* TestClock.adjust(539_999)
         assert.strictEqual(sessions[0]?.interrupts, 0)
-        yield* TestClock.adjust(6000)
+        yield* TestClock.adjust(1)
         assert.strictEqual(sessions[0]?.interrupts, 1)
+        yield* TestClock.adjust(14_999)
         assert.isFalse(sessions[0]?.ended)
+        yield* TestClock.adjust(1)
+        yield* Deferred.await(reported)
+        assert.isTrue(sessions[0]?.ended)
         const task = yield* end
         assert.strictEqual(task.state, 'finished')
         assert.deepInclude(task.runs[run], {
           state: 'succeeded',
           result: { plan: 'second' },
         })
-        assert.closeTo(task.activeMs, 675_000, 1500)
+        assert.strictEqual(task.activeMs, 675_000)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         const events = yield* eventsOf(id)
+        assert.include(
+          events.map((e) => e.type),
+          'agent.message',
+        )
         assert.include(
           events.map((e) => e.type),
           'result.rejected',

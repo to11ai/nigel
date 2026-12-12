@@ -373,14 +373,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if ('state' in spec) return spec
       const { adapter } = spec
       const server = yield* ToolServer
-      const folder = adapter.skillsFolder ?? 'skills'
-      for (const skill of spec.skills) {
-        for (const path of [folder, skill.name, ...Object.keys(skill.files)]) {
-          const problem = pathFault(path)
-          if (problem)
-            return yield* fault(`Could not install skills: ${problem.message}`)
-        }
-      }
       const paths: string[] = []
       const time = yield* Clock.Clock
       let resultUntil = Infinity
@@ -492,6 +484,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const session = yield* Effect.gen(function* () {
         // Active time already runs while the last setup batch awaits its receipt.
         yield* lock.withPermit(flush)
+        const folder = adapter.skillsFolder ?? 'skills'
+        for (const skill of spec.skills) {
+          for (const path of [
+            folder,
+            skill.name,
+            ...Object.keys(skill.files),
+          ]) {
+            const problem = pathFault(path)
+            if (problem) return `Could not install skills: ${problem.message}`
+          }
+        }
         const encoder = new TextEncoder()
         for (const skill of spec.skills) {
           const root = `${sandbox.config}/${folder}/${skill.name}`
@@ -513,6 +516,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
         return failed('budget_time')
+      if (typeof session === 'string') return yield* fault(session)
       let sends = 0
       let recorded = 0
       // Either the receipt or the end of the delivered turn can arrive first.
