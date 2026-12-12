@@ -3,13 +3,17 @@ import {
   Deferred,
   Duration,
   Effect,
+  Fiber,
+  Option,
+  Pull,
   Queue,
   Result,
   Schedule,
   Semaphore,
   Stream,
 } from 'effect'
-import { resultReminder } from '../engine/prompt.ts'
+import { pathFault } from '../definition/file-path.ts'
+import { resultReminder, skillsSection } from '../engine/prompt.ts'
 import {
   HarnessError,
   type HarnessEvent,
@@ -58,6 +62,11 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
+const resumesWork = (event: HarnessEvent) =>
+  event.type !== 'notice' &&
+  event.type !== 'usage' &&
+  event.type !== 'compaction'
+
 function turnClock() {
   const open = new Set<string>()
   let waiting = 0
@@ -88,7 +97,7 @@ function turnClock() {
       if (event.status === 'started') open.add(event.id)
       else open.delete(event.id)
     }
-    reset(now)
+    if (failAt !== Infinity || resumesWork(event)) reset(now)
     return true
   })
   const wait = Effect.gen(function* () {
@@ -202,6 +211,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
   const work = Effect.gen(function* () {
     const adapter = yield* (yield* HarnessAdapters).get(spec.harness.type)
+    if (spec.delegation && !adapter.capabilities.subAgents)
+      return yield* fault('The harness cannot delegate to sub-agents.')
     const provider = yield* (yield* SandboxProviders).get(
       spec.environment.provider,
     )
@@ -288,8 +299,34 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         ),
       )
       if (failure) return failed(failure)
+      const folder = adapter.skillsFolder ?? 'skills'
+      for (const skill of spec.skills) {
+        for (const path of [folder, skill.name, ...Object.keys(skill.files)]) {
+          const problem = pathFault(path)
+          if (problem)
+            return yield* fault(`Could not install skills: ${problem.message}`)
+        }
+      }
+      const paths: string[] = []
+      const encoder = new TextEncoder()
+      for (const skill of spec.skills) {
+        const root = `${sandbox.config}/${folder}/${skill.name}`
+        for (const [path, text] of Object.entries(skill.files))
+          yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
+        paths.push(`${root}/SKILL.md`)
+      }
       const time = yield* Clock.Clock
       let expired = false
+      let idleUntil: number | undefined
+      let reminder: 'due' | number | undefined
+      let receiptFault = Deferred.makeUnsafe<'not_delivered', HarnessError>()
+      let receivedAt: number | undefined
+      let delivered = 0
+      let stopReminder: Effect.Effect<void> = Effect.void
+      const working = () => {
+        idleUntil = undefined
+        if (reminder === 'due') reminder = undefined
+      }
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
@@ -320,11 +357,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return reply
           },
           lock.withPermit,
+          (call) =>
+            Effect.tap(call, () =>
+              asked || kept ? stopReminder : Effect.void,
+            ),
           // A call already waits for its reply while queued behind a flush.
           (call) =>
             Effect.acquireUseRelease(
               clock.tool,
-              () => call,
+              () => {
+                working()
+                return call
+              },
               () => clock.replied,
             ),
           Effect.catch((fault) => {
@@ -342,6 +386,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           {
             sandbox,
             instructions: spec.instructions,
+            delegation: spec.delegation,
             ...(model !== undefined && { model }),
             env: env(agent),
             tools,
@@ -354,11 +399,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const session = yield* Effect.timeout(start, startMs)
       yield* append([yield* listedTools(masker, tools)])
       let sends = 0
-      let reminder: 'due' | 'sent' | undefined
+      let recorded = 0
+      // Either the receipt or the end of the delivered turn can arrive first.
+      const recordReminder = (number: number) =>
+        lock.withPermit(
+          Effect.gen(function* () {
+            if (recorded >= number) return
+            recorded = number
+            pending.push(
+              ...harnessNotice(
+                masker,
+                'The turn ended without a result and without a question. Sent a reminder.',
+              ),
+            )
+            if (pending.length >= defaults.runner.batchEvents) yield* flush
+          }),
+        )
       const send = (text: string) =>
         session.send(text, `${key}:message:${++sends}`)
       clock.sent(time.currentTimeMillisUnsafe())
-      const prompt = send(spec.prompt)
+      const prompt = send(spec.prompt + skillsSection(paths))
       let reason: FailureReason | undefined
       const warmMs =
         spec.environment.warmMs ??
@@ -394,22 +454,34 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           yield* Queue.take(held.wake)
           if (reminder === 'due') {
             if (asked || kept) continue
-            const way = yield* send(resultReminder(spec.result)).pipe(
-              Effect.timeoutOrElse({
-                duration: defaults.runner.reminderMs,
-                orElse: () => Effect.succeed('not_delivered' as const),
-              }),
+            // Withdrawn messages consume a key but never count as delivered.
+            const number = delivered + 1
+            reminder = number
+            const sending = yield* Effect.forkChild(
+              send(resultReminder(spec.result)).pipe(
+                Effect.timeoutOrElse({
+                  duration: defaults.runner.reminderMs,
+                  orElse: () => Effect.succeed('not_delivered' as const),
+                }),
+              ),
+              { startImmediately: true },
             )
-            if (!asked && !kept) {
-              if (way === 'not_delivered')
-                return yield* lock.withPermit(
-                  Effect.andThen(
-                    flush,
-                    fault('The harness did not take the reminder.'),
-                  ),
-                )
-              reminder = 'sent'
-              clock.sent(time.currentTimeMillisUnsafe())
+            stopReminder = Fiber.interrupt(sending)
+            yield* Fiber.await(sending)
+            stopReminder = Effect.void
+            if (!asked && !kept && delivered < number && reminder === number) {
+              const receipt = yield* Effect.result(Fiber.join(sending))
+              if (Result.isFailure(receipt)) {
+                yield* Deferred.fail(receiptFault, receipt.failure)
+                continue
+              }
+              if (receipt.success === 'not_delivered') {
+                yield* Deferred.succeed(receiptFault, receipt.success)
+                continue
+              }
+              receivedAt = time.currentTimeMillisUnsafe()
+              clock.sent(receivedAt)
+              yield* recordReminder(number)
             }
             continue
           }
@@ -455,16 +527,36 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           delivery = undefined
         }
       })
-      const turn = Stream.runForEachWhile(session.events, (event) =>
+      const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
+          if (
+            event.type === 'turn_end' &&
+            event.reason === 'end' &&
+            !kept &&
+            !asked &&
+            typeof reminder === 'number' &&
+            event.delivered < reminder
+          ) {
+            clock.idle()
+            if (receivedAt !== undefined) clock.sent(receivedAt)
+            return true
+          }
           if (!(yield* clock.activity(event))) {
             reason = 'harness_silent'
             return false
           }
           const now = yield* Clock.currentTimeMillis
-          resume(now)
+          if (resumesWork(event)) {
+            working()
+            resume(now)
+          }
           if (event.type === 'turn_end') {
             clock.idle()
+            delivered = event.delivered
+            if (typeof reminder === 'number' && event.delivered >= reminder) {
+              yield* recordReminder(reminder)
+              yield* stopReminder
+            }
             // A prompted end proves the answer arrived. Only a terminal end
             // waits for its delivery method; a restart may already be working.
             if (delivery && !event.unprompted) {
@@ -492,17 +584,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 activeAtWait = active
                 warmUntil = now + warmMs
               }
-            } else if (reminder && !event.unprompted) {
-              reason = 'no_result'
-              return false
-            } else if (!reminder) {
-              yield* enqueue(
-                harnessNotice(
-                  masker,
-                  'The turn ended without a result or a question. Sending a reminder.',
-                ),
-              )
-              reminder = 'due'
+            } else {
+              const background =
+                !adapter.capabilities.backgroundList ||
+                event.background.length > 0
+              if (!background && reminder !== undefined) {
+                reason = 'no_result'
+                return false
+              }
+              idleUntil =
+                now + (background ? defaults.runner.backgroundIdleMs : 0)
+              return true
             }
             yield* lock.withPermit(flush)
             if (held.idle === now) yield* Queue.offer(waits, now)
@@ -532,8 +624,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* session.decidePermission(event.id, decision)
           } else yield* enqueue(sessionEvents(masker, event))
           return true
-        }),
-      )
+        })
       const tick = lock.withPermit(
         Effect.gen(function* () {
           const state = yield* clock.check
@@ -557,7 +648,60 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       const runTurn = Effect.gen(function* () {
-        yield* turn
+        const pull = yield* Stream.toPull(session.events)
+        // Drain ready events before accepting a fault from a late receipt.
+        const awaitingReceipt = () =>
+          typeof reminder === 'number' &&
+          delivered < reminder &&
+          !kept &&
+          !asked
+        const nextEvents = Effect.gen(function* () {
+          if (idleUntil === undefined) {
+            if (!awaitingReceipt()) return yield* pull
+            return yield* Effect.raceFirst(pull, Deferred.await(receiptFault))
+          }
+          const remaining = idleUntil - time.currentTimeMillisUnsafe()
+          // Race the wait, not the read. The same stream carries the reply.
+          const reading = yield* Effect.forkChild(pull, {
+            startImmediately: true,
+          })
+          if (remaining > 0) {
+            const events = yield* Effect.raceFirst(
+              Effect.asSome(Fiber.join(reading)),
+              Effect.as(Effect.sleep(remaining), Option.none()),
+            )
+            if (Option.isSome(events)) return events.value
+          }
+          yield* lock.withPermit(flush)
+          // Work may have resumed while the last batch awaited its receipt.
+          if (idleUntil === undefined || reading.pollUnsafe())
+            return yield* Fiber.join(reading)
+          idleUntil = undefined
+          if (reminder !== undefined) {
+            reason = 'no_result'
+            return
+          }
+          reminder = 'due'
+          receiptFault = Deferred.makeUnsafe()
+          receivedAt = undefined
+          yield* Queue.offer(held.wake, undefined)
+          return yield* Effect.raceFirst(
+            Fiber.join(reading),
+            Deferred.await(receiptFault),
+          )
+        })
+        while (!reason) {
+          const batch = yield* Pull.catchDone(nextEvents, () => Effect.void)
+          if (batch === 'not_delivered')
+            return yield* lock.withPermit(
+              Effect.andThen(
+                flush,
+                fault('The harness did not take the reminder.'),
+              ),
+            )
+          if (!batch) break
+          for (const event of batch) if (!(yield* handle(event))) break
+        }
         if (!reason)
           return yield* new HarnessError({
             reason: 'protocol',
@@ -581,8 +725,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       Effect.map(sandbox.ended, (end) => ({ state: 'lost' as const, end })),
       Effect.ensuring(drive, Effect.yieldNow),
     ).pipe(
-      Effect.catchTag(['HarnessError', 'SandboxError'], (error) =>
-        Effect.succeed(error),
+      Effect.catchTag(
+        ['HarnessError', 'SandboxError', 'SandboxFileError'],
+        (error) => Effect.succeed(error),
       ),
     )
     // A lost sandbox cannot answer a tool that still holds the permit.
@@ -594,6 +739,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if ('_tag' in result) {
+      if (
+        result._tag === 'SandboxFileError' ||
+        (result._tag === 'SandboxError' && result.reason !== 'ended')
+      )
+        return yield* fault(`Could not install skills: ${result.message}`)
       if (result._tag === 'SandboxError')
         return yield* fault(`Sandbox ended: ${result.message}`)
       return yield* fault(
@@ -668,7 +818,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
 ) {
   const api = yield* RunnerApi
   const { providers } = yield* SandboxProviders
-  const { harnesses } = yield* HarnessAdapters
+  const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
   const heartbeat = Effect.gen(function* () {
     if (!held.size) return
@@ -698,7 +848,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
   const claim = Effect.gen(function* () {
     if (held.size >= places) return
     const claimed = yield* api
-      .claim({ runner, providers, harnesses })
+      .claim({ runner, providers, harnesses, subAgents })
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
     if (!claimed) return
     const { run, attempt, spec } = claimed

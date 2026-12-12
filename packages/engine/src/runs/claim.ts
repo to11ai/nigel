@@ -28,6 +28,8 @@ const Claim = Schema.Struct({
   providers: Schema.Array(Text),
   /** For each harness type, the versions that the adapters of the runner name. */
   harnesses: TextMap(Schema.Array(Text)),
+  /** Harness types qualified for native delegation on this runner. */
+  subAgents: Schema.optionalKey(Schema.Array(Text)),
 })
 
 /** What a runner claims with. */
@@ -122,6 +124,7 @@ export const claimRun = runnerInput(
           })
         }
       }
+      const subAgents = new Set(claim.subAgents)
       const candidates = yield* (yield* Database).query(
         `select id, task from runs
         where state = 'queued' and provider = any($1)
@@ -150,13 +153,20 @@ export const claimRun = runnerInput(
               run,
               attempt,
               claim.harnesses,
+              subAgents,
               options.prompt,
             ).pipe(
-              Effect.flatMap((spec) =>
-                Effect.map(
-                  recordSpec(context, spec, run.stage, options.prompt),
-                  (record) => ({ ...spec, record }),
-                ),
+              Effect.flatMap(
+                Effect.fnUntraced(function* (spec) {
+                  if (spec === undefined) return undefined
+                  const record = yield* recordSpec(
+                    context,
+                    spec,
+                    run.stage,
+                    options.prompt,
+                  )
+                  return { ...spec, record }
+                }),
               ),
               Effect.catchTag('SpecRefusedError', (refused) =>
                 Effect.gen(function* () {

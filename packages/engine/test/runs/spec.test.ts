@@ -5,7 +5,10 @@ import { validateDefinition } from '../../src/definition/validate.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
+import { HarnessAdapters } from '../../src/runner/plugins.ts'
 import type { Claim } from '../../src/runs/claim.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -15,6 +18,7 @@ import { readThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import {
   applyProcess,
+  chain,
   newTask,
   queuedRun,
   withProcess,
@@ -239,6 +243,7 @@ describe('the spec of a run', () => {
             kind: 'agent',
             files: [],
             agent: 'planner',
+            delegation: false,
             prompt,
             instructions: 'You plan changes for the acme/api repository.\n',
             harness: {
@@ -525,6 +530,65 @@ describe('a definition that passes its check', () => {
 })
 
 describe('run.spec', () => {
+  for (const [policy, enabled] of [
+    ['', true],
+    ['capabilities: {}', false],
+    ['capabilities: { delegation: off }', false],
+    ['capabilities: { delegation: auto }', true],
+    ['capabilities: { delegation: required }', true],
+  ] as const) {
+    it.effect(`resolves ${policy || 'an omitted policy'} at each claim`, () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const runnerFor = Effect.fnUntraced(function* (subAgents: boolean) {
+            const fake = yield* fakeHarnessAdapter({
+              subAgents,
+              script: () => [],
+            })
+            const adapters = yield* HarnessAdapters.fromList([fake])
+            return {
+              runner: subAgents ? 'one' : 'two',
+              harnesses: adapters.harnesses,
+              subAgents: adapters.subAgents,
+            }
+          })
+          const capable = yield* runnerFor(true)
+          const basic = yield* runnerFor(false)
+          const files = withProcess(yield* fixtureFiles, chain)
+          const { project } = yield* applyFiles(
+            {
+              ...files,
+              'agents/planner.md': `---\nharness: { type: fake }\nenvironment: docker-node\n${policy}\n---\nPlan.`,
+            },
+            { subAgents: capable.subAgents },
+          )
+          const { id } = yield* createTask(newTask(project))
+          const first = yield* claim(capable)
+          assert.isDefined(first)
+          assert.deepInclude(first.spec, { delegation: enabled })
+          yield* giveBack({
+            run: first.run,
+            attempt: first.attempt,
+            activeMs: 0,
+          })
+          const second = yield* claim(basic)
+          if (policy.includes('required')) {
+            assert.isUndefined(second)
+            assert.deepInclude((yield* claim(capable))?.spec, {
+              delegation: true,
+            })
+          } else assert.deepInclude(second?.spec, { delegation: false })
+          const specs = yield* eventsOfType(id, 'run.spec')
+          assert.lengthOf(specs, 2)
+          assert.deepInclude(specs[0]?.payload, { delegation: enabled })
+          assert.deepInclude(specs[1]?.payload, {
+            delegation: policy.includes('required'),
+          })
+        }),
+      ),
+    )
+  }
+
   it.effect(
     'follows run.started, names the attempt and records the spec without a value of a secret',
     () =>
@@ -619,6 +683,7 @@ describe('run.spec', () => {
           assert.deepStrictEqual(given, {
             kind: 'agent',
             agent: 'planner',
+            delegation: false,
             harness: {
               type: 'claude-code',
               model: 'claude-sonnet-5-5',

@@ -43,6 +43,23 @@ const stages = '/process/stages'
 const plan = `${stages}/planning/loop/stages/plan`
 const check = `${stages}/build/loop/stages/check`
 
+test('required delegation needs a qualified harness of the agent’s type', async () => {
+  const policy = (choice: string) =>
+    changed(
+      'agents/planner.md',
+      'harness:',
+      `capabilities: { delegation: ${choice} }\nharness:`,
+    )
+  const required = await policy('required')
+  expect(found((await changeOnly(required)).problems)).toEqual([
+    'error delegation_unavailable agents/planner.md /capabilities/delegation',
+  ])
+  const deployment = { subAgents: ['claude-code'] }
+  expect(validateDefinition(required, deployment).ok).toBe(true)
+  expect(validateDefinition(await policy('always'), deployment).ok).toBe(false)
+  expect(validateDefinition(await policy('auto')).ok).toBe(true)
+})
+
 describe('the files that a stage declares', () => {
   test('checks each path at its key and names every declaration of a repeated path once', async () => {
     const full = 'é'.repeat(250)
