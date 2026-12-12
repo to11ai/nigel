@@ -236,6 +236,24 @@ function openBlockers(issue: Issue) {
   return issue.blockedBy.nodes.filter((b) => b.state === 'OPEN')
 }
 
+function* stackedClaims(body: string, name: string) {
+  const closing =
+    /^(?:[-*] )?(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
+  for (const sentence of body.split(/[\r\n]|[.!?](?=\s)/)) {
+    // A comma can continue a declaration list, but cannot start one in prose.
+    for (const item of sentence.split(/[,;]/)) {
+      const text = item.trim()
+      const match = closing.exec(text)
+      if (!match) break
+      const [, shortRepo, urlRepo, number] = match
+      const repo = shortRepo ?? urlRepo
+      if (!repo || repo.toLowerCase() === name.toLowerCase())
+        yield Number(number)
+      if (match[0].length !== text.length) break
+    }
+  }
+}
+
 function report({
   issues,
   base: defaultBase,
@@ -263,16 +281,8 @@ function report({
   // Why: GitHub ignores closing keywords when the PR targets a prerequisite branch.
   for (const pr of pulls) {
     if (pr.baseRefName === defaultBase) continue
-    // Match affirmative declarations rather than trying to interpret negation in prose.
-    const closing =
-      /^(?:[-*] )?(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
-    for (const clause of pr.body.split(/[\r\n,;]|\.(?=\s)/)) {
-      const match = closing.exec(clause.trimStart())
-      if (!match) continue
-      const [, shortRepo, urlRepo, number] = match
-      const repo = shortRepo ?? urlRepo
-      if (repo && repo.toLowerCase() !== name.toLowerCase()) continue
-      const claims = claimsByIssue.get(Number(number))
+    for (const number of stackedClaims(pr.body, name)) {
+      const claims = claimsByIssue.get(number)
       if (claims && !claims.some((p) => reference(p) === reference(pr)))
         claims.push(pr)
     }
@@ -298,7 +308,7 @@ function report({
       status,
       reason,
       base,
-      parent: issue.parent?.number,
+      parent: issue.parent ? reference(issue.parent) : undefined,
       blockers: blockers.map(reference),
       labels,
       claims,
@@ -430,7 +440,7 @@ try {
   else
     for (const row of rows)
       printLine(
-        `#${row.number} ${row.status}: ${row.reason}; base ${row.base ?? 'unknown'}${row.parent ? `; parent #${row.parent}` : ''} | ${row.title}`,
+        `#${row.number} ${row.status}: ${row.reason}; base ${row.base ?? 'unknown'}${row.parent ? `; parent ${row.parent}` : ''} | ${row.title}`,
       )
 } catch (error) {
   const reason = error instanceof Error ? error.message : String(error)

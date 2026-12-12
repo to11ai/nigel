@@ -236,6 +236,8 @@ test('only an explicit stack on a live local PR can satisfy that one prerequisit
   assert.equal(rows[1].base, 'first')
   assert.match(rows[1].reason, /#90/)
   assert.match(rows[2].reason, /#2/)
+  assert.equal(rows[6].parent, 'acme/web#1')
+  assert.match(run(pages).stdout, /#7 unknown: .*; parent acme\/web#1 /)
 })
 
 test('a stacked PR claims its explicit ticket and supplies the next branch, never a mere mention', () => {
@@ -257,6 +259,7 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     body: `Closes #1, resolves #4. Part of #3.
 This PR fixes #5. Closes https://github.com/acme/api/issues/6
 Fixes acme/web#3. Resolves https://github.com/acme/web/issues/3
+In a separate PR, fix #3. Out of scope; resolve #3 later.
 Does not fix #3. This PR does not yet fix #3.`,
   })
   const result = run([observation], '--json')
