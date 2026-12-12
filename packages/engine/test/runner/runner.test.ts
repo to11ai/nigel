@@ -1,5 +1,6 @@
+import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Logger } from 'effect'
+import { Deferred, Effect, Logger, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
@@ -7,6 +8,10 @@ import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
+import {
+  memoryTranscripts,
+  TranscriptError,
+} from '../../src/runner/transcripts.ts'
 import type { AttemptOver } from '../../src/runs/confirm.ts'
 import { SandboxError, SandboxFileError } from '../../src/sandbox/types.ts'
 import { canonical } from '../../src/store/canonical.ts'
@@ -14,6 +19,7 @@ import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { sha256 } from '../../src/store/hash.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
@@ -680,18 +686,35 @@ start: [fetch, checkout]`,
         const form = yield* inProcess
         const firstBeat = yield* Deferred.make<void>()
         const ended = yield* Deferred.make<void>()
+        const transcripts = memoryTranscripts()
+        let raw: Buffer | undefined
         const { sandboxes, sessions, beats } = yield* runWithFakes(
           [{ type: 'say', text: 'setup-value agent-value auth-value' }, submit],
           {
+            transcripts,
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  raw: Stream.flatMap(session.raw, (bytes) =>
+                    Stream.fromIterable(
+                      Array.from(bytes, (b) => Uint8Array.of(b)),
+                    ),
+                  ),
+                })),
+            }),
             overrides: {
               heartbeat: (input) =>
                 Effect.tap(form.heartbeat(input), () =>
                   Deferred.succeed(firstBeat, undefined),
                 ),
-              end: (input) =>
-                Effect.tap(form.end(input), () =>
+              end: (input) => {
+                raw = transcripts.read(input)
+                return Effect.tap(form.end(input), () =>
                   Deferred.succeed(ended, undefined),
-                ),
+                )
+              },
             },
             secrets: [
               ['INSTALL', 'setup-value'],
@@ -713,6 +736,11 @@ start: [fetch, checkout]`,
         yield* Deferred.await(firstBeat)
         yield* TestClock.adjust(2000)
         yield* Deferred.await(ended)
+        assert.isDefined(raw)
+        const text = gunzipSync(raw).toString()
+        assert.include(text, '*** *** ***')
+        assert.include(text, 'turn_end')
+        assert.notInclude(text, '-value')
         const task = yield* foldTask(yield* Database, id)
         assert.strictEqual(task.state, 'finished')
         const root = `/fake/${run}-1`
@@ -1037,7 +1065,9 @@ it.effect(
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
+        const transcripts = memoryTranscripts()
         const { sandboxes } = yield* runWithFakes([], {
+          transcripts,
           secrets: [['GITHUB_TOKEN', 'setup-value']],
         })
         const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
@@ -1052,8 +1082,40 @@ it.effect(
           { text: 'Missing secret: ANTHROPIC_API_KEY' },
         )
         assert.isEmpty(sandboxes)
+        assert.isEmpty(yield* transcripts.list())
       }),
     ),
+)
+
+it.effect('a full disk costs the transcript and leaves a single notice', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const store = memoryTranscripts()
+      const { sessions } = yield* runWithFakes([submit], {
+        transcripts: {
+          ...store,
+          put: (attempt, bytes) =>
+            Effect.andThen(
+              store.put(attempt, bytes),
+              Effect.fail(new TranscriptError({ cause: 'full' })),
+            ),
+        },
+      })
+      const task = yield* untilTask(id, (t) => t.state === 'finished')
+      assert.strictEqual(task.runs[run]?.state, 'succeeded')
+      assert.isTrue(sessions[0]?.ended)
+      assert.isEmpty(yield* store.list())
+      assert.deepStrictEqual(
+        (yield* eventsOf(id))
+          .filter((e) => e.type === 'harness.notice')
+          .map((e) => e.payload),
+        [{ text: 'Could not store the raw transcript of this attempt.' }],
+      )
+    }),
+  ),
 )
 
 it.effect(
@@ -1221,14 +1283,31 @@ it.effect(
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
+        const transcripts = memoryTranscripts()
+        const form = yield* inProcess
+        let stored = false
         const { sessions, sandboxes } = yield* runWithFakes(
           [submit, { type: 'hang' }],
-          { places: 1 },
+          {
+            places: 1,
+            transcripts,
+            overrides: {
+              confirm: (input) => {
+                stored = !!transcripts.read(input)
+                return form.confirm(input)
+              },
+            },
+          },
         )
         yield* untilTask(id, (t) => t.runs[run]?.result != null)
         const next = yield* createTask(newTask(project))
         const waiting = yield* queuedRun(next.id)
         yield* cancelTask({ task: id, writer: 'person', actor: alice })
+        const created = (yield* readThread(yield* Database, id)).find(
+          (e) => e.type === 'task.created',
+        )
+        assert.isDefined(created)
+        yield* removePayload(id, created.cursor, 'private', alice)
         const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
         assert.strictEqual(task.state, 'cancelled')
         assert.deepInclude(task.runs[run], {
@@ -1243,6 +1322,8 @@ it.effect(
         assert.isTrue(sessions[0]?.ended)
         assert.isTrue(sandboxes[0]?.ended)
         yield* untilTask(next.id, (t) => t.runs[waiting]?.result != null)
+        assert.isTrue(stored)
+        assert.isUndefined(transcripts.read({ run, attempt: 1 }))
       }),
     ),
 )
