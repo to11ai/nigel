@@ -257,7 +257,7 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     body: `Closes #1, resolves #4. Part of #3.
 This PR fixes #5. Closes https://github.com/acme/api/issues/6
 Fixes acme/web#3. Resolves https://github.com/acme/web/issues/3
-Does not fix #3.`,
+Does not fix #3. This PR does not yet fix #3.`,
   })
   const result = run([observation], '--json')
   assert.equal(result.status, 0, result.stdout)

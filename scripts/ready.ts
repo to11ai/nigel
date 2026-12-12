@@ -253,9 +253,13 @@ function report({
   // Why: GitHub ignores closing keywords when the PR targets a prerequisite branch.
   for (const pr of pulls) {
     if (pr.baseRefName === defaultBase) continue
+    // Match affirmative declarations rather than trying to interpret negation in prose.
     const closing =
-      /\b(?<!(?:\bnot|\bnever|n['’]t)\s+)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:(?:([\w.-]+\/[\w.-]+))?#|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/gi
-    for (const [, shortRepo, urlRepo, number] of pr.body.matchAll(closing)) {
+      /^(?:[-*] )?(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
+    for (const clause of pr.body.split(/[\r\n,;]|\.(?=\s)/)) {
+      const match = closing.exec(clause.trimStart())
+      if (!match) continue
+      const [, shortRepo, urlRepo, number] = match
       const repo = shortRepo ?? urlRepo
       if (repo && repo.toLowerCase() !== name.toLowerCase()) continue
       const claims = claimsByIssue.get(Number(number))
