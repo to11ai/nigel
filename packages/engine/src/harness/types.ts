@@ -107,7 +107,7 @@ export type HarnessEvent =
   | ({
       readonly type: 'tool_call'
       readonly subAgent?: string
-    } & PayloadOf<'tool.call'>)
+    } & Omit<PayloadOf<'tool.call'>, 'sub_agent'>)
   | ({ readonly type: 'usage' } & PayloadOf<'usage'>)
   | {
       readonly type: 'permission'
@@ -120,6 +120,8 @@ export type HarnessEvent =
   | { readonly type: 'compaction'; readonly summary?: string }
   | {
       readonly type: 'turn_end'
+      /** The session restarted by itself and took no message during the turn. */
+      readonly unprompted?: true
       readonly reason: StopReason
       readonly detail?: string
       readonly resetAt?: string

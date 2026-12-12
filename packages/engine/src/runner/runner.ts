@@ -10,6 +10,7 @@ import {
   Stream,
 } from 'effect'
 import { resultReminder } from '../engine/prompt.ts'
+import { counted } from '../runs/append.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { AttemptOver } from '../runs/confirm.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
@@ -22,6 +23,7 @@ import { runCommand } from './setup.ts'
 import {
   harnessNotice,
   maskerOf,
+  permissionDecided,
   type SafeEvent,
   sessionEvents,
   toolArguments,
@@ -36,7 +38,7 @@ interface Held {
   stopped?: number
   idle?: number
   wake: Queue.Queue<void>
-  answers: SteeringMessage | undefined
+  answers: SteeringMessage[]
   sent: number
   confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
 }
@@ -47,6 +49,22 @@ const beat = ({ run, attempt, ready, idle, stopped }: Held, now: number) => ({
   activeMs:
     ready === undefined ? 0 : Math.max(0, (idle ?? stopped ?? now) - ready),
 })
+
+// Anchor the ends and find the intervening literals in order. Nothing
+// in the pattern except a star has special meaning.
+const matches = (pattern: string, subject: string) => {
+  const [first = '', ...parts] = pattern.split('*')
+  if (!parts.length) return subject === first
+  const last = parts.pop() ?? ''
+  if (!subject.startsWith(first) || !subject.endsWith(last)) return false
+  let next = first.length
+  for (const part of parts) {
+    const at = subject.indexOf(part, next)
+    if (at < 0) return false
+    next = at + part.length
+  }
+  return next <= subject.length - last.length
+}
 
 type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
 
@@ -107,7 +125,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     ...(image !== undefined && { image }),
   })
   cleanup.set('sandbox', sandbox.cleanedUp)
-  let asked: string | undefined
+  let asked: number | undefined
   const resume = (now: number) => {
     if (held.idle === undefined) return
     held.ready = now - beat(held, now).activeMs
@@ -125,6 +143,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     HOME: sandbox.home,
     TMPDIR: sandbox.temp,
   })
+  let messages = 0
   let pending: SafeEvent[] = []
   // A tool call and the end must wait for an append already in flight.
   const lock = yield* Semaphore.make(1)
@@ -138,6 +157,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     events: ReadonlyArray<SafeEvent>,
   ) {
     for (const item of events) {
+      if (counted.has(item.type) && ++messages > defaults.runs.messages)
+        continue
       pending.push(item)
       if (pending.length === defaults.runner.batchEvents) yield* flush
     }
@@ -193,7 +214,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           arguments: safe.success.arguments,
         })
         if (tool === 'submit_result' && reply.ok) kept = true
-        if (tool === 'ask' && reply.ok) asked = id
+        if (tool === 'ask' && reply.ok && 'questions' in reply)
+          asked = reply.questions?.at(-1)
         return reply
       },
       lock.withPermit,
@@ -216,10 +238,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   })
   cleanup.set('session', session.cleanedUp)
   yield* append([yield* listedTools(masker, tools)])
-  let messages = 0
+  let sends = 0
   let reminder: 'due' | 'sent' | undefined
-  const send = (text: string) =>
-    session.send(text, `${key}:message:${++messages}`)
+  const send = (text: string) => session.send(text, `${key}:message:${++sends}`)
   yield* send(spec.prompt)
   const warmMs =
     spec.environment.warmMs ??
@@ -238,33 +259,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (held.idle === start) return 'pause' as const
     }
   })
-  const turns = Stream.runForEachWhile(session.events, (event) =>
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis
-      resume(now)
-      if (event.type === 'turn_end') {
-        if (kept || event.reason !== 'end') {
-          // A short turn can finish before the sender observes acceptance.
-          if (receipt)
-            yield* Deferred.await(receipt).pipe(Effect.timeoutOption(warmMs))
-          return false
-        }
-        if (asked) {
-          reminder = undefined
-          held.idle = now
-        } else if (reminder === 'sent') return false
-        else reminder = 'due'
-        yield* lock.withPermit(flush)
-        if (held.idle === now) yield* Queue.offer(waits, now)
-        yield* Queue.offer(held.wake, undefined)
-        return true
-      }
-      if (event.type === 'permission')
-        yield* session.decidePermission(event.id, 'deny')
-      else yield* enqueue(sessionEvents(masker, event))
-      return true
-    }),
-  )
   // A send can wait for the session. Keep reading events and renewing leases.
   const steer = Effect.gen(function* () {
     while (true) {
@@ -279,43 +273,111 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           ),
         )
         if (asked || kept) continue
+        receipt = yield* Deferred.make<void>()
         const way = yield* send(resultReminder(spec.result)).pipe(
           Effect.timeoutOrElse({
             duration: defaults.runner.reminderMs,
             orElse: () => Effect.succeed('not_delivered' as const),
           }),
         )
-        if (asked || kept) continue
-        if (way === 'not_delivered') return 'undelivered' as const
-        reminder = 'sent'
+        if (!asked && !kept) {
+          if (way === 'not_delivered') return 'undelivered' as const
+          reminder = 'sent'
+        }
+        yield* Deferred.succeed(receipt, undefined)
+        receipt = undefined
         continue
       }
       const answers = held.answers
-      if (held.idle === undefined || !answers || answers.id <= held.sent)
+      const last = answers.at(-1)
+      if (
+        held.idle === undefined ||
+        !last ||
+        last.id <= held.sent ||
+        last.lastQuestion !== asked
+      )
         continue
       if ((yield* Clock.currentTimeMillis) >= held.idle + warmMs) continue
       // A silent turn may be ahead of the answers in the session's queue.
       // Its end still belongs to the wait, not to the answer turn.
-      held.sent = answers.id
+      held.sent = last.id
       const question = asked
       receipt = yield* Deferred.make<void>()
-      const way = yield* send(answers.text)
+      const way = yield* send(answers.map((m) => m.text).join('\n\n'))
       if (way !== 'not_delivered') {
         const now = yield* Clock.currentTimeMillis
         if (asked === question) {
           resume(now)
           asked = undefined
         }
-        held.confirmed.push({ id: answers.id, way })
+        for (const { id } of answers) held.confirmed.push({ id, way })
       }
       yield* Deferred.succeed(receipt, undefined)
       receipt = undefined
     }
   })
+  const turns = Stream.runForEachWhile(session.events, (event) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      resume(now)
+      if (event.type === 'turn_end') {
+        // A short turn can finish before the sender observes acceptance.
+        // A self-start with no message can end ahead of the queued send.
+        if (receipt && !event.unprompted)
+          yield* Deferred.await(receipt).pipe(
+            Effect.timeoutOption(asked ? warmMs : defaults.runner.reminderMs),
+          )
+        if (kept || event.reason !== 'end') return false
+        if (asked) {
+          reminder = undefined
+          held.idle = now
+        } else if (reminder === 'sent') return false
+        else reminder = 'due'
+        yield* lock.withPermit(flush)
+        if (held.idle === now) yield* Queue.offer(waits, now)
+        yield* Queue.offer(held.wake, undefined)
+        return true
+      }
+      if (event.type === 'permission') {
+        const { kind, subject, title } = event
+        const index = spec.permissions.findIndex(
+          (rule) =>
+            (rule.kind === '*' || rule.kind === kind) &&
+            matches(rule.match, subject),
+        )
+        const decision =
+          index < 0 || spec.permissions[index]?.decision === 'allow'
+            ? 'allow'
+            : 'deny'
+        yield* enqueue([
+          permissionDecided(masker, {
+            kind,
+            subject,
+            title,
+            decision,
+            ...(index >= 0 && { rule: index + 1 }),
+          }),
+        ])
+        yield* session.decidePermission(event.id, decision)
+      } else yield* enqueue(sessionEvents(masker, event))
+      return true
+    }),
+  )
+  const finish = Effect.gen(function* () {
+    const omitted = messages - defaults.runs.messages
+    if (omitted > 0)
+      pending.push(
+        ...harnessNotice(
+          masker,
+          `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
+        ),
+      )
+    yield* flush
+  })
   const end = yield* Effect.raceFirst(
     Effect.tap(
       Effect.raceAllFirst([Effect.as(turns, 'end' as const), steer, expiry]),
-      () => lock.withPermit(flush),
+      () => lock.withPermit(finish),
     ),
     Effect.forever(tick),
   )
@@ -382,10 +444,10 @@ export const startRunner = Effect.fn('startRunner')(function* (
       if (!reply.alive) yield* Deferred.succeed(one.ended, undefined)
       else {
         one.confirmed.splice(0, attempts[index]?.confirmed.length ?? 0)
-        one.answers = reply.steering.find(
+        one.answers = reply.steering.filter(
           (m) => m.kind === 'answers' && m.id > one.sent,
         )
-        if (one.answers) yield* Queue.offer(one.wake, undefined)
+        if (one.answers.length) yield* Queue.offer(one.wake, undefined)
       }
     }
   })
@@ -401,7 +463,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       attempt,
       ended: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
-      answers: undefined,
+      answers: [],
       sent: 0,
       confirmed: [],
     }

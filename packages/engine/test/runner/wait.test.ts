@@ -112,6 +112,91 @@ it.effect('warm expiry waits for the final batch of the asking turn', () =>
   ),
 )
 
+it.effect.each(['answer', 'reminder'])(
+  'an empty %s turn can end before its receipt',
+  (kind) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            kind === 'reminder'
+              ? []
+              : turn === 1
+                ? [ask]
+                : turn === 2
+                  ? []
+                  : [submit],
+          { ackDelay: 1000 },
+        )
+        if (kind === 'answer') {
+          yield* waiting
+          yield* answer
+        }
+        yield* untilTask(id, (t) =>
+          kind === 'answer'
+            ? t.state === 'finished'
+            : t.runs[run]?.state === 'failed',
+        )
+        assert.lengthOf(sessions[0]?.messages ?? [], kind === 'answer' ? 3 : 2)
+      }),
+    ),
+)
+
+it.effect.each(['silent', 'visible'])(
+  'a %s self-start that asks again waits for both answers',
+  (mode) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, waiting, answer } = yield* asking()
+        const { sessions, beats } = yield* runWithFakes((turn) =>
+          turn === 1
+            ? [
+                ask,
+                { type: 'idle', background: ['build'], after: 100 },
+                ...(mode === 'visible'
+                  ? [{ type: 'say' as const, text: 'Build complete.' }]
+                  : []),
+                { type: 'wait', duration: 3000 },
+                ask,
+              ]
+            : mode === 'silent' && turn === 2
+              ? []
+              : [submit],
+        )
+        yield* waiting
+        yield* TestClock.adjust(500)
+        yield* answer
+        yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
+        yield* TestClock.adjust(2000)
+        assert.isTrue(
+          beats.some((b) => b.steering.some((m) => m.kind === 'answers')),
+        )
+        assert.lengthOf(sessions[0]?.messages ?? [], mode === 'silent' ? 2 : 1)
+        yield* answerQuestion({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          question: 2,
+          text: '9000.',
+        })
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.include(sessions[0]?.messages[1], '8080.')
+        assert.include(sessions[0]?.messages.at(-1), '9000.')
+        assert.deepEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'steering.delivered')
+            .flatMap((e) =>
+              (e.payload as { messages: { id: number }[] }).messages.map(
+                (m) => m.id,
+              ),
+            ),
+          [1, 2],
+        )
+      }),
+    ),
+)
+
 it.effect.each(['submit', 'ask'])(
   'a delayed answer receipt preserves a fast %s',
   (outcome) =>
