@@ -13,6 +13,39 @@ import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { withStore } from '../helpers/store.ts'
 
+const connect = Effect.fnUntraced(function* (address: string, token: string) {
+  const client = new Client({ name: 'fake', version: '1.0' })
+  yield* Effect.addFinalizer(() => Effect.promise(() => client.close()))
+  yield* Effect.promise(() =>
+    client.connect(
+      new StreamableHTTPClientTransport(new URL(address), {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      }),
+    ),
+  )
+  return client
+})
+
+it.effect(
+  'a runner defect gives the client only a generic protocol error',
+  () =>
+    Effect.gen(function* () {
+      const server = yield* ToolServer.http
+      const { address, token } = yield* server.open(() =>
+        Effect.die(new Error('private runner detail')),
+      )
+      const client = yield* connect(address, token)
+      const failure = yield* Effect.flip(
+        Effect.tryPromise(() =>
+          client.callTool({ name: 'get_task', arguments: {} }),
+        ),
+      )
+      assert.instanceOf(failure.cause, Error)
+      assert.strictEqual(failure.cause.message, 'Internal error')
+      assert.propertyVal(failure.cause, 'code', -32603)
+    }),
+)
+
 it.effect(
   'an HTTP session can call before discovery but receives its prompt only after listing tools',
   () =>
@@ -52,16 +85,7 @@ it.effect(
         const { address, token, connected } = yield* Deferred.await(started)
         assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
         const ready = yield* Effect.forkChild(connected)
-        const client = new Client({ name: 'fake', version: '1.0' })
-        yield* Effect.addFinalizer(() => Effect.promise(() => client.close()))
-        const headers = { Authorization: `Bearer ${token}` }
-        yield* Effect.promise(() =>
-          client.connect(
-            new StreamableHTTPClientTransport(new URL(address), {
-              requestInit: { headers },
-            }),
-          ),
-        )
+        const client = yield* connect(address, token)
         assert.isUndefined(ready.pollUnsafe())
         const list = (authorization: string, cursor: unknown) =>
           Effect.promise(() =>
@@ -84,7 +108,7 @@ it.effect(
           (yield* list('Bearer unknown', undefined)).status,
           401,
         )
-        const failed = yield* list(headers.Authorization, 42)
+        const failed = yield* list(`Bearer ${token}`, 42)
         assert.include(yield* Effect.promise(() => failed.text()), '"error"')
         assert.isUndefined(ready.pollUnsafe())
         for (const [name, fault, message] of [
@@ -142,7 +166,7 @@ it.effect(
         yield* untilTask(id, (t) => t.state === 'finished')
         assert.include(sessions[0]?.messages[0] ?? '', 'Write a plan.')
         assert.strictEqual(
-          (yield* list(headers.Authorization, undefined)).status,
+          (yield* list(`Bearer ${token}`, undefined)).status,
           401,
         )
       }),

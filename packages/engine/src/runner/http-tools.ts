@@ -77,18 +77,25 @@ export const listenForTools = Effect.gen(function* () {
             return { tools }
           })
           server.setRequestHandler('tools/call', async ({ params }) => {
-            const reply = await run(
-              Effect.catch(call(params.name, params.arguments ?? {}), (error) =>
-                Effect.succeed({
-                  ok: false,
-                  fault: 'lease_lost',
-                  message: error.message,
-                }),
-              ),
-            )
-            return {
-              content: [{ type: 'text', text: JSON.stringify(reply) }],
-              isError: !reply.ok,
+            try {
+              const reply = await run(
+                Effect.catch(
+                  call(params.name, params.arguments ?? {}),
+                  (error) =>
+                    Effect.succeed({
+                      ok: false,
+                      fault: 'lease_lost',
+                      message: error.message,
+                    }),
+                ),
+              )
+              return {
+                content: [{ type: 'text', text: JSON.stringify(reply) }],
+                isError: !reply.ok,
+              }
+            } catch (cause) {
+              // Why: the SDK sends a rejected handler's message, code and data to the client.
+              throw new Error('Internal error', { cause })
             }
           })
           return server
