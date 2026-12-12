@@ -88,6 +88,7 @@ export const types: CrossCheck = ({ read }) => {
       nulls.push({
         variable,
         variableAt: each.variableAt,
+        local: each.sides.at(-1)?.local,
         steps,
         nullAt: withNull.at,
       })
@@ -219,10 +220,14 @@ function sidesOf(
 // it: in a list for an index, and in a map for a key.
 function wrapIn(
   shape: ValueShape,
-  within: ReadonlyArray<ReadStep>,
+  within: ReadonlyArray<ReadStep | undefined>,
 ): ValueShape {
   let at = shape
   for (const step of [...within].reverse()) {
+    if (step === undefined) {
+      at = anyMap
+      continue
+    }
     at =
       step.kind === 'field'
         ? { type: 'object', fields: new Map([[step.name, at]]) }
@@ -379,12 +384,7 @@ function sideRoots(
   if (joins.length === 0) return []
   const agreedAt = new Map<
     string,
-    {
-      readonly variable: string
-      readonly variableAt: number
-      readonly steps: ReadonlyArray<ReadStep>
-      readonly shape: ValueShape
-    }
+    ReadJoin['sides'][number] & { readonly shape: ValueShape }
   >()
   const apart = apartJoins(joins)
   // The outermost join first: a join comes after the joins inside its
@@ -421,7 +421,30 @@ function sideRoots(
     number,
     { readonly variable: string; readonly placed: Map<string, Placed> }
   >()
-  for (const { variable, variableAt, steps, shape } of agreedAt.values()) {
+  const locals = new Map<number, SideRoot>()
+  for (const {
+    variable,
+    variableAt,
+    steps,
+    shape,
+    local,
+  } of agreedAt.values()) {
+    // The checker gives a binding one type. Replace only the occurrence
+    // inside the join, with the shape at the binding's depth.
+    if (local !== undefined) {
+      const part = parts.get(variable)
+      if (part === undefined) continue
+      const root = unwrap(part, steps.slice(0, local.depth)) ?? unknown
+      const placed = put(root, [{ steps: steps.slice(local.depth), shape }])
+      const value = wrapIn(placed, local.within)
+      const previous = locals.get(local.at)
+      locals.set(local.at, {
+        at: local.at,
+        variable: local.name,
+        shape: previous === undefined ? value : agree(previous.shape, value),
+      })
+      continue
+    }
     const at = byPlace.get(variableAt) ?? { variable, placed: new Map() }
     const key = stepsKey(steps)
     if (!at.placed.has(key)) at.placed.set(key, { steps, shape })
@@ -456,7 +479,7 @@ function sideRoots(
     fits.places.push(at)
     for (const [key, each] of placed) fits.placed.set(key, each)
   }
-  return [...groups].flatMap(([variable, list]) => {
+  const roots = [...groups].flatMap(([variable, list]) => {
     const part = parts.get(variable)
     if (part === undefined) return []
     return list.flatMap(({ places, placed }) => {
@@ -464,11 +487,16 @@ function sideRoots(
       return places.map((at) => ({ at, variable, shape }))
     })
   })
+  return [...roots, ...locals.values()]
 }
 
 // A side of a join, by the place of its root and its steps.
-function keyOf({ variableAt, steps }: ReadJoin['sides'][number]): string {
-  return `${variableAt} ${stepsKey(steps)}`
+function keyOf({
+  variableAt,
+  steps,
+  local,
+}: ReadJoin['sides'][number]): string {
+  return `${variableAt} ${local?.at ?? ''} ${stepsKey(steps)}`
 }
 
 // The joins whose sides the outermost join that holds them holds at places

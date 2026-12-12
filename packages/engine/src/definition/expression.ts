@@ -102,10 +102,22 @@ export type ReadStep =
     readonly has?: ReadonlyArray<string>
   }
 
+// One use of a bound name. Its first `depth` steps belong to the binding,
+// not to the chain written at this use.
+interface LocalUse {
+  readonly at: number
+  readonly name: string
+  readonly depth: number
+  // Where the value occurs inside the binding. A computed map key has
+  // no field name, even when the same map also holds the empty key.
+  readonly within: ReadonlyArray<ReadStep | undefined>
+}
+
 // A form that joins values, which a read passes through: `+`, `? :`, a
 // list or a map written in the expression. A read below it is a read below
 // one side.
 export interface ReadSide {
+  readonly local?: LocalUse | undefined
   // The form, by a number that tells it from every other form of the
   // expression. Why not its place in the text: `a + b` starts where `a`
   // starts, and so can a form inside `a`.
@@ -186,6 +198,7 @@ export interface ReadJoin {
     readonly variable: string
     // The place of the variable in the text, as `ExpressionRead` gives it.
     readonly variableAt: number
+    readonly local?: LocalUse | undefined
     readonly steps: ReadonlyArray<ReadStep>
     readonly within: ReadonlyArray<ReadStep>
     // The side as the author wrote it. Nothing when it cannot be cut out
@@ -218,6 +231,7 @@ export function readsOf(
 // item.
 type Chain = Omit<ExpressionRead, keyof Use> & {
   readonly kind: 'chain'
+  readonly local?: LocalUse | undefined
   readonly moved?: true
 }
 // The flags that a `filter` puts on the items that it keeps.
@@ -330,31 +344,59 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
   }
   // Values as a variable of a macro or of `cel.bind` holds them: the text
   // of the read that it stands for is not the text of a read of it.
-  const heldChain = (chain: Chain): Chain => ({
-    ...chain,
-    written: chain.written.map(() => undefined),
-    scoped: true,
-  })
-  const held = (values: Values): Values =>
-    values.map((value): Value => {
+  const held = (
+    values: Values,
+    node: Extract<ExpressionTree, { readonly op: 'id' }>,
+    within: LocalUse['within'] = [],
+  ): Values => {
+    const item = [...within, anyIndex]
+    const heldChain = (chain: Chain, tail = 0): Chain => ({
+      ...chain,
+      written: chain.written.map((_, index) =>
+        within.length === 0 && tail === 0 && index === chain.steps.length
+          ? node.args
+          : undefined,
+      ),
+      scoped: true,
+      local: {
+        at: node.start,
+        name: node.args,
+        depth: chain.steps.length + tail,
+        within: tail === 0 ? within : item,
+      },
+    })
+    return values.map((value): Value => {
       switch (value.kind) {
         case 'chain':
           return heldChain(value)
         case 'items':
-          return { ...value, list: heldChain(value.list) }
+          return {
+            ...value,
+            list: heldChain(value.list, 1 + value.tail.length),
+          }
         case 'list':
-          return { ...value, elements: value.elements.map(held) }
+          return {
+            ...value,
+            elements: value.elements.map((each) => held(each, node, item)),
+          }
         case 'elements':
-          return { ...value, of: held(value.of) }
+          return { ...value, of: held(value.of, node, item) }
         case 'map':
           return {
             ...value,
-            entries: value.entries.map(([key, each]) => [key, held(each)]),
+            entries: value.entries.map(([key, each]) => [
+              key,
+              held(each, node, [
+                ...within,
+                key === undefined ? undefined : { kind: 'field', name: key },
+              ]),
+            ]),
           }
         default:
           return value
       }
     })
+  }
   // Values that a form passes on which moves the items.
   const moved = (values: Values): Values =>
     values.map((value): Value => {
@@ -380,7 +422,10 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           const below = value.steps.length
           return {
             ...value,
-            sides: [...value.sides, { join, side, below, within }],
+            sides: [
+              ...value.sides,
+              { join, side, below, within, local: value.local },
+            ],
           }
         }
         case 'items': {
@@ -391,6 +436,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
               ...value.sides,
               {
                 join,
+                local: value.list.local,
                 side: side ?? text,
                 below: value.list.steps.length + 1 + value.tail.length,
                 within: [...within, anyIndex],
@@ -472,6 +518,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
             {
               variable: value.variable,
               variableAt: value.variableAt,
+              local: value.local,
               steps: value.steps,
               within,
               text: value.sides[0]?.side ?? text,
@@ -482,6 +529,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
             {
               variable: value.list.variable,
               variableAt: value.list.variableAt,
+              local: value.list.local,
               steps: [...value.list.steps, anyIndex, ...value.tail],
               within: [...within, anyIndex],
               text: value.list.sides[0]?.side ?? value.sides[0]?.side ?? text,
@@ -781,11 +829,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           },
         ]
       }
-      return stands.map((value) =>
-        value.kind === 'chain'
-          ? { ...value, written: [...value.written.slice(0, -1), node.args] }
-          : value,
-      )
+      return held(stands, node)
     }
     if (node.op !== '.' && node.op !== '[]') return []
     const [below] = node.args
@@ -940,7 +984,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       const values = visit(value, bound, plain)
       if (variable?.op !== 'id' || value === undefined) return []
       const inner = new Map(bound)
-      inner.set(variable.args, held(values))
+      inner.set(variable.args, values)
       return visit(body, inner, plain)
     }
     const walked = visit(receiver, bound, plain)
@@ -952,13 +996,11 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     const inner = new Map(bound)
     inner.set(
       variable.args,
-      held(
-        stepInto(
-          part,
-          walked,
-          { kind: 'each', macro: variable.start },
-          undefined,
-        ),
+      stepInto(
+        part,
+        walked,
+        { kind: 'each', macro: variable.start },
+        undefined,
       ),
     )
     // `map(s, value)` and `map(s, condition, value)`.
@@ -1381,6 +1423,7 @@ export type NullComparison = Pick<
   'variable' | 'variableAt' | 'steps'
 > & {
   readonly nullAt: number
+  readonly local?: LocalUse | undefined
 }
 
 // Checks that a parsed expression fits the types of its variables, each
@@ -1398,7 +1441,7 @@ export function checkTypes(
   sides: ReadonlyArray<SideRoot> = [],
 ): Result.Result<ExpressionType, string> {
   const withNames = withoutLibraryNames(parsed, variables)
-  const { text, declared, renamed } = withSideRoots(
+  const { text, declared, renamed, shifts } = withSideRoots(
     withNames.text,
     withNames.declared,
     sides,
@@ -1406,10 +1449,22 @@ export function checkTypes(
   // A comparison with `null` of a read below such a root has the type that
   // the root has there.
   if (renamed.size > 0) {
-    nulls = nulls.map((each) => ({
-      ...each,
-      variable: renamed.get(each.variableAt) ?? each.variable,
-    }))
+    nulls = nulls.map((each) => {
+      const local = each.local && renamed.get(each.local.at)
+      const shift = shifts.findLast(({ at }) => at < each.nullAt)
+      return {
+        ...each,
+        nullAt: each.nullAt + (shift?.delta ?? 0),
+        variable: local ?? renamed.get(each.variableAt) ?? each.variable,
+        steps:
+          local && each.local
+            ? [
+                ...each.local.within.map((step) => step ?? anyIndex),
+                ...each.steps.slice(each.local.depth),
+              ]
+            : each.steps,
+      }
+    })
   }
   const typed = checkIn(text, declared, nulls, 'fields')
   if (typed.valid) return Result.succeed(typeOfWhole(typed.type))
@@ -1417,7 +1472,7 @@ export function checkTypes(
     return Result.succeed(unknownType)
   }
   if (!typed.error?.summary.includes(objectType)) {
-    return Result.fail(typeFault(typed.error))
+    return Result.fail(typeFault(typed.error, shifts))
   }
   // Why a second check: the library gives an object with fields no macro
   // and no `==` with a map, which a map has at run time. Where the fault
@@ -1429,7 +1484,7 @@ export function checkTypes(
   if (maps.error instanceof ParseError || isNameFault(maps.error)) {
     return Result.succeed(unknownType)
   }
-  return Result.fail(typeFault(maps.error))
+  return Result.fail(typeFault(maps.error, shifts))
 }
 
 const unknownType: ExpressionType = { kind: 'unknown', words: 'not known' }
@@ -1442,12 +1497,15 @@ export interface SideRoot {
   readonly shape: ValueShape
 }
 
-// Each root of a side of a join replaced by a variable of its own, so that
-// the shape that the sides agree on holds for that read alone, and every
-// other read of the same value keeps its own types. The variable has a name
-// that the text does not hold and that is as long as the name that it
-// stands for, so that every place in a message of the checker stays the
-// place in the text of the author.
+// A bound name can be a single letter. Keep the cumulative change in
+// length after each replacement to translate nulls and diagnostics.
+interface Shift {
+  readonly at: number
+  readonly checkedAt: number
+  readonly delta: number
+}
+
+// Replace only the roots used as join sides in the checker's copy.
 function withSideRoots(
   text: string,
   declared: ReadonlyMap<string, ValueShape>,
@@ -1456,33 +1514,38 @@ function withSideRoots(
   readonly text: string
   readonly declared: ReadonlyMap<string, ValueShape>
   readonly renamed: ReadonlyMap<number, string>
+  readonly shifts: ReadonlyArray<Shift>
 } {
   const renamed = new Map<number, string>()
-  if (sides.length === 0) return { text, declared, renamed }
+  const shifts: Array<Shift> = []
+  if (sides.length === 0) return { text, declared, renamed, shifts }
   const own = new Map(declared)
-  // One stand-in for each shape and each length of a name. Why the length:
-  // the sides of a join of whole variables, such as `result` and `task`,
-  // share one shape, and a stand-in is as long as the name it stands for.
-  const names = new Map<ValueShape, Map<number, string>>()
-  let checked = text
+  const names = new Map<ValueShape, string>()
+  let checked = ''
+  let from = 0
   let next = 0
-  for (const { at, variable, shape } of sides) {
-    if (!checked.startsWith(variable, at) || variable.length < 3) continue
-    const ofShape = names.get(shape) ?? new Map<number, string>()
-    names.set(shape, ofShape)
-    let name = ofShape.get(variable.length)
+  for (const { at, variable, shape } of sides.toSorted((a, b) => a.at - b.at)) {
+    if (!text.startsWith(variable, at)) continue
+    let name = names.get(shape)
     if (name === undefined) {
       do {
-        name = `_j${(next++).toString(36).padStart(variable.length - 2, '0')}`
+        name = `_j${(next++).toString(36)}`
       } while (text.includes(name) || own.has(name))
-      ofShape.set(variable.length, name)
+      names.set(shape, name)
       own.set(name, shape)
     }
-    if (name.length !== variable.length) continue
     renamed.set(at, name)
-    checked = `${checked.slice(0, at)}${name}${checked.slice(at + variable.length)}`
+    checked += text.slice(from, at) + name
+    from = at + variable.length
+    if (name.length !== variable.length) {
+      shifts.push({
+        at,
+        checkedAt: checked.length,
+        delta: checked.length - from,
+      })
+    }
   }
-  return { text: checked, declared: own, renamed }
+  return { text: checked + text.slice(from), declared: own, renamed, shifts }
 }
 
 // The text and the variables of an expression as the checker takes them.
@@ -1658,10 +1721,16 @@ function typeFault(
   error:
     | { readonly summary: string; readonly range?: { readonly start: number } }
     | undefined,
+  shifts: ReadonlyArray<Shift>,
 ): string {
   const summary = (error?.summary ?? '').replaceAll(/nigel\.Object\d+/gu, 'map')
   const at = error?.range?.start
-  const where = at === undefined ? '' : `, at character ${at + 1}`
+  const shift =
+    at === undefined
+      ? undefined
+      : shifts.findLast(({ checkedAt }) => checkedAt <= at)
+  const where =
+    at === undefined ? '' : `, at character ${at + 1 - (shift?.delta ?? 0)}`
   return `the types do not fit: ${summary}${where}`
 }
 

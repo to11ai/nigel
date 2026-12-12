@@ -284,13 +284,55 @@ describe('the type of a join', () => {
     ])
   })
 
-  test('a read through the same binding outside the join keeps its type', async () => {
-    expect(
-      await found(
-        'cel.bind(x, result, (x.other + x.other).all(t, t.count > 0) && x.total == "a")',
-      ),
-    ).toEqual([error('type_mismatch')])
-  })
+  test.each([
+    [
+      'cel.bind(x, result, (x.steps + x.other).size() > 0 && x.other[0].url',
+      'x.other[0].url',
+    ],
+    [
+      'cel.bind(xs, result.other, (result.steps + xs).all(t, t != null && has(t.file)) && xs[0].url',
+      'xs[0].url',
+    ],
+    [
+      'cel.bind(xs, result.other.filter(o, true), (xs + result.steps).size() > 0 && xs[0].url',
+      'xs[0].url',
+    ],
+    [
+      'cel.bind(x, {"k": result.other}, (x.k + result.steps).size() > 0 && x.k[0].url',
+      'x.k[0].url',
+    ],
+    [
+      'cel.bind(x, {task.labels[0]: result.other}, (x[task.labels[0]] + result.steps).size() > 0 && x[task.labels[0]][0].url',
+      'x[task.labels[0]][0].url',
+    ],
+    [
+      'cel.bind(_j0, result.other, (_j0 + result.steps).all(t, t != null && has(t.file)) && _j0[0].url',
+      '_j0[0].url',
+    ],
+    [
+      'cel.bind(x, [result.other[0]], (x + result.steps).size() > 0 && x[0].url',
+      'x[0].url',
+    ],
+    [
+      'result.other.all(o, ([result.steps[0]] + [o]).all(t, t != null && has(t.file)) && o.url',
+      'o.url',
+    ],
+    [
+      'cel.bind(x, result, (x.other + x.other).all(t, t.count > 0) && x.total',
+      'x.total',
+    ],
+  ])(
+    'a read through the same binding outside the join keeps its type: %s',
+    async (prefix, read) => {
+      const problems = await passes(`${prefix} == "a")`)
+      expect(problems.map(({ code, message }) => `${code} ${message}`)).toEqual(
+        [
+          `type_mismatch the types do not fit: no such overload: int == string, at character ${prefix.lastIndexOf(read) + 1}`,
+        ],
+      )
+      expect(await found(`${prefix} == 1)`)).toEqual([])
+    },
+  )
 
   test.each([
     '(result.steps + result.other).all(t, t != null && has(t.file) && t.file != "") && (result.steps + result.steps).all(t, t != null && t.url > 3)',
