@@ -230,6 +230,10 @@ test('the one step of the runner masks and cuts as the table of default numbers 
     `${maskedChars} characters or more`,
   )
   expect(defaultOf('One output event')).toBe(`${outputBytes / 1024} KB`)
+  const { outputHeadBytes, outputTailBytes } = defaults.runner
+  expect(defaultOf('Output of one attempt')).toBe(
+    `${(outputHeadBytes + outputTailBytes) / 1024 ** 2} MB over all its commands: the first ${outputHeadBytes / 1024} KB and the last ${outputTailBytes / 1024} KB, with a mark between them that says how much was left out`,
+  )
   expect(defaultOf('One tool call event')).toMatch(
     new RegExp(`^${toolCallBytes / 1024} KB;`),
   )

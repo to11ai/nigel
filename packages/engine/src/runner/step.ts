@@ -256,8 +256,8 @@ const pointAt = (text: string, index: number) => {
   return { bytes: 4, units: 2 }
 }
 
-// The text in pieces of at most `limit` bytes in UTF-8, none cut inside a
-// character. An empty text is one empty piece.
+// Cut at `limit` bytes in UTF-8, keeping a larger character in a piece of
+// its own. An empty text is one empty piece.
 const pieces = (text: string, limit: number): ReadonlyArray<string> => {
   if (bytes(text) <= limit) return [text]
   const result: Array<string> = []
@@ -265,7 +265,7 @@ const pieces = (text: string, limit: number): ReadonlyArray<string> => {
   let size = 0
   for (let index = 0; index < text.length; ) {
     const point = pointAt(text, index)
-    if (size + point.bytes > limit) {
+    if (size > 0 && size + point.bytes > limit) {
       result.push(text.slice(start, index))
       start = index
       size = 0
@@ -277,8 +277,8 @@ const pieces = (text: string, limit: number): ReadonlyArray<string> => {
   return result
 }
 
-const made = (type: string, payload: unknown) =>
-  ({ type, payload }) as SafeEvent
+const made = <T extends string, P>(type: T, payload: P) =>
+  ({ type, payload }) as SafeEvent & { readonly type: T; readonly payload: P }
 
 export const toolDefinitions = (
   masker: Masker,
@@ -374,10 +374,24 @@ export type OutputOf = Omit<
   'text'
 > & { readonly phase?: 'setup' | 'start' }
 
+export type OutputBlock = SafeEvent & {
+  readonly type: 'setup.output' | 'action.output'
+  readonly payload: OutputOf & { readonly text: string }
+}
+
 /** A stream of command output. */
 export interface OutputStream {
-  readonly read: (bytes: Uint8Array) => ReadonlyArray<SafeEvent>
-  readonly end: () => ReadonlyArray<SafeEvent>
+  readonly read: (bytes: Uint8Array) => ReadonlyArray<OutputBlock>
+  readonly end: () => ReadonlyArray<OutputBlock>
+}
+
+function outputSource(named: OutputOf) {
+  // Reserve six bytes per output byte for JSON escapes such as \u0001.
+  const room =
+    defaults.thread.payload - bytes(JSON.stringify({ ...named, text: '' }))
+  const limit = Math.min(defaults.runner.outputBytes, Math.floor(room / 6))
+  const type = named.phase ? 'setup.output' : 'action.output'
+  return { named, type, limit } as const
 }
 
 /**
@@ -389,24 +403,131 @@ export const outputStream = (masker: Masker, of: OutputOf): OutputStream => {
   const stream = textStream(masker)
   // Why the command too: a definition can name a secret in it, such as a
   // token in the address of a clone.
-  const named = { ...of, command: safe(masker, of.command) }
-  // The command already fits in run.spec with more fields than this event.
-  // Reserve six bytes per output byte for JSON escapes such as \u0001.
-  const room =
-    defaults.thread.payload - bytes(JSON.stringify({ ...named, text: '' }))
-  const limit = Math.min(defaults.runner.outputBytes, Math.floor(room / 6))
-  const eventsOf = (text: string) =>
+  const { named, type, limit } = outputSource({
+    ...of,
+    command: safe(masker, of.command),
+  })
+  const events = (text: string) =>
     text === ''
       ? []
       : pieces(text, limit).map((piece) =>
-          made(of.phase ? 'setup.output' : 'action.output', {
-            ...named,
-            text: piece,
-          }),
+          made(type, { ...named, text: piece }),
         )
   return {
-    read: (input) => eventsOf(stream.read(input)),
-    end: () => eventsOf(stream.end()),
+    read: (input) => events(stream.read(input)),
+    end: () => events(stream.end()),
+  }
+}
+
+// A byte can change stream at every write. Keep a reference to the same
+// source for each byte and make events only as the sender drains them.
+function outputTail(capacity: number) {
+  type Source = ReturnType<typeof outputSource>
+  const data = Buffer.alloc(capacity)
+  const sources = new Array<Source>(capacity)
+  const last: Partial<Record<OutputOf['stream'], Source>> = {}
+  let written = 0
+  return {
+    add({ text, ...named }: OutputBlock['payload']) {
+      const { stream, command, phase } = named
+      let source = last[stream]
+      if (source?.named.command !== command || source.named.phase !== phase) {
+        source = outputSource(named)
+        last[stream] = source
+      }
+      for (const byte of Buffer.from(text)) {
+        const index = written++ % capacity
+        data[index] = byte
+        sources[index] = source
+      }
+    },
+    *drain(limit: number): Generator<SafeEvent> {
+      let start = Math.max(0, written - limit)
+      while (
+        start < written &&
+        (data.readUInt8(start % capacity) & 0xc0) === 0x80
+      )
+        start++
+      const omitted = start
+      while (start < written) {
+        const index = start % capacity
+        const source = sources[index] as Source
+        if (start && start === omitted)
+          yield made(source.type, { left_out: omitted })
+        // Always take one whole character. The sixfold JSON allowance can
+        // leave fewer than four bytes even when the character itself fits.
+        let end = start + 1
+        while (
+          end < written &&
+          (data.readUInt8(end % capacity) & 0xc0) === 0x80
+        )
+          end++
+        while (
+          end < written &&
+          end - start < source.limit &&
+          sources[end % capacity] === source
+        )
+          end++
+        while (
+          end < written &&
+          (data.readUInt8(end % capacity) & 0xc0) === 0x80
+        )
+          end--
+        const stop = index + end - start
+        const text =
+          stop <= capacity
+            ? data.toString('utf8', index, stop)
+            : Buffer.concat([
+                data.subarray(index),
+                data.subarray(0, stop - capacity),
+              ]).toString()
+        yield made(source.type, { ...source.named, text })
+        start = end
+      }
+    },
+  }
+}
+
+/** One attempt, after the streams have masked and cut their blocks. */
+export function outputCap(headBytes: number, tailBytes: number) {
+  let tail: ReturnType<typeof outputTail> | undefined
+  let room = headBytes
+  let total = 0
+  return {
+    write(blocks: ReadonlyArray<OutputBlock>) {
+      const send: OutputBlock[] = []
+      for (let block of blocks) {
+        const { type, payload } = block
+        const size = bytes(payload.text)
+        total += size
+        if (size <= room) {
+          send.push(block)
+          room -= size
+          continue
+        }
+        if (room) {
+          const data = Buffer.from(payload.text)
+          while ((data.readUInt8(room) & 0xc0) === 0x80) room--
+          if (room)
+            send.push(
+              made(type, { ...payload, text: data.toString('utf8', 0, room) }),
+            )
+          block = made(type, { ...payload, text: data.toString('utf8', room) })
+          room = 0
+        }
+        // Up to three bytes of a four-byte character may straddle the head.
+        tail ??= outputTail(tailBytes + 3)
+        tail.add(block.payload)
+      }
+      return send
+    },
+    *end(): Generator<SafeEvent> {
+      if (!tail) return
+      yield* tail.drain(
+        total <= headBytes + tailBytes ? tailBytes + 3 : tailBytes,
+      )
+      tail = undefined
+    },
   }
 }
 

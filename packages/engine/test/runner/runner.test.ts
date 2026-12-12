@@ -254,7 +254,9 @@ it.effect('rejects an invalid relative skill path before writing it', () =>
       const run = yield* queuedRun(id)
       const { sessions, sandboxes } = yield* runWithFakes([submit], {
         answer: (command) =>
-          command === 'npm ci' ? { stdout: ['Installed.'] } : {},
+          command === 'npm ci'
+            ? { stdout: `${'a'.repeat(768 * 1024)}Installed.` }
+            : {},
       })
       const task = yield* untilTask(
         id,
@@ -263,14 +265,11 @@ it.effect('rejects an invalid relative skill path before writing it', () =>
       assert.strictEqual(task.runs[run]?.state, 'queued')
       assert.isEmpty(sessions)
       assert.strictEqual(sandboxes[0]?.files.size, 0)
-      assert.deepStrictEqual(
-        (yield* eventsOf(id))
-          .map((e) => e.type)
-          .filter(
-            (type) => type === 'setup.output' || type === 'harness.notice',
-          ),
-        ['setup.output', 'harness.notice'],
+      const events = (yield* eventsOf(id)).filter(
+        (e) => e.type === 'setup.output' || e.type === 'harness.notice',
       )
+      assert.deepInclude(events.at(-2)?.payload, { text: 'Installed.' })
+      assert.strictEqual(events.at(-1)?.type, 'harness.notice')
     }),
   ),
 )
