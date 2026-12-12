@@ -66,6 +66,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     provider?: (fake: SandboxProvider) => SandboxProvider
     sandboxCleanup?: Effect.Effect<void>
     connected?: Effect.Effect<void>
+    server?: ToolServer['Service']
     replyAfter?: Effect.Effect<void>
     places?: number
     overrides?: Partial<RunnerForm>
@@ -174,7 +175,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
                 connected,
               })),
           }
-        : ToolServer.inProcess,
+        : (options.server ?? ToolServer.inProcess),
     ),
   )
   return {
