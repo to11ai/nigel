@@ -623,11 +623,9 @@ const append = Effect.fnUntraced(function* (
     yield* tx.query('update runs set stream_open = false where id = $1', [
       ends.id,
     ])
-    // Every steering message of the run that is not delivered counts as
-    // delivered, and no `steering.delivered` says so. Why: no runner carried
-    // it out, and a message was written for the session of the attempt that
-    // ended. The next attempt starts a fresh session, which learns the
-    // thread from its prompt and not from a message.
+    // Retire outstanding messages without confirming delivery. Why: the
+    // next attempt learns the thread from its prompt, and only a runner
+    // can confirm what reached the session that ended.
     yield* tx.query(
       `update steering set delivered_at = $2
         where run = $1 and delivered_at is null`,
