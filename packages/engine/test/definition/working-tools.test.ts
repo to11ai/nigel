@@ -177,7 +177,15 @@ it.each([
 
 it('checks intact agents alongside a malformed policy without defaulting the broken one', async () => {
   const files = await planner('capabilities: { files: invalid }\n')
+  const builder = 'agents/builder.md'
+  files[builder] =
+    files[builder]?.replace('tokens: 2000000', 'tokens: invalid') ?? ''
   const result = validateDefinition(files, { workingTools: new Map() })
+  assert.isTrue(
+    result.problems.some(
+      (p) => p.file === builder && p.path === '/budget/tokens',
+    ),
+  )
   assert.deepStrictEqual(
     result.problems
       .filter((p) => p.code === 'tool_evidence_missing')

@@ -38,7 +38,14 @@ export function resolveWorkingTools(
   const problems: Problem[] = []
   // A broken policy must not look like an omitted one.
   const invalid = new Set(
-    parsed.problems.filter((p) => p.level === 'error').map((p) => p.file),
+    parsed.problems
+      .filter(
+        ({ level, path }) =>
+          level === 'error' &&
+          (path === '/' ||
+            /^\/(capabilities|harness|environment)(\/|$)/u.test(path)),
+      )
+      .map((p) => p.file),
   )
   for (const [name, agent] of Object.entries(parsed.read.agents)) {
     const file = `agents/${name}.md`
