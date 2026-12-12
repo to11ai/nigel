@@ -327,14 +327,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (end?.kind === 'signaled') return failed('outcome_unknown')
       if (end?.kind !== 'exited') return failed('could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
-      const read = yield* readResult(sandbox, path, masker)
-      actionEnd =
-        read === 'invalid' && result.ok
+      const read = yield* readResult(sandbox, path, masker, result.ok)
+      if (typeof read === 'string') {
+        actionEnd = result.ok
           ? failed('result_invalid')
-          : {
-              state: 'succeeded',
-              result: read === 'invalid' ? result : { ...read, ...result },
-            }
+          : { state: 'succeeded', result }
+        yield* enqueue(harnessNotice(masker, read).slice(0, 1))
+      } else {
+        actionEnd = { state: 'succeeded', result: { ...read, ...result } }
+      }
       return actionEnd
     })
     const drive = Effect.gen(function* () {

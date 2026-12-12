@@ -33,8 +33,17 @@ export type CommandAnswer = {
   readonly stderr?: Output
   readonly takes?: Duration.Input
 } & (
-  | { readonly result?: Schema.Json; readonly link?: never }
-  | { readonly link: string; readonly result?: never }
+  | {
+      readonly result?: Schema.Json
+      readonly link?: never
+      readonly file?: never
+    }
+  | { readonly link: string; readonly result?: never; readonly file?: never }
+  | {
+      readonly file: Uint8Array | 'missing' | 'directory'
+      readonly result?: never
+      readonly link?: never
+    }
 )
 
 const encoder = new TextEncoder()
@@ -185,6 +194,12 @@ function fakeFiles(entry: {
       links.set(name, answer.link)
     } else if (answer.result !== undefined) {
       yield* writeFile(path, encoder.encode(JSON.stringify(answer.result)))
+    } else if (answer.file instanceof Uint8Array) {
+      yield* writeFile(path, answer.file)
+    } else if (answer.file !== undefined) {
+      const name = yield* destination(path)
+      files.delete(name)
+      if (answer.file === 'directory') folders.add(name)
     }
   })
   const directory = Effect.fnUntraced(function* (path: string) {
