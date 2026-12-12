@@ -60,12 +60,12 @@ function guardsOf({ reads }: NamedExpression) {
   const guards = new Set<string>()
   const there = new Set<string>()
   const asked = new Set<string>()
-  for (const { stage, field, withNull, guarded } of reads) {
+  for (const { stage, field, withNull, guarded, fallback } of reads) {
     if (stage === undefined) continue
     const at = place(stage, field)
     if (at === undefined) continue
-    if (withNull !== undefined) guards.add(at)
-    if (withNull?.operator === '!=') there.add(at)
+    if (withNull !== undefined) guards.add(fallback ? `${at}\n${fallback}` : at)
+    if (!fallback && withNull?.operator === '!=') there.add(at)
     if (guarded) asked.add(at)
   }
   return { guards, there, asked }
@@ -176,6 +176,13 @@ export const canBeNull: CrossCheck = ({ read }) => {
         const steps = field.slice(0, index + 1)
         const at = place(stage, steps)
         if (at !== undefined && guards.has(at)) continue
+        if (
+          whole &&
+          at !== undefined &&
+          each.fallback &&
+          guards.has(`${at}\n${each.fallback}`)
+        )
+          continue
         if (!whole) throughNull.add(stage)
         if (field[index]?.optional === 'unwrapped') unwrapped.add(stage)
         const values = unguarded.get(stage) ?? new Map<string, Unguarded>()

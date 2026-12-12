@@ -161,6 +161,9 @@ export interface ExpressionRead {
   // which passes it on as an item: the uses that take a value which is
   // `null`. Every other use of a value fails on `null`.
   readonly compared: boolean
+  // The choice that can select this read as its fallback. A comparison of
+  // the choice says nothing about the fallback when it was not selected.
+  readonly fallback?: string
   // The comparison of the read with the literal `null`, in either order:
   // the guard of a value that can be `null`. `at` is the place of that
   // `null` in the text. Nothing for every other read.
@@ -772,12 +775,18 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           : { kind: 'index' }
   }
   const isChain = (node: ExpressionTree) => node.op === 'id' || isAccess(node)
+  // An index of a literal selects an existing value without adding a step
+  // to its path. Keep the optionality of that access on the syntax too.
+  const optionalAccesses = new Set<ExpressionTree>()
   const optionalStep = (
     node: ExpressionTree,
     step: ReadStep,
     above: ReadonlyArray<ReadStep>,
   ): ReadStep =>
-    node.op === '.?' || node.op === '[?]' || above.at(-1)?.optional === true
+    optionalAccesses.has(node) ||
+    node.op === '.?' ||
+    node.op === '[?]' ||
+    above.at(-1)?.optional === true
       ? { ...step, optional: true }
       : step
   // The steps of a chain below the variable `name`, such as `s.inner` for
@@ -854,9 +863,17 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     }
     if (!isAccess(node)) return []
     const [below] = node.args
+    const optional = node.op === '.?' || node.op === '[?]'
     const values = isChain(below)
       ? access(below, bound, later)
-      : visit(below, bound, plain)
+      : visit(
+          below,
+          bound,
+          optional && (below.op === 'list' || below.op === 'map')
+            ? passed
+            : plain,
+        )
+    if (optional || optionalAccesses.has(below)) optionalAccesses.add(node)
     if (node.op === '[]' || node.op === '[?]')
       later.push(() => visit(node.args[1], bound, plain))
     return stepInto(node, values, stepOf(node), textOf(node))
@@ -893,6 +910,10 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       given.flatMap(([values, text]) => moved(sideOf(values, id, text))),
     )
   }
+  const conditionalUse = (use: Use, choice: ExpressionTree): Use => ({
+    ...use,
+    fallback: use.fallback ?? parsed.text.slice(choice.start, choice.end),
+  })
   const visit = (part: unknown, bound: Bound, use: Use): Values => {
     if (Array.isArray(part)) {
       for (const item of part) visit(item, bound, plain)
@@ -902,16 +923,18 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     if (isChain(part)) {
       const later: Array<() => void> = []
       const values = access(part, bound, later).map((value): Value => {
-        if (!use.orValue || value.kind !== 'chain') return value
+        if (value.kind !== 'chain') return value
         const last = value.steps.at(-1)
-        if (last?.optional !== true) return value
+        if (!last || (last.optional !== true && !optionalAccesses.has(part)))
+          return value
+        if (!use.orValue && last.optional === true) return value
         return {
           ...value,
           steps: [
             ...value.steps.slice(0, -1),
-            { ...last, optional: 'unwrapped' },
+            { ...last, optional: use.orValue ? 'unwrapped' : true },
           ],
-          written: [...value.written.slice(0, -1), textOf(use.orValue)],
+          written: [...value.written.slice(0, -1), textOf(use.orValue ?? part)],
         }
       })
       for (const value of values) {
@@ -947,12 +970,21 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       case '?:': {
         const [condition, then, otherwise] = part.args
         visit(condition, bound, plain)
-        return joined(part, [then, otherwise], bound, use.orValue ? use : plain)
+        return joined(
+          part,
+          [then, otherwise],
+          bound,
+          use.orValue ? conditionalUse(use, use.orValue) : plain,
+        )
       }
       case 'list': {
         const id = forms++
         const given = part.args.map(
-          (element) => [visit(element, bound, plain), textOf(element)] as const,
+          (element) =>
+            [
+              visit(element, bound, use === passed ? passed : plain),
+              textOf(element),
+            ] as const,
         )
         join(id, given)
         return bounded(part, [
@@ -971,7 +1003,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
             key.op === 'value' && typeof key.args === 'string'
               ? key.args
               : undefined,
-            visit(value, bound, plain),
+            visit(value, bound, use === passed ? passed : plain),
             textOf(value),
           ] as const
         })
@@ -1010,7 +1042,11 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
             bound,
             name === 'or' ? use : { ...use, orValue: part },
           )
-          const right = visit(args[0], bound, use)
+          const right = visit(
+            args[0],
+            bound,
+            conditionalUse(use, use.orValue ?? part),
+          )
           return bounded(part, [...left, ...right])
         }
         return call(part, bound, use)
@@ -1090,7 +1126,10 @@ export function stepsKey(steps: ReadonlyArray<ReadStep>): string {
 }
 
 // How a read is used, as far as it says whether `null` fails the use.
-type Use = Pick<ExpressionRead, 'guarded' | 'compared' | 'withNull'> & {
+type Use = Pick<
+  ExpressionRead,
+  'guarded' | 'compared' | 'withNull' | 'fallback'
+> & {
   readonly orValue?: ExpressionTree
 }
 const plain: Use = { guarded: false, compared: false }

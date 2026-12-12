@@ -445,6 +445,7 @@ const nullable = withFields({
   pull_request: pullRequest(),
   note: { type: ['string', 'null'] },
   flag: { type: ['boolean', 'null'] },
+  other: { type: ['boolean', 'null'] },
   count: { type: ['integer', 'null'] },
   tags: { type: ['array', 'null'], maxItems: 20, items: text },
 })
@@ -453,6 +454,22 @@ const passes = (expression: string) =>
 
 describe('an optional read', () => {
   test.each([
+    'result.?flag.orValue(result.other)',
+    'result.?flag.or(result.?other).orValue(false)',
+    '(true ? result.?flag : result.?other).orValue(false)',
+  ])('a comparison of %s guards only the chosen value', async (read) => {
+    expect(
+      said(await passes(`${read} != null && !result.other`)).message,
+    ).toContain('"other"')
+    expect(
+      found(await passes(`${read} != null && !${read}`), code, 'type_mismatch'),
+    ).toEqual([])
+  })
+
+  test.each([
+    '[result.flag][?0].hasValue()',
+    '[result.pull_request][?0].url.orValue("") != ""',
+    '{"pr": result.pull_request}[?"pr"].url.orValue("") != ""',
     'result.pull_request.?url.orValue("") != ""',
     'result[?"pull_request"].url.hasValue()',
     'result.tags[?0].orValue("") == ""',

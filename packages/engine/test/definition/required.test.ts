@@ -264,6 +264,18 @@ describe('one problem for each expression and result', () => {
   })
 })
 
+test.each(['[result][?0]', '{"k": result}[?"k"]', '{"k": result}.?k'])(
+  'a selection from %s keeps the following field optional',
+  async (selected) => {
+    const fields = withFields({ plan: text, note: text }, ['plan'])
+    const files = await changes(
+      fields,
+      planKey(`passes: '${selected}.note.orValue("") != ""'`),
+    )
+    expect(found(files)).toEqual([])
+  },
+)
+
 test('an optional step guards that field and later fields, not an earlier field', async () => {
   const fields = withFields(
     { plan: text, details: { type: 'object', properties: { note: text } } },
