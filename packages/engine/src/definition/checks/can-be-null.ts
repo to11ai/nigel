@@ -160,7 +160,11 @@ export const canBeNull: CrossCheck = ({ read }) => {
       // The steps of the read that lead to the result.
       const above = each.steps.length - field.length
       for (const [index, shape] of shapesBelow(result.shape, field).entries()) {
-        if (shape.canBeNull !== true) continue
+        // A `filter` that drops the items that are `null` guards the items
+        // that it keeps.
+        if (shape.canBeNull !== true || field[index]?.notNull === true) {
+          continue
+        }
         // The value that the read ends with is used as the read is. Every
         // value above it has a field or an item read from it.
         const whole = index === field.length - 1
