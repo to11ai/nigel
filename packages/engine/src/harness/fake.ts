@@ -10,6 +10,7 @@ import {
   Scope,
   Stream,
 } from 'effect'
+import type { AttemptRefusedError } from '../runs/errors.ts'
 import type {
   HarnessAdapter,
   HarnessEvent,
@@ -24,6 +25,8 @@ export interface SessionRecord {
   readonly messages: ReadonlyArray<string>
   readonly joined: ReadonlyArray<string>
   readonly keys: ReadonlyArray<string>
+  readonly interrupts: number
+  readonly refusal?: AttemptRefusedError
   readonly ended: boolean
 }
 
@@ -113,14 +116,16 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       const messages: string[] = []
       const joined: string[] = []
       const keys: string[] = []
-      const entry = {
-        env: spec.env,
-        config: spec.sandbox.config,
-        messages,
-        joined,
-        keys,
-        ended: false,
-      }
+      const entry: { -readonly [K in keyof SessionRecord]: SessionRecord[K] } =
+        {
+          env: spec.env,
+          config: spec.sandbox.config,
+          messages,
+          joined,
+          keys,
+          interrupts: 0,
+          ended: false,
+        }
       record.push(entry)
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -228,7 +233,12 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                   yield* Deferred.await(done)
                   emitted = false
                 }
-                yield* spec.tools.call(step.name, step.args)
+                yield* spec.tools.call(step.name, step.args).pipe(
+                  Effect.catch((refusal) => {
+                    entry.refusal = refusal
+                    return Effect.interrupt
+                  }),
+                )
                 break
               case 'tool_call': {
                 const { startOnly, ...call } = step
@@ -317,6 +327,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         }),
         interrupt: () =>
           Effect.suspend(() => {
+            entry.interrupts++
             if (broken) return broken
             return running && !stuck ? Fiber.interrupt(running) : Effect.void
           }),
