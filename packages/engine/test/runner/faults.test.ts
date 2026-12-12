@@ -414,6 +414,115 @@ it.effect(
 )
 
 const say = { type: 'say', text: 'working' } as const
+it.effect('a tool waiting behind a full batch prevents silence', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, ended } = yield* queued
+      const form = yield* inProcess
+      const flushing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let answered = false
+      const { sessions } = yield* runWithFakes(
+        [
+          ...Array.from({ length: 50 }, () => say),
+          { type: 'wait', duration: '32 minutes' },
+          { type: 'stop', reason: 'quota' },
+        ],
+        1,
+        {
+          append: (batch) =>
+            batch.events.length === 50
+              ? Effect.andThen(
+                  Deferred.succeed(flushing, undefined),
+                  Effect.andThen(Deferred.await(release), form.append(batch)),
+                )
+              : form.append(batch),
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.tap(fake.start(spec), () =>
+                Effect.forkScoped(
+                  Effect.gen(function* () {
+                    yield* Deferred.await(flushing)
+                    yield* Effect.sleep('1 second')
+                    yield* spec.tools.call('post_update', { text: 'waiting' })
+                    answered = true
+                  }),
+                ),
+              ),
+          }),
+        },
+      )
+      yield* Deferred.await(flushing)
+      yield* TestClock.adjust('31 minutes')
+      yield* Deferred.succeed(release, undefined)
+      yield* untilTask(id, () => answered || !!sessions[0]?.ended)
+      assert.isTrue(answered)
+      yield* TestClock.adjust('1 minute')
+      assert.isEmpty(yield* ended('quota'))
+    }),
+  ),
+)
+
+it.effect(
+  'a cancelled tool flush keeps both the original batch and later events',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const form = yield* inProcess
+        const committed = yield* Deferred.make<void>()
+        yield* runWithFakes(
+          [
+            say,
+            { type: 'call', name: 'post_update', args: { text: 'cancelled' } },
+            { type: 'say', text: 'later' },
+            { type: 'stop', reason: 'quota' },
+          ],
+          1,
+          {
+            append: (batch) =>
+              Effect.tap(form.append(batch), () => {
+                if (!batch.events.some((e) => e.type === 'agent.message'))
+                  return Effect.void
+                return Effect.flatMap(
+                  Deferred.succeed(committed, undefined),
+                  (first) => (first ? Effect.never : Effect.void),
+                )
+              }),
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                fake.start({
+                  ...spec,
+                  tools: {
+                    ...spec.tools,
+                    call: (name, args) =>
+                      Effect.raceFirst(
+                        spec.tools.call(name, args),
+                        Effect.as(Deferred.await(committed), {
+                          ok: false as const,
+                          fault: 'limit' as const,
+                          message: 'cancelled',
+                        }),
+                      ),
+                  },
+                }),
+            }),
+          },
+        )
+        yield* ended('quota')
+        const events = yield* readThread(yield* Database, id)
+        assert.deepStrictEqual(
+          events
+            .filter((e) => e.type === 'agent.message')
+            .map((e) => e.payload),
+          [{ text: 'working' }, { text: 'later' }],
+        )
+      }),
+    ),
+)
+
 it.effect('a tool reply refused by the one step restarts silence', () =>
   withStore(() =>
     Effect.gen(function* () {

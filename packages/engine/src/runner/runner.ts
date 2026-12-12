@@ -52,7 +52,7 @@ const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
 
 function turnClock() {
   const open = new Set<string>()
-  let waiting = false
+  let waiting = 0
   let warnAt = Infinity
   let failAt = Infinity
   const sent = Effect.gen(function* () {
@@ -64,11 +64,11 @@ function turnClock() {
     failAt = now + silenceFailureMs
   }
   const tool = Effect.sync(() => {
-    waiting = true
+    waiting++
   })
   const replied = Effect.gen(function* () {
     reset(yield* Clock.currentTimeMillis)
-    waiting = false
+    waiting--
   })
   const activity = Effect.fnUntraced(function* (event: HarnessEvent) {
     const now = yield* Clock.currentTimeMillis
@@ -82,12 +82,12 @@ function turnClock() {
     return true
   })
   const wait = Effect.gen(function* () {
-    const next = open.size ? Infinity : Math.min(warnAt, failAt)
+    const next = waiting || open.size ? Infinity : Math.min(warnAt, failAt)
     const delay = Math.min(batchMs, next - (yield* Clock.currentTimeMillis))
     if (delay > 0) yield* Effect.sleep(delay)
   })
   const check = Effect.gen(function* () {
-    if (open.size) return 'working' as const
+    if (waiting || open.size) return 'working' as const
     const now = yield* Clock.currentTimeMillis
     if (now >= failAt) return 'failed' as const
     if (now < warnAt) return 'working' as const
@@ -168,17 +168,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // An interrupted flush can already have committed. Reuse its batch key.
     let sending: ReturnType<typeof append> | undefined
     const flush = Effect.gen(function* () {
-      if (!pending.length) return
-      sending ??= append(pending.slice())
-      yield* sending
-      sending = undefined
-      pending.length = 0
+      while (sending || pending.length) {
+        sending ??= append(pending.splice(0))
+        yield* sending
+        sending = undefined
+      }
     })
     const drive = Effect.gen(function* () {
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
-            yield* clock.tool
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -201,8 +200,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             if (tool === 'submit_result' && reply.ok) kept = true
             return reply
           },
-          Effect.ensuring(clock.replied),
           lock.withPermit,
+          // A call already waits for its reply while queued behind a flush.
+          (call) =>
+            Effect.acquireUseRelease(
+              clock.tool,
+              () => call,
+              () => clock.replied,
+            ),
           Effect.catch((fault) => {
             if (fault._tag !== 'AttemptRefusedError') return Effect.die(fault)
             return Effect.andThen(
@@ -258,8 +263,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           return true
         }),
       )
-      // The same permit covers the wait for an engine tool's reply. Its release
-      // starts a fresh interval, just like the end of a harness tool call.
       const tick = lock.withPermit(
         Effect.gen(function* () {
           const state = yield* clock.check
