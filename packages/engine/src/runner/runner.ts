@@ -119,7 +119,6 @@ interface Held {
   ready?: number
   stopped?: number
   idle?: number
-  kept: boolean
   busy?: 'claim' | 'send' | 'closing'
   place: Deferred.Deferred<void>
   released: Deferred.Deferred<void>
@@ -193,6 +192,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     Effect.as(notice(text), failed(reason))
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
+  let kept = false
   const cleanup: string[] = []
   const abandoned = (resource: string) =>
     Effect.gen(function* () {
@@ -316,7 +316,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               }),
               Effect.andThen(Deferred.await(closing), Effect.interrupt),
             )
-            if (tool === 'submit_result' && reply.ok) held.kept = true
+            if (tool === 'submit_result' && reply.ok) kept = true
             if (tool === 'ask' && reply.ok && 'questions' in reply)
               asked = reply.questions?.at(-1)
             return reply
@@ -395,14 +395,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         while (true) {
           yield* Queue.take(held.wake)
           if (reminder === 'due') {
-            if (asked || held.kept) continue
+            if (asked || kept) continue
             const way = yield* send(resultReminder(spec.result)).pipe(
               Effect.timeoutOrElse({
                 duration: defaults.runner.reminderMs,
                 orElse: () => Effect.succeed('not_delivered' as const),
               }),
             )
-            if (!asked && !held.kept) {
+            if (!asked && !kept) {
               if (way === 'not_delivered')
                 return yield* lock.withPermit(
                   Effect.andThen(
@@ -456,7 +456,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (way === 'missing') return failed('could_not_run')
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
-          delete held.busy
+          // Warm expiry can close the attempt while the receipt is in flight.
+          if (held.busy === 'send') delete held.busy
         }
       })
       const turn = Stream.runForEachWhile(session.events, (event) =>
@@ -479,7 +480,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               }
               yield* Deferred.succeed(ended, undefined)
             }
-            if (held.kept || event.reason !== 'end') {
+            if (kept || event.reason !== 'end') {
               const pending = delivery
               if (pending && (yield* Deferred.isDone(pending.ended)))
                 yield* Deferred.await(pending.received)
@@ -646,7 +647,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   )
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
-  if (held.kept) return { state: 'succeeded' } as const
+  if (kept) return { state: 'succeeded' } as const
   return outcome.state === 'pause' ? outcome.reason : outcome
 })
 
@@ -737,7 +738,6 @@ export const startRunner = Effect.fn('startRunner')(function* (
       run,
       attempt,
       ended: yield* Deferred.make<void>(),
-      kept: false,
       place: yield* Deferred.make<void>(),
       released: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
@@ -750,7 +750,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
     if (chosen) {
       chosen.busy = 'closing'
       yield* Deferred.succeed(chosen.place, undefined)
-      if (!chosen.kept) yield* Deferred.await(chosen.released)
+      yield* Deferred.await(chosen.released)
     }
     yield* Effect.gen(function* () {
       const outcome = yield* Effect.raceFirst(
@@ -758,6 +758,13 @@ export const startRunner = Effect.fn('startRunner')(function* (
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis
+      // Cleanup has finished. Only a success report may overlap the next run.
+      if (
+        outcome &&
+        typeof outcome !== 'string' &&
+        outcome.state === 'succeeded'
+      )
+        yield* Deferred.succeed(one.released, undefined)
       const report = beat(one, one.stopped)
       // A short turn can end before the next scheduled heartbeat.
       if (outcome && one.confirmed.length) {

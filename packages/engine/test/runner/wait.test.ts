@@ -92,16 +92,18 @@ it.effect('only the longest idle wait gives its place to a claimed run', () =>
   ),
 )
 
-it.effect(
-  'a restart blocks claims and a result crossing the next claim wins without delaying the new session',
-  () =>
+it.effect.each(['early', 'late'])(
+  'a restart blocks claims and frees the place after cleanup but before the report: %s result reply',
+  (reply) =>
     withStore(() =>
       Effect.gen(function* () {
         const a = yield* asking()
         const form = yield* inProcess
         let claims = 0
         const release = yield* Deferred.make<void>()
-        const { sessions } = yield* runWithFakes(
+        const cleaned = yield* Deferred.make<void>()
+        const report = yield* Deferred.make<void>()
+        const { sessions, sandboxes } = yield* runWithFakes(
           [
             ask,
             { type: 'idle', background: ['build'], after: 100 },
@@ -113,15 +115,24 @@ it.effect(
           ],
           {
             places: 1,
+            sandboxCleanup: Deferred.await(cleaned),
             overrides: {
               claim: (input) =>
                 ++claims === 2
                   ? Effect.andThen(Deferred.await(release), form.claim(input))
                   : form.claim(input),
-              end: (input) => Effect.delay(form.end(input), 3000),
+              callTool: (input) =>
+                Effect.tap(form.callTool(input), () =>
+                  input.tool === 'submit_result' && reply === 'late'
+                    ? Effect.sleep(1500)
+                    : Effect.void,
+                ),
+              end: (input) =>
+                Effect.andThen(Deferred.await(report), form.end(input)),
             },
           },
         )
+        yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined))
         yield* a.waiting
         const b = yield* asking()
         yield* TestClock.adjust(2200)
@@ -129,10 +140,12 @@ it.effect(
         yield* untilTask(a.id, () => claims === 2)
         yield* untilTask(a.id, (t) => t.runs[a.run]?.result != null)
         yield* Deferred.succeed(release, undefined)
-        const start = yield* Clock.currentTimeMillis
+        yield* untilTask(b.id, () => sessions[0]?.ended === true)
+        assert.lengthOf(sandboxes, 1)
+        yield* Deferred.succeed(cleaned, undefined)
         yield* b.waiting
-        assert.isBelow((yield* Clock.currentTimeMillis) - start, 3000)
-        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        yield* Deferred.succeed(report, undefined)
         const done = yield* untilTask(a.id, (t) => t.state === 'finished')
         assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
         assert.notInclude(
