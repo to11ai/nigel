@@ -136,7 +136,10 @@ export const buildSpec = Effect.fnUntraced(function* (
       Object.keys(agent.capabilities).some((key) => key !== 'delegation')
     )
       return undefined
-    const delegation = delegationFor(agent, subAgents)
+    const delegation = delegationFor(
+      agent.capabilities,
+      subAgents.has(agent.harness.type),
+    )
     if (delegation === undefined) return undefined
     const skills: Array<Skill> = []
     for (const name of skillNames(agent.skills, stage.skills)) {

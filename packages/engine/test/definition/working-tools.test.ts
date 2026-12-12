@@ -175,6 +175,22 @@ it.each([
   },
 )
 
+it('checks intact agents alongside a malformed policy without defaulting the broken one', async () => {
+  const files = await planner('capabilities: { files: invalid }\n')
+  const result = validateDefinition(files, { workingTools: new Map() })
+  assert.deepStrictEqual(
+    result.problems
+      .filter((p) => p.code === 'tool_evidence_missing')
+      .map((p) => p.file),
+    ['agents/builder.md'],
+  )
+  assert.isFalse(
+    validateDefinition(files, {
+      workingTools: evidence(writer),
+    }).workingTools?.has('planner'),
+  )
+})
+
 it('requires matching evidence even for a default and preserves required delegation', async () => {
   const files = await planner('')
   for (const workingTools of [

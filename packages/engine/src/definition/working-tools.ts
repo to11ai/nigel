@@ -1,5 +1,5 @@
 import { type Agent, delegationFor, requestedCapabilities } from './agent.ts'
-import type { Definition } from './parse.ts'
+import type { ParsedDefinition } from './parse.ts'
 import type { Problem } from './problem.ts'
 import { quoted } from './words.ts'
 
@@ -30,15 +30,25 @@ export interface WorkingTools {
 }
 
 export function resolveWorkingTools(
-  definition: Definition,
+  parsed: ParsedDefinition,
   evidence: ReadonlyMap<string, ToolEvidence>,
   subAgents: ReadonlySet<string>,
 ) {
   const workingTools = new Map<string, WorkingTools>()
   const problems: Problem[] = []
-  for (const [name, agent] of Object.entries(definition.agents)) {
-    const proof = evidence.get(name)
+  // A broken policy must not look like an omitted one.
+  const invalid = new Set(
+    parsed.problems.filter((p) => p.level === 'error').map((p) => p.file),
+  )
+  for (const [name, agent] of Object.entries(parsed.read.agents)) {
     const file = `agents/${name}.md`
+    if (
+      invalid.has(file) ||
+      agent.harness?.type === undefined ||
+      agent.environment === undefined
+    )
+      continue
+    const proof = evidence.get(name)
     const subject = `the agent ${quoted(name)} with harness ${quoted(agent.harness.type)}`
     if (
       !proof ||
@@ -84,7 +94,10 @@ export function resolveWorkingTools(
       continue
     }
     // The delegation cross-check reports an unmet requirement at its key.
-    const delegation = delegationFor(agent, subAgents)
+    const delegation = delegationFor(
+      agent.capabilities,
+      subAgents.has(agent.harness.type),
+    )
     if (delegation === undefined) continue
     workingTools.set(name, { operations, delegation })
   }

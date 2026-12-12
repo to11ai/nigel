@@ -124,9 +124,12 @@ export function requestedCapabilities(choices: Agent['capabilities']) {
 }
 
 // An unavailable required delegation leaves no valid choice.
-export function delegationFor(agent: Agent, subAgents: ReadonlySet<string>) {
-  const policy = requestedCapabilities(agent.capabilities)?.delegation ?? 'auto'
-  const enabled = policy !== 'off' && subAgents.has(agent.harness.type)
+export function delegationFor(
+  choices: Agent['capabilities'],
+  qualified: boolean,
+) {
+  const policy = requestedCapabilities(choices)?.delegation ?? 'auto'
+  const enabled = policy !== 'off' && qualified
   return policy === 'required' && !enabled ? undefined : enabled
 }
 

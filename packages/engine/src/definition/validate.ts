@@ -12,6 +12,7 @@ import {
 } from './working-tools.ts'
 
 export interface ValidatedDefinition {
+  // Offline selections only. The current runner does not apply this menu.
   readonly workingTools?: ReadonlyMap<string, WorkingTools>
   // True when no problem is an error. A warning and a part that was not
   // checked are no fault.
@@ -36,13 +37,13 @@ export function validateDefinition(
     readonly workingTools?: ReadonlyMap<string, ToolEvidence>
   } = {},
 ): ValidatedDefinition {
-  const { definition, problems, read } = parseDefinition(files)
+  const parsed = parseDefinition(files)
+  const { definition, problems, read } = parsed
   const { storedSecrets } = deployment
   const subAgents = new Set(deployment.subAgents)
-  const resolution =
-    definition && deployment.workingTools
-      ? resolveWorkingTools(definition, deployment.workingTools, subAgents)
-      : undefined
+  const resolution = deployment.workingTools
+    ? resolveWorkingTools(parsed, deployment.workingTools, subAgents)
+    : undefined
   // A problem of a cross-check gets the position of its key, or of the
   // nearest key above it that the file holds.
   const crossProblems = crossChecks
