@@ -868,13 +868,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     const optional = node.op === '.?' || node.op === '[?]'
     const values = isChain(below)
       ? access(below, bound, later)
-      : visit(
-          below,
-          bound,
-          optional && (below.op === 'list' || below.op === 'map')
-            ? passed
-            : plain,
-        )
+      : visit(below, bound, optional ? passed : plain)
     if (optional || optionalAccesses.has(below)) optionalAccesses.add(node)
     if (node.op === '[]' || node.op === '[?]')
       later.push(() => visit(node.args[1], bound, plain))
@@ -1008,7 +1002,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           bound,
           use.orValue
             ? conditionalUse(use, use.orValue, bound)
-            : use.fallback
+            : use.fallback || use === passed
               ? use
               : plain,
         )
@@ -1112,11 +1106,15 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
     const [name, receiver, args] = part.args
     if (name === 'bind' && receiver.op === 'id' && receiver.args === 'cel') {
       const [variable, value, body] = args
-      const values = visit(value, bound, plain)
+      const values = visit(value, bound, use === passed ? passed : plain)
       if (variable?.op !== 'id' || value === undefined) return []
       const inner = new Map(bound)
       inner.set(variable.args, values)
-      return visit(body, inner, use.orValue || use.fallback ? use : plain)
+      return visit(
+        body,
+        inner,
+        use.orValue || use.fallback || use === passed ? use : plain,
+      )
     }
     const walked = visit(receiver, bound, plain)
     const [variable, ...rest] = args

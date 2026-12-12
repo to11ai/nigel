@@ -476,6 +476,9 @@ describe('an optional read', () => {
   })
 
   test.each([
+    '(true ? result.pull_request : result.pull_request).?url.hasValue()',
+    'cel.bind(x, result.pull_request, x).?url.hasValue()',
+    'result.?tags.orValue(result.tags)[?0].hasValue()',
     '[result.flag][?0].hasValue()',
     '[result.pull_request][?0].url.orValue("") != ""',
     '{"pr": result.pull_request}[?"pr"].url.orValue("") != ""',

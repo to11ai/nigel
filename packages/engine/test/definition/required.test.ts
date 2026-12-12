@@ -291,6 +291,8 @@ test.each([
 test.each([
   ['dyn(null)', 0],
   ['true ? false : dyn(null)', 0],
+  ['result.?blocking.hasValue()', 1],
+  ['result.?blocking.orValue(false)', 1],
   ['false', 1],
 ] as const)(
   'a null comparison accounts for the fallback %s',
