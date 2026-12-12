@@ -2622,6 +2622,8 @@ describe('the questions and answers in a prompt', () => {
                 { text: 'Keep it small.', trust: 'person' },
               ],
               questions: whole,
+              memories: [],
+              files: [],
               followUps: [
                 { text: 'Follow-up from plan:', trust: 'person' },
                 { text: 'old-router: Drop the old router', trust: 'agent' },
