@@ -43,6 +43,7 @@ function checkout(t: TestContext) {
     '-c',
     'user.email=alice@example.org',
     'commit',
+    '--no-gpg-sign',
     '-qm',
     'fixture',
   )
@@ -142,7 +143,7 @@ test('an unavailable command takes precedence over a rule failure in either orde
   for (const missing of ['lint', 'typecheck']) {
     manifest.scripts.lint = 'exit 1'
     manifest.scripts.typecheck = 'exit 1'
-    manifest.scripts[missing] = 'acme-missing-command'
+    manifest.scripts[missing] = 'acme-missing-command || exit 1'
     writeFileSync(path, JSON.stringify(manifest))
     const result = run('--json')
     assert.equal(result.status, 1)
@@ -152,6 +153,7 @@ test('an unavailable command takes precedence over a rule failure in either orde
       'infrastructure_error',
       result.stdout + readFileSync(join(cwd, row.evidence), 'utf8'),
     )
+    assert.match(row.observed, /acme-missing-command/)
   }
 })
 
@@ -221,4 +223,21 @@ process.exitCode = 1`,
   assert.equal(row.location, 'test/sample.test.ts')
   assert.match(row.observed, /keeps the original result/)
   assert.match(row.observed, /expected 3 to deeply equal 4/)
+})
+
+test('a Node test pairs its repeated failure title with the coded assertion', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `console.log('✖ keeps the original result')
+console.log('✖ failing tests:')
+console.log('test at scripts/sample.test.ts:8:1')
+console.log('✖ keeps the original result')
+console.log('  AssertionError [ERR_ASSERTION]: expected the first answer')
+process.exitCode = 1`,
+  )
+  const row = JSON.parse(run('--json').stdout)
+  assert.equal(row.location, 'scripts/sample.test.ts:8:1')
+  assert.match(row.observed, /keeps the original result/)
+  assert.match(row.observed, /expected the first answer/)
 })

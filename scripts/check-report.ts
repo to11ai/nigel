@@ -42,8 +42,11 @@ function diagnosis(task: Task, log: string) {
     .map((line) => line.slice(prefix.length).trim())
     .filter(Boolean)
   const detail = lines.join('\n')
-  const missing = lines.find((line) =>
-    /^(?:\/bin\/)?(?:ba)?sh: .*: (?:command )?not found$/.test(line),
+  const missing = lines.find(
+    (line) =>
+      line.startsWith('command not found: ') ||
+      /^\S+: command not found$/.test(line) ||
+      /^(?:\/bin\/)?(?:ba)?sh: .*: (?:command )?not found$/.test(line),
   )
   if (
     missing ||
@@ -67,9 +70,9 @@ function diagnosis(task: Task, log: string) {
       observed: ts[5],
     }
   const failure =
-    detail.match(/^FAIL .+(?:\n\w*Error: .+)?/m)?.[0] ??
-    detail.match(/^[✖×] .+(?:\n\w*Error: .+)?/m)?.[0] ??
-    lines.find((line) => /^\w*Error:/.test(line))
+    detail.match(/^(?:FAIL|[✖×]) .+\n\w*Error(?: \[\w+\])?: .+/m)?.[0] ??
+    lines.find((line) => line.startsWith('FAIL ')) ??
+    lines.find((line) => /^(?:[✖×] |\w*Error(?: \[\w+\])?:)/.test(line))
   const file =
     failure?.match(/^FAIL .*?([\w./-]+\.test\.ts)/)?.[1] ??
     detail.match(/^(?:test at |❯ ).*?([\w./-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]
