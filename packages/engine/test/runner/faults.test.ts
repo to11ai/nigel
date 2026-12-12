@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Stream } from 'effect'
+import { Deferred, Effect, Sink, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
@@ -402,6 +402,223 @@ for (const command of ['npm ci', 'git fetch origin'])
         }),
       ),
   )
+
+for (const loss of ['sandbox loss', 'command pipe failure'])
+  it.effect(`${loss} during a non-repeatable action needs a decision`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: publish
+  stages:
+    publish:
+      run: publish
+      environment: docker-node
+`)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes } = yield* runWithFakes([], {
+          answer: (name) => (name === 'publish' ? { takes: '1 minute' } : {}),
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                ended:
+                  loss === 'sandbox loss'
+                    ? Effect.as(Effect.sleep('1 second'), {
+                        reason: 'killed' as const,
+                      })
+                    : sandbox.ended,
+                spawn: (command, options) =>
+                  Effect.map(sandbox.spawn(command, options), (process) =>
+                    loss === 'command pipe failure' && command[2] === 'publish'
+                      ? {
+                          ...process,
+                          stdout: Stream.fail(
+                            new SandboxError({
+                              reason: 'ended',
+                              message: 'pipe closed',
+                              cause: undefined,
+                            }),
+                          ),
+                        }
+                      : process,
+                  ),
+              })),
+          }),
+        })
+        const task = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        assert.strictEqual(sandboxes[0]?.commands.at(-1)?.command[2], 'publish')
+        assert.strictEqual(task.runs[run]?.reason, 'outcome_unknown')
+        assert.strictEqual(task.state, 'needs_decision')
+      }),
+    ),
+  )
+
+it.effect('a closed input does not hide a command that never started', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(`process:
+  start: publish
+  stages:
+    publish:
+      run: publish
+      environment: docker-node
+`)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      yield* runWithFakes([], {
+        answer: (name) =>
+          name === 'publish'
+            ? { takes: 100, end: { kind: 'not_started', detail: 'no pipes' } }
+            : {},
+        provider: (fake) => ({
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (sandbox) => ({
+              ...sandbox,
+              spawn: (command, options) =>
+                Effect.map(sandbox.spawn(command, options), (process) =>
+                  command[2] === 'publish'
+                    ? {
+                        ...process,
+                        stdin: Sink.fail(
+                          new SandboxError({
+                            reason: 'ended',
+                            message: 'closed input',
+                            cause: undefined,
+                          }),
+                        ),
+                      }
+                    : process,
+                ),
+            })),
+        }),
+      })
+      const task = yield* untilTask(
+        id,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+      )
+      assert.strictEqual(task.runs[run]?.state, 'queued')
+      const events = yield* readThread(yield* Database, id)
+      assert.deepInclude(
+        events.find((e) => e.type === 'run.retried')?.payload,
+        { reason: 'could_not_run' },
+      )
+    }),
+  ),
+)
+
+for (const operation of ['writeFile', 'readFile'] as const)
+  it.effect(`a denied result ${operation} is not a lost sandbox`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: check
+  stages:
+    check:
+      run: verify
+      environment: docker-node
+      repeatable: true
+`)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes } = yield* runWithFakes([], {
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                [operation]: () =>
+                  Effect.fail(
+                    new SandboxError({
+                      reason: 'not_supported',
+                      message: 'access denied',
+                      cause: undefined,
+                    }),
+                  ),
+              })),
+          }),
+        })
+        const task = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        if (operation === 'readFile')
+          assert.strictEqual(task.runs[run]?.reason, 'result_invalid')
+        else {
+          assert.strictEqual(task.runs[run]?.state, 'queued')
+          assert.isFalse(
+            sandboxes[0]?.commands.some((c) => c.command[2] === 'verify'),
+          )
+          const events = yield* readThread(yield* Database, id)
+          assert.deepStrictEqual(
+            events.find((e) => e.type === 'harness.notice')?.payload,
+            { text: 'Could not create result file: access denied' },
+          )
+        }
+      }),
+    ),
+  )
+
+it.effect(
+  'losing the sandbox during the final append keeps the action result',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: publish
+  stages:
+    publish:
+      run: publish
+      environment: docker-node
+`)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const lost = yield* Deferred.make<void>()
+        const form = yield* inProcess
+        yield* runWithFakes([], {
+          answer: (name) =>
+            name === 'publish'
+              ? { stdout: ['published'], result: { version: 2 } }
+              : {},
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                ended: Effect.as(Deferred.await(lost), {
+                  reason: 'killed' as const,
+                }),
+              })),
+          }),
+          overrides: {
+            append: (batch) =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(lost, undefined)
+                yield* Effect.sleep(100)
+                return yield* form.append(batch)
+              }),
+          },
+        })
+        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        assert.deepStrictEqual(task.runs[run]?.result, {
+          ok: true,
+          exit_code: 0,
+          version: 2,
+        })
+        assert.strictEqual(task.state, 'finished')
+        const events = yield* readThread(yield* Database, id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'action.output'),
+          1,
+        )
+      }),
+    ),
+)
 
 it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   withStore(() =>
