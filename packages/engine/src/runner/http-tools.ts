@@ -72,9 +72,8 @@ export function toolRoutes(limit: number = defaults.mcp.outstanding) {
     const token = randomBytes(32).toString('hex')
     const tools = catalogue()
     const ready = yield* Deferred.make<void>()
-    yield* Effect.addFinalizer(() => Effect.sync(() => attempts.delete(token)))
     let outstanding = 0
-    attempts.set(token, async (request, { outgoing }) => {
+    const serve = async (request: Request, { outgoing }: HttpBindings) => {
       if (outstanding >= limit) return new Response('busy', { status: 429 })
       outstanding++
       // Why: the reply stream can close while an accepted call still runs.
@@ -131,7 +130,11 @@ export function toolRoutes(limit: number = defaults.mcp.outstanding) {
         void mcp.close()
       })
       return mcp.fetch(request)
-    })
+    }
+    yield* Effect.acquireRelease(
+      Effect.sync(() => attempts.set(token, serve)),
+      () => Effect.sync(() => attempts.delete(token)),
+    )
     return { address, token, tools, call, connected: Deferred.await(ready) }
   })
   return { app, open }
