@@ -245,3 +245,63 @@ for (const separate of [false, true]) {
       }),
   )
 }
+
+it.effect(
+  'shutdown waits for an in-flight spawn to register and finish its stop',
+  () =>
+    Effect.gen(function* () {
+      const starting = yield* Deferred.make<void>()
+      const register = yield* Deferred.make<void>()
+      const stopping = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const stopped = yield* Deferred.make<void>()
+      const fake = yield* fakeSandboxProvider({ name: 'slow' })
+      const providers = yield* SandboxProviders.fromList([
+        {
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (sandbox) => ({
+              ...sandbox,
+              spawn: Effect.fnUntraced(function* (command, options) {
+                const process = yield* sandbox.spawn(command, options)
+                yield* Effect.addFinalizer(() =>
+                  Deferred.succeed(register, undefined),
+                )
+                yield* Deferred.succeed(starting, undefined)
+                yield* Deferred.await(register)
+                yield* Effect.addFinalizer(() =>
+                  Effect.gen(function* () {
+                    yield* Deferred.succeed(stopping, undefined)
+                    yield* Deferred.await(release)
+                    yield* Deferred.succeed(stopped, undefined)
+                  }),
+                )
+                return process
+              }, Effect.uninterruptible),
+            })),
+        },
+      ])
+      const scope = yield* Scope.make()
+      const slow = yield* providers.get('slow')
+      const sandbox = yield* Scope.provide(scope)(slow.create({ id: 'one' }))
+      const spawning = yield* Effect.forkChild(
+        sandbox.spawn(['slow'], { env: {} }),
+      )
+      yield* Deferred.await(starting)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* sandbox.ended
+      yield* Deferred.await(stopping)
+      const wait = yield* Effect.forkChild(
+        Effect.timeoutOption(Fiber.await(closing), 200),
+      )
+      yield* TestClock.adjust(200)
+      yield* Fiber.join(wait)
+      const early = closing.pollUnsafe()
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.await(spawning)
+      assert.isUndefined(early)
+      yield* Fiber.join(closing)
+      assert.isTrue(yield* Deferred.isDone(stopped))
+      assert.isTrue(yield* sandbox.cleanedUp)
+    }),
+)

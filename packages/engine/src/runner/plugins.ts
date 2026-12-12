@@ -156,7 +156,15 @@ function trackProcesses(
           message: 'Process owner has ended.',
           cause: undefined,
         })
-      return yield* Scope.provide(child)(sandbox.spawn(command, options))
+      // Why own the spawn itself: it can still be registering a stop when the
+      // scope closes. Its late finalizers run in the spawning fiber.
+      const spawning = yield* Effect.forkIn(
+        Scope.provide(child)(sandbox.spawn(command, options)),
+        child,
+      )
+      return yield* Fiber.join(spawning).pipe(
+        Effect.onInterrupt(() => Fiber.interrupt(spawning)),
+      )
     }),
   }
 }
