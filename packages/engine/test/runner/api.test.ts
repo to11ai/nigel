@@ -11,6 +11,7 @@ import {
   type RunnerCall,
   type RunnerForm,
 } from '../../src/runner/api.ts'
+import { reportAttempt } from '../../src/runner/runner.ts'
 import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { runner, steer } from '../helpers/runner.ts'
@@ -229,6 +230,28 @@ describe('the runner API as a service', () => {
           assert.strictEqual(updates.length, 1)
         }),
       ),
+  )
+
+  it.effect('confirms a refused repeat without giving the run back twice', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { api, tries } = yield* service([
+          { call: 'giveBack', when: 'after' },
+        ])
+        const { task, run } = yield* claimedBy(api)
+        yield* answered(
+          reportAttempt(api, { run, attempt: 1, activeMs: 42 }, 'giveBack'),
+        )
+        assert.strictEqual(callsOf(tries, 'giveBack'), 2)
+        assert.strictEqual(callsOf(tries, 'confirm'), 1)
+        const events = yield* eventsOf(task)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'run.released'),
+          1,
+        )
+        assert.deepInclude(yield* api.claim(runner), { run, attempt: 2 })
+      }),
+    ),
   )
 
   it.effect.each(['end', 'giveBack'] as const)(
