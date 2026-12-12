@@ -129,11 +129,13 @@ function turnClock(held: Held) {
     warnAt = Infinity
     return 'warn' as const
   })
-  const idle = () => {
+  const idle = (reminderAt?: number) => {
     open.clear()
-    delete held.commentAt
     warnAt = Infinity
     failAt = Infinity
+    // An older end cannot restart the wait behind an accepted reminder.
+    if (reminderAt === undefined) delete held.commentAt
+    else sent(reminderAt)
   }
   const active = () => failAt !== Infinity
   const working = () => active() || waiting > 0
@@ -1004,8 +1006,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             typeof reminder === 'number' &&
             event.delivered < reminder
           ) {
-            clock.idle()
-            if (receivedAt !== undefined) clock.sent(receivedAt)
+            clock.idle(receivedAt)
             return true
           }
           if (!(yield* clock.activity(event))) {

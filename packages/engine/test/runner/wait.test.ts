@@ -1503,6 +1503,55 @@ it.effect(
 )
 
 it.effect(
+  'a late end before the reminder cannot repeat a pending comment notice',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const { sessions, beats, batches } = yield* runWithFakes(
+          (turn) => (turn === 1 ? [] : [{ type: 'wait', duration: 60000 }]),
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.flatMap(session.events, (event) =>
+                    event.type === 'turn_end' && event.delivered === 1
+                      ? Stream.concat(
+                          Stream.succeed(event),
+                          Stream.fromEffect(
+                            Effect.delay(Effect.succeed(event), 15000),
+                          ),
+                        )
+                      : Stream.succeed(event),
+                  ),
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        yield* comment(id, 'Stay pending.')
+        yield* untilTask(id, () => beats.some((b) => b.steering.length === 1))
+        yield* untilTask(
+          id,
+          () =>
+            batches
+              .flatMap((b) => b.events)
+              .filter((e) => e.type === 'harness.notice').length === 2,
+        )
+        yield* TestClock.adjust(6000)
+        const after = beats.length
+        yield* untilTask(id, () => beats.length >= after + 2)
+        yield* TestClock.adjust(12000)
+        yield* untilTask(id, () => beats.length >= after + 4)
+        assert.lengthOf(yield* notices(id), 2)
+        assert.strictEqual(sessions[0]?.interrupts, 0)
+      }),
+    ),
+)
+
+it.effect(
   'a background turn before reminder delivery does not count as its reply',
   () =>
     withStore(() =>
