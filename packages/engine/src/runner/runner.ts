@@ -6,6 +6,7 @@ import {
   Exit,
   Fiber,
   Latch,
+  MutableList,
   Option,
   Pull,
   Queue,
@@ -38,6 +39,8 @@ import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
   maskerOf,
+  type OutputBlock,
+  outputCap,
   permissionDecided,
   type SafeEvent,
   sessionEvents,
@@ -197,24 +200,76 @@ const matches = (pattern: string, subject: string) => {
 
 type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
 
+export function attemptEvents(
+  api: RunnerApi['Service'],
+  run: string,
+  attempt: number,
+) {
+  let batches = 0
+  const append = (events: ReadonlyArray<SafeEvent>) =>
+    api.append({
+      run,
+      attempt,
+      key: `${run}:${attempt}:batch:${++batches}`,
+      events,
+    })
+  const { outputHeadBytes, outputTailBytes, batchEvents } = defaults.runner
+  const cap = outputCap(outputHeadBytes, outputTailBytes)
+  const pending = MutableList.make<SafeEvent>()
+  const lock = Semaphore.makeUnsafe(1)
+  // An interrupted flush can already have committed. Reuse its batch key.
+  let sending: ReturnType<typeof append> | undefined
+  const drain = Effect.gen(function* () {
+    while (sending || pending.length) {
+      sending ??= append(MutableList.takeN(pending, batchEvents))
+      yield* sending
+      sending = undefined
+    }
+  })
+  const writeOutput = Effect.fnUntraced(function* (
+    blocks: ReadonlyArray<OutputBlock>,
+  ) {
+    MutableList.appendAll(pending, cap.write(blocks))
+    if (pending.length >= batchEvents) yield* drain
+  }, lock.withPermit)
+  // Resume at the next block if the command flush was interrupted mid-batch.
+  const held = cap.end()
+  const finishOutput = lock.withPermit(
+    Effect.gen(function* () {
+      while (true) {
+        const next = held.next()
+        if (next.done) break
+        MutableList.append(pending, next.value)
+        if (pending.length >= batchEvents) yield* drain
+      }
+      yield* drain
+    }),
+  )
+  return {
+    append,
+    pending,
+    lock,
+    drain,
+    writeOutput,
+    finishOutput,
+    get empty() {
+      return !sending && !pending.length
+    },
+  }
+}
+
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
   claim: Claimed['spec'],
   { PATH, LANG, TERM }: BaseEnvironment,
+  events: ReturnType<typeof attemptEvents>,
 ) {
   const { run, attempt } = held
   if (Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
   const stop = Deferred.await(held.stop)
   const api = yield* RunnerApi
   const key = `${run}:${attempt}`
-  let batches = 0
-  const append = (events: ReadonlyArray<SafeEvent>) =>
-    api.append({
-      run,
-      attempt,
-      key: `${key}:batch:${++batches}`,
-      events,
-    })
+  const { append, pending, lock, drain, writeOutput, finishOutput } = events
   const secrets = yield* Secrets
   const runSecrets = new Set(claim.secrets)
   if (claim.kind === 'agent' && claim.harness.auth !== undefined)
@@ -302,26 +357,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const clock = turnClock(held)
     let calls = 0
     let messages = 0
-    const pending: SafeEvent[] = []
     let submission: ToolCall | undefined
-    // A tool call and the end must wait for an append already in flight.
-    const lock = yield* Semaphore.make(1)
     const closing = yield* Deferred.make<void>()
     const sessionScope = yield* Scope.fork(yield* Effect.scope)
-    // An interrupted flush can already have committed. Reuse its batch key.
-    let sending: ReturnType<typeof append> | undefined
-    const drain = Effect.gen(function* () {
-      while (sending || pending.length) {
-        sending ??= append(pending.splice(0, defaults.runner.batchEvents))
-        yield* sending
-        sending = undefined
-      }
-    })
     // During the interrupt wait the reader must be able to reach turn_end
     // even if the engine has not acknowledged a full batch.
     const redirecting = Latch.makeUnsafe(false)
     const flush = Effect.suspend(() =>
-      interrupting() || redirecting.isOpen() || (!sending && !pending.length)
+      interrupting() || redirecting.isOpen() || events.empty
         ? Effect.void
         : Effect.raceAllFirst([
             drain,
@@ -335,7 +378,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       for (const item of events) {
         if (counted.has(item.type) && ++messages > defaults.runs.messages)
           continue
-        pending.push(item)
+        MutableList.append(pending, item)
         // Let the reader pass the blocked receipt once, then apply backpressure
         // again. The interrupt deadline still cancels the drain independently.
         if (pending.length >= defaults.runner.batchEvents)
@@ -359,7 +402,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             defaults.runner.setupMs,
             held.stop,
             masker,
-            enqueue,
+            writeOutput,
           )
           if (end === 'stopped') return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
@@ -377,6 +420,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (!created) return { state: 'giveBack' } as const
       if (Result.isFailure(created)) {
         if (created.failure.reason === 'ended') return yield* created.failure
+        yield* finishOutput
         yield* enqueue(
           harnessNotice(
             masker,
@@ -395,7 +439,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         target.timeLimitMs,
         held.stop,
         masker,
-        enqueue,
+        writeOutput,
       )
       if (end === 'stopped') return { state: 'giveBack' } as const
       if (end === 'timeout') return failed('timeout')
@@ -416,7 +460,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const drive = Effect.gen(function* () {
       const spec = yield* Effect.raceFirst(
         Effect.tap(commands, (result) =>
-          'state' in result ? lock.withPermit(flush) : Effect.void,
+          'state' in result ? finishOutput : Effect.void,
         ),
         Effect.forever(
           Effect.andThen(
@@ -435,7 +479,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const resultSlot = yield* Semaphore.make(1)
       const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
         // Only the event reader can pass a blocked receipt during a redirect.
-        if (sending || pending.length)
+        if (!events.empty)
           yield* Effect.raceFirst(drain, Deferred.await(closing))
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
@@ -575,7 +619,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         spec.timeLimitMs - beat(held, now).activeMs
       const session = yield* Effect.gen(function* () {
         // Active time already runs while the last setup batch awaits its receipt.
-        yield* lock.withPermit(flush)
+        yield* finishOutput
         const folder = adapter.skillsFolder ?? 'skills'
         for (const skill of spec.skills) {
           for (const path of [
@@ -620,8 +664,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Effect.gen(function* () {
             if (recorded >= number) return
             recorded = number
-            pending.push(
-              ...harnessNotice(
+            MutableList.appendAll(
+              pending,
+              harnessNotice(
                 masker,
                 'The turn ended without a result and without a question. Sent a reminder.',
               ),
@@ -1049,8 +1094,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const state = yield* clock.check
           if (state === 'failed') return true
           if (state === 'warn') {
-            pending.push(
-              ...harnessNotice(
+            MutableList.appendAll(
+              pending,
+              harnessNotice(
                 masker,
                 `The agent is working but the harness has sent nothing for ${silenceNoticeMs / 60000} min.`,
               ),
@@ -1210,7 +1256,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
     if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
-    yield* lock.withPermit(drain)
+    yield* finishOutput
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
     if (interrupting() && submission && (yield* api.callTool(submission)).ok)
@@ -1288,6 +1334,7 @@ export function reportAttempt(
   api: RunnerApi['Service'],
   attempt: AttemptOver,
   outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'warm_period' | 'place',
+  events: ReturnType<typeof attemptEvents>,
 ) {
   if (outcome === 'confirm') return api.confirm(attempt)
   const report =
@@ -1300,8 +1347,10 @@ export function reportAttempt(
               Effect.catchTag('PauseRefusedError', () => api.giveBack(attempt)),
             )
         : api.end({ ...attempt, outcome })
-  return Effect.catchTag(report, 'AttemptRefusedError', () =>
-    api.confirm(attempt),
+  return Effect.catchTag(
+    Effect.andThen(events.finishOutput, report),
+    'AttemptRefusedError',
+    () => api.confirm(attempt),
   )
 }
 
@@ -1399,6 +1448,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       return
     }
     const { run, attempt, spec } = claimed
+    const events = attemptEvents(api, run, attempt)
     const one: Held = {
       run,
       attempt,
@@ -1428,7 +1478,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
           )
         : Effect.void
       let outcome = yield* Effect.raceFirst(
-        Effect.andThen(start, attemptWork(one, spec, environment)),
+        Effect.andThen(start, attemptWork(one, spec, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis
@@ -1475,7 +1525,12 @@ export const startRunner = Effect.fn('startRunner')(function* (
         })
         if (!reply?.alive) outcome = undefined
       }
-      const reply = yield* reportAttempt(api, report, outcome ?? 'confirm')
+      const reply = yield* reportAttempt(
+        api,
+        report,
+        outcome ?? 'confirm',
+        events,
+      )
       if (reply && 'keep' in reply && !reply.keep) yield* remove
     }).pipe(
       Effect.scoped,
