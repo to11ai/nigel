@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
@@ -6,6 +7,7 @@ import { answerQuestion } from '../../src/engine/questions.ts'
 import type { Step } from '../../src/harness/fake.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
+import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { eventsOf, newTask, queuedRun } from '../helpers/engine.ts'
 import {
   applyTimedProcess,
@@ -517,6 +519,8 @@ it.effect(
         const api = yield* inProcess
         const replies = yield* Queue.unbounded<boolean>()
         const reported = yield* Deferred.make<void>()
+        const transcripts = memoryTranscripts()
+        let raw: Buffer | undefined
         const { sessions } = yield* runWithFakes(
           [
             submit('first'),
@@ -528,15 +532,18 @@ it.effect(
             { type: 'stuck' },
           ],
           {
+            transcripts,
             overrides: {
               callTool: (input) =>
                 Effect.tap(api.callTool(input), (reply) =>
                   Queue.offer(replies, reply.ok),
                 ),
-              end: (input) =>
-                Effect.tap(api.end(input), () =>
+              end: (input) => {
+                raw = transcripts.read(input)
+                return Effect.tap(api.end(input), () =>
                   Deferred.succeed(reported, undefined),
-                ),
+                )
+              },
             },
           },
         )
@@ -555,6 +562,8 @@ it.effect(
         yield* TestClock.adjust(1)
         yield* Deferred.await(reported)
         assert.isTrue(sessions[0]?.ended)
+        assert.isDefined(raw)
+        assert.include(gunzipSync(raw).toString(), 'Still working.')
         const task = yield* end
         assert.strictEqual(task.state, 'finished')
         assert.deepInclude(task.runs[run], {
