@@ -17,6 +17,20 @@ import {
 } from '../../src/sandbox/fake.ts'
 import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
+import { withProcess } from './engine.ts'
+import { applyFiles, fixtureFiles } from './snapshots.ts'
+
+export const applyTimedProcess = Effect.fnUntraced(function* (
+  budget: string,
+  process: string,
+) {
+  const files = yield* fixtureFiles
+  files['agents/planner.md'] = (files['agents/planner.md'] ?? '').replace(
+    '45m',
+    budget,
+  )
+  return yield* applyFiles(withProcess(files, process))
+})
 
 export const runWithFakes = Effect.fnUntraced(function* (
   steps:
