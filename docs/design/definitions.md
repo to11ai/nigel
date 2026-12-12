@@ -4,7 +4,7 @@ The files that describe a project, how an agent gets its instructions, and how p
 
 ## Definition files
 
-A project is described by files.
+A project is described by files. From 0.1 a process can consist of a single action or several actions with no agent. Such a project needs no agent files, harness, model credentials or inference budget. A single action can finish the task when it passes and the engine has kept its declared files.
 
 ```
 project.yaml              name, description, budget, retention, boards, the process, and from 0.4 packs
@@ -145,6 +145,10 @@ Rules for definitions:
   - `with` hands values of the task to a run. The values of `env` and of `with` both become variables of the run (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)), and a name that one stage has in both is refused.
   - A value of `with` is text, when the definition is checked and at run time. `nigel validate` refuses a value whose type it knows and that is no text (`type_mismatch`), and the engine evaluates a value as a text, so a value that is no text fails like any expression that cannot be evaluated and is never turned into text in silence. The author writes `string(...)` around another value, such as `string(task.visits.plan)`. **Why.** The value becomes a variable of the run, which is text, and `env` already refuses a number.
   - A `subject` is `task.results.<stage>` or `task.results.<stage>.<field>`.
+- **File inputs (from 0.1).** On an agent or action stage, `files` selects the task files to put in the workspace. Omit it for all visible files or write `files: []` for none. A list such as `files: ['clips/*.mp4', 'audio/**', 'brief.txt']` selects paths matching any item. `*` matches within a path component. A whole component `**` matches zero or more directories, so `**/*.wav` includes `voice.wav` at the root. Match task paths without shell expansion, expressions, regular expressions or exclusions. Selection leaves the [file catalogue](runs-and-sandboxes.md#runs-runners-and-workspaces) visible. `artifacts` declares outputs separately.
+  - Each selector must match at least one file unless written as `{ path: 'subtitles/**', optional: true }`. If a required selector matches nothing, the task needs a decision before the stage starts. The thread names the stage and selector. A failure to restore a matched file fails the handoff even for an optional selector.
+  - Resolve all selectors against one snapshot. Keep each path once in thread order. If two selectors give different versions at one path, refuse the handoff rather than let selector order choose the version.
+  - `approval.files` selects one or more files by path or pattern when the gate opens, alone or alongside a result `subject`. A later stage can write `files: [{ approved_by: approve }]` to receive the [versions approved at the gate](tasks-and-process.md#what-an-approval-binds) named `approve`.
 - **Declared files.** An agent stage or an action stage can keep a file from its workspace. An item of `artifacts` names one of `url`, `document` and `file`, for example `artifacts: [{ file: out/report.pdf, title: Report }]`. The title of a file is optional. `nigel validate` checks the path at `file` by the same rules as `add_artifact` (`file_path`, see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)). A stage declares a path once (`file_twice`). Another stage can declare it again.
 - **Names.** The name of a stage is made of letters, digits and `_`, and it starts with a letter. The name of the project, and a name that comes from a file (an agent, an environment, a signal file, a schema, a skill), is made of lower-case letters, digits and `-`. **Why.** An expression reads `task.results.<stage>`, and in `task.results.spec-review` the `-` would be a subtraction.
 - **Durations** are a whole number above 0 and a unit, `ms`, `s`, `m`, `h` or `d`, such as `45m` or `14d`.

@@ -9,9 +9,10 @@ nigel is an open-source orchestration engine for AI agents. It turns signals fro
 A project on nigel is a factory. Work comes in, moves through stages and leaves as a finished result. An agent does a stage, or a plain command does, and a person or an agent approves where the process says so.
 
 - **A software factory** takes an issue to a merged pull request. It is the first one, because nigel is built with nigel. Milestone 0.1 builds it.
-- **A content factory** would take a brief to a published post. One agent writes the outline, a second writes the post, a third reviews it against the style guide, and a person approves it. This one is an example. No milestone builds it.
+- **A video converter** runs a command without an agent. A person supplies a recording, FFmpeg converts it, and the person downloads the result. The same runner can run a whole process of commands without a model login.
+- **A content factory** takes a brief to a finished video. One agent writes the script. Actions generate clips and a voiceover, then assemble the cut. A reviewer checks it against the brief, and a person approves and downloads it. Milestone 0.1 supports this on one machine. The project chooses the media tools. The same process can take an outline to a post, review it against a style guide and publish it after approval.
 
-The core of nigel does not know what a repository or a post is. The stages, the agents and their instructions are files of the project. The same engine can therefore run both factories, and any other work that several agents share.
+The core of nigel does not know what a repository, a video or a post is. The project defines the stages, commands and any agents and their instructions in files. The same engine can therefore run all three processes and other work that people, commands and agents share.
 
 ## Why
 
