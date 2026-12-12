@@ -96,8 +96,13 @@ function turnClock(held: Held) {
     return true
   })
   const replied = Effect.gen(function* () {
-    reset(yield* Clock.currentTimeMillis)
-    if (--waiting === 0) drained.openUnsafe()
+    // A reply can outlive its interrupted turn. Only activity starts work again.
+    if (failAt !== Infinity) reset(yield* Clock.currentTimeMillis)
+    if (--waiting === 0) {
+      drained.openUnsafe()
+      if (held.steering[0]?.kind === 'comment')
+        Queue.offerUnsafe(held.wake, undefined)
+    }
   })
   const activity = Effect.fnUntraced(function* (event: HarnessEvent) {
     const now = yield* Clock.currentTimeMillis
@@ -134,7 +139,7 @@ function turnClock(held: Held) {
     idle,
     tool,
     replied,
-    drained: drained.await,
+    drained,
     activity,
     wait,
     check,
@@ -162,6 +167,7 @@ interface Held {
   wake: Queue.Queue<void>
   steering: SteeringMessage[]
   sent: number
+  redirects: Set<number>
   confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
   confirming?: Deferred.Deferred<void>
 }
@@ -313,10 +319,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
     // During the interrupt wait the reader must be able to reach turn_end
     // even if the engine has not acknowledged a full batch.
+    const redirecting = Latch.makeUnsafe(false)
     const flush = Effect.suspend(() =>
-      interrupting() || (!sending && !pending.length)
+      interrupting() || redirecting.isOpen() || (!sending && !pending.length)
         ? Effect.void
-        : Effect.raceFirst(drain, Deferred.await(closing)),
+        : Effect.raceAllFirst([
+            drain,
+            Deferred.await(closing),
+            redirecting.await,
+          ]),
     )
     const enqueue = Effect.fnUntraced(function* (
       events: ReadonlyArray<SafeEvent>,
@@ -328,7 +339,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         // Let the reader pass the blocked receipt once, then apply backpressure
         // again. The interrupt deadline still cancels the drain independently.
         if (pending.length >= defaults.runner.batchEvents)
-          yield* interrupting() ? drain : flush
+          yield* interrupting() || redirecting.isOpen() ? drain : flush
       }
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
@@ -423,7 +434,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       // Admit one submission even when an earlier batch holds the append lock.
       const resultSlot = yield* Semaphore.make(1)
       const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
-        yield* flush
+        // Only the event reader can pass a blocked receipt during a redirect.
+        if (sending || pending.length)
+          yield* Effect.raceFirst(drain, Deferred.await(closing))
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
         const reply = yield* Effect.raceFirst(
@@ -500,7 +513,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                     Deferred.await(closing),
                     Effect.interrupt,
                   )
-                resume(time.currentTimeMillisUnsafe())
+                const now = time.currentTimeMillisUnsafe()
+                resume(now)
+                clock.sent(now)
                 working()
                 return call
               },
@@ -691,10 +706,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* Deferred.fail(receiptFault, receipt.failure)
             return
           }
-          if (
-            receipt.success === 'not_delivered' &&
-            held.steering[0]?.kind === 'comment'
-          ) {
+          if (receipt.success === 'not_delivered' && held.steering.length > 0) {
             reminder = 'due'
             return
           }
@@ -710,18 +722,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           yield* recordReminder(number)
         }
       })
+      let redirected: Deferred.Deferred<void> | undefined
       // A send can wait for the session. Keep reading events and renewing leases.
       const steer = Effect.gen(function* () {
         while (true) {
           const first = sends === 0
           if (!first) yield* Queue.take(held.wake)
-          // A tool may already have committed a question or a result while
-          // the runner still waits for its reply. Never hold the lock for send.
-          if (held.steering[0]?.kind === 'comment')
-            yield* lock.withPermit(Effect.void)
-          if (expired || kept) return yield* Effect.never
+          if (expired) return yield* Effect.never
           if (held.busy) continue
           const messages = held.steering
+          const redirect = messages.at(-1)?.kind === 'redirect'
+          // Hold comments while a tool may have committed a question or result.
+          // Keep listening: a later redirect must interrupt before the reply.
+          const hold = kept || !clock.drained.isOpen()
+          if (!redirect && (kept || (hold && messages[0]?.kind === 'comment')))
+            continue
           if (first) {
             clock.sent(time.currentTimeMillisUnsafe())
             // Only a plain prompt can release the next send on a turn end
@@ -736,7 +751,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               continue
             }
           }
-          if (reminder === 'due' && messages[0]?.kind !== 'comment') {
+          if (reminder === 'due' && !messages.length) {
             if (asked) continue
             reminder = delivered + 1
             yield* remind(reminder)
@@ -746,7 +761,43 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const idle = idleUntil !== undefined || reminder === 'due'
           let count = 1
           if (first) count = messages.length
-          else if (asked !== undefined) {
+          else if (
+            redirect &&
+            (hold ||
+              asked ||
+              !clock.working() ||
+              messages[0]?.kind === 'redirect' ||
+              !adapter.capabilities.injectMidTurn)
+          ) {
+            if (
+              held.idle !== undefined &&
+              time.currentTimeMillisUnsafe() >= warmUntil
+            )
+              continue
+            if (clock.working()) {
+              redirected = Deferred.makeUnsafe()
+              redirecting.openUnsafe()
+              const ended =
+                adapter.capabilities.interrupt &&
+                (yield* Effect.raceFirst(
+                  Deferred.await(redirected),
+                  Effect.andThen(session.interrupt(), Effect.never),
+                ).pipe(Effect.timeoutOption(defaults.runner.interruptMs)))
+              redirecting.closeUnsafe()
+              redirected = undefined
+              if (!ended || Option.isNone(ended)) {
+                forced = true
+                kept = false
+                return failed('interrupt_timeout')
+              }
+              // Settle old replies before clearing the result and question.
+              yield* clock.drained.await
+              // A heartbeat may have replaced the offer during the interrupt.
+              yield* Queue.offer(held.wake, undefined)
+              continue
+            }
+            count = messages.length
+          } else if (asked !== undefined) {
             if (
               held.idle === undefined ||
               time.currentTimeMillisUnsafe() >= warmUntil
@@ -764,6 +815,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           const last = messages[count - 1]
           if (!last) continue
+          if (last.kind === 'redirect') {
+            kept = false
+            resultUntil = Infinity
+            reminder = undefined
+            asked = undefined
+            activeAtWait = undefined
+            resume(time.currentTimeMillisUnsafe())
+            working()
+            clock.sent(time.currentTimeMillisUnsafe())
+          }
           // A turn can end between choosing to inject and the harness taking
           // the comment. Count accepted messages, not keys of withdrawn sends.
           const previous = Math.max(
@@ -780,12 +841,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (first) texts.unshift(prompt)
           delivery = {
             question: asked,
-            startsTurn: first || idle,
+            startsTurn: first || idle || last.kind === 'redirect',
             ended: Deferred.makeUnsafe<'accepted' | 'withdraw'>(),
             received: Deferred.makeUnsafe<void>(),
           }
           const question = delivery.question
           const sending = send(texts.join('\n\n'))
+          const confirm = (way: 'next_turn' | 'during_turn') => {
+            for (const { id, kind } of batch) {
+              if (kind === 'redirect') held.redirects.add(id)
+              held.confirmed.push({ id, way })
+            }
+          }
           refusedComment = false
           const way = yield* Effect.raceFirst(
             Effect.map(sending, (way) => {
@@ -795,7 +862,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 expected = previous
                 return way
               }
-              for (const { id } of batch) held.confirmed.push({ id, way })
+              confirm(way)
               if (question === undefined || asked !== question) return
               const now = time.currentTimeMillisUnsafe()
               if (held.idle !== undefined) clock.sent(now)
@@ -826,10 +893,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               expected = previous
               held.sent = priorId
               held.steering.unshift(...batch)
-            } else {
-              for (const { id } of batch)
-                held.confirmed.push({ id, way: receipt.value })
-            }
+            } else confirm(receipt.value)
           }
           if (way === 'not_delivered' && delivery.startsTurn && !expired)
             return failed('could_not_run')
@@ -845,6 +909,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (interrupting() && event.type === 'turn_end') {
             reason = 'budget_time'
             return false
+          }
+          if (
+            redirected &&
+            event.type === 'turn_end' &&
+            (event.reason === 'cancelled' || event.reason === 'end')
+          ) {
+            clock.idle()
+            delivered = event.delivered
+            yield* Deferred.succeed(redirected, undefined)
+            return true
           }
           if (
             event.type === 'turn_end' &&
@@ -930,15 +1004,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               const background =
                 !adapter.capabilities.backgroundList ||
                 event.background.length > 0
-              const comments = held.steering[0]?.kind === 'comment'
-              if (!background && !comments && reminder !== undefined) {
+              const steering = held.steering.length > 0
+              if (!background && !steering && reminder !== undefined) {
                 if (delivery) yield* Deferred.await(delivery.received)
                 reason = 'no_result'
                 return false
               }
               idleUntil =
                 now + (background ? defaults.runner.backgroundIdleMs : 0)
-              if (comments) yield* Queue.offer(held.wake, undefined)
+              if (steering) yield* Queue.offer(held.wake, undefined)
               return true
             }
             yield* lock.withPermit(flush)
@@ -1021,7 +1095,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           // Work may have resumed while the last batch awaited its receipt.
           if (idleUntil === undefined || reading.pollUnsafe())
             return yield* Fiber.join(reading)
-          if (held.steering[0]?.kind === 'comment') {
+          if (held.steering.length) {
             yield* Queue.offer(held.wake, undefined)
             return yield* Fiber.join(reading)
           }
@@ -1108,7 +1182,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         expiry,
         // A restart may have submitted a result whose reply is still in flight.
         Effect.andThen(
-          Effect.andThen(Deferred.await(held.place), clock.drained),
+          Effect.andThen(Deferred.await(held.place), clock.drained.await),
           lock.withPermit(
             Effect.succeed({ state: 'pause', reason: 'place' } as const),
           ),
@@ -1277,8 +1351,14 @@ export const startRunner = Effect.fn('startRunner')(function* (
       else {
         one.steering = []
         for (const message of reply.steering) {
+          if (
+            one.redirects.has(message.id) &&
+            !one.confirmed.some((c) => c.id === message.id)
+          )
+            one.confirmed.push({ id: message.id, way: 'next_turn' })
+          if (message.id <= one.sent) continue
+          one.steering.push(message)
           if (message.kind === 'redirect') break
-          if (message.id > one.sent) one.steering.push(message)
         }
         if (one.steering.length) yield* Queue.offer(one.wake, undefined)
       }
@@ -1331,6 +1411,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       wake: yield* Queue.sliding<void>(1),
       steering: [],
       sent: 0,
+      redirects: new Set(),
       confirmed: [],
     }
     // Renew the new lease even while the previous sandbox is closing.
