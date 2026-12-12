@@ -18,7 +18,9 @@ export const canonicalLimits = {
  * `bigint`, a string or a name with half of a character pair, a value that
  * JSON does not have, or maps and lists more than `canonicalLimits.nesting`
  * deep. `at` is the JSON pointer of that value, with U+FFFD in the place of
- * each half of a character pair and of each zero character of a name.
+ * each half of a character pair and of each zero character of a name. The
+ * step of the runner refuses arguments that nest too deep with it as well,
+ * at the root.
  */
 export class CanonicalError extends Schema.TaggedError<CanonicalError>()(
   'CanonicalError',
@@ -305,7 +307,8 @@ class Refused implements Refusal {
   }
 }
 
-const tooDeep = `the value nests maps and lists more than ${canonicalLimits.nesting} deep`
+/** The message of a refusal of a value that nests too deep. */
+export const tooDeep = `the value nests maps and lists more than ${canonicalLimits.nesting} deep`
 
 function written(value: unknown, at: string, level: number): string | Refusal {
   switch (typeof value) {

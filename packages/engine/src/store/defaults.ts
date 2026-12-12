@@ -9,6 +9,21 @@ import {
 } from '../definition/limits.ts'
 import { canonicalLimits } from './canonical.ts'
 
+// What a runner appends: the agent messages and tool calls that one attempt
+// stores, the bytes of the text of one agent message or one summary of a
+// compaction in UTF-8, the bytes of one tool call event in its canonical
+// form and of the text of one output event in UTF-8, the events of one
+// batch, the bytes of the key of a batch in UTF-8, and the bytes of the
+// usage of one attempt in its canonical form.
+const runs = {
+  messages: 50_000,
+  textBytes: 64 * 1024,
+  eventBytes: 16 * 1024,
+  batchEvents: 500,
+  keyBytes: 200,
+  usageBytes: 64 * 1024,
+} as const
+
 export const defaults = {
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
@@ -54,19 +69,19 @@ export const defaults = {
     graces: 3,
     giveBacks: 5,
   },
-  // What a runner appends: the agent messages and tool calls that one
-  // attempt stores, the bytes of the text of one agent message or one
-  // summary of a compaction in UTF-8, the bytes of one tool call event in
-  // its canonical form and of the text of one output event in UTF-8, the
-  // events of one batch, the bytes of the key of a batch in UTF-8, and the
-  // bytes of the usage of one attempt in its canonical form.
-  runs: {
-    messages: 50_000,
-    textBytes: 64 * 1024,
-    eventBytes: 16 * 1024,
-    batchEvents: 500,
-    keyBytes: 200,
-    usageBytes: 64 * 1024,
+  runs,
+  // The one step of the runner: the least characters of a secret value and
+  // of each of its forms that it masks, counted as code points, and the
+  // sizes that it cuts to. The bytes of the text of one output event in
+  // UTF-8, of the text of one agent message, one notice and one summary of
+  // a compaction in UTF-8, and of one tool call event in its canonical form.
+  // Why from `runs`: the step cuts an event to the size that the runner API
+  // takes.
+  runner: {
+    maskedChars: 8,
+    outputBytes: runs.eventBytes,
+    messageBytes: runs.textBytes,
+    toolCallBytes: runs.eventBytes,
   },
   // What the engine tools take: the updates of one run, the bytes of the
   // text of one update in UTF-8, the artifacts that the tool attaches for

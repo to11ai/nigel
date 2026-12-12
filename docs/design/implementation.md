@@ -347,7 +347,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The paths of one task | 200 |
 | The path of one file | 500 bytes, counted as the bytes of its UTF-8 form |
 | Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
-| One tool call event | 16 KB; longer arguments are cut, and a mark says so |
+| One tool call event | 16 KB; the runner cuts the title of a longer one, and `…` at the cut says so |
 | Events in one batch of a runner | 500 |
 | The key of one batch of a runner | 200 bytes, counted as the bytes of its UTF-8 form |
 | The usage of one attempt | 64 KB, counted as the bytes of its canonical form; a usage event that would pass it refuses its batch |
@@ -372,7 +372,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Versions of one type of harness that a claim names | 20, each of at most 100 bytes in its UTF-8 form; a claim that names more or a longer one is refused |
 | The longest cursor that the check of a definition counts | 21 characters: `e`, a position of up to 2^53 − 1 in base 36, which is 11 characters, `.` and 8 hex characters; the engine holds a position as a number of JavaScript, which is exact up to 2^53 − 1, so it writes no larger one |
 | Updates of one run | 200 |
-| One update, one question, one agent message or one summary of a compaction | 64 KB |
+| One update, one question, one agent message, one notice or one summary of a compaction | 64 KB |
 | One note of a decision | 64 KB, counted as the bytes of its UTF-8 form |
 | One comment or one answer | 64 KB, counted as the bytes of its UTF-8 form |
 | One redirect | 64 KB, counted as the bytes of its UTF-8 form |
