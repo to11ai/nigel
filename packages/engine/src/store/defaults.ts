@@ -25,6 +25,7 @@ const runs = {
 } as const
 
 export const defaults = {
+  local: { warmMs: 7_200_000, killDelayMs: 5_000 },
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
   // The events in one page of a thread, the bytes of the canonical form of
