@@ -61,6 +61,47 @@ it.effect(
     }),
 )
 
+it.effect(
+  'an optional step distinguishes a wrong kind from a missing value',
+  () =>
+    Effect.gen(function* () {
+      const field = 'result.payload.?merged.orValue(false)'
+      const index = 'result.items[?0].orValue("")'
+      for (const [payload, kind] of [
+        ['yes', 'a text'],
+        [1, 'a whole number'],
+        [1.5, 'a number with a fraction'],
+        [false, 'true or false'],
+        [true, 'true or false'],
+        [[], 'a list'],
+      ] as const) {
+        const input = variables({ result: { payload } })
+        for (const text of [field, 'result.?payload.?merged.orValue(false)']) {
+          const fault = yield* Effect.flip(evaluateCondition(text, input))
+          assert.strictEqual(fault.code, 'type_mismatch')
+          assert.include(fault.message, `.?merged reads a field of ${kind}`)
+        }
+      }
+      const fault = yield* Effect.flip(
+        evaluateText(index, variables({ result: { items: 'abc' } })),
+      )
+      assert.strictEqual(fault.code, 'type_mismatch')
+      assert.include(fault.message, '[?0]')
+      assert.include(fault.message, 'a text')
+      for (const payload of [null, {}, { merged: false }]) {
+        assert.isFalse(
+          yield* evaluateCondition(field, variables({ result: { payload } })),
+        )
+      }
+      for (const items of [null, []]) {
+        assert.strictEqual(
+          yield* evaluateText(index, variables({ result: { items } })),
+          '',
+        )
+      }
+    }),
+)
+
 describe('a conditional inside a conditional', () => {
   // Each expression with what it gives for the five values, as the same
   // conditional gives it in TypeScript.
