@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Context, Effect, Schema } from 'effect'
 import { engine } from '../engine/enter.ts'
-import { type Masker, safe } from '../runner/step.ts'
+import { type Masker, safe, safeReceipt } from '../runner/step.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { Name, Text } from '../store/input.ts'
@@ -172,7 +172,7 @@ export const runMutation = runnerInput(
       if (typeof work !== 'object') return work
       const { run, attempt, id, dispatch, text } = work
       const receipt = yield* destination.append({ key: id, text }).pipe(
-        Effect.map((reply) => safe(destination.masker, reply)),
+        Effect.map((reply) => safeReceipt(destination.masker, reply)),
         Effect.orElseSucceed(() => undefined),
       )
       const payload: Outcome =

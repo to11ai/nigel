@@ -502,6 +502,13 @@ const cutTo = (text: string, room: number) => {
   return text.slice(0, index) + cutMark
 }
 
+/** Keep confirmation even when the complete receipt would not fit the event. */
+export const safeReceipt = (masker: Masker, reply: string) => {
+  const text = safe(masker, reply)
+  const limit = defaults.runner.messageBytes
+  return formBytes(text) <= limit ? text : cutTo(text, limit)
+}
+
 // Keep the second text unless even the mark of the first would not fit.
 // JSON.stringify escapes strings as the canonical form does.
 const fitTexts = (empty: object, first: string, second: string) => {

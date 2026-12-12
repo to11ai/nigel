@@ -16,6 +16,44 @@ import { claimed, runner } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 it.effect(
+  'keeps success when the escaped receipt exceeds the event limit',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const { run, attempt } = yield* claimed
+        let sends = 0
+        yield* Effect.gen(function* () {
+          assert.ok(yield* intendMutation({ run, attempt, text: 'note' }))
+          assert.strictEqual(yield* runMutation({ task }), 'succeeded')
+          assert.deepInclude((yield* eventsOf(task)).at(-1)?.payload, {
+            state: 'succeeded',
+            receipt: `***${'\n'.repeat(32765)}…`,
+          })
+          assert.strictEqual(yield* runMutation({ task }), 'succeeded')
+          assert.strictEqual(sends, 1)
+        }).pipe(
+          Effect.provideService(ControlledWrite, {
+            binding: 1,
+            approval: {
+              run,
+              attempt,
+              runner: runner.runner,
+              recovery: 'manual',
+            },
+            masker: maskerOf(['private-value']),
+            append: () =>
+              Effect.sync(() => {
+                sends++
+                return `private-value${'\n'.repeat(1048576)}`
+              }),
+          }),
+        )
+      }),
+    ),
+)
+
+it.effect(
   'commits the intention, then a distinct dispatch, then the masked reply',
   () =>
     withStore(() =>
