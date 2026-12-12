@@ -7,6 +7,7 @@
       "inputs": [
         "scripts/**",
         "package.json",
+        "pnpm-lock.yaml",
         "packages/engine/package.json",
         "packages/engine/test/helpers/flake-reporter.ts"
       ]
