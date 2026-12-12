@@ -316,6 +316,34 @@ it.effect(
     ),
 )
 
+it.effect(
+  'a background submission keeps its turn alive past the old idle deadline',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const { sessions } = yield* runWithFakes([
+          { type: 'idle', background: ['build'], after: '9 minutes' },
+          submit,
+          { type: 'wait', duration: '2 minutes' },
+          { type: 'say', text: 'Finished cleanup.' },
+        ])
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('9 minutes')
+        yield* untilTask(id, (t) =>
+          Object.values(t.runs).some((r) => r.result !== null),
+        )
+        yield* TestClock.adjust('2 minutes')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        assert.isTrue(
+          (yield* eventsOf(id)).some((e) => e.type === 'agent.message'),
+        )
+      }),
+    ),
+)
+
 it.effect('counts ten idle minutes with background work before reminding', () =>
   withStore(() =>
     Effect.gen(function* () {

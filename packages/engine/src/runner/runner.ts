@@ -292,6 +292,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       }
       let askedThisTurn = false
       let reminded = false
+      let idleUntil: number | undefined
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
@@ -330,7 +331,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           (call) =>
             Effect.acquireUseRelease(
               clock.tool,
-              () => call,
+              () => {
+                // An engine tool can be the first sign of a background restart.
+                idleUntil = undefined
+                return call
+              },
               () => clock.replied,
             ),
           Effect.catch((fault) => {
@@ -405,7 +410,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       const runTurn = Effect.gen(function* () {
         const pull = yield* Stream.toPull(session.events)
-        let idleUntil: number | undefined
         const nextEvents = Effect.gen(function* () {
           if (idleUntil === undefined) return yield* pull
           const deadline = idleUntil
@@ -423,7 +427,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (Option.isSome(events)) return events.value
           yield* lock.withPermit(flush)
           // Work may have resumed while the last batch awaited its receipt.
-          if (reading.pollUnsafe()) return yield* Fiber.join(reading)
+          if (idleUntil === undefined || reading.pollUnsafe())
+            return yield* Fiber.join(reading)
           idleUntil = undefined
           if (!(yield* remind)) return
           return yield* Fiber.join(reading)
