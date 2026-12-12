@@ -19,7 +19,18 @@ processes/<name>.yaml     optional further processes that a stage can run (from 
 
 The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
 
-From 0.1 an agent file may name `capabilities: { delegation: required }` in its front matter. Without `capabilities`, delegation is `auto`: the harness may use native sub-agents if it qualifies. An explicit map starts with delegation `off`, even `capabilities: {}`. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
+From 0.1 an agent file may name `capabilities` in its front matter. A stage cannot override it. Without it the agent keeps the adapter's tested baseline and delegation is `auto`. An explicit map, even `capabilities: {}`, starts with these defaults:
+
+| Key | Choices | Default in a map |
+| --- | --- | --- |
+| `files` | `none`, `read` (includes listing and file search), `write` (includes read) | `none` |
+| `shell` | `true` or `false` | `false` |
+| `web` | `none`, `search`, `fetch`, `both` | `none` |
+| `delegation` | `off`, `auto`, `required` | `off` |
+
+For example, `capabilities: { files: read }` asks for file search without a shell or web search. The snapshot keeps the original files and its parsed `capabilities` contains only the keys the author wrote. `requestedCapabilities` supplies the defaults separately. Neither the declaration nor the request proves which tools a harness grants or which restrictions a sandbox enforces.
+
+`auto` permits native sub-agents if the harness qualifies. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
 
 An explicit policy reserves 19 bytes in `run.spec` for the longer decision, `"delegation":false` with its comma. Without a policy the decision shares the allowance for prompt events. **Why.** A v1 definition that filled its allowance must still pass. The claim checks the actual list and gives `prompt_too_large` if it does not fit.
 

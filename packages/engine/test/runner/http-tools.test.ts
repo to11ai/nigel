@@ -1,23 +1,279 @@
+import { once } from 'node:events'
+import {
+  type ClientRequest,
+  IncomingMessage,
+  request,
+  ServerResponse,
+} from 'node:http'
+import { Socket } from 'node:net'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect } from 'effect'
+import { Deferred, Effect, Logger } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import { catalogue } from '../../src/runner/catalogue.ts'
+import { toolRoutes } from '../../src/runner/http-tools.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { connect } from '../helpers/mcp.ts'
 import { withStore } from '../helpers/store.ts'
 
+const headers = (token: string) => ({
+  Authorization: `Bearer ${token}`,
+  'Content-Type': 'application/json',
+  Accept: 'application/json, text/event-stream',
+})
+
+const body = JSON.stringify({
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'tools/call',
+  params: { name: 'post_update', arguments: { text: 'é' } },
+})
+
+it.effect.each(['Content-Length', 'chunked'])(
+  'counts bytes before dispatch with %s',
+  (encoding) =>
+    Effect.gen(function* () {
+      const server = yield* ToolServer.http
+      let calls = 0
+      const { address, token } = yield* server.open(() => {
+        calls++
+        return Effect.succeed({ ok: true, message: 'posted' })
+      })
+      for (const size of [8_388_608, 8_388_609]) {
+        const status = yield* Effect.promise(
+          () =>
+            new Promise<number | undefined>((resolve, reject) => {
+              const upload = request(
+                address,
+                {
+                  method: 'POST',
+                  headers: {
+                    ...headers(token),
+                    ...(encoding === 'chunked'
+                      ? { 'Transfer-Encoding': 'chunked' }
+                      : { 'Content-Length': size }),
+                  },
+                },
+                (response) => {
+                  response.resume()
+                  response.on('end', () => resolve(response.statusCode))
+                },
+              )
+              upload.on('error', reject)
+              upload.write(body)
+              upload.end(' '.repeat(size - Buffer.byteLength(body)))
+            }),
+        )
+        assert.strictEqual(status, size === 8_388_608 ? 200 : 413)
+        assert.strictEqual(calls, 1)
+      }
+    }),
+)
+
+const disconnect = (client: ClientRequest) =>
+  Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        client.once('close', resolve)
+        client.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ECONNRESET') reject(error)
+        })
+        client.destroy()
+      }),
+  )
+
+it.effect.each([4, 2])(
+  'holds %d requests per attempt from upload through reply',
+  (limit) =>
+    Effect.gen(function* () {
+      const server = yield* limit === 4
+        ? ToolServer.http
+        : ToolServer.httpWithLimit(limit)
+      const started = Promise.withResolvers<void>()
+      const release = yield* Deferred.make<void>()
+      let calls = 0
+      const { address, token } = yield* server.open(() => {
+        if (++calls === limit - 1) started.resolve()
+        return Effect.as(Deferred.await(release), {
+          ok: true,
+          message: 'posted',
+        } as const)
+      })
+      const other = yield* server.open(() =>
+        Effect.succeed({ ok: true, message: 'posted' }),
+      )
+      const post = (bearer: string, text = body) =>
+        fetch(address, {
+          method: 'POST',
+          headers: headers(bearer),
+          body: text,
+        })
+      const partial = request(address, {
+        method: 'POST',
+        headers: { ...headers(token), Expect: '100-continue' },
+      })
+      yield* Effect.addFinalizer(() =>
+        partial.destroyed ? Effect.void : disconnect(partial),
+      )
+      partial.write('{')
+      yield* Effect.promise(() => once(partial, 'continue'))
+      const held = Array.from({ length: limit - 1 }, () =>
+        post(token).then((r) => r.text()),
+      )
+      yield* Effect.promise(() => started.promise)
+      const busy = yield* Effect.promise(() => post(token, '{'))
+      assert.strictEqual(busy.status, 429)
+      assert.strictEqual(yield* Effect.promise(() => busy.text()), 'busy')
+      assert.strictEqual(
+        (yield* Effect.promise(() => post(other.token))).status,
+        200,
+      )
+      yield* disconnect(partial)
+      for (let i = 0; i < 2; i++) {
+        const bad = yield* Effect.promise(() => post(token, '{'))
+        assert.strictEqual(bad.status, 400)
+      }
+      yield* Deferred.succeed(release, undefined)
+      yield* Effect.promise(() => Promise.all(held))
+      assert.strictEqual((yield* Effect.promise(() => post(token))).status, 200)
+      assert.strictEqual(calls, limit)
+    }),
+)
+
+it.effect('a disconnected call holds its place until it finishes', () =>
+  Effect.gen(function* () {
+    const server = yield* ToolServer.httpWithLimit(1)
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const finished = yield* Deferred.make<void>()
+    let calls = 0
+    const { address, token } = yield* server.open(() =>
+      Effect.gen(function* () {
+        if (++calls === 1) {
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(release)
+          yield* Deferred.succeed(finished, undefined)
+        }
+        return { ok: true, message: 'posted' } as const
+      }),
+    )
+    const options = { method: 'POST', headers: headers(token) }
+    const first = request(address, options)
+    yield* Effect.addFinalizer(() =>
+      first.destroyed ? Effect.void : disconnect(first),
+    )
+    first.end(body)
+    yield* Deferred.await(started)
+    yield* disconnect(first)
+    const post = Effect.promise(() => fetch(address, { ...options, body }))
+    const busy = yield* post
+    assert.strictEqual(busy.status, 429)
+    assert.strictEqual(yield* Effect.promise(() => busy.text()), 'busy')
+    assert.strictEqual(calls, 1)
+    yield* Deferred.succeed(release, undefined)
+    yield* Deferred.await(finished)
+    const next = yield* post
+    assert.strictEqual(next.status, 200)
+    assert.include(yield* Effect.promise(() => next.text()), 'posted')
+    assert.strictEqual(calls, 2)
+  }),
+)
+
+it.effect(
+  'the route separates method, protocol and engine refusals without client validation',
+  () =>
+    Effect.gen(function* () {
+      const { app, open } = toolRoutes()
+      const replies = [
+        { ok: false, fault: 'unknown_tool', message: 'unknown' },
+        { ok: false, fault: 'arguments', message: 'expected text' },
+        { ok: false, fault: 'limit', message: 'no more updates' },
+        {
+          ok: false,
+          fault: 'result_invalid',
+          message: 'invalid',
+          errors: [{ path: '/items/2', message: 'expected number' }],
+        },
+        { ok: true, message: 'posted' },
+      ] as const
+      const calls: unknown[] = []
+      const { token } = yield* open('/mcp', (name, args) => {
+        calls.push([name, args])
+        return Effect.succeed(
+          replies[calls.length - 1] ?? assert.fail('unexpected dispatch'),
+        )
+      })
+      const send = (method: string, payload?: unknown) =>
+        Effect.promise(async () => {
+          const incoming = new IncomingMessage(new Socket())
+          const outgoing = new ServerResponse(incoming)
+          const response = await app.request(
+            '/mcp',
+            { method, headers: headers(token), body: JSON.stringify(payload) },
+            { incoming, outgoing },
+          )
+          const text = await response.text()
+          outgoing.emit('close')
+          return { status: response.status, text }
+        })
+      for (const method of ['GET', 'DELETE', 'PUT'])
+        assert.strictEqual((yield* send(method)).status, 405)
+      const rpc = { jsonrpc: '2.0', id: 1 }
+      assert.include(
+        (yield* send('POST', { ...rpc, method: 7 })).text,
+        '"error"',
+      )
+      assert.include(
+        (yield* send('POST', { ...rpc, method: 'unknown' })).text,
+        '"code":-32601',
+      )
+      assert.isEmpty(calls)
+      for (const [name, args] of [
+        ['missing', {}],
+        ['post_update', { text: 1 }],
+        ['post_update', { text: 'more' }],
+        ['submit_result', { result: {} }],
+        ['post_update', { text: 'ok' }],
+      ] as const) {
+        const reply =
+          replies[calls.length] ?? assert.fail('unexpected dispatch')
+        const { text } = yield* send('POST', {
+          ...rpc,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        })
+        assert.deepStrictEqual(calls.at(-1), [name, args])
+        assert.include(text, `"isError":${!reply.ok}`)
+        assert.include(text, JSON.stringify(JSON.stringify(reply)))
+      }
+    }),
+)
+
 it.effect(
   'a runner defect gives the client only a generic protocol error',
   () =>
     Effect.gen(function* () {
-      const server = yield* ToolServer.http
-      const { address, token } = yield* server.open(() =>
-        Effect.die(new Error('private runner detail')),
-      )
+      const server = yield* ToolServer.httpWithLimit(1)
+      const logs: unknown[] = []
+      const defect = new Error('private runner detail')
+      const { address, token } = yield* server
+        .open((name) =>
+          name === 'get_task'
+            ? Effect.die(defect)
+            : Effect.succeed({ ok: true, message: 'posted' }),
+        )
+        .pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ message }) => {
+                logs.push(message)
+              }),
+            ]),
+          ),
+        )
       const client = yield* connect(address, token)
       const failure = yield* Effect.flip(
         Effect.tryPromise(() =>
@@ -27,6 +283,11 @@ it.effect(
       assert.instanceOf(failure.cause, Error)
       assert.strictEqual(failure.cause.message, 'Internal error')
       assert.propertyVal(failure.cause, 'code', -32603)
+      assert.include(logs.flat(), defect)
+      const next = yield* Effect.promise(() =>
+        client.callTool({ name: 'post_update', arguments: { text: 'ok' } }),
+      )
+      assert.isFalse(next.isError)
     }),
 )
 
