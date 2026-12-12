@@ -1163,9 +1163,15 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, ended } = yield* queued
+        const cleaning = yield* Deferred.make<void>()
         const { sessions } = yield* runWithFakes([], {
           places: 1,
-          harness: { cleanup: Effect.never },
+          harness: {
+            cleanup: Effect.andThen(
+              Deferred.succeed(cleaning, undefined),
+              Effect.never,
+            ),
+          },
           adapter: (fake) => ({
             ...fake,
             start: (spec) => Effect.andThen(fake.start(spec), Effect.never),
@@ -1173,6 +1179,8 @@ it.effect(
         })
         yield* untilTask(id, () => !!sessions.length)
         yield* TestClock.adjust('5 minutes')
+        yield* Deferred.await(cleaning)
+        yield* TestClock.adjust('15 seconds')
         const notices = yield* ended('could_not_run')
         assert.match(notices[1] ?? '', /session/)
       }),
