@@ -80,17 +80,15 @@ export function steeringContract<E>(
           [id, 'completed'],
         ])
         assert.isEmpty(ends())
-        assert.deepStrictEqual(requests.at(-1), [
-          'check the draft',
-          'include the appendix',
-        ])
+        const history = ['check the draft', 'include the appendix']
+        assert.deepStrictEqual(requests.slice(-2), [history, history])
         yield* finish
         yield* settle
         assert.deepStrictEqual(ends(), [['end', 2]])
         assert.strictEqual(yield* Fiber.join(note), 'during_turn')
-        for (const history of requests)
+        for (const request of requests)
           assert.isAtMost(
-            history.filter((text) => text === 'include the appendix').length,
+            request.filter((text) => text === 'include the appendix').length,
             1,
           )
       }),
