@@ -5,7 +5,7 @@
 //
 // Why plain functions: the step needs no service, and its cases are many.
 
-import { Result } from 'effect'
+import { MutableList, Result } from 'effect'
 import type { HarnessEvent } from '../harness/types.ts'
 import { CanonicalError, canonicalLimits, tooDeep } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
@@ -277,8 +277,8 @@ const pieces = (text: string, limit: number): ReadonlyArray<string> => {
   return result
 }
 
-const made = (type: string, payload: unknown) =>
-  ({ type, payload }) as SafeEvent
+const made = <T extends string, P>(type: T, payload: P) =>
+  ({ type, payload }) as SafeEvent & { readonly type: T; readonly payload: P }
 
 export const toolDefinitions = (
   masker: Masker,
@@ -374,10 +374,15 @@ export type OutputOf = Omit<
   'text'
 > & { readonly phase?: 'setup' | 'start' }
 
+export type OutputBlock = SafeEvent & {
+  readonly type: 'setup.output' | 'action.output'
+  readonly payload: OutputOf & { readonly text: string }
+}
+
 /** A stream of command output. */
 export interface OutputStream {
-  readonly read: (bytes: Uint8Array) => ReadonlyArray<SafeEvent>
-  readonly end: () => ReadonlyArray<SafeEvent>
+  readonly read: (bytes: Uint8Array) => ReadonlyArray<OutputBlock>
+  readonly end: () => ReadonlyArray<OutputBlock>
 }
 
 /**
@@ -407,6 +412,77 @@ export const outputStream = (masker: Masker, of: OutputOf): OutputStream => {
   return {
     read: (input) => eventsOf(stream.read(input)),
     end: () => eventsOf(stream.end()),
+  }
+}
+
+/** One attempt, after the streams have masked and cut their blocks. */
+export function outputCap(headBytes: number, tailBytes: number) {
+  const tail = MutableList.make<{ block: OutputBlock; size: number }>()
+  let room = headBytes
+  let total = 0
+  let held = 0
+  let omitted = 0
+  return {
+    write(blocks: ReadonlyArray<OutputBlock>) {
+      const send: OutputBlock[] = []
+      for (let block of blocks) {
+        const { type, payload } = block
+        let size = bytes(payload.text)
+        total += size
+        if (size <= room) {
+          send.push(block)
+          room -= size
+          continue
+        }
+        if (room) {
+          const data = Buffer.from(payload.text)
+          while ((data.readUInt8(room) & 0xc0) === 0x80) room--
+          if (room)
+            send.push(
+              made(type, { ...payload, text: data.toString('utf8', 0, room) }),
+            )
+          block = made(type, { ...payload, text: data.toString('utf8', room) })
+          size -= room
+          room = 0
+        }
+        MutableList.append(tail, { block, size })
+        held += size
+        // A character across the head boundary still fits until the total passes the cap.
+        if (total <= headBytes + tailBytes) continue
+        // Trim the oldest partial block only once, when the attempt ends.
+        while (held > tailBytes) {
+          const first = MutableList.take(tail)
+          if (first === MutableList.Empty) break
+          if (held - first.size < tailBytes) {
+            MutableList.prepend(tail, first)
+            break
+          }
+          held -= first.size
+          omitted += first.size
+        }
+      }
+      return send
+    },
+    end(): SafeEvent[] {
+      const blocks = MutableList.takeAll(tail).map(({ block }) => block)
+      const first = blocks[0]
+      if (!first || total <= headBytes + tailBytes) return blocks
+      if (held > tailBytes) {
+        const data = Buffer.from(first.payload.text)
+        let cut = held - tailBytes
+        while (cut < data.length && (data.readUInt8(cut) & 0xc0) === 0x80) cut++
+        omitted += cut
+        if (cut === data.length) blocks.shift()
+        else
+          blocks[0] = made(first.type, {
+            ...first.payload,
+            text: data.toString('utf8', cut),
+          })
+      }
+      return omitted && blocks[0]
+        ? [made(blocks[0].type, { left_out: omitted }), ...blocks]
+        : blocks
+    },
   }
 }
 

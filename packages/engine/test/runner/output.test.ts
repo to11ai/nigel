@@ -1,0 +1,206 @@
+import { assert, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { TestClock } from 'effect/testing'
+import { expect, test } from 'vitest'
+import { createTask } from '../../src/engine/create.ts'
+import { cancelTask } from '../../src/engine/move.ts'
+import { maskerOf, outputCap, outputStream } from '../../src/runner/step.ts'
+import { defaults } from '../../src/store/defaults.ts'
+import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
+import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const setup = { command: 'prepare', phase: 'setup', stream: 'out' } as const
+const action = { command: 'check', stream: 'error' } as const
+const blocks = (text: string, of: typeof setup | typeof action = setup) =>
+  outputStream(maskerOf([]), of).read(Buffer.from(text))
+
+test('the mark counts whole missing characters and follows the type of the oldest retained block', () => {
+  const cap = outputCap(5, 6)
+  expect(cap.write(blocks('ab😀c'))).toEqual(blocks('ab'))
+  expect(cap.write(blocks('€xy'))).toEqual([])
+  expect(cap.write(blocks('🙂!', action))).toEqual([])
+  expect(cap.end()).toEqual([
+    { type: 'setup.output', payload: { left_out: 9 } },
+    ...blocks('y'),
+    ...blocks('🙂!', action),
+  ])
+})
+
+test('a character straddling the head still fits at the exact attempt limit', () => {
+  const cap = outputCap(5, 6)
+  expect(cap.write(blocks('ab😀12345'))).toEqual(blocks('ab'))
+  expect(cap.end()).toEqual(blocks('😀12345'))
+})
+
+const submit = {
+  type: 'call',
+  name: 'submit_result',
+  args: { result: {} },
+} as const
+const prepare = Effect.fnUntraced(function* (process: string) {
+  const { outputHeadBytes, outputTailBytes } = defaults.runner
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      Object.assign(defaults.runner, { outputHeadBytes, outputTailBytes })
+    }),
+  )
+  Object.assign(defaults.runner, { outputHeadBytes: 8, outputTailBytes: 6 })
+  const { project } = yield* applyFiles({
+    ...withProcess(yield* fixtureFiles, process),
+    'environments/docker-node.yaml': `sandbox: docker
+secrets: [GITHUB_TOKEN]
+setup: [prepare]
+start: [fetch]`,
+  })
+  const { id } = yield* createTask(newTask(project))
+  return { id, run: yield* queuedRun(id) }
+})
+
+for (const end of ['success', 'failure', 'timeout', 'cancel'] as const) {
+  it.effect(
+    `agent preparation streams the head and handles its tail on ${end}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, run } = yield* prepare(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Plan.
+`)
+          const { sessions, sandboxes, batches } = yield* runWithFakes(
+            [submit],
+            {
+              secrets: [
+                ['GITHUB_TOKEN', 'short'],
+                ['ANTHROPIC_API_KEY', 'short'],
+              ],
+              answer: (command) =>
+                command === 'prepare'
+                  ? {
+                      stdout: '12345678discardABCD',
+                      takes: end === 'timeout' ? '31 minutes' : '5 seconds',
+                      end: { kind: 'exited', code: end === 'failure' ? 1 : 0 },
+                    }
+                  : { stderr: 'ok' },
+            },
+          )
+          yield* untilTask(id, () => batches.length > 0)
+          const head = { ...setup, text: '12345678' }
+          assert.deepStrictEqual(
+            batches.flatMap((b) => b.events.map((e) => e.payload)),
+            [head],
+          )
+          if (end === 'cancel')
+            yield* cancelTask({ task: id, writer: 'person', actor: alice })
+          if (end === 'timeout') yield* TestClock.adjust('30 minutes')
+          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          const thread = yield* eventsOf(id)
+          const output = thread.filter((e) => e.type === 'setup.output')
+          assert.isTrue(sandboxes[0]?.ended)
+          if (end === 'cancel') {
+            assert.strictEqual(task.state, 'cancelled')
+            assert.deepStrictEqual(
+              output.map((e) => e.payload),
+              [head],
+            )
+            assert.lengthOf(batches, 1)
+            return
+          }
+          const success = end === 'success'
+          assert.strictEqual(
+            task.state,
+            success ? 'finished' : 'needs_decision',
+          )
+          assert.strictEqual(
+            task.runs[run]?.state,
+            success ? 'succeeded' : 'failed',
+          )
+          assert.lengthOf(sessions, success ? 1 : 0)
+          assert.lengthOf(sandboxes[0]?.commands ?? [], success ? 2 : 1)
+          assert.deepStrictEqual(
+            output.map((e) => e.payload),
+            [
+              head,
+              { left_out: success ? 7 : 5 },
+              { ...setup, text: success ? 'ABCD' : 'rdABCD' },
+              ...(success
+                ? [
+                    {
+                      command: 'fetch',
+                      phase: 'start',
+                      stream: 'error',
+                      text: 'ok',
+                    },
+                  ]
+                : []),
+            ],
+          )
+          assert.isBelow(
+            thread.findLastIndex((e) => e.type === 'setup.output'),
+            thread.findIndex(
+              (e) => e.type === (success ? 'run.tools' : 'run.ended'),
+            ),
+          )
+        }),
+      ),
+  )
+}
+
+it.effect(
+  'one cap spans both streams and all commands, and the next prompt reads the masked end',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* prepare(`process:
+  start: build
+  stages:
+    build:
+      loop:
+        stages:
+          implement:
+            agent: planner
+            prompt: Implement.
+          check:
+            needs: implement
+            run: check
+            environment: docker-node
+`)
+        let checks = 0
+        const { sessions } = yield* runWithFakes([submit], {
+          answer: (command) =>
+            command === 'prepare'
+              ? { stdout: 'abcd' }
+              : command === 'fetch'
+                ? { stderr: 'efgh' }
+                : {
+                    stderr: ['badsetup-', 'valueFAIL'],
+                    end: { kind: 'exited', code: ++checks === 1 ? 1 : 0 },
+                  },
+        })
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepInclude(
+          Object.values(task.runs).find((r) => r.stage === 'check')?.result,
+          { ok: false },
+        )
+        const output = (yield* eventsOf(id)).filter(
+          (e) => e.type === 'action.output',
+        )
+        assert.deepStrictEqual(
+          output.map((e) => e.payload),
+          [
+            { left_out: 4 },
+            { ...action, text: '**' },
+            { ...action, text: 'FAIL' },
+            { left_out: 4 },
+            { ...action, text: '**' },
+            { ...action, text: 'FAIL' },
+          ],
+        )
+        assert.include(sessions[1]?.messages[0] ?? '', 'FAIL')
+      }),
+    ),
+)

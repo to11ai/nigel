@@ -4,6 +4,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  MutableList,
   Option,
   Pull,
   Queue,
@@ -33,6 +34,8 @@ import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
   maskerOf,
+  type OutputBlock,
+  outputCap,
   permissionDecided,
   type SafeEvent,
   sessionEvents,
@@ -159,22 +162,57 @@ const matches = (pattern: string, subject: string) => {
 
 type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
 
-const attemptWork = Effect.fn('runner.attemptWork')(function* (
-  held: Held,
-  claim: Claimed['spec'],
-  { PATH, LANG, TERM }: BaseEnvironment,
+export function attemptEvents(
+  api: RunnerApi['Service'],
+  run: string,
+  attempt: number,
 ) {
-  const { run, attempt } = held
-  const api = yield* RunnerApi
-  const key = `${run}:${attempt}`
   let batches = 0
   const append = (events: ReadonlyArray<SafeEvent>) =>
     api.append({
       run,
       attempt,
-      key: `${key}:batch:${++batches}`,
+      key: `${run}:${attempt}:batch:${++batches}`,
       events,
     })
+  const { outputHeadBytes, outputTailBytes, batchEvents } = defaults.runner
+  const cap = outputCap(outputHeadBytes, outputTailBytes)
+  const pending = MutableList.make<SafeEvent>()
+  const lock = Semaphore.makeUnsafe(1)
+  // An interrupted flush can already have committed. Reuse its batch key.
+  let sending: ReturnType<typeof append> | undefined
+  const flush = Effect.gen(function* () {
+    while (sending || pending.length) {
+      sending ??= append(MutableList.takeN(pending, batchEvents))
+      yield* sending
+      sending = undefined
+    }
+  })
+  const writeOutput = Effect.fnUntraced(function* (
+    blocks: ReadonlyArray<OutputBlock>,
+  ) {
+    MutableList.appendAll(pending, cap.write(blocks))
+    if (pending.length >= batchEvents) yield* flush
+  }, lock.withPermit)
+  const finishOutput = lock.withPermit(
+    Effect.gen(function* () {
+      MutableList.appendAll(pending, cap.end())
+      yield* flush
+    }),
+  )
+  return { append, pending, lock, flush, writeOutput, finishOutput }
+}
+
+const attemptWork = Effect.fn('runner.attemptWork')(function* (
+  held: Held,
+  claim: Claimed['spec'],
+  { PATH, LANG, TERM }: BaseEnvironment,
+  events: ReturnType<typeof attemptEvents>,
+) {
+  const { run, attempt } = held
+  const api = yield* RunnerApi
+  const key = `${run}:${attempt}`
+  const { append, pending, lock, flush, writeOutput, finishOutput } = events
   const secrets = yield* Secrets
   const runSecrets = new Set(claim.secrets)
   if (claim.kind === 'agent' && claim.harness.auth !== undefined)
@@ -250,26 +288,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const clock = turnClock()
     let calls = 0
     let messages = 0
-    const pending: SafeEvent[] = []
-    // A tool call and the end must wait for an append already in flight.
-    const lock = yield* Semaphore.make(1)
     const closing = yield* Deferred.make<void>()
-    // An interrupted flush can already have committed. Reuse its batch key.
-    let sending: ReturnType<typeof append> | undefined
-    const flush = Effect.gen(function* () {
-      while (sending || pending.length) {
-        sending ??= append(pending.splice(0))
-        yield* sending
-        sending = undefined
-      }
-    })
     const enqueue = Effect.fnUntraced(function* (
       events: ReadonlyArray<SafeEvent>,
     ) {
       for (const item of events) {
         if (counted.has(item.type) && ++messages > defaults.runs.messages)
           continue
-        pending.push(item)
+        MutableList.append(pending, item)
         if (pending.length === defaults.runner.batchEvents) yield* flush
       }
     }, lock.withPermit)
@@ -288,7 +314,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             command,
             defaults.runner.setupMs,
             masker,
-            enqueue,
+            writeOutput,
           )
           if (end === 'timeout') return failed('setup_timeout')
           if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
@@ -320,7 +346,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         target.command,
         target.timeLimitMs,
         masker,
-        enqueue,
+        writeOutput,
       )
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
@@ -339,7 +365,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
     const drive = Effect.gen(function* () {
       const spec = yield* Effect.raceFirst(
-        Effect.tap(commands, () => lock.withPermit(flush)),
+        Effect.tap(commands, () => finishOutput),
         Effect.forever(
           Effect.andThen(
             Effect.sleep(defaults.runner.batchMs),
@@ -457,8 +483,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Effect.gen(function* () {
             if (recorded >= number) return
             recorded = number
-            pending.push(
-              ...harnessNotice(
+            MutableList.appendAll(
+              pending,
+              harnessNotice(
                 masker,
                 'The turn ended without a result and without a question. Sent a reminder.',
               ),
@@ -681,8 +708,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const state = yield* clock.check
           if (state === 'failed') return true
           if (state === 'warn') {
-            pending.push(
-              ...harnessNotice(
+            MutableList.appendAll(
+              pending,
+              harnessNotice(
                 masker,
                 `The agent is working but the harness has sent nothing for ${silenceNoticeMs / 60000} min.`,
               ),
@@ -786,7 +814,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     )
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
-    yield* lock.withPermit(flush)
+    yield* finishOutput
     const omitted = messages - defaults.runs.messages
     if (omitted > 0)
       yield* notice(
@@ -849,6 +877,7 @@ export function reportAttempt(
   api: RunnerApi['Service'],
   attempt: AttemptOver,
   outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'pause',
+  events: ReturnType<typeof attemptEvents>,
 ) {
   if (outcome === 'confirm') return api.confirm(attempt)
   const report =
@@ -861,8 +890,10 @@ export function reportAttempt(
               Effect.catchTag('PauseRefusedError', () => api.giveBack(attempt)),
             )
         : api.end({ ...attempt, outcome })
-  return Effect.catchTag(report, 'AttemptRefusedError', () =>
-    api.confirm(attempt),
+  return Effect.catchTag(
+    Effect.andThen(events.finishOutput, report),
+    'AttemptRefusedError',
+    () => api.confirm(attempt),
   )
 }
 
@@ -907,6 +938,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
     if (!claimed) return
     const { run, attempt, spec } = claimed
+    const events = attemptEvents(api, run, attempt)
     const one: Held = {
       run,
       attempt,
@@ -919,7 +951,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
     held.add(one)
     yield* Effect.gen(function* () {
       const outcome = yield* Effect.raceFirst(
-        attemptWork(one, spec, environment),
+        attemptWork(one, spec, environment, events),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis
@@ -931,7 +963,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
         })
         if (!reply?.alive) return yield* api.confirm(report)
       }
-      yield* reportAttempt(api, report, outcome ?? 'confirm')
+      yield* reportAttempt(api, report, outcome ?? 'confirm', events)
     }).pipe(
       Effect.catch((fault) =>
         Effect.logError('An attempt stopped before its report', {

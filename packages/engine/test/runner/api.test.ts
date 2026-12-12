@@ -11,7 +11,8 @@ import {
   type RunnerCall,
   type RunnerForm,
 } from '../../src/runner/api.ts'
-import { reportAttempt } from '../../src/runner/runner.ts'
+import { attemptEvents, reportAttempt } from '../../src/runner/runner.ts'
+import { maskerOf, outputStream } from '../../src/runner/step.ts'
 import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { runner, steer } from '../helpers/runner.ts'
@@ -232,6 +233,49 @@ describe('the runner API as a service', () => {
       ),
   )
 
+  for (const outcome of [
+    'giveBack',
+    { state: 'failed', reason: 'outcome_unknown' },
+  ] as const) {
+    it.effect(
+      `flushes stopped command output before ${outcome === 'giveBack' ? 'give-back' : 'outcome_unknown'}`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { api } = yield* service([])
+            const { task, run } = yield* claimedBy(api)
+            const events = attemptEvents(api, run, 1)
+            const output = outputStream(maskerOf([]), {
+              command: 'prepare',
+              phase: 'setup',
+              stream: 'out',
+            })
+            yield* events.writeOutput(
+              output.read(Buffer.from(`${'a'.repeat(1024 * 1024)}end`)),
+            )
+            yield* reportAttempt(
+              api,
+              { run, attempt: 1, activeMs: 42 },
+              outcome,
+              events,
+            )
+            const thread = yield* eventsOf(task)
+            const report = thread.findIndex(
+              (e) =>
+                e.type ===
+                (outcome === 'giveBack' ? 'run.released' : 'run.ended'),
+            )
+            assert.isAbove(report, 0)
+            const sent = thread
+              .slice(0, report)
+              .filter((e) => e.type === 'setup.output')
+            assert.deepStrictEqual(sent[48]?.payload, { left_out: 3 })
+            assert.deepInclude(sent.at(-1)?.payload, { text: 'end' })
+          }),
+        ),
+    )
+  }
+
   it.effect('confirms a refused repeat without giving the run back twice', () =>
     withStore(() =>
       Effect.gen(function* () {
@@ -240,7 +284,12 @@ describe('the runner API as a service', () => {
         ])
         const { task, run } = yield* claimedBy(api)
         yield* answered(
-          reportAttempt(api, { run, attempt: 1, activeMs: 42 }, 'giveBack'),
+          reportAttempt(
+            api,
+            { run, attempt: 1, activeMs: 42 },
+            'giveBack',
+            attemptEvents(api, run, 1),
+          ),
         )
         assert.strictEqual(callsOf(tries, 'giveBack'), 2)
         assert.strictEqual(callsOf(tries, 'confirm'), 1)
