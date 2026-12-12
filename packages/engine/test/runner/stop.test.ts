@@ -6,6 +6,7 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
+import { SandboxError } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
 import {
   applyProcess,
@@ -365,7 +366,21 @@ for (const command of ['npm ci', 'git fetch origin'])
                       return {
                         ...process,
                         stdout: Stream.concat(process.stdout, eof),
-                        stderr: Stream.concat(process.stderr, eof),
+                        stderr: Stream.concat(
+                          process.stderr,
+                          args[2] === command
+                            ? Stream.concat(
+                                eof,
+                                Stream.fail(
+                                  new SandboxError({
+                                    reason: 'ended',
+                                    message: 'Command pipe closed.',
+                                    cause: undefined,
+                                  }),
+                                ),
+                              )
+                            : eof,
+                        ),
                       }
                     }),
                 })),

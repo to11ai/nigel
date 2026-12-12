@@ -52,6 +52,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
       ? spawn
       : Effect.raceFirst(spawn, stop)
     if (!process) return 'stopped' as const
+    let stopped = false
     const drain = Effect.fnUntraced(function* (stream: 'out' | 'error') {
       const output = outputStream(
         masker,
@@ -60,6 +61,11 @@ export const runCommand = Effect.fn('runner.runCommand')(
       yield* Stream.runForEach(
         stream === 'out' ? process.stdout : process.stderr,
         (bytes) => enqueue(output.read(bytes)),
+      ).pipe(
+        // A provider may signal a closed pipe instead of EOF after we stop it.
+        Effect.catchTag('SandboxError', (error) =>
+          stopped ? Effect.void : Effect.fail(error),
+        ),
       )
       yield* enqueue(output.end())
     })
@@ -72,7 +78,12 @@ export const runCommand = Effect.fn('runner.runCommand')(
         // A provider can close input before it reports that the command never started.
         stdin: Effect.result(Stream.run(Stream.empty, process.stdin)),
         end: Effect.ensuring(
-          phase === 'action' ? end : Effect.raceFirst(end, stop),
+          phase === 'action'
+            ? end
+            : Effect.map(Effect.raceFirst(end, stop), (result) => {
+                stopped = result === undefined
+                return result
+              }),
           Scope.close(scope, Exit.void),
         ),
       },
