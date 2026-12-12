@@ -360,7 +360,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
     const drive = Effect.gen(function* () {
       const spec = yield* Effect.raceFirst(
-        Effect.tap(commands, () => lock.withPermit(flush)),
+        Effect.tap(commands, (result) =>
+          'state' in result ? lock.withPermit(flush) : Effect.void,
+        ),
         Effect.forever(
           Effect.andThen(
             Effect.sleep(defaults.runner.batchMs),
@@ -488,6 +490,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const remaining = (now: number) =>
         spec.timeLimitMs - beat(held, now).activeMs
       const session = yield* Effect.gen(function* () {
+        // Active time already runs while the last setup batch awaits its receipt.
+        yield* lock.withPermit(flush)
         const encoder = new TextEncoder()
         for (const skill of spec.skills) {
           const root = `${sandbox.config}/${folder}/${skill.name}`

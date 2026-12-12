@@ -220,6 +220,43 @@ it.effect('a late reminder refusal cannot replace a budget stop', () =>
   ),
 )
 
+it.effect(
+  'the budget interrupts the last setup receipt before harness start',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const api = yield* inProcess
+        const keys: string[] = []
+        const { sessions } = yield* runWithFakes([submit('late')], {
+          answer: (command) =>
+            command === 'npm ci' ? { stdout: ['Installed.'] } : {},
+          overrides: {
+            append: (batch) =>
+              Effect.tap(api.append(batch), () => {
+                if (
+                  !batch.events.some((event) => event.type === 'setup.output')
+                )
+                  return Effect.void
+                keys.push(batch.key)
+                return keys.length === 1 ? Effect.never : Effect.void
+              }),
+          },
+        })
+        const task = yield* end
+        assert.strictEqual(task.reason, 'run_failed:budget_time')
+        assert.closeTo(task.activeMs, 5000, 500)
+        assert.lengthOf(sessions, 0)
+        assert.lengthOf(keys, 2)
+        assert.strictEqual(keys[0], keys[1])
+        assert.lengthOf(
+          (yield* eventsOf(id)).filter((e) => e.type === 'setup.output'),
+          1,
+        )
+      }),
+    ),
+)
+
 const blockedBatch = Effect.fnUntraced(function* (steps: readonly Step[]) {
   const api = yield* inProcess
   const release = yield* Deferred.make<void>()
