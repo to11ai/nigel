@@ -77,7 +77,7 @@ const resumesWork = (event: HarnessEvent) =>
   event.type !== 'usage' &&
   event.type !== 'compaction'
 
-function turnClock(held: Held, masker: ReturnType<typeof maskerOf>) {
+function turnClock(held: Held) {
   const open = new Map<string, string>()
   const drained = Latch.makeUnsafe(true)
   let waiting = 0
@@ -112,15 +112,6 @@ function turnClock(held: Held, masker: ReturnType<typeof maskerOf>) {
     const now = yield* Clock.currentTimeMillis
     // A batch receipt can still hold the permit when a late event arrives.
     if (!waiting && !open.size && now >= failAt) return false
-    if (event.type === 'tool_call') {
-      if (event.status === 'started') {
-        const { id, kind, title, status } = event
-        open.set(
-          id,
-          toolCall(masker, { id, kind, title, status }).payload.title,
-        )
-      } else open.delete(event.id)
-    }
     if (failAt !== Infinity || resumesWork(event)) reset(now)
     return true
   })
@@ -144,9 +135,16 @@ function turnClock(held: Held, masker: ReturnType<typeof maskerOf>) {
     warnAt = Infinity
     failAt = Infinity
   }
-  const working = () => failAt !== Infinity || waiting > 0
+  const active = () => failAt !== Infinity
+  const working = () => active() || waiting > 0
   return {
-    blocker: () => (open.size === 1 ? open.values().next().value : undefined),
+    active,
+    call(id: string, event: ReturnType<typeof toolCall>) {
+      if (event.payload.status === 'started') open.set(id, event.payload.title)
+      else open.delete(id)
+    },
+    blocker: () =>
+      !waiting && open.size === 1 ? open.values().next().value : undefined,
     sent,
     idle,
     tool,
@@ -365,7 +363,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
-    const clock = turnClock(held, masker)
+    const clock = turnClock(held)
     let calls = 0
     let messages = 0
     let submission: ToolCall | undefined
@@ -779,15 +777,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       let redirected: Deferred.Deferred<void> | undefined
+      let pendingComment: number | undefined
       held.offered = (messages) => {
         // The queue omits a send awaiting its receipt. A removal also drops
         // it from the heartbeat, even if the send has not settled yet.
         const sending =
-          delivery &&
-          !delivery.startsTurn &&
-          messages.some((m) => m.id === held.sent && m.kind === 'comment')
+          pendingComment !== undefined &&
+          messages.some((m) => m.id === pendingComment)
         if (
-          !clock.working() ||
+          !clock.active() ||
           asked ||
           kept ||
           (!sending && held.steering[0]?.kind !== 'comment')
@@ -920,6 +918,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             received: Deferred.makeUnsafe<void>(),
           }
           const question = delivery.question
+          if (!delivery.startsTurn && last.kind === 'comment')
+            pendingComment = last.id
           const sending = send(texts.join('\n\n'))
           const confirm = (way: 'next_turn' | 'during_turn') => {
             for (const { id, kind } of batch) {
@@ -931,6 +931,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const way = yield* Effect.raceFirst(
             Effect.map(sending, (way) => {
               // Record acceptance before the race interrupts its timer.
+              pendingComment = undefined
               if (held.steering[0]?.kind !== 'comment') delete held.commentAt
               if (way === 'not_delivered') {
                 refusedComment = question === undefined
@@ -1017,6 +1018,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             resume(now)
           }
           if (event.type === 'turn_end') {
+            pendingComment = undefined
             clock.idle()
             delivered = event.delivered
             if (delivered > 0) Deferred.doneUnsafe(promptEnded, Effect.void)
@@ -1116,6 +1118,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               }),
             ])
             yield* session.decidePermission(event.id, decision)
+          } else if (event.type === 'tool_call') {
+            const { id, kind, title, status, subAgent } = event
+            const call = toolCall(masker, {
+              id,
+              kind,
+              title,
+              status,
+              ...(subAgent !== undefined && { sub_agent: subAgent }),
+            })
+            clock.call(id, call)
+            yield* enqueue([call])
           } else yield* enqueue(sessionEvents(masker, event))
           return true
         })
@@ -1128,9 +1141,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             time.currentTimeMillisUnsafe() >= held.commentAt
           ) {
             held.commentAt = Infinity
-            if (!expired && !asked && !kept && clock.working()) {
+            if (!expired && !asked && !kept && clock.active()) {
               const title = clock.blocker()
-              const work = title ? ` while the agent works on “${title}”` : ''
+              const work =
+                title && title !== '…'
+                  ? ` while the agent works on “${title}”`
+                  : ''
               MutableList.appendAll(
                 pending,
                 harnessNotice(

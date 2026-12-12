@@ -178,9 +178,9 @@ const notices = (id: string) =>
     events.filter((e) => e.type === 'harness.notice').map((e) => e.payload),
   )
 
-it.effect(
-  'active work delays several comments with one notice at ten seconds',
-  () =>
+it.effect.each([false, true])(
+  'active work delays several comments with one notice at ten seconds (long sub-agent name: %s)',
+  (longName) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id } = yield* asking()
@@ -194,6 +194,7 @@ it.effect(
               id: 'private-id',
               kind: 'read',
               title: 'Read auth-value',
+              ...(longName && { subAgent: 'a'.repeat(20000) }),
               duration: 60000,
             },
           ],
@@ -221,9 +222,16 @@ it.effect(
           batches.find((b) => b.events.some((e) => e.type === 'harness.notice'))
         yield* untilTask(id, () => !!batch())
         assert.strictEqual(batch()?.at, start + 10000)
+        const title = longName ? '…' : 'Read ***'
+        assert.deepInclude(
+          (yield* eventsOf(id)).find((e) => e.type === 'tool.call')?.payload,
+          { title },
+        )
         const expected = [
           {
-            text: 'Comment delivery is pending while the agent works on “Read ***”. An owner can redirect to interrupt the current work.',
+            text: longName
+              ? 'Comment delivery is pending. An owner can redirect to interrupt the current work.'
+              : 'Comment delivery is pending while the agent works on “Read ***”. An owner can redirect to interrupt the current work.',
           },
         ]
         assert.deepStrictEqual(yield* notices(id), expected)
