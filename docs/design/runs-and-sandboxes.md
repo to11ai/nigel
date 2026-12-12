@@ -70,8 +70,8 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 | A named secret has no value | `secret_missing`, and a notice names the secret | no |
 | The runner has no adapter for the harness type, or the sandbox is not created | `could_not_run`, with a notice | yes |
 | `setup` or `start` fails, or runs too long | `setup_failed`, `setup_timeout` | no |
-| The start of the session fails because of the version of the harness or a tool server of the agent | `harness_version`, `tool_server` | no |
-| The start fails in another way, the permission mode is not confirmed, or the harness does not connect to the engine tool server in time | `could_not_run`, with a notice | yes |
+| The start fails for the version, a required tool server, the protocol or the login | `harness_version`, `tool_server`, `harness_protocol`, `login`, with a notice | no |
+| The start gives `not_started` or `mode_not_confirmed`, or startup including the connection takes too long | `could_not_run`, with a notice that names both modes when they differ | yes |
 | No event comes in time after the first prompt, or a turn is silent for too long | `harness_silent` | no |
 | A turn stops because the model provider is unreachable or overloaded, or answers with its rate limit | `could_not_run` | yes |
 | A turn stops for the quota, for a limit that only the owner of the account lifts, for the login, or because the provider refuses the harness | `quota`, `owner_limit`, `login`, `provider_refused` | no |
@@ -79,10 +79,11 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 | A limit of the harness is reached | `harness_limit` | no |
 | A turn stops with a fault, or as cancelled when the runner did not interrupt it | `harness_error` | no |
 | The process of the harness is gone, or the sandbox ended by itself | `could_not_run`, with a notice that says what broke | yes |
-| The harness sent what its adapter cannot read | `harness_protocol` | no |
+| The stream, a send or a permission decision fails with `protocol` | `harness_protocol`, with a notice | no |
 | Two turns end without a result and without a question | `no_result` | no |
 | The time limit of the run passes | `budget_time` | no |
 
+- **Silence.** Each event starts the [intervals](implementation.md#default-numbers) again. A tool call from its start to its completion or failure, and the wait for an engine tool's reply, count as work. The last reply or end starts a fresh interval. The runner gives one notice per stretch of silence. A stream that closes without a turn end or a typed fault counts as `harness_protocol`.
 - **Why a process that died is tried again.** It is the most common fault that a second try cures, and the next prompt names the tool calls that were open. The time for the tries and the budget of the task bound the cost. A message that an adapter cannot read would break the next try as well.
 - **A valid result wins.** Once the engine kept a valid result, none of these ends fails the run (see "A result that was stored counts" below).
 

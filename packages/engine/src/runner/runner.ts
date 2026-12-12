@@ -7,8 +7,14 @@ import {
   Semaphore,
   Stream,
 } from 'effect'
+import {
+  HarnessError,
+  type HarnessEvent,
+  type StopReason,
+} from '../harness/types.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
+import type { FailureReason } from '../runs/reasons.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
@@ -20,6 +26,61 @@ import {
   toolArguments,
 } from './step.ts'
 import { listedTools, ToolServer } from './tools.ts'
+
+const stopped = {
+  rate_limit: 'could_not_run',
+  overloaded: 'could_not_run',
+  unreachable: 'could_not_run',
+  quota: 'quota',
+  owner_limit: 'owner_limit',
+  login: 'login',
+  unsupported: 'provider_refused',
+  refused: 'model_refused',
+  limit: 'harness_limit',
+  error: 'harness_error',
+  cancelled: 'harness_error',
+} satisfies Record<Exclude<StopReason, 'end'>, FailureReason>
+
+const failed = (reason: FailureReason): ReportedOutcome => ({
+  state: 'failed',
+  reason,
+})
+
+const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
+  defaults.runner
+
+function turnClock() {
+  const open = new Set<string>()
+  let warnAt = Infinity
+  let failAt = Infinity
+  const sent = Effect.gen(function* () {
+    warnAt = Infinity
+    failAt = (yield* Clock.currentTimeMillis) + firstEventMs
+  })
+  const activity = Effect.fnUntraced(function* (event?: HarnessEvent) {
+    if (event?.type === 'tool_call') {
+      if (event.status === 'started') open.add(event.id)
+      else open.delete(event.id)
+    }
+    const now = yield* Clock.currentTimeMillis
+    warnAt = now + silenceNoticeMs
+    failAt = now + silenceFailureMs
+  })
+  const wait = Effect.gen(function* () {
+    const next = open.size ? Infinity : Math.min(warnAt, failAt)
+    const delay = Math.min(batchMs, next - (yield* Clock.currentTimeMillis))
+    if (delay > 0) yield* Effect.sleep(delay)
+  })
+  const check = Effect.gen(function* () {
+    if (open.size) return 'working' as const
+    const now = yield* Clock.currentTimeMillis
+    if (now >= failAt) return 'failed' as const
+    if (now < warnAt) return 'working' as const
+    warnAt = Infinity
+    return 'warn' as const
+  })
+  return { sent, activity, wait, check }
+}
 
 interface Held {
   run: string
@@ -44,103 +105,219 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const key = `${run}:${attempt}`
   let batches = 0
   const append = (events: ReadonlyArray<SafeEvent>) =>
-    api.append({ run, attempt, key: `${key}:batch:${++batches}`, events })
-  if (spec.kind === 'action') {
-    yield* append(harnessNotice(masker, 'This runner runs no action yet.'))
-    return { state: 'failed', reason: 'could_not_run' } as const
-  }
-  const adapter = yield* (yield* HarnessAdapters).get(spec.harness.type)
-  const provider = yield* (yield* SandboxProviders).get(
-    spec.environment.provider,
-  )
-  const server = yield* ToolServer
-  const { image } = spec.environment
-  const sandbox = yield* provider.create({
-    id: `${run}-${attempt}`,
-    ...(image !== undefined && { image }),
-  })
-  held.ready = yield* Clock.currentTimeMillis
+    api.append({
+      run,
+      attempt,
+      key: `${key}:batch:${++batches}`,
+      events,
+    })
+  const notice = (text: string) =>
+    append(harnessNotice(masker, text).slice(0, 1))
+  const fault = (text: string, reason: FailureReason = 'could_not_run') =>
+    Effect.as(notice(text), failed(reason))
+  if (spec.kind === 'action')
+    return yield* fault('This runner runs no action yet.')
   let kept = false
-  let calls = 0
-  let pending: SafeEvent[] = []
-  // A tool call and the end must wait for an append already in flight.
-  const lock = yield* Semaphore.make(1)
-  const flush = Effect.gen(function* () {
-    if (!pending.length) return
-    const events = pending
-    pending = []
-    yield* append(events)
-  })
-  const tools = yield* server.open(
-    Effect.fnUntraced(
-      function* (tool, args) {
-        const id = `${key}:call:${++calls}`
-        const safe = toolArguments(masker, args)
-        if (Result.isFailure(safe))
-          return {
-            ok: false,
-            fault: 'arguments',
-            message: safe.failure.message,
-          } as const
-        yield* flush
-        const reply = yield* api.callTool({
-          run,
-          attempt,
-          id,
-          tool,
-          arguments: safe.success.arguments,
-        })
-        if (tool === 'submit_result' && reply.ok) kept = true
-        return reply
+  const cleanup: string[] = []
+  const abandoned = (name: string) =>
+    Effect.sync(() => {
+      cleanup.push(name)
+    })
+  const work = Effect.gen(function* () {
+    const adapter = yield* (yield* HarnessAdapters).get(spec.harness.type)
+    const provider = yield* (yield* SandboxProviders).get(
+      spec.environment.provider,
+    )
+    const server = yield* ToolServer
+    const { image } = spec.environment
+    const sandbox = yield* provider.create(
+      {
+        id: `${run}-${attempt}`,
+        ...(image !== undefined && { image }),
       },
-      lock.withPermit,
-      // The handle has no error channel. Signal the owner and let the
-      // session close cancel the call instead of inventing a tool reply.
-      Effect.catchTag('AttemptRefusedError', () =>
-        Effect.andThen(Deferred.succeed(held.ended, undefined), Effect.never),
-      ),
-      Effect.orDie,
-    ),
-  )
-  const { model } = spec.harness
-  const session = yield* adapter.start({
-    sandbox,
-    instructions: spec.instructions,
-    ...(model !== undefined && { model }),
-    env: { HOME: sandbox.home },
-    tools,
-  })
-  yield* append([yield* listedTools(masker, tools)])
-  yield* session.send(spec.prompt, `${key}:message:1`)
-  const turn = Stream.runForEachWhile(session.events, (event) =>
-    Effect.gen(function* () {
-      if (event.type === 'turn_end') return false
-      if (event.type === 'permission')
-        yield* session.decidePermission(event.id, 'deny')
-      else
-        yield* lock.withPermit(
-          Effect.gen(function* () {
-            for (const item of sessionEvents(masker, event)) {
-              pending.push(item)
-              if (pending.length === defaults.runner.batchEvents) yield* flush
-            }
-          }),
+      abandoned('sandbox'),
+    )
+    held.ready = yield* Clock.currentTimeMillis
+    const clock = turnClock()
+    let calls = 0
+    const pending: SafeEvent[] = []
+    // A tool call and the end must wait for an append already in flight.
+    const lock = yield* Semaphore.make(1)
+    const closing = yield* Deferred.make<void>()
+    // An interrupted flush can already have committed. Reuse its batch key.
+    let sending: ReturnType<typeof append> | undefined
+    const flush = Effect.gen(function* () {
+      if (!pending.length) return
+      sending ??= append(pending.slice())
+      yield* sending
+      sending = undefined
+      pending.length = 0
+    })
+    const drive = Effect.gen(function* () {
+      const tools = yield* server.open(
+        Effect.fnUntraced(
+          function* (tool, args) {
+            const id = `${key}:call:${++calls}`
+            const safe = toolArguments(masker, args)
+            if (Result.isFailure(safe))
+              return {
+                ok: false,
+                fault: 'arguments',
+                message: safe.failure.message,
+              } as const
+            yield* flush
+            const reply = yield* Effect.raceFirst(
+              api.callTool({
+                run,
+                attempt,
+                id,
+                tool,
+                arguments: safe.success.arguments,
+              }),
+              Effect.andThen(Deferred.await(closing), Effect.interrupt),
+            )
+            if (tool === 'submit_result' && reply.ok) kept = true
+            yield* clock.activity()
+            return reply
+          },
+          lock.withPermit,
+          // The handle has no error channel. Signal the owner and let the
+          // session close cancel the call instead of inventing a tool reply.
+          Effect.catchTag('AttemptRefusedError', () =>
+            Effect.andThen(
+              Deferred.succeed(held.ended, undefined),
+              Effect.never,
+            ),
+          ),
+          Effect.orDie,
+        ),
+      )
+      const { model } = spec.harness
+      const start = Effect.gen(function* () {
+        const session = yield* adapter.start(
+          {
+            sandbox,
+            instructions: spec.instructions,
+            ...(model !== undefined && { model }),
+            env: { HOME: sandbox.home },
+            tools,
+          },
+          abandoned('session'),
         )
-      return true
+        if (adapter.engineTools === 'http') yield* tools.connected
+        return session
+      })
+      const session = yield* Effect.timeout(start, startMs)
+      yield* append([yield* listedTools(masker, tools)])
+      yield* clock.sent
+      const send = session.send(spec.prompt, `${key}:message:1`)
+      let reason: FailureReason | undefined
+      const turn = Stream.runForEachWhile(session.events, (event) =>
+        Effect.gen(function* () {
+          yield* clock.activity(event)
+          if (event.type === 'turn_end') {
+            reason =
+              event.reason === 'end' ? 'no_result' : stopped[event.reason]
+            return false
+          }
+          if (event.type === 'permission')
+            yield* session.decidePermission(event.id, 'deny')
+          else
+            yield* lock.withPermit(
+              Effect.gen(function* () {
+                for (const item of sessionEvents(masker, event)) {
+                  pending.push(item)
+                  if (pending.length === defaults.runner.batchEvents)
+                    yield* flush
+                }
+              }),
+            )
+          return true
+        }),
+      )
+      // The same permit covers the wait for an engine tool's reply. Its release
+      // starts a fresh interval, just like the end of a harness tool call.
+      const tick = lock.withPermit(
+        Effect.gen(function* () {
+          const state = yield* clock.check
+          if (state === 'failed') return true
+          if (state === 'warn') {
+            pending.push(
+              ...harnessNotice(
+                masker,
+                `The agent is working but the harness has sent nothing for ${silenceNoticeMs / 60000} min.`,
+              ),
+            )
+          }
+          yield* flush
+          return false
+        }),
+      )
+      const watch = Effect.gen(function* () {
+        while (true) {
+          yield* clock.wait
+          if (yield* tick) return failed('harness_silent')
+        }
+      })
+      const runTurn = Effect.gen(function* () {
+        yield* send
+        yield* turn
+        if (!reason)
+          return yield* new HarnessError({
+            reason: 'protocol',
+            message: 'The event stream closed before the turn ended.',
+            cause: undefined,
+          })
+        return failed(reason)
+      })
+      return yield* Effect.raceFirst(runTurn, watch)
+    })
+    const result = yield* Effect.raceFirst(
+      drive,
+      Effect.map(sandbox.ended, (end) => ({ state: 'lost' as const, end })),
+    ).pipe(Effect.catchTag('HarnessError', (error) => Effect.succeed(error)))
+    // A lost sandbox cannot answer a tool that still holds the permit.
+    yield* Deferred.succeed(closing, undefined)
+    yield* lock.withPermit(flush)
+    if ('_tag' in result)
+      return yield* fault(
+        `Harness: ${result.message}`,
+        result.reason === 'protocol' ? 'harness_protocol' : 'could_not_run',
+      )
+    if (result.state === 'lost')
+      return yield* fault(
+        `Sandbox ended: ${result.end.reason}. ${result.end.detail ?? ''}`,
+      )
+    return result
+  })
+  const outcome = yield* Effect.scoped(work).pipe(
+    Effect.catchTags({
+      TimeoutError: () =>
+        fault(
+          `Harness did not start and connect within ${startMs / 60000} min.`,
+        ),
+      MissingPlugin: (error) => fault(error.message),
+      SandboxError: (error) =>
+        fault(`Could not create sandbox: ${error.message}`),
+      HarnessStartError: (error) => {
+        switch (error.reason) {
+          case 'mode_not_confirmed':
+            return fault(
+              `Permission mode requested: ${error.requestedMode ?? 'unknown'}, found: ${error.foundMode ?? 'none'}. ${error.message}`,
+            )
+          case 'not_started':
+            return fault(error.message)
+          case 'protocol':
+            return fault(error.message, 'harness_protocol')
+          default:
+            return fault(error.message, error.reason)
+        }
+      },
     }),
   )
-  const tick = Effect.andThen(
-    Effect.sleep(defaults.runner.batchMs),
-    lock.withPermit(flush),
-  )
-  yield* Effect.raceFirst(
-    Effect.andThen(turn, lock.withPermit(flush)),
-    Effect.forever(tick),
-  )
-  const outcome: ReportedOutcome = kept
-    ? { state: 'succeeded' }
-    : { state: 'failed', reason: 'no_result' }
-  return outcome
+  for (const name of cleanup)
+    yield* notice(`Gave up waiting for ${name} cleanup.`)
+  return kept ? { state: 'succeeded' as const } : outcome
 })
 
 export const startRunner = Effect.fn('startRunner')(function* (
@@ -179,8 +356,9 @@ export const startRunner = Effect.fn('startRunner')(function* (
       api.confirm(beat(one, now)),
     )
     yield* Effect.gen(function* () {
-      const outcome = yield* Effect.scoped(
-        Effect.raceFirst(attemptWork(one, spec), Deferred.await(one.ended)),
+      const outcome = yield* Effect.raceFirst(
+        attemptWork(one, spec),
+        Deferred.await(one.ended),
       )
       if (outcome)
         yield* api.end({

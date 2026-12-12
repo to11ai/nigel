@@ -67,6 +67,7 @@ const byName = Effect.fnUntraced(function* <
 type Adapter = Omit<HarnessAdapter, 'start'> & {
   start(
     spec: SessionSpec,
+    onAbandoned?: Effect.Effect<void>,
   ): Effect.Effect<Managed<Session>, HarnessStartError, Scope.Scope>
 }
 
@@ -90,12 +91,14 @@ export class HarnessAdapters extends Context.Service<
         list.map(
           (adapter): Adapter => ({
             ...adapter,
-            start: (spec) =>
-              managed((track) =>
-                adapter.start({
-                  ...spec,
-                  sandbox: track(spec.sandbox),
-                }),
+            start: (spec, onAbandoned) =>
+              managed(
+                (track) =>
+                  adapter.start({
+                    ...spec,
+                    sandbox: track(spec.sandbox),
+                  }),
+                onAbandoned,
               ),
           }),
         ),
@@ -173,6 +176,7 @@ const managed = Effect.fnUntraced(function* <A, E>(
   open: (
     track: (sandbox: Sandbox) => Sandbox,
   ) => Effect.Effect<A, E, Scope.Scope>,
+  onAbandoned?: Effect.Effect<void>,
 ) {
   const owner = yield* Effect.scope
   const plugin = yield* Scope.make()
@@ -186,6 +190,8 @@ const managed = Effect.fnUntraced(function* <A, E>(
         done,
         Option.isSome(cleanup) && Option.isSome(stopped),
       )
+      // A failed or interrupted open leaves no handle to read cleanedUp from.
+      if (onAbandoned && !(yield* Deferred.await(done))) yield* onAbandoned
       if (Option.isSome(cleanup)) yield* cleanup.value
       if (Option.isSome(stopped)) yield* stopped.value
     }),
@@ -199,6 +205,7 @@ const managed = Effect.fnUntraced(function* <A, E>(
 type Provider = Omit<SandboxProvider, 'create'> & {
   create(
     spec: Parameters<SandboxProvider['create']>[0],
+    onAbandoned?: Effect.Effect<void>,
   ): Effect.Effect<Managed<Sandbox>, SandboxError, Scope.Scope>
 }
 
@@ -218,8 +225,11 @@ export class SandboxProviders extends Context.Service<
         list.map(
           (provider): Provider => ({
             ...provider,
-            create: (spec) =>
-              managed((track) => Effect.map(provider.create(spec), track)),
+            create: (spec, onAbandoned) =>
+              managed(
+                (track) => Effect.map(provider.create(spec), track),
+                onAbandoned,
+              ),
           }),
         ),
       ),

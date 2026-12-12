@@ -9,6 +9,8 @@ export class HarnessStartError extends Schema.TaggedError<HarnessStartError>()(
     reason: Schema.Literals([
       'harness_version',
       'tool_server',
+      'protocol',
+      'login',
       'mode_not_confirmed',
       'not_started',
     ]),
