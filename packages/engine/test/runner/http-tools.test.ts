@@ -87,12 +87,33 @@ it.effect(
         const failed = yield* list(headers.Authorization, 42)
         assert.include(yield* Effect.promise(() => failed.text()), '"error"')
         assert.isUndefined(ready.pollUnsafe())
+        for (const [name, fault, message] of [
+          ['read_task', 'unknown_tool', 'nigel has no tool read_task'],
+          [
+            'post_update',
+            'arguments',
+            'post_update takes one argument, text, which holds the update',
+          ],
+        ] as const) {
+          const refused = yield* Effect.promise(() =>
+            client.callTool({ name, arguments: {} }),
+          )
+          assert.isTrue(refused.isError)
+          assert.deepStrictEqual(refused.content, [
+            {
+              type: 'text',
+              text: JSON.stringify({ ok: false, fault, message }),
+            },
+          ])
+        }
+        assert.isUndefined(ready.pollUnsafe())
         const reply = yield* Effect.promise(() =>
           client.callTool({
             name: 'post_update',
             arguments: { text: 'Planning' },
           }),
         )
+        assert.isFalse(reply.isError)
         assert.deepStrictEqual(reply.content, [
           {
             type: 'text',
@@ -102,7 +123,11 @@ it.effect(
             }),
           },
         ])
-        assert.deepStrictEqual(calls, ['post_update'])
+        assert.deepStrictEqual(calls, [
+          'read_task',
+          'post_update',
+          'post_update',
+        ])
         const updates = (yield* eventsOf(id)).filter(
           (e) => e.type === 'update.posted',
         )
