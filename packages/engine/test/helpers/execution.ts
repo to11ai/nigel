@@ -23,6 +23,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
     | Parameters<typeof fakeHarnessAdapter>[0]['script'],
   {
     warmPeriod,
+    skillsFolder,
+    backgroundList = true,
     injectMidTurn,
     secondSend,
     ackDelay,
@@ -38,6 +40,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ...options
   }: {
     warmPeriod?: number | undefined
+    skillsFolder?: string
+    backgroundList?: boolean
     injectMidTurn?: boolean
     secondSend?: Effect.Effect<'not_delivered'>
     ackDelay?: number
@@ -54,7 +58,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     secrets?: ReadonlyArray<readonly [string, string]>
   } = {},
 ) {
-  const adapter = yield* fakeHarnessAdapter({
+  const { skillsFolder: _folder, ...adapter } = yield* fakeHarnessAdapter({
     name: 'claude-code',
     ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
@@ -113,6 +117,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
       yield* HarnessAdapters.fromList([
         options.adapter?.(adapter) ?? {
           ...adapter,
+          capabilities: { ...adapter.capabilities, backgroundList },
+          ...(skillsFolder !== undefined && { skillsFolder }),
           start: (spec) =>
             Effect.map(adapter.start(spec), (session) => {
               let sends = 0

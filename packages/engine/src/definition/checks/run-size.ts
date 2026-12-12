@@ -60,6 +60,9 @@ export const runSize: CrossCheck = ({ read }) => {
     (eventLimits.cursorChars + 3)
   // The payload of an agent run that is given nothing.
   const empty = bytesOf(specOf(noStage, '', noEnvironment))
+  // Why share the prompt allowance without a policy: existing v1 files
+  // must keep their size limit. The claim checks the actual event list.
+  const decisionBytes = Buffer.byteLength(',"delegation":false')
 
   const ofEnvironment = new Map<string, number>()
   const reported = new Set<string>()
@@ -68,7 +71,7 @@ export const runSize: CrossCheck = ({ read }) => {
     // Why two more: the commas that part the variables of the environment
     // from those of the stage in `variables` and in `values`.
     ofEnvironment.set(name, size - empty + 2)
-    if (size <= limit) continue
+    if (size - decisionBytes <= limit) continue
     reported.add(name)
     problems.push({
       level: 'error',
@@ -84,6 +87,7 @@ export const runSize: CrossCheck = ({ read }) => {
     let size = ofAgent.get(name)
     if (size === undefined) {
       size = bytesOf(specOf(agentKeys(name, agent), '', noEnvironment)) - empty
+      if (agent.capabilities === undefined) size -= decisionBytes
       ofAgent.set(name, size)
     }
     return size
@@ -201,6 +205,7 @@ const kilobytes = (bytes: number) => `${counted(Math.ceil(bytes / 1024))} KB`
 // What an agent run is given when its agent and its stage give it nothing.
 const noGiven: AgentGiven = {
   agent: '',
+  delegation: false,
   prompt: '',
   instructions: '',
   harness: { type: '' },
@@ -259,6 +264,7 @@ const agentKeys = (name: string, agent: Partly<Agent>): RunStageKeys => {
       { prompt: '', result: {} },
       [],
       largestVersions,
+      false,
     ),
     ...widestLimit(0),
   }
