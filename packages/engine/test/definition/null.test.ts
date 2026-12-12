@@ -453,6 +453,15 @@ const passes = (expression: string) =>
   changes(nullable, planKey(`passes: '${expression}'`))
 
 describe('an optional read', () => {
+  test('the same written fallback can have different receivers in two bindings', async () => {
+    const choice = 'x.orValue(result.other)'
+    const first = `cel.bind(x, result.?flag, ${choice} != null)`
+    const second = `cel.bind(x, [true][?1], !${choice})`
+    expect(said(await passes(`${first} && ${second}`)).message).toContain(
+      '"other"',
+    )
+  })
+
   test.each([
     'result.?flag.orValue(result.other)',
     'result.?flag.or(result.?other).orValue(false)',

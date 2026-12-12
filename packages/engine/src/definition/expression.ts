@@ -170,6 +170,8 @@ export interface ExpressionRead {
   readonly withNull?: {
     readonly operator: '==' | '!='
     readonly at: number
+    // The fallback can give null without naming a field, as dyn(null) does.
+    readonly unknownFallback?: true
   }
   // The read as the author wrote it: `written[n]` is the text that gives
   // the value after `n` steps, so the last one is the whole read. Nothing
@@ -910,10 +912,29 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       given.flatMap(([values, text]) => moved(sideOf(values, id, text))),
     )
   }
-  const conditionalUse = (use: Use, choice: ExpressionTree): Use => ({
-    ...use,
-    fallback: use.fallback ?? parsed.text.slice(choice.start, choice.end),
-  })
+  // Identical choices in two bindings can select different values.
+  const scopes = new Map<Bound, number>()
+  const conditionalUse = (
+    use: Use,
+    choice: ExpressionTree,
+    bound: Bound,
+  ): Use => {
+    if (use.fallback) return use
+    const scope = scopes.get(bound) ?? scopes.size
+    scopes.set(bound, scope)
+    return {
+      ...use,
+      fallback: `${scope}:${parsed.text.slice(choice.start, choice.end)}`,
+    }
+  }
+  // A direct read contributes its own shape to the comparison. A computed
+  // fallback may supply null without leaving such a read in the record.
+  const unknownFallback = (node: ExpressionTree): boolean => {
+    if (node.op === 'value') return node.args === null
+    if (node.op === '?:')
+      return unknownFallback(node.args[1]) || unknownFallback(node.args[2])
+    return node.op === 'call' || node.op === 'rcall'
+  }
   const visit = (part: unknown, bound: Bound, use: Use): Values => {
     if (Array.isArray(part)) {
       for (const item of part) visit(item, bound, plain)
@@ -974,7 +995,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           part,
           [then, otherwise],
           bound,
-          use.orValue ? conditionalUse(use, use.orValue) : plain,
+          use.orValue ? conditionalUse(use, use.orValue, bound) : plain,
         )
       }
       case 'list': {
@@ -1036,16 +1057,27 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       }
       case 'rcall': {
         const [name, receiver, args] = part.args
-        if ((name === 'or' || name === 'orValue') && args.length === 1) {
+        const [fallback] = args
+        if (
+          (name === 'or' || name === 'orValue') &&
+          args.length === 1 &&
+          fallback
+        ) {
+          if (name === 'orValue' && use.withNull && unknownFallback(fallback)) {
+            use = {
+              ...use,
+              withNull: { ...use.withNull, unknownFallback: true },
+            }
+          }
           const left = visit(
             receiver,
             bound,
             name === 'or' ? use : { ...use, orValue: part },
           )
           const right = visit(
-            args[0],
+            fallback,
             bound,
-            conditionalUse(use, use.orValue ?? part),
+            conditionalUse(use, use.orValue ?? part, bound),
           )
           return bounded(part, [...left, ...right])
         }

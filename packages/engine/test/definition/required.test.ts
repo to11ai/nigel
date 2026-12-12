@@ -264,6 +264,26 @@ describe('one problem for each expression and result', () => {
   })
 })
 
+test.each([
+  ['dyn(null)', 0],
+  ['true ? false : dyn(null)', 0],
+  ['false', 1],
+] as const)(
+  'a null comparison accounts for the fallback %s',
+  async (fallback, errors) => {
+    const fields = withFields({ plan: text, blocking: flag }, ['plan'])
+    const files = await changes(
+      fields,
+      planKey(`passes: 'result.?blocking.orValue(${fallback}) != null'`),
+    )
+    expect(
+      validateDefinition(files)
+        .problems.filter((p) => p.level === 'error')
+        .map((p) => p.code),
+    ).toEqual(errors ? ['type_mismatch'] : [])
+  },
+)
+
 test.each(['[result][?0]', '{"k": result}[?"k"]', '{"k": result}.?k'])(
   'a selection from %s keeps the following field optional',
   async (selected) => {

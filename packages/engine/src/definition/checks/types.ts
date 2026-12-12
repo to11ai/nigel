@@ -97,7 +97,7 @@ export const types: CrossCheck = ({ read }) => {
       if (found === undefined) continue
       const mayBeNull = () => comparisons.set(withNull.at, undefined)
       const root = variables.get(variable)
-      if (root === undefined) {
+      if (root === undefined || withNull.unknownFallback) {
         mayBeNull()
         continue
       }
