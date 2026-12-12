@@ -273,6 +273,10 @@ type DecisionReason =
                              // and from 0.2 out_of_memory, out_of_disk, image_not_pulled, sandbox_killed, …
 ```
 
+`permission.decided` is a process event. The runner is its actor and its level is `agent`, because the harness supplied the text. It holds the `kind`, `subject` and `title` of the call, the `decision` (`allow` or `deny`) and, when a rule matched, its number `rule` counted from 1. The subject and title are content.
+
+`tool.call` holds the `id`, `kind`, `title` and `status` of the call. When a sub-agent made it, `sub_agent` names it separately from the title. Both texts are content.
+
 `session.compacted` records the attempt even when the harness kept no summary. In that case the event leaves out `summary`. A summary that is present has the limit in [Default numbers](#default-numbers).
 
 `condition.evaluated` names the key of the stage that holds its expression: `when`, `passes` or `stops`, or `with` together with the variable, for a value of `with` that a claim cannot work out. An event with `with` holds the fault and no value, because it is written for a fault only (see [The event contract](tasks-and-process.md#the-event-contract)).
@@ -362,8 +366,8 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | The files of one task together | 1 GB |
 | The paths of one task | 200 |
 | The path of one file | 500 bytes, counted as the bytes of its UTF-8 form |
-| Agent messages and tool calls of one attempt | 50,000 events; what comes later is left out, and a mark says so |
-| One tool call event | 16 KB; the runner cuts the title of a longer one, and `…` at the cut says so |
+| Agent messages and tool calls of one attempt | 50,000 events; the runner counts after splitting messages, leaves out the rest and reports their count in one notice at session end |
+| One tool call event | 16 KB; the same limit holds for a permission decision, and [the cut](runs-and-sandboxes.md#runs-runners-and-workspaces) ends in `…` |
 | Events in one batch of a runner | 500 |
 | The key of one batch of a runner | 200 bytes, counted as the bytes of its UTF-8 form |
 | The usage of one attempt | 64 KB, counted as the bytes of its canonical form; a usage event that would pass it refuses its batch |
