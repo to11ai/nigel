@@ -248,41 +248,61 @@ for (const backgroundList of [true, false]) {
   )
 }
 
-it.effect(
-  'a turn that resumes after the last answer gets a fresh reminder',
-  () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const { project } = yield* applyProcess(plan)
-        const { id } = yield* createTask(newTask(project))
-        const { sessions } = yield* runWithFakes((turn) =>
-          turn === 2
-            ? [
-                {
-                  type: 'call',
-                  name: 'ask',
-                  args: { questions: [{ text: 'Which port?' }] },
-                },
-                { type: 'idle', background: ['build'], after: 4000 },
-                { type: 'say', text: 'Build finished.' },
-              ]
-            : [],
-        )
-        yield* untilTask(id, (t) => t.state === 'waiting')
-        yield* answerQuestion({
-          task: id,
-          question: 1,
-          text: '8080.',
-          writer: 'person',
-          actor: alice,
-        })
-        const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
-        assert.strictEqual(task.reason, 'run_failed:no_result')
-        assert.lengthOf(sessions[0]?.messages ?? [], 3)
-        assert.strictEqual(sessions[0]?.messages[2], sessions[0]?.messages[1])
-      }),
-    ),
-)
+for (const delayed of [false, true]) {
+  it.effect(
+    `a resumed turn gets a fresh reminder with ${delayed ? 'a delayed' : 'an earlier'} answer heartbeat`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(plan)
+          const { id } = yield* createTask(newTask(project))
+          const form = yield* inProcess
+          const release = yield* Deferred.make<void>()
+          const { sessions } = yield* runWithFakes(
+            (turn) =>
+              turn === 2
+                ? [
+                    {
+                      type: 'call',
+                      name: 'ask',
+                      args: { questions: [{ text: 'Which port?' }] },
+                    },
+                    { type: 'idle', background: ['build'], after: 4000 },
+                    { type: 'say', text: 'Build finished.' },
+                  ]
+                : [],
+            1,
+            delayed
+              ? {
+                  heartbeat: (input) =>
+                    Effect.andThen(
+                      Deferred.await(release),
+                      form.heartbeat(input),
+                    ),
+                }
+              : {},
+          )
+          yield* untilTask(id, (t) => t.state === 'waiting')
+          yield* answerQuestion({
+            task: id,
+            question: 1,
+            text: '8080.',
+            writer: 'person',
+            actor: alice,
+          })
+          if (delayed) {
+            yield* TestClock.adjust('5 seconds')
+            assert.lengthOf(sessions[0]?.messages ?? [], 2)
+            yield* Deferred.succeed(release, undefined)
+          }
+          const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+          assert.strictEqual(task.reason, 'run_failed:no_result')
+          assert.lengthOf(sessions[0]?.messages ?? [], 3)
+          assert.strictEqual(sessions[0]?.messages[2], sessions[0]?.messages[1])
+        }),
+      ),
+  )
+}
 
 it.effect('a delayed answer cannot close a newer question', () =>
   withStore(() =>

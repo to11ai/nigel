@@ -33,6 +33,7 @@ interface Held {
   ready?: number
   stopped?: number
   lastClosed: number
+  waiting?: { question: number; closed: Deferred.Deferred<void> }
 }
 
 const beat = ({ run, attempt, ready, stopped }: Held, now: number) => ({
@@ -92,7 +93,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     paths.push(`${root}/SKILL.md`)
   }
   let kept = false
-  let lastAsked = 0
+  let askedThisTurn = false
   let reminded = false
   let calls = 0
   let pending: SafeEvent[] = []
@@ -125,7 +126,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         })
         if (tool === 'submit_result' && reply.ok) kept = true
         if (tool === 'ask' && reply.ok && 'questions' in reply) {
-          lastAsked = reply.questions?.at(-1) ?? lastAsked
+          const question = reply.questions?.at(-1)
+          const closed = yield* Deferred.make<void>()
+          if (question !== undefined && question > held.lastClosed)
+            held.waiting = { question, closed }
+          askedThisTurn = true
           reminded = false
         }
         return reply
@@ -157,7 +162,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const remind = Effect.gen(function* () {
     yield* lock.withPermit(flush)
     if (kept) return false
-    if (lastAsked > held.lastClosed) return true
+    if (held.waiting) return true
     if (reminded) return false
     const delivery = yield* send(resultReminder(spec.result))
     if (delivery === 'not_delivered') return false
@@ -175,13 +180,20 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const turns = Effect.gen(function* () {
     const pull = yield* Stream.toPull(session.events)
     let idleUntil: number | undefined
-    const waitForBackground = Effect.gen(function* () {
+    const nextEvents = Effect.gen(function* () {
       if (idleUntil === undefined) return yield* pull
-      // Time out the wait, not the read. The same stream carries the reply.
+      // A turn that restarted can end before the heartbeat brings its answers.
+      // Race the wait, not the read. The same stream carries the reply.
+      const deadline = idleUntil
       const reading = yield* Effect.forkChild(pull)
-      const events = yield* Effect.timeoutOption(
-        Fiber.join(reading),
-        Math.max(0, idleUntil - (yield* Clock.currentTimeMillis)),
+      const events = yield* Effect.raceFirst(
+        Effect.asSome(Fiber.join(reading)),
+        Effect.gen(function* () {
+          if (held.waiting) yield* Deferred.await(held.waiting.closed)
+          const remaining = deadline - (yield* Clock.currentTimeMillis)
+          if (remaining > 0) yield* Effect.sleep(remaining)
+          return Option.none()
+        }),
       )
       if (Option.isSome(events)) return events.value
       idleUntil = undefined
@@ -189,7 +201,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       return yield* Fiber.join(reading)
     })
     while (true) {
-      const events = yield* Pull.catchDone(waitForBackground, () => Effect.void)
+      const events = yield* Pull.catchDone(nextEvents, () => Effect.void)
       if (!events) return
       for (const event of events) {
         if (
@@ -200,11 +212,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           idleUntil = undefined
         if (event.type === 'turn_end') {
           if (event.reason !== 'end' || kept) return
-          if (lastAsked > held.lastClosed) continue
-          if (!adapter.capabilities.backgroundList || event.background.length)
+          if (askedThisTurn) {
+            askedThisTurn = false
+            continue
+          }
+          const background =
+            !adapter.capabilities.backgroundList || event.background.length > 0
+          if (background || held.waiting)
             idleUntil =
               (yield* Clock.currentTimeMillis) +
-              defaults.runner.backgroundIdleMs
+              (background ? defaults.runner.backgroundIdleMs : 0)
           else if (!(yield* remind)) return
         } else if (event.type === 'permission')
           yield* session.decidePermission(event.id, 'deny')
@@ -279,6 +296,11 @@ export const startRunner = Effect.fn('startRunner')(function* (
       for (const message of reply.steering) {
         if (message.lastQuestion !== undefined)
           one.lastClosed = Math.max(one.lastClosed, message.lastQuestion)
+      }
+      if (one.waiting && one.lastClosed >= one.waiting.question) {
+        const { closed } = one.waiting
+        delete one.waiting
+        yield* Deferred.succeed(closed, undefined)
       }
     }
   })
