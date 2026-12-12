@@ -44,6 +44,8 @@ export interface SteeringMessage {
   /** Its number within its run, the same each time that it comes. */
   readonly id: number
   readonly kind: 'answers' | 'comment' | 'redirect'
+  /** The newest question closed by this set of answers. */
+  readonly lastQuestion?: number
   readonly text: string
 }
 
@@ -223,7 +225,7 @@ const deliver = Effect.fnUntraced(function* (
   const rows = yield* tx.query(
     `update steering set handed_at = coalesce(handed_at, $2)
       where run = $1 and delivered_at is null and text <> ''
-     returning number, kind, text`,
+     returning number, kind, text, questions[cardinality(questions)] as last_question`,
     [run.id, time],
   )
   return rows
@@ -231,6 +233,9 @@ const deliver = Effect.fnUntraced(function* (
       (row): SteeringMessage => ({
         id: Number(row.number),
         kind: row.kind as SteeringMessage['kind'],
+        ...(row.kind === 'answers' && {
+          lastQuestion: Number(row.last_question),
+        }),
         text: String(row.text),
       }),
     )

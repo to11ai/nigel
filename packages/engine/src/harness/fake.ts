@@ -142,7 +142,10 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       if (options.cleanup) yield* Scope.addFinalizer(scope, options.cleanup)
 
       let emitted = false
+      let unprompted = false
       function emit(event: HarnessEvent) {
+        if (event.type === 'turn_end' && unprompted)
+          event = { ...event, unprompted: true }
         emitted = true
         Queue.offerUnsafe(events, event)
         Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
@@ -281,6 +284,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
             if (broken) return
             if (incoming !== 'finished') {
               if (running && options.injectMidTurn && 'message' in incoming) {
+                unprompted = false
                 messages.push(incoming.message)
                 keys.push(incoming.key)
                 joined.push(incoming.message)
@@ -296,6 +300,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
             if (running) continue
             const next = waiting.shift()
             if (!next) continue
+            unprompted = 'steps' in next
             if ('message' in next) {
               messages.push(next.message)
               keys.push(next.key)

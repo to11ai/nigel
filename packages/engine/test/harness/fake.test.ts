@@ -132,7 +132,12 @@ it.effect(
       yield* Fiber.join(reader)
       assert.deepStrictEqual(events.slice(3), [
         { type: 'message', text: 'checks passed' },
-        { type: 'turn_end', reason: 'end', background: ['watch'] },
+        {
+          type: 'turn_end',
+          reason: 'end',
+          background: ['watch'],
+          unprompted: true,
+        },
       ])
       assert.deepStrictEqual(fake.record[0]?.messages, ['go', 'more'])
     }),

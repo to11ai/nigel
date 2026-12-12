@@ -21,9 +21,9 @@ function defaultOf(what: string): string | undefined {
     ?.trim()
 }
 
-test('the local provider uses the warm period and signal delay of the table', () => {
-  expect(defaultOf('Warm period after a question')).toContain(
-    `${defaults.local.warmMs / 3_600_000} h with the \`local\` provider`,
+test('the runner and local provider use the warm periods of the table', () => {
+  expect(defaultOf('Warm period after a question')).toBe(
+    `${defaults.runner.warmMs / 60_000} min unless set, ${defaults.local.warmMs / 3_600_000} h with the \`local\` provider`,
   )
   expect(
     defaultOf('Wait between SIGTERM and SIGKILL for a local process group'),
@@ -173,6 +173,9 @@ test('the runner uses the places and intervals of the table', () => {
     `${defaults.runner.setupMs / 60000} min`,
   )
   const { places, heartbeatMs, claimMs, batchMs, batchEvents } = defaults.runner
+  expect(defaultOf('Wait for a harness to take a reminder')).toBe(
+    `${defaults.runner.reminderMs / 60_000} min`,
+  )
   expect(
     defaultOf(
       'Runs that a runner holds at the same time with the `local` provider',

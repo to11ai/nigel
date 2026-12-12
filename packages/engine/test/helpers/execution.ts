@@ -9,7 +9,7 @@ import { startRunner } from '../../src/runner/runner.ts'
 import { Secrets } from '../../src/runner/secrets.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import type { Batch } from '../../src/runs/append.ts'
-import type { Heartbeat } from '../../src/runs/heartbeat.ts'
+import type { Heartbeat, SteeringMessage } from '../../src/runs/heartbeat.ts'
 import {
   type CommandAnswer,
   fakeSandboxProvider,
@@ -18,8 +18,14 @@ import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
 
 export const runWithFakes = Effect.fnUntraced(function* (
-  steps: ReadonlyArray<Step>,
+  steps:
+    | ReadonlyArray<Step>
+    | Parameters<typeof fakeHarnessAdapter>[0]['script'],
   {
+    warmPeriod,
+    injectMidTurn,
+    secondSend,
+    ackDelay,
     places,
     answer,
     overrides,
@@ -30,6 +36,10 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ],
     ...options
   }: {
+    warmPeriod?: number | undefined
+    injectMidTurn?: boolean
+    secondSend?: Effect.Effect<'not_delivered'>
+    ackDelay?: number
     harness?: Partial<Parameters<typeof fakeHarnessAdapter>[0]>
     adapter?: (fake: HarnessAdapter) => HarnessAdapter
     provider?: (fake: SandboxProvider) => SandboxProvider
@@ -47,17 +57,19 @@ export const runWithFakes = Effect.fnUntraced(function* (
     name: 'claude-code',
     ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
-    script: () => steps,
+    injectMidTurn: injectMidTurn ?? false,
+    script: typeof steps === 'function' ? steps : () => steps,
     ...options.harness,
   })
   const provider = yield* fakeSandboxProvider({
     name: 'docker',
+    ...(warmPeriod !== undefined && { warmPeriod }),
     ...(options.sandboxCleanup && { cleanup: options.sandboxCleanup }),
     answer: ({ command }) => answer?.(command[2] ?? '') ?? {},
   })
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
-  const beats: (Heartbeat & { at: number })[] = []
+  const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
   yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
@@ -82,14 +94,40 @@ export const runWithFakes = Effect.fnUntraced(function* (
           }),
         heartbeat: (beat) =>
           Effect.gen(function* () {
-            beats.push({ ...beat, at: yield* Clock.currentTimeMillis })
-            return yield* form.heartbeat(beat)
+            const steering: SteeringMessage[] = []
+            beats.push({
+              ...beat,
+              at: yield* Clock.currentTimeMillis,
+              steering,
+            })
+            const replies = yield* form.heartbeat(beat)
+            for (const reply of replies)
+              if (reply.alive) steering.push(...reply.steering)
+            return replies
           }),
       }),
     ),
     Effect.provideService(
       HarnessAdapters,
-      yield* HarnessAdapters.fromList([options.adapter?.(adapter) ?? adapter]),
+      yield* HarnessAdapters.fromList([
+        options.adapter?.(adapter) ?? {
+          ...adapter,
+          start: (spec) =>
+            Effect.map(adapter.start(spec), (session) => {
+              let sends = 0
+              return {
+                ...session,
+                send: (text, key) => {
+                  if (++sends !== 2) return session.send(text, key)
+                  if (secondSend) return secondSend
+                  return Effect.tap(session.send(text, key), () =>
+                    ackDelay ? Effect.sleep(ackDelay) : Effect.void,
+                  )
+                },
+              }
+            }),
+        },
+      ]),
     ),
     Effect.provideService(
       SandboxProviders,
