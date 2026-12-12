@@ -18,10 +18,10 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 ## Ticket readiness
 
-`pnpm ready` reads open issues in the current repository through `gh`. `pnpm ready --json` prints the same report as one array. **Ready means available for consideration.** The command never approves, claims or starts work. It reads no comments and makes no model calls.
+`pnpm ready` reads open issues in the current repository through `gh`. `pnpm ready --json` prints the same report as one array. **Ready means available for consideration.** The command never approves, claims or starts work. It reads no comments and makes no model calls. Issue-body markers are optional hints for this report. Check the issue and discussion for decisions or stack requirements the report may have missed.
 
 - An issue with children or a `Parent spec` line is blocked even before the split or after every child closes. An assignee or an open PR that closes a ticket counts as a claim.
-- The ticket and its open parent each need `ready-for-agent` as their only [triage label](triage-labels.md). Missing or conflicting triage gives `unknown`, `wontfix` blocks work and other triage needs a human. A `Decision:` or `- [ ] Decision:` line or a heading `Decisions to settle`, `Open decisions` or `Outstanding decisions` on either issue needs a human. Remove the marker or check the box when settled. No label or prose proves approval.
+- The report looks for `ready-for-agent` as the only [triage label](triage-labels.md) on the ticket and its open parent. Missing or conflicting triage gives `unknown`, `wontfix` blocks work and other triage needs a human. A `Decision:` or `- [ ] Decision:` line or a heading `Decisions to settle`, `Open decisions` or `Outstanding decisions` on either issue gives `human`. A checked box does not trigger the marker. No label or prose proves approval.
 - Open native blockers on either issue block work. The default branch is the base unless the ticket declares `Stack base: #123` on its own line. That one blocker must have exactly one open closing PR with a live branch in this repository. Otherwise the base is unknown. The prerequisite still merges first.
 
 `pnpm ready --replay < pages.json` reads an array of recorded GraphQL responses instead of contacting GitHub. A cycle, repeated page, incomplete response (including more than 100 labels, blockers or closing PRs per issue) or failed query exits 1 with `unknown` and no candidates. Individual unknown tickets remain in a complete report, which exits 0.

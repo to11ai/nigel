@@ -44,6 +44,7 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 **Runs and leases**
 
 - Entering a stage queues a run. The run names an environment.
+- A runner names in `subAgents` the harness types qualified for native delegation. An omitted list qualifies none. At each claim, including after a give-back, the engine resolves the [agent's policy](definitions.md#definition-files) against this runner. A runner that cannot meet `required` skips the run without starting an attempt and leaves it queued. The agent's `run.spec` records the effective boolean `delegation` passed to the session. Earlier events can lack it. The runner refuses to start a session with delegation enabled if its adapter lacks `subAgents`.
 - **The files of the task (from 0.1).** Each claim gives the runner the list of files the task holds at that instant, for an action as for an agent, also on a later attempt or another entry of the stage that kept a file. Only the newest file of each path counts. Removing it brings no older file back. If a path in the thread breaks the rules of `add_artifact`, the claim fails before it builds a prompt or hands the runner a list. A file kept after the claim waits for the next claim. The runner puts the files in the folder named by `NIGEL_FILES` before `start`. A change there reaches no later attempt unless the stage keeps the file again. From 0.3 a stage with `reads` gets only files of stages it reads.
 - A runner announces which sandbox providers it has. It claims the queued run of the oldest task that it can execute. The ids of tasks sort by time.
   - A continuation therefore comes before the first run of a newer task: an answer, a raised budget and a stage that is entered again do not wait behind new work. The runner that holds the kept sandbox of a continuation has the first claim, and it reuses that sandbox whenever it claims the continuation.
@@ -70,7 +71,7 @@ The runner listens for sandbox loss before the first command. A loss reported wi
 | What happens | The run ends as | Tried again |
 | --- | --- | --- |
 | A named secret has no value | `secret_missing`, and a notice names the secret | no |
-| The runner has no adapter for the harness type, or the sandbox is not created | `could_not_run`, with a notice | yes |
+| The runner has no adapter for the harness type, cannot create the sandbox or cannot write a skill file | `could_not_run`, with a notice | yes |
 | `setup` or `start` fails, or runs too long | `setup_failed`, `setup_timeout` | no |
 | The start fails for the version, a required tool server, the protocol or the login | `harness_version`, `tool_server`, `harness_protocol`, `login`, with a notice | no |
 | The start gives `not_started` or `mode_not_confirmed`, or startup including the connection takes too long | `could_not_run`, with a notice that names both modes when they differ | yes |
@@ -82,7 +83,7 @@ The runner listens for sandbox loss before the first command. A loss reported wi
 | A turn stops with a fault, or as cancelled when the runner did not interrupt it | `harness_error` | no |
 | The process of the harness is gone, or the sandbox ended by itself | `could_not_run`, with a notice that says what broke | yes |
 | The stream, a send or a permission decision fails with `protocol` | `harness_protocol`, with a notice | no |
-| Two turns end without a result and without a question | `no_result` | no |
+| Two turns in a row end without a result and without a question | `no_result` | no |
 | The time limit of the run passes | `budget_time` | no |
 
 - **Silence.** Each event starts the [intervals](implementation.md#default-numbers) again. A tool call from its start to its completion or failure, and the wait for an engine tool's reply, count as work. The last reply or end starts a fresh interval. The runner gives one notice per stretch of silence. A stream that closes without a turn end or a typed fault counts as `harness_protocol`.

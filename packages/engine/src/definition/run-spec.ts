@@ -50,6 +50,7 @@ export interface HarnessSpec {
 /** What an agent run is given besides its environment and its variables. */
 export interface AgentGiven {
   readonly agent: string
+  readonly delegation: boolean
   /** The prompt that the engine built for the run. */
   readonly prompt: string
   /** The body of the agent file. */
@@ -152,10 +153,12 @@ export function agentGiven(
   stage: Pick<AgentStage, 'prompt' | 'result'>,
   skills: ReadonlyArray<Skill>,
   versions: ReadonlyArray<string> | undefined,
+  delegation: boolean,
 ): AgentGiven {
   const { type, model, auth } = agent.harness
   return {
     agent: name,
+    delegation,
     prompt: stage.prompt,
     instructions: agent.instructions,
     harness: {
@@ -323,6 +326,7 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
     return {
       kind: 'agent' as const,
       agent: spec.agent,
+      delegation: spec.delegation,
       harness: spec.harness,
       prompt: prompt.reference,
       ...files,

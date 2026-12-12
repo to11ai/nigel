@@ -36,6 +36,16 @@ export const AgentFile = Schema.Struct({
       }),
     ),
   }).annotate({ description: 'The harness that runs the agent.' }),
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      delegation: Schema.optionalKey(
+        Schema.Literals(['auto', 'off', 'required']).annotate({
+          description:
+            'Native delegation to sub-agents: auto, off or required.',
+        }),
+      ),
+    }).annotate({ description: 'The capabilities of the agent, as a map.' }),
+  ),
   environment: Text.annotate({
     description:
       'The name of the environment file that the runs of the agent use, as text.',
