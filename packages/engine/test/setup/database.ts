@@ -1,5 +1,5 @@
-// The server of the tests. Without NIGEL_TEST_DATABASE_URL every test run
-// starts its own embedded PostgreSQL and stops it at the end. Stopping it also
+// Without NIGEL_TEST_DATABASE_URL the database project starts its own
+// embedded PostgreSQL and stops it at the end. Stopping it also
 // removes its folder, because the server is not persistent.
 //
 // A server that NIGEL_TEST_DATABASE_URL names serves one run at a time.
