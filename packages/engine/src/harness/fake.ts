@@ -136,25 +136,31 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
 
       const wait = (duration: Duration.Input) =>
         Effect.provideService(Effect.sleep(duration), Clock.Clock, clock)
-      let broken: HarnessError | undefined
+      let turn = 0
+      let broken: Effect.Effect<never, HarnessError> | undefined
       let stuck = false
       let permission:
         | { id: string; reply: Deferred.Deferred<'allow' | 'deny'> }
         | undefined
       const play = Effect.fn('fake.play')(
-        function* (steps: Step[]): Effect.fn.Return<TurnEnd, HarnessError> {
+        function* (next: Work): Effect.fn.Return<TurnEnd, HarnessError> {
+          let steps: Step[]
+          if ('steps' in next) steps = next.steps
+          else {
+            steps = options.script(++turn, next.message, entry).toReversed()
+            Deferred.doneUnsafe(next.answer, Effect.succeed('next_turn'))
+          }
           while (true) {
             const step = steps.pop()
             if (!step)
               return { type: 'turn_end', reason: 'end', background: [] }
             switch (step.type) {
               case 'break':
-                broken = new HarnessError({
+                return yield* new HarnessError({
                   reason: step.reason,
                   message: `Fake adapter failed: ${step.reason}`,
                   cause: undefined,
                 })
-                return yield* broken
               case 'wait':
                 yield* wait(step.duration)
                 break
@@ -224,11 +230,12 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           Effect.sync(() => {
             permission = undefined
             if (Exit.isSuccess(exit)) emit(exit.value)
-            else if (broken) {
+            else if (!Exit.hasInterrupts(exit)) {
+              broken = Effect.failCause(exit.cause)
               Queue.failCauseUnsafe(events, exit.cause)
               for (const answer of answers.values())
-                Deferred.doneUnsafe(answer, Effect.fail(broken))
-            } else if (Exit.hasInterrupts(exit)) {
+                Deferred.doneUnsafe(answer, broken)
+            } else {
               emit({
                 type: 'turn_end',
                 reason: 'cancelled',
@@ -239,7 +246,6 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         ),
       )
 
-      let turn = 0
       let running: Fiber.Fiber<TurnEnd, HarnessError> | undefined
       yield* Effect.forkScoped(
         Effect.gen(function* () {
@@ -248,7 +254,6 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
             const active = running?.pollUnsafe() ? undefined : running
             if (active && !options.injectMidTurn) yield* Fiber.await(active)
             if (broken) return
-            let steps: Step[]
             if ('steps' in next) {
               // A restart waits for its turn without blocking messages that can join.
               if (active && options.injectMidTurn) {
@@ -260,7 +265,6 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 )
                 continue
               }
-              steps = next.steps
             } else {
               messages.push(next.message)
               keys.push(next.key)
@@ -269,10 +273,8 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 Deferred.doneUnsafe(next.answer, Effect.succeed('during_turn'))
                 continue
               }
-              steps = options.script(++turn, next.message, entry).toReversed()
-              Deferred.doneUnsafe(next.answer, Effect.succeed('next_turn'))
             }
-            running = yield* Effect.forkChild(play(steps), {
+            running = yield* Effect.forkChild(play(next), {
               startImmediately: true,
             })
           }
@@ -293,7 +295,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         }),
         interrupt: () =>
           Effect.suspend(() => {
-            if (broken) return Effect.fail(broken)
+            if (broken) return broken
             return running && !stuck ? Fiber.interrupt(running) : Effect.void
           }),
         decidePermission: (id, decision) =>

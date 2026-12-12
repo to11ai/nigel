@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Exit, Fiber, Scope, Stream } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber, Scope, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type {
@@ -22,6 +22,37 @@ const spec = Effect.gen(function* () {
   const sandbox = yield* provider.create({ id: 'session' })
   return { sandbox, instructions: 'Check', env: {}, tools }
 })
+
+it.effect(
+  'a thrown script assertion reaches the sender, queued and later sends and the reader',
+  () =>
+    Effect.gen(function* () {
+      const defect = new Error('unexpected turn')
+      const fake = yield* fakeHarnessAdapter({
+        script: () => {
+          throw defect
+        },
+      })
+      const session = yield* fake.start(yield* spec)
+      const first = yield* Effect.forkScoped(
+        Effect.exit(session.send('go', 'a')),
+        { startImmediately: true },
+      )
+      const queued = yield* Effect.forkScoped(
+        Effect.exit(session.send('more', 'b')),
+        { startImmediately: true },
+      )
+      for (const exit of [
+        yield* Fiber.join(first),
+        yield* Fiber.join(queued),
+        yield* Effect.exit(session.send('later', 'c')),
+        yield* Effect.exit(Stream.runDrain(session.events)),
+      ]) {
+        if (exit._tag === 'Success') assert.fail('expected the script defect')
+        assert.strictEqual(Cause.squash(exit.cause), defect)
+      }
+    }),
+)
 
 it.effect(
   'an error stop leaves the stream open but a broken adapter fails it and pending calls',
