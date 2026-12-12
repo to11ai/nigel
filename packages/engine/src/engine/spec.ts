@@ -4,6 +4,7 @@
 
 import { Effect, Result } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import { pathFault } from '../definition/file-path.ts'
 import type { Project } from '../definition/project.ts'
 import {
   agentGiven,
@@ -120,6 +121,16 @@ export const buildSpec = Effect.fnUntraced(function* (
     trust: row.trust as Trust,
     event: { position: Number(row.position), cursor: String(row.cursor) },
   }))
+  // Why check at claim: an event already in the thread may have bypassed
+  // the tool that checks paths. Neither the prompt nor the runner can use it.
+  for (const { file, event } of files) {
+    const fault = pathFault(file.path)
+    if (fault !== undefined) {
+      return yield* Effect.die(
+        new Error(`invalid file path at ${event.cursor}: ${fault.message}`),
+      )
+    }
+  }
   let keys: RunStageKeys
   let events: ReadonlyArray<string>
   let environmentName: string

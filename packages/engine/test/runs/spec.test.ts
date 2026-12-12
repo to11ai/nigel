@@ -13,7 +13,12 @@ import { eventTypes } from '../../src/store/event-types.ts'
 import { isObject } from '../../src/store/structure.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
-import { newTask, queuedRun, withProcess } from '../helpers/engine.ts'
+import {
+  applyProcess,
+  newTask,
+  queuedRun,
+  withProcess,
+} from '../helpers/engine.ts'
 import { claim, claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -284,6 +289,46 @@ describe('the spec of a run', () => {
               { name: 'NIGEL_TASK_ID', value: task, trust: person },
             ],
           })
+        }),
+      ),
+  )
+})
+
+describe('a file already in the thread', () => {
+  it.effect.each([
+    {
+      kind: 'action',
+      stage: 'run: check\n      environment: docker-node',
+      path: '../report.pdf',
+    },
+    {
+      kind: 'agent',
+      stage: 'agent: planner\n      prompt: Plan.',
+      path: 'out/report\n.pdf',
+    },
+  ])(
+    'prevents an unsafe path from reaching an $kind claim',
+    ({ stage, path }) =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            `process:\n  start: check\n  stages:\n    check:\n      ${stage}\n`,
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* withTask(id, ({ append }) =>
+            append({
+              type: 'artifact.added',
+              actor: engine,
+              payload: {
+                path,
+                digest: 'a'.repeat(64),
+                size: 1,
+                stage: 'check',
+              },
+            }),
+          )
+          assert.isUndefined(yield* claim())
+          assert.deepStrictEqual(yield* eventsOfType(id, 'run.spec'), [])
         }),
       ),
   )
