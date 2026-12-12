@@ -30,6 +30,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     answer,
     overrides,
     cleanup,
+    connected,
     secrets = [
       ['GITHUB_TOKEN', 'setup-value'],
       ['ANTHROPIC_API_KEY', 'auth-value'],
@@ -141,25 +142,15 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
     Effect.provideService(
       ToolServer,
-      options.connected
+      connected
         ? {
             open: (call) =>
-              Effect.succeed({
-                call,
-                connected: options.connected ?? Effect.void,
-                address: '',
-                token: '',
-                tools: [],
-              }),
+              Effect.map(ToolServer.inProcess.open(call), (handle) => ({
+                ...handle,
+                connected,
+              })),
           }
-        : ToolServer.inProcess([
-            {
-              name: 'submit_result',
-              description: 'Submit',
-              inputSchema: { type: 'object' },
-            },
-            { name: 'post_update', description: 'Update', inputSchema: {} },
-          ]),
+        : ToolServer.inProcess,
     ),
   )
   return {
