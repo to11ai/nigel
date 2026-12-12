@@ -56,8 +56,6 @@ for (const folder of ['custom', undefined]) {
           const { id } = yield* createTask(newTask(project))
           const { sessions, sandboxes } = yield* runWithFakes(
             [submit],
-            1,
-            undefined,
             folder ? { skillsFolder: folder } : {},
           )
           yield* untilTask(id, (t) => t.state === 'finished')
@@ -182,8 +180,6 @@ it.effect('a trailing notice leaves the original idle deadline in place', () =>
           { type: 'notice', text: 'Usage recorded.' },
           { type: 'hang' },
         ],
-        1,
-        undefined,
         { injectMidTurn: true },
       )
       yield* untilTask(id, () => sessions[0]?.messages.length === 1)
@@ -234,8 +230,6 @@ for (const backgroundList of [true, false]) {
               { type: 'say', text: 'Build finished.' },
               submit,
             ],
-            1,
-            undefined,
             { backgroundList },
           )
           yield* untilTask(id, (t) => t.state === 'finished')
@@ -271,16 +265,17 @@ for (const delayed of [false, true]) {
                     { type: 'say', text: 'Build finished.' },
                   ]
                 : [],
-            1,
-            delayed
-              ? {
-                  heartbeat: (input) =>
-                    Effect.andThen(
-                      Deferred.await(release),
-                      form.heartbeat(input),
-                    ),
-                }
-              : {},
+            {
+              overrides: delayed
+                ? {
+                    heartbeat: (input) =>
+                      Effect.andThen(
+                        Deferred.await(release),
+                        form.heartbeat(input),
+                      ),
+                  }
+                : {},
+            },
           )
           yield* untilTask(id, (t) => t.state === 'waiting')
           yield* answerQuestion({
@@ -328,10 +323,11 @@ it.effect('a delayed answer cannot close a newer question', () =>
           { type: 'idle', background: [], after: 1000 },
           submit,
         ],
-        1,
         {
-          heartbeat: (input) =>
-            Effect.andThen(Deferred.await(release), form.heartbeat(input)),
+          overrides: {
+            heartbeat: (input) =>
+              Effect.andThen(Deferred.await(release), form.heartbeat(input)),
+          },
         },
       )
       yield* untilTask(id, (t) => t.state === 'waiting')
@@ -371,6 +367,160 @@ it.effect('an open question takes precedence over a reminder', () =>
 )
 
 it.effect(
+  'setup, start and the harness get only their own variables and mask the whole attempt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles({
+          ...withProcess(yield* fixtureFiles, plan),
+          'agents/planner.md': `---
+harness: { type: claude-code, auth: AUTH }
+environment: docker-node
+secrets: [ACCESS]
+---
+Plan.`,
+          'environments/docker-node.yaml': `sandbox: docker
+env: { PATH: /tools, HOME: /ignored, TMPDIR: /ignored, ACCESS: public }
+secrets: [INSTALL]
+setup: [prepare, install]
+start: [fetch, checkout]`,
+        })
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes, sessions, beats } = yield* runWithFakes(
+          [{ type: 'say', text: 'setup-value agent-value auth-value' }, submit],
+          {
+            secrets: [
+              ['INSTALL', 'setup-value'],
+              ['ACCESS', 'agent-value'],
+              ['AUTH', 'auth-value'],
+            ],
+            answer: (command) =>
+              command === 'install'
+                ? { stdout: ['setup-', 'value'] }
+                : command === 'checkout'
+                  ? { takes: 3000, stderr: [new Uint8Array([255, 0])] }
+                  : {},
+          },
+        )
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        const root = `/fake/${run}-1`
+        const key = sessions[0]?.env.NIGEL_IDEMPOTENCY_KEY
+        assert.isDefined(key)
+        const base = {
+          PATH: '/tools',
+          LANG: 'C',
+          TERM: 'dumb',
+          HOME: `${root}/home`,
+          TMPDIR: `${root}/temp`,
+          ACCESS: 'public',
+          NIGEL_PROJECT: project,
+          NIGEL_TASK_ID: id,
+          NIGEL_RUN_ID: run,
+          NIGEL_STAGE: 'plan',
+          NIGEL_ATTEMPT: '1',
+          NIGEL_IDEMPOTENCY_KEY: key,
+        }
+        assert.deepStrictEqual(
+          sandboxes[0]?.commands,
+          ['prepare', 'install', 'fetch', 'checkout'].map((command, i) => ({
+            command: ['/bin/sh', '-c', command],
+            env: i < 2 ? { ...base, INSTALL: 'setup-value' } : base,
+            cwd: `${root}/workspace`,
+            input: [],
+          })),
+        )
+        assert.deepStrictEqual(sessions[0]?.env, {
+          ...base,
+          ACCESS: 'agent-value',
+          AUTH: 'auth-value',
+        })
+        assert.isAtLeast(beats.length, 2)
+        assert.strictEqual(beats[1]?.attempts[0]?.activeMs, 0)
+        assert.isBelow(task.runs[run]?.activeMs ?? Infinity, 3000)
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(
+          events.filter((e) => e.type === 'setup.output').map((e) => e.payload),
+          [
+            { command: 'install', phase: 'setup', stream: 'out', text: '***' },
+            {
+              command: 'checkout',
+              phase: 'start',
+              stream: 'error',
+              text: '��',
+            },
+          ],
+        )
+        assert.deepStrictEqual(
+          events.find((e) => e.type === 'agent.message')?.payload,
+          { text: '*** *** ***' },
+        )
+      }),
+    ),
+)
+
+for (const end of [
+  { kind: 'exited', code: 17 },
+  { kind: 'signaled', signal: 'SIGTERM' },
+  { kind: 'not_started', detail: 'No shell' },
+] as const) {
+  it.effect(
+    `a failed command stops preparation before the session: ${end.kind}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(plan)
+          const { id } = yield* createTask(newTask(project))
+          const run = yield* queuedRun(id)
+          const { sessions, sandboxes } = yield* runWithFakes([], {
+            answer: () => ({ end, stderr: 'failure' }),
+          })
+          const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+          assert.strictEqual(task.runs[run]?.state, 'failed')
+          const events = yield* eventsOf(id)
+          assert.deepInclude(
+            events.find((e) => e.type === 'run.ended')?.payload,
+            { reason: 'setup_failed', active_ms: 0 },
+          )
+          assert.deepInclude(
+            events.find((e) => e.type === 'setup.output')?.payload,
+            { text: 'failure' },
+          )
+          assert.lengthOf(sandboxes[0]?.commands ?? [], 1)
+          assert.isEmpty(sessions)
+        }),
+      ),
+  )
+}
+
+it.effect(
+  'a start command still running after thirty minutes ends the attempt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions, sandboxes } = yield* runWithFakes([], {
+          answer: (command) =>
+            command === 'git fetch origin' ? { takes: '31 minutes' } : {},
+        })
+        yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
+        yield* TestClock.adjust('30 minutes')
+        const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+        assert.strictEqual(task.runs[run]?.state, 'failed')
+        assert.deepInclude(
+          (yield* eventsOf(id)).find((e) => e.type === 'run.ended')?.payload,
+          { reason: 'setup_timeout', active_ms: 0 },
+        )
+        assert.isTrue(sandboxes[0]?.ended)
+        assert.lengthOf(sandboxes[0]?.commands ?? [], 3)
+        assert.isEmpty(sessions)
+      }),
+    ),
+)
+
+it.effect(
   'a refused tool call fails toward the adapter and frees the place before another heartbeat',
   () =>
     withStore(() =>
@@ -380,10 +530,7 @@ it.effect(
         const run = yield* queuedRun(id)
         const { sessions, sandboxes } = yield* runWithFakes(
           [{ type: 'wait', duration: 1500 }, submit],
-          1,
-          {
-            heartbeat: () => Effect.never,
-          },
+          { places: 1, overrides: { heartbeat: () => Effect.never } },
         )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* cancelTask({ task: id, writer: 'person', actor: alice })
@@ -402,6 +549,33 @@ it.effect(
 )
 
 it.effect(
+  'a missing auth secret fails before sandbox creation without a retry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes } = yield* runWithFakes([], {
+          secrets: [['GITHUB_TOKEN', 'setup-value']],
+        })
+        const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+        assert.deepInclude(task.runs[run], { state: 'failed', attempt: 1 })
+        const events = yield* eventsOf(id)
+        assert.deepInclude(
+          events.find((e) => e.type === 'run.ended')?.payload,
+          { reason: 'secret_missing', active_ms: 0 },
+        )
+        assert.deepStrictEqual(
+          events.find((e) => e.type === 'harness.notice')?.payload,
+          { text: 'Missing secret: ANTHROPIC_API_KEY' },
+        )
+        assert.isEmpty(sandboxes)
+      }),
+    ),
+)
+
+it.effect(
   'a lost end reply keeps the first outcome and confirms without charging the retry delay',
   () =>
     withStore(() =>
@@ -415,16 +589,18 @@ it.effect(
         const confirmations: AttemptOver[] = []
         const { sessions, sandboxes } = yield* runWithFakes(
           [{ type: 'wait', duration: 1200 }, submit],
-          1,
           {
-            ...form,
-            confirm: (input) =>
-              Effect.tap(form.confirm(input), (reply) =>
-                Effect.sync(() => {
-                  assert.isFalse(reply.held)
-                  confirmations.push(input)
-                }),
-              ),
+            places: 1,
+            overrides: {
+              ...form,
+              confirm: (input) =>
+                Effect.tap(form.confirm(input), (reply) =>
+                  Effect.sync(() => {
+                    assert.isFalse(reply.held)
+                    confirmations.push(input)
+                  }),
+                ),
+            },
           },
         )
         const task = yield* untilTask(id, () => confirmations.length > 0)
@@ -457,20 +633,22 @@ it.effect(
         const logs: unknown[] = []
         const { sessions, sandboxes } = yield* runWithFakes(
           [{ type: 'hang' }],
-          1,
           {
-            claim: (input) =>
-              replies.length ? Effect.succeed(undefined) : form.claim(input),
-            heartbeat: (input) =>
-              Effect.andThen(Deferred.await(online), form.heartbeat(input)),
-            confirm: (input) =>
-              Effect.tap(form.confirm(input), (reply) =>
-                Effect.sync(() => {
-                  replies.push(reply.held)
-                }),
-              ),
+            places: 1,
+            overrides: {
+              claim: (input) =>
+                replies.length ? Effect.succeed(undefined) : form.claim(input),
+              heartbeat: (input) =>
+                Effect.andThen(Deferred.await(online), form.heartbeat(input)),
+              confirm: (input) =>
+                Effect.tap(form.confirm(input), (reply) =>
+                  Effect.sync(() => {
+                    replies.push(reply.held)
+                  }),
+                ),
+            },
+            cleanup: Effect.sleep(16_000),
           },
-          { cleanup: Effect.sleep(16_000) },
         ).pipe(
           Effect.provide(
             Logger.layer([
@@ -519,8 +697,7 @@ it.effect(
             { type: 'say', text: 'obsolete' },
             { type: 'hang' },
           ],
-          1,
-          { heartbeat: () => Effect.never },
+          { places: 1, overrides: { heartbeat: () => Effect.never } },
         )
         yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting')
         yield* moveTask({
@@ -565,7 +742,7 @@ it.effect(
         const run = yield* queuedRun(id)
         const { sessions, sandboxes } = yield* runWithFakes(
           [submit, { type: 'hang' }],
-          1,
+          { places: 1 },
         )
         yield* untilTask(id, (t) => t.runs[run]?.result != null)
         const next = yield* createTask(newTask(project))
@@ -646,7 +823,7 @@ it.effect(
                 submit,
                 { type: 'wait', duration: 3000 },
               ],
-              2,
+              { places: 2 },
             )
             yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
             assert.strictEqual(
