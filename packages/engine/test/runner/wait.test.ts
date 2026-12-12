@@ -150,6 +150,38 @@ it.effect.each(['answer', 'reminder'])(
     ),
 )
 
+it.effect(
+  'a late receipt cannot pause a new turn that asks while it is working',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking('3s')
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [ask]
+              : [
+                  { type: 'idle', background: ['build'], after: 100 },
+                  ask,
+                  { type: 'wait', duration: 6000 },
+                ],
+          { ackDelay: 4000 },
+        )
+        yield* waiting
+        yield* answer
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        const start = yield* Clock.currentTimeMillis
+        yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
+        assert.isBelow((yield* Clock.currentTimeMillis) - start, 3000)
+        yield* TestClock.adjust(4500)
+        assert.isFalse(sessions[0]?.ended)
+        const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+        assert.isAtLeast(end.runs[run]?.activeMs ?? 0, 6000)
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      }),
+    ),
+)
+
 it.effect.each(['silent', 'visible'])(
   'a %s self-start that asks again waits for both answers',
   (mode) =>
@@ -524,6 +556,34 @@ it.effect(
             }),
           )
         }
+      }),
+    ),
+)
+
+it.effect(
+  'each one-millisecond renewal costs a millisecond on both the task and the run',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking('3s')
+        const { beats } = yield* runWithFakes([
+          ask,
+          { type: 'idle', background: ['build'], after: 2000 },
+          { type: 'say', text: 'Built.' },
+          { type: 'wait', duration: 1 },
+          { type: 'idle', background: ['test'], after: 2000 },
+          { type: 'say', text: 'Tested.' },
+          { type: 'wait', duration: 1 },
+          { type: 'idle', background: ['empty'], after: 2000 },
+        ])
+        const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+        const initial = beats[0]?.attempts[0]?.activeMs ?? -1
+        assert.strictEqual(end.runs[run]?.activeMs, initial + 2)
+        assert.strictEqual(end.activeMs, initial + 2)
+        assert.deepEqual(
+          [...new Set(beats.map((b) => b.attempts[0]?.activeMs))],
+          [initial, initial + 1, initial + 2],
+        )
       }),
     ),
 )

@@ -367,8 +367,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const waits = yield* Queue.sliding<number>(1)
       let activeAtWait: number | undefined
       let warmUntil = 0
-      let receipt: Deferred.Deferred<void> | undefined
-      let answering: number | undefined
+      let delivery:
+        | {
+            question: number
+            ended: Deferred.Deferred<void>
+            received: Deferred.Deferred<void>
+          }
+        | undefined
       const expiry = Effect.gen(function* () {
         while (true) {
           const start = yield* Queue.take(waits)
@@ -383,7 +388,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           yield* Queue.take(held.wake)
           if (reminder === 'due') {
             if (asked || kept) continue
-            receipt = yield* Deferred.make<void>()
             const way = yield* send(resultReminder(spec.result)).pipe(
               Effect.timeoutOrElse({
                 duration: defaults.runner.reminderMs,
@@ -401,14 +405,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               reminder = 'sent'
               yield* clock.sent
             }
-            yield* Deferred.succeed(receipt, undefined)
-            receipt = undefined
             continue
           }
           const answers = held.answers
           const last = answers.at(-1)
           if (
             held.idle === undefined ||
+            asked === undefined ||
             !last ||
             last.id <= held.sent ||
             last.lastQuestion !== asked
@@ -418,12 +421,22 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           // A silent turn may be ahead of the answers in the session's queue.
           // Its end still belongs to the wait, not to the answer turn.
           held.sent = last.id
-          answering = asked
-          receipt = yield* Deferred.make<void>()
-          const way = yield* send(answers.map((m) => m.text).join('\n\n'))
+          delivery = {
+            question: asked,
+            ended: yield* Deferred.make<void>(),
+            received: yield* Deferred.make<void>(),
+          }
+          const way = yield* Effect.raceFirst(
+            send(answers.map((m) => m.text).join('\n\n')),
+            Deferred.await(delivery.ended).pipe(
+              Effect.andThen(Effect.sleep(defaults.runner.reminderMs)),
+              Effect.as('missing' as const),
+            ),
+          )
+          if (way === 'missing') return failed('could_not_run')
           if (way !== 'not_delivered') {
             const now = yield* Clock.currentTimeMillis
-            if (asked === answering) {
+            if (asked === delivery.question) {
               if (held.idle !== undefined) yield* clock.sent
               resume(now)
               asked = undefined
@@ -431,9 +444,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             }
             for (const { id } of answers) held.confirmed.push({ id, way })
           }
-          yield* Deferred.succeed(receipt, undefined)
-          receipt = undefined
-          answering = undefined
+          yield* Deferred.succeed(delivery.received, undefined)
+          delivery = undefined
         }
       })
       const turn = Stream.runForEachWhile(session.events, (event) =>
@@ -446,25 +458,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           resume(now)
           if (event.type === 'turn_end') {
             clock.idle()
-            // A short turn can finish before the sender observes acceptance.
-            // A self-start with no message can end ahead of the queued send.
-            if (
-              receipt &&
-              !event.unprompted &&
-              (!asked || asked === answering)
-            ) {
-              const received = yield* Deferred.await(receipt).pipe(
-                Effect.as(true),
-                Effect.timeoutOrElse({
-                  duration: defaults.runner.reminderMs,
-                  orElse: () => Effect.succeed(false),
-                }),
-              )
-              if (!received) {
-                reason = 'could_not_run'
-                return false
+            // A prompted end proves the answer arrived. Only a terminal end
+            // waits for its delivery method; a restart may already be working.
+            if (delivery && !event.unprompted) {
+              const { question, ended, received } = delivery
+              if (asked === question) {
+                asked = undefined
+                activeAtWait = undefined
               }
-              clock.idle()
+              yield* Deferred.succeed(ended, undefined)
+              if (kept || event.reason !== 'end')
+                yield* Deferred.await(received)
             }
             if (kept || event.reason !== 'end') {
               reason =
@@ -480,7 +484,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 activeAtWait = active
                 warmUntil = now + warmMs
               }
-            } else if (reminder === 'sent' && !event.unprompted) {
+            } else if (reminder && !event.unprompted) {
               reason = 'no_result'
               return false
             } else if (!reminder) {
