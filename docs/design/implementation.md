@@ -482,6 +482,7 @@ nigel is built with nigel, so it restarts on new code while tasks are open. A ta
 
 - **The groups of tests and their variables** are described here.
   - `pnpm check` runs `turbo run typecheck lint test` (see [AGENTS.md](../../AGENTS.md#tests)). Continuous integration runs it on every pull request and on every push to `main`.
+  - `pnpm --filter @nigel/engine test test/guards` runs the source guards without starting or connecting to PostgreSQL. Use `--project pure` in place of `test/guards` for all files that need no database. [The Vitest configuration](../../packages/engine/vitest.config.ts) gives every other test file to the `database` project. A file with both kinds of test belongs there. A run that selects files from both projects starts the shared server once.
   - `pnpm test:live` runs the tests under `test/live`, which need a model or a login.
   - `pnpm test:crash` runs the tests that inject faults (see below).
   - `NIGEL_TEST_DATABASE_URL` names a PostgreSQL server of the contributor in place of the embedded test server. The address logs in as the owner role, and such a server serves one run at a time. An empty value starts the embedded server.
