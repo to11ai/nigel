@@ -288,6 +288,7 @@ describe('each value of a secret is masked in each of its forms', () => {
     expect(sessionCompacted(masker, `kept ${secret}`).payload).toEqual({
       summary: 'kept ***',
     })
+    expect(sessionCompacted(masker).payload).toStrictEqual({})
     expect(
       harnessNotice(masker, `saw ${secret}`).map((e) => e.payload),
     ).toEqual([{ text: 'saw ***' }])

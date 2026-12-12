@@ -14,8 +14,7 @@
     }
   },
   "required": [
-    "attempt",
-    "summary"
+    "attempt"
   ],
   "additionalProperties": false
 }
