@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { type TestContext, test } from 'node:test'
+
+function checkout(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), 'check-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  writeFileSync(
+    join(cwd, 'pnpm-lock.yaml'),
+    "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+  )
+  const { packageManager, scripts } = JSON.parse(
+    readFileSync('package.json', 'utf8'),
+  )
+  writeFileSync(
+    join(cwd, 'package.json'),
+    JSON.stringify({
+      name: 'api',
+      packageManager,
+      scripts: { check: scripts.check, lint: 'node lint.js' },
+    }),
+  )
+  writeFileSync(
+    join(cwd, 'turbo.json'),
+    JSON.stringify({ tasks: { lint: {}, test: {}, typecheck: {} } }),
+  )
+  writeFileSync(join(cwd, '.gitignore'), 'node_modules/\n.turbo/\n')
+  writeFileSync(join(cwd, 'lint.js'), `console.log('full evidence')`)
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  git('add', '.')
+  git(
+    '-c',
+    'user.name=alice',
+    '-c',
+    'user.email=alice@example.org',
+    'commit',
+    '-qm',
+    'fixture',
+  )
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [resolve('scripts/check-report.ts'), ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${resolve('node_modules/.bin')}:${process.env.PATH}`,
+      },
+    })
+  return { cwd, run, revision: git('rev-parse', 'HEAD') }
+}
+
+test('a passing check gives both readers the same revision, verdict and local evidence', (t) => {
+  const { cwd, run, revision } = checkout(t)
+  const result = run('--json')
+  assert.equal(result.status, 0, result.stderr + result.stdout)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.status, 'passed')
+  assert.equal(row.revision, revision)
+  assert.equal(row.reproducer, 'pnpm check')
+  assert.ok(row.durationMs >= 0)
+  assert.match(readFileSync(join(cwd, row.evidence), 'utf8'), /full evidence/)
+  const human = run()
+  assert.equal(human.status, 0, human.stdout)
+  for (const field of [
+    revision,
+    'passed',
+    row.rule,
+    'pnpm check',
+    '.turbo/',
+    'ms',
+  ])
+    assert.ok(human.stdout.includes(field), human.stdout)
+  assert.doesNotMatch(human.stdout, /full evidence/)
+})
+
+test('a failing check points to one diagnostic and retains the rest', (t) => {
+  const { cwd, run, revision } = checkout(t)
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `console.error('src/api.ts:8:2 lint/style/noVar ━━━')
+console.error('  × Use let instead.')
+console.error('more evidence')
+process.exitCode = 1`,
+  )
+  const result = run('--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(
+    row.status,
+    'failed',
+    result.stdout + readFileSync(join(cwd, row.evidence), 'utf8'),
+  )
+  assert.equal(row.revision, `${revision}-dirty`)
+  assert.equal(row.rule, 'lint/style/noVar')
+  assert.equal(row.location, 'src/api.ts:8:2')
+  assert.match(row.observed, /Use let instead/)
+  assert.match(readFileSync(join(cwd, row.evidence), 'utf8'), /more evidence/)
+  const human = run()
+  assert.equal(human.status, 1)
+  for (const field of [
+    row.status,
+    row.rule,
+    row.location,
+    row.observed,
+    row.reproducer,
+  ])
+    assert.ok(human.stdout.includes(field), human.stdout)
+  assert.doesNotMatch(human.stdout, /more evidence/)
+})
+
+test('only an explicitly optional empty selection is not applicable', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(join(cwd, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n')
+  const filter = '--filter=absent*'
+  for (const optional of [false, true]) {
+    const result = run('--json', filter, ...(optional ? ['--optional'] : []))
+    const row = JSON.parse(result.stdout)
+    assert.equal(
+      row.status,
+      optional ? 'not_applicable' : 'incomplete',
+      result.stdout,
+    )
+    assert.equal(result.status, 1)
+    assert.match(row.reproducer, /absent/)
+    assert.match(row.observed, /no tasks/i)
+  }
+})
+
+test('an interrupted task cannot pass or count as a rule violation', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(join(cwd, 'lint.js'), `process.exit(130)`)
+  const result = run('--json')
+  assert.equal(result.status, 1)
+  assert.equal(JSON.parse(result.stdout).status, 'incomplete', result.stdout)
+})
+
+test('a broken Turbo configuration reports an infrastructure error', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(join(cwd, 'turbo.json'), '{')
+  const result = run('--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.status, 'infrastructure_error')
+  assert.match(row.observed, /turbo.json/)
+})
+
+test('a test failure names the failed file even when another file passed first', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `console.log('✓ test/first.test.ts (2 tests)')
+console.log('× keeps the original result')
+console.error('FAIL  |pure| test/second.test.ts > keeps the original result')
+process.exitCode = 1`,
+  )
+  const row = JSON.parse(run('--json').stdout)
+  assert.equal(row.location, 'test/second.test.ts')
+  assert.match(row.observed, /keeps the original result/)
+})
