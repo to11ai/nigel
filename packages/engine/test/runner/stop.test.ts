@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { Database } from '../../src/store/database.ts'
 import {
@@ -159,6 +160,60 @@ it.effect('stop gives back a run still waiting for its sandbox', () =>
       yield* Fiber.join(stopping)
     }),
   ),
+)
+
+it.effect(
+  'a late prompt failure cannot cut short the stop of a stuck turn',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* plan
+        const receipt = yield* Deferred.make<never, HarnessError>()
+        const { sessions, batches, stop } = yield* runWithFakes(
+          [{ type: 'say', text: 'Working.' }, { type: 'stuck' }],
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  send: (message, key) =>
+                    Effect.andThen(
+                      session.send(message, key),
+                      Deferred.await(receipt),
+                    ),
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, () =>
+          batches.some((batch) =>
+            batch.events.some((e) => e.type === 'agent.message'),
+          ),
+        )
+        const stopping = yield* Effect.forkChild(stop, {
+          startImmediately: true,
+        })
+        yield* TestClock.adjust(1000)
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        yield* Deferred.fail(
+          receipt,
+          new HarnessError({
+            reason: 'protocol',
+            message: 'Bad receipt.',
+            cause: undefined,
+          }),
+        )
+        yield* TestClock.adjust(13999)
+        assert.isFalse(sessions[0]?.ended)
+        yield* TestClock.adjust(1)
+        yield* Fiber.join(stopping)
+        assert.strictEqual(
+          (yield* foldTask(yield* Database, id)).runs[run]?.reason,
+          'interrupt_timeout',
+        )
+      }),
+    ),
 )
 
 for (const kept of [false, true])

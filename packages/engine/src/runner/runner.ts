@@ -968,9 +968,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
         return failed('budget_time')
       })
-      // A send receipt can arrive after the first event. Only a failed send ends the turn.
+      // A pending receipt says nothing about the end of a turn we interrupted.
       return yield* Effect.raceAllFirst([
-        Effect.andThen(prompt, Effect.never),
+        Effect.andThen(Effect.raceFirst(prompt, stop), Effect.never),
         runTurn,
         steer,
         expiry,
