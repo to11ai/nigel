@@ -163,7 +163,7 @@ function read(next: (cursor: string | null) => Page | undefined) {
         !issue.title
       )
         throw Error(`Incomplete issue #${issue.number}`)
-      issues.set(issue.number, issue)
+      issues.set(issue.number, { ...issue, body: markerText(issue.body) })
     }
     cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null
     if (pageInfo.hasNextPage) {
@@ -226,8 +226,12 @@ function triage(issue: Issue) {
     .filter((name) => triageLabels.has(name))
 }
 
+function markerText(body: string) {
+  return body.replace(/^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/gm, '')
+}
+
 function openDecision(issue: Issue) {
-  return /^(?:#+ (?:Decisions to settle|Open decisions|Outstanding decisions)\s*$|(?:- \[ \] )?Decision:)/im.test(
+  return /^(?:#+[ \t]+(?:Decisions to settle|Open decisions|Outstanding decisions)\s*$|(?:\[ \][ \t]+)?Decision:)/im.test(
     issue.body,
   )
 }
@@ -238,7 +242,7 @@ function openBlockers(issue: Issue) {
 
 function templateReferences(body: string, name: string) {
   let section = ''
-  let parent: string | undefined
+  const parents = new Set<string>()
   const blockers = new Set<string>()
   for (const line of body.split(/\r?\n/)) {
     const heading = /^#{1,6}\s+(.+)/.exec(line)
@@ -246,24 +250,30 @@ function templateReferences(body: string, name: string) {
       section = heading[1]?.trim().toLowerCase() ?? ''
       continue
     }
-    if (section !== 'parent' && section !== 'blocked by') continue
-    const match =
-      /^\s*(?:[-*+]\s+)?\[?(?:([\w.-]+\/[\w.-]+)#|#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i.exec(
-        line,
-      )
-    if (!match) continue
-    const repo = match[1] ?? match[2] ?? name
-    const ref = `${repo.toLowerCase() === name.toLowerCase() ? '' : repo}#${match[3]}`
-    if (section === 'parent') parent ??= ref
-    else blockers.add(ref)
+    const prefix = /^(?:(Part of)\b|Blocked by:)\s*/i.exec(line)
+    let kind = section
+    if (prefix) kind = prefix[1] ? 'parent' : 'blocked by'
+    if (kind !== 'parent' && kind !== 'blocked by') continue
+    for (const item of line.slice(prefix?.[0].length ?? 0).split(',')) {
+      const match =
+        /^\[?(?:([\w.-]+\/[\w.-]+)#|#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i.exec(
+          item.trim(),
+        )
+      if (!match) break
+      const repo = match[1] ?? match[2] ?? name
+      const ref = `${repo.toLowerCase() === name.toLowerCase() ? '' : repo}#${match[3]}`
+      if (kind === 'parent') parents.add(ref)
+      else blockers.add(ref)
+      if (match[0].length !== item.trim().length) break
+    }
   }
-  return { parent, blockers }
+  return { parents, blockers }
 }
 
 function* stackedClaims(body: string, name: string) {
   const closing =
-    /^(?:[-*] )?(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
-  for (const sentence of body.split(/[\r\n]|[.!?](?=\s)/)) {
+    /^(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
+  for (const sentence of markerText(body).split(/[\r\n]|[.!?](?=\s)/)) {
     // A comma can continue a declaration list, but cannot start one in prose.
     for (const item of sentence.split(/[,;]/)) {
       const text = item.trim()
@@ -296,19 +306,15 @@ function report({
       ...issue.closedByPullRequestsReferences.nodes,
     ])
     const template = templateReferences(issue.body, name)
-    const listed = /^Blocked by:[ \t]*#\d+(?:,[ \t]*#\d+)*/im.exec(issue.body)
-    for (const id of listed?.[0].match(/#\d+/g) ?? []) template.blockers.add(id)
     fallbackBlockers.set(
       issue.number,
       [...template.blockers].filter(
         (id) => !issue.blockedBy.nodes.some((b) => reference(b) === id),
       ),
     )
-    if (!issue.parent) {
-      const parent =
-        /^Part of (#\d+)\b/im.exec(issue.body)?.[1] ?? template.parent
-      if (parent) {
-        fallbackParents.set(issue.number, parent)
+    if (!issue.parent && template.parents.size) {
+      fallbackParents.set(issue.number, [...template.parents].join(', '))
+      for (const parent of template.parents) {
         if (parent.startsWith('#'))
           fallbackChildren.set(Number(parent.slice(1)), issue.number)
       }

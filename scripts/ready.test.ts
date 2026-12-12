@@ -149,7 +149,7 @@ test('triage cannot settle a decision, claim, missing parent or unsplit spec', (
       { ...ticket(5), labels: connection({ name: 'needs-info' }) },
       { ...ticket(6), body: 'Parent spec for the next release.' },
       { ...ticket(7), parent: { number: 99, repository } },
-      { ...ticket(8), body: '- [ ] Decision: choose a dependency' },
+      { ...ticket(8), body: '  - [ ] Decision: choose a dependency' },
       { ...ticket(9), blockedBy: connection(blocker(10, 'CLOSED')) },
     ]),
   ]
@@ -249,6 +249,7 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     ticket(5),
     ticket(6),
     ticket(7),
+    ticket(8),
   ])
   observation.data.repository.pullRequests = connection({
     number: 90,
@@ -260,6 +261,7 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     body: `Closes #1, resolves #4. Part of #3.
 This PR fixes #5. Closes https://github.com/acme/api/issues/6
 Fixes GH-7
++ Closes #8
 Fixes acme/web#3. Resolves https://github.com/acme/web/issues/3
 In a separate PR, fix #3. Out of scope; resolve #3 later.
 Does not fix #3. This PR does not yet fix #3.`,
@@ -275,6 +277,7 @@ Does not fix #3. This PR does not yet fix #3.`,
   assert.equal(rows[4].status, 'claimed')
   assert.equal(rows[5].status, 'claimed')
   assert.equal(rows[6].status, 'claimed')
+  assert.equal(rows[7].status, 'claimed')
   observation.data.repository.pullRequests.totalCount = 2
   assert.equal(run([observation]).status, 1)
 })
@@ -322,6 +325,16 @@ test('fallback relationships alone cannot establish availability', () => {
         ...ticket(10),
         body: '## Blocked by\n\nNone (can start immediately).\n## References\n- #1',
       },
+      { ...ticket(11), body: 'Part of #12\n## Parent\n1. #13\n2) #14' },
+      ticket(12),
+      ticket(13),
+      ticket(14),
+      {
+        ...ticket(15),
+        body: 'Blocked by: #6\nBlocked by: #7',
+        blockedBy: connection(blocker(6, 'CLOSED')),
+      },
+      { ...ticket(16), body: '## Blocked by\n1. #8' },
     ]),
   ])
   assert.equal(result.status, 0)
@@ -334,6 +347,11 @@ test('fallback relationships alone cannot establish availability', () => {
   assert.match(result.stdout, /#8 unknown: .*#7/)
   assert.match(result.stdout, /#9 unknown: unverified blockers #4/)
   assert.match(result.stdout, /#10 ready:/)
+  assert.match(result.stdout, /#11 unknown: .*#12, #13, #14/)
+  for (const id of [12, 13, 14])
+    assert.match(result.stdout, new RegExp(`#${id} unknown: .*#11`))
+  assert.match(result.stdout, /#15 unknown: unverified blockers #7/)
+  assert.match(result.stdout, /#16 unknown: unverified blockers #8/)
 })
 
 test('text keeps one printable line per issue while JSON preserves the original fields', () => {
