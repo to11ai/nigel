@@ -24,7 +24,7 @@ let evidence: string | null = null
 type Task = {
   taskId: string
   directory: string
-  execution?: { exitCode?: number }
+  execution?: { exitCode?: number | null }
 }
 
 function compact(text: string) {
@@ -191,7 +191,7 @@ async function check() {
   let failed: ReturnType<typeof diagnosis> | undefined
   for (const task of tasks) {
     const exit = task.execution?.exitCode
-    if (exit === undefined || interruptedExit(exit))
+    if (typeof exit !== 'number' || interruptedExit(exit))
       return {
         status: 'incomplete',
         observed: `${task.taskId} did not complete`,
