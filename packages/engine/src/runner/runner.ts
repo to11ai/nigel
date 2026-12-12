@@ -799,9 +799,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         while (true) {
           const first = sends === 0
           if (commentState === 'redirect') {
-            // Keep late calls fenced through the handoff. Read the latest
-            // offer and reserve the replacement without yielding after drain.
+            // Keep the send reservation while draining so a claim cannot
+            // take the place between the comment and its replacement.
             while (!clock.drained.isOpen()) yield* clock.drained.await
+            if (held.busy === 'send') delete held.busy
             commentState = undefined
           } else if (!first) yield* Queue.take(held.wake)
           if (expired) return yield* Effect.never
@@ -1029,12 +1030,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return failed('could_not_run')
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
+          if (commentState === 'redirect') continue
           // Warm expiry can close the attempt while the receipt is in flight.
           if (held.busy === 'send') delete held.busy
-          if (
-            commentState !== 'redirect' &&
-            (held.steering.length || reminder === 'due')
-          )
+          if (held.steering.length || reminder === 'due')
             yield* Queue.offer(held.wake, undefined)
         }
       })
