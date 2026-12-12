@@ -411,6 +411,42 @@ it.effect.each([true, false])(
     ),
 )
 
+it.effect.each([true, false])(
+  'an empty idle update releases the reminder only with a known list (list: %s)',
+  (backgroundList) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  {
+                    type: 'idle',
+                    background: backgroundList ? ['build'] : [],
+                    after: '3 minutes',
+                  },
+                  { type: 'idle', background: [] },
+                ]
+              : [submit],
+          { backgroundList },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('2 minutes')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* TestClock.adjust('1 minute')
+        if (!backgroundList) {
+          yield* TestClock.adjust('6 minutes')
+          assert.lengthOf(sessions[0]?.messages ?? [], 1)
+          yield* TestClock.adjust('1 minute')
+        }
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.include(sessions[0]?.messages[1] ?? '', 'submit_result')
+      }),
+    ),
+)
+
 it.effect(
   'a repeated idle snapshot cannot postpone the reminder of a second cycle',
   () =>
