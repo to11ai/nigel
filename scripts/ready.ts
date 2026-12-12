@@ -324,6 +324,10 @@ function report({ issues, base: defaultBase, name }: ReturnType<typeof read>) {
   })
 }
 
+function printLine(line: string) {
+  console.log(line.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' '))
+}
+
 const json = process.argv.includes('--json')
 try {
   const pages: Page[] | undefined = process.argv.includes('--replay')
@@ -336,13 +340,12 @@ try {
   if (json) console.log(JSON.stringify(rows))
   else
     for (const row of rows)
-      console.log(
+      printLine(
         `#${row.number} ${row.status}: ${row.reason}; base ${row.base ?? 'unknown'}${row.parent ? `; parent #${row.parent}` : ''} | ${row.title}`,
       )
 } catch (error) {
   const reason = error instanceof Error ? error.message : String(error)
-  console.log(
-    json ? JSON.stringify({ status: 'unknown', reason }) : `unknown: ${reason}`,
-  )
+  if (json) console.log(JSON.stringify({ status: 'unknown', reason }))
+  else printLine(`unknown: ${reason}`)
   process.exitCode = 1
 }

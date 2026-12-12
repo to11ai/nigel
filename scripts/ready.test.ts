@@ -251,3 +251,17 @@ test('an open blocker on the spec also holds its child', () => {
   ])
   assert.match(result.stdout, /#3 blocked: .*#2.*#1/)
 })
+
+test('text keeps one printable line per issue while JSON preserves the original fields', () => {
+  const title = 'Résumé\npart two\u001b\u2028end'
+  const observation = page([{ ...ticket(1), title }])
+  observation.data.repository.defaultBranchRef.name = 'topic\rbranch'
+  const pages = [observation]
+  const result = run(pages)
+  assert.equal(result.status, 0)
+  assert.match(
+    result.stdout,
+    /^#1 ready: .*; base topic branch \| Résumé part two {2}end\n$/,
+  )
+  assert.equal(JSON.parse(run(pages, '--json').stdout)[0].title, title)
+})
