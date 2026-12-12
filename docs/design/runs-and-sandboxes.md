@@ -65,6 +65,8 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 
 **How a fault ends an agent run.** The runner reads the reason that an adapter or a sandbox provider names, and never the text of a message. A run that is tried again is one that could not run (below).
 
+The runner listens for sandbox loss before the first command. A loss reported with a command or harness failure takes precedence. An `ended` error on spawn means the sandbox is gone. On a command pipe it can mean only that the pipe closed. The runner reads events while the first `send` waits for its receipt, so an early answer counts toward the first event deadline.
+
 | What happens | The run ends as | Tried again |
 | --- | --- | --- |
 | A named secret has no value | `secret_missing`, and a notice names the secret | no |

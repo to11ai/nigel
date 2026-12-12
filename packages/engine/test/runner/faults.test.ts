@@ -309,6 +309,68 @@ for (const reason of ['harness_gone', 'protocol'] as const)
       ),
     )
 
+it.effect(
+  'a setup spawn can report sandbox loss before the end notification',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { ended } = yield* queued
+        yield* runWithFakes([], {
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: () =>
+                  Effect.fail(
+                    new SandboxError({
+                      reason: 'ended',
+                      message: 'lost container',
+                      cause: undefined,
+                    }),
+                  ),
+              })),
+          }),
+        })
+        assert.match((yield* ended('could_not_run')).join(), /lost container/)
+      }),
+    ),
+)
+
+it.effect(
+  'sandbox loss takes precedence over a simultaneous startup failure',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { ended } = yield* queued
+        const lost = yield* Deferred.make<void>()
+        yield* runWithFakes([], {
+          harness: { failStart: { reason: 'protocol' } },
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.andThen(
+                Deferred.succeed(lost, undefined),
+                fake.start(spec),
+              ),
+          }),
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                ended: Effect.as(
+                  Effect.andThen(Deferred.await(lost), Effect.yieldNow),
+                  { reason: 'out_of_memory' as const },
+                ),
+              })),
+          }),
+        })
+        assert.match((yield* ended('could_not_run')).join(), /out_of_memory/)
+      }),
+    ),
+)
+
 for (const command of ['npm ci', 'git fetch origin'])
   it.effect(
     `sandbox loss during ${command} retries before the harness starts`,
@@ -407,6 +469,31 @@ for (const stalled of [true, false])
         }),
       ),
   )
+
+it.effect('a turn can answer before the send receipt arrives', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, ended } = yield* queued
+      const { sessions } = yield* runWithFakes(
+        [say, { type: 'stop', reason: 'quota' }],
+        {
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                send: (message, key) =>
+                  Effect.andThen(session.send(message, key), Effect.never),
+              })),
+          }),
+        },
+      )
+      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* TestClock.adjust('5 minutes')
+      yield* ended('quota')
+    }),
+  ),
+)
 
 it.effect(
   'the first send waits for HTTP and gets five fresh minutes for an event',

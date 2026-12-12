@@ -386,7 +386,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       const runTurn = Effect.gen(function* () {
-        yield* send
         yield* turn
         if (!reason)
           return yield* new HarnessError({
@@ -396,12 +395,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           })
         return failed(reason)
       })
-      return yield* Effect.raceFirst(runTurn, watch)
+      // A send receipt can arrive after the first event. Only a failed send ends the turn.
+      return yield* Effect.raceAllFirst([
+        Effect.andThen(send, Effect.never),
+        runTurn,
+        watch,
+      ])
     })
+    // Subscribe before spawning. Give an already signalled loss priority over
+    // the command exit or harness fault it caused.
     const result = yield* Effect.raceFirst(
-      drive,
       Effect.map(sandbox.ended, (end) => ({ state: 'lost' as const, end })),
-    ).pipe(Effect.catchTag('HarnessError', (error) => Effect.succeed(error)))
+      Effect.ensuring(drive, Effect.yieldNow),
+    ).pipe(
+      Effect.catchTag(['HarnessError', 'SandboxError'], (error) =>
+        Effect.succeed(error),
+      ),
+    )
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     yield* lock.withPermit(flush)
@@ -410,11 +420,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       yield* notice(
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
-    if ('_tag' in result)
+    if ('_tag' in result) {
+      if (result._tag === 'SandboxError')
+        return yield* fault(`Sandbox ended: ${result.message}`)
       return yield* fault(
         `Harness: ${result.message}`,
         result.reason === 'protocol' ? 'harness_protocol' : 'could_not_run',
       )
+    }
     if (result.state === 'lost')
       return yield* fault(
         `Sandbox ended: ${result.end.reason}. ${result.end.detail ?? ''}`,
