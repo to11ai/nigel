@@ -1,0 +1,166 @@
+import { Socket } from 'node:net'
+import { createInterface } from 'node:readline'
+import { PassThrough, type Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+import { Effect, Sink, Stream } from 'effect'
+import {
+  type GuardRequest,
+  type GuardResult,
+  startProcess,
+} from './process-guard.mjs'
+import { type Process, type ProcessEnd, SandboxError } from './types.ts'
+
+function pipeError(cause: unknown) {
+  return new SandboxError({
+    reason: 'ended',
+    message: 'The command pipe closed.',
+    cause,
+  })
+}
+
+function output(pipe: Readable) {
+  // Keep early bytes across a fast exit. A full buffer pauses the pipe,
+  // so callers drain both streams concurrently with waiting for the exit.
+  const buffer = new PassThrough()
+  buffer.on('error', () => {})
+  buffer.once('close', () => pipe.resume())
+  pipe.on('error', (error) => buffer.destroy(error))
+  pipe.once('close', () => buffer.end())
+  pipe.pipe(buffer)
+  return Stream.fromAsyncIterable<Uint8Array, SandboxError>(buffer, pipeError)
+}
+
+function groupExists(pid: number) {
+  try {
+    return process.kill(-pid, 0)
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return false
+    if (code === 'EPERM') return true
+    throw cause
+  }
+}
+
+export function guardedProcess(
+  command: readonly string[],
+  env: Readonly<Record<string, string>>,
+  cwd: string,
+  killDelayMs: number,
+): { handle: Process; stop: Effect.Effect<void> } {
+  const guard = fileURLToPath(new URL('./process-guard.mjs', import.meta.url))
+  let child: ReturnType<typeof startProcess>
+  try {
+    child = startProcess(
+      [process.execPath, guard],
+      {},
+      {
+        detached: true,
+        stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      },
+    )
+  } catch (cause) {
+    return {
+      handle: {
+        stdin: Sink.fail(pipeError(cause)),
+        stdout: Stream.empty,
+        stderr: Stream.empty,
+        end: Effect.succeed({ kind: 'not_started', detail: String(cause) }),
+      },
+      stop: Effect.void,
+    }
+  }
+  const result = Promise.withResolvers<GuardResult>()
+  const closed = Promise.withResolvers<void>()
+  child.once('error', (error) => {
+    result.resolve({ kind: 'not_started', detail: error.message })
+    closed.resolve()
+  })
+  const end: Effect.Effect<ProcessEnd> = Effect.promise(() => result.promise)
+  // Node can run out of descriptors before it creates any pipes.
+  const pipes = child.stdio ?? []
+  const [control, input, stdout, stderr] = pipes.slice(3)
+  if (
+    !(input instanceof Socket) ||
+    !(stdout instanceof Socket) ||
+    !(stderr instanceof Socket) ||
+    !(control instanceof Socket)
+  ) {
+    for (const pipe of pipes) pipe?.destroy()
+    // No request has left the runner. Only the newly spawned guard can
+    // exist, and a failed spawn without a pid reports its own error.
+    if (child.pid) {
+      result.resolve({ kind: 'not_started', detail: 'Incomplete guard pipes.' })
+      child.once('exit', () => closed.resolve())
+      child.kill('SIGKILL')
+    }
+    return {
+      handle: {
+        stdin: Sink.fail(pipeError(undefined)),
+        stdout: Stream.empty,
+        stderr: Stream.empty,
+        end,
+      },
+      stop: Effect.promise(() => closed.promise),
+    }
+  }
+  const pid = child.pid
+  // Readline detaches at EOF, before a pending write can emit EPIPE.
+  // The guard's exit still settles the result and the scope.
+  control.on('error', () => {})
+  const lines = createInterface({ input: control })
+  lines.on('error', () => {})
+  lines.once('line', (line) => result.resolve(JSON.parse(line)))
+  const drained = new Promise<void>((resolve) =>
+    control.once('close', () => resolve()),
+  )
+  child.once('exit', async (_code, signal) => {
+    await drained
+    result.resolve(
+      signal
+        ? { kind: 'signaled', signal }
+        : {
+            kind: 'not_started',
+            detail: 'The process guard exited without a result.',
+          },
+    )
+    closed.resolve()
+  })
+  const request: GuardRequest = { command, env, cwd, killDelayMs }
+  control.write(`${JSON.stringify(request)}\n`)
+  // A failed write reports the error to its callback and emits it as well.
+  input.on('error', () => {})
+  const write = (chunk: Uint8Array) =>
+    Effect.callback<void, SandboxError>((resume) => {
+      input.write(chunk, (error) =>
+        resume(error ? Effect.fail(pipeError(error)) : Effect.void),
+      )
+    })
+  const stdin = Sink.forEach(write).pipe(
+    Sink.ensuring(Effect.sync(() => input.end())),
+  )
+  const handle = {
+    stdin,
+    stdout: output(stdout),
+    stderr: output(stderr),
+    end,
+  }
+  const stop = Effect.gen(function* () {
+    if (!control.destroyed) control.write('stop\n')
+    yield* Effect.promise(() => closed.promise)
+    // A paused pipe cannot see EOF until someone reads it. Release its
+    // descriptor even if the caller abandoned the stream at scope exit.
+    input.destroy()
+    stdout.destroy()
+    stderr.destroy()
+    // SIGKILL ends the owner too. A descendant can still be exiting, but
+    // a reused number or an unreaped zombie can stay visible indefinitely.
+    for (let waited = 0; pid && groupExists(pid); waited += 10) {
+      if (waited >= killDelayMs)
+        return yield* Effect.die(
+          new Error(`Process group ${pid} is still present.`),
+        )
+      yield* Effect.sleep(10)
+    }
+  })
+  return { handle, stop }
+}

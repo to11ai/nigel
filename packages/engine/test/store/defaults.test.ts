@@ -21,6 +21,15 @@ function defaultOf(what: string): string | undefined {
     ?.trim()
 }
 
+test('the local provider uses the warm period and signal delay of the table', () => {
+  expect(defaultOf('Warm period after a question')).toContain(
+    `${defaults.local.warmMs / 3_600_000} h with the \`local\` provider`,
+  )
+  expect(
+    defaultOf('Wait between SIGTERM and SIGKILL for a local process group'),
+  ).toBe(`${defaults.local.killDelayMs / 1000} s`)
+})
+
 test('the page of a thread is the one of the table of default numbers', () => {
   expect(defaultOf('Events in one page of a thread')).toBe(
     `${defaults.thread.page}`,

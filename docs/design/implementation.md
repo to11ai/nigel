@@ -311,6 +311,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Times in a row that a late check moves a deadline | 3 |
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min in a container, 2 h with the `local` provider |
+| Wait between SIGTERM and SIGKILL for a local process group | 5 s |
 | Wait for a turn to end after an interrupt | 15 s |
 | A runner that stops waits for the running command of an action | 15 s |
 | Wait for the first event of a harness, and for its connection to the engine tool server | 5 min |
