@@ -163,6 +163,8 @@ interface Sandbox {
   spawn(command: readonly string[], opts: { env: Readonly<Record<string, string>>; cwd?: string }): Effect<Process, SandboxError | SandboxFileError, Scope>
   writeFile(path: string, data: Uint8Array): Effect<void, SandboxFileError | SandboxError>
   readFile(path: string, maxBytes: number): Effect<Uint8Array, SandboxFileError | SandboxError>
+  readTaskFile(path: string, maxBytes: number): Stream<Uint8Array, SandboxFileError | SandboxError>
+  writeTaskFile<E, R>(path: string, source: Stream<Uint8Array, E, R>, expectedBytes: number): Effect<void, E | SandboxFileError | SandboxError, R>
   exists(path: string): Effect<boolean, SandboxFileError | SandboxError>
   ended: Effect<{ reason: "destroyed" | "out_of_memory" | "out_of_disk" | "killed"; detail?: string }>
 }
@@ -189,6 +191,9 @@ nigel is meant to work with every kind of sandbox: a folder or a git worktree on
 - A snapshot of a provider with `sharedSnapshots` is stored by the control plane, so `setup` runs once for all runners. Any other snapshot and every spare stay with the runner that made them.
 - **Sandboxes that no run owns** (from 0.2). A runner asks its provider at intervals for every sandbox that carries its mark, and it destroys each one that belongs to no attempt, no kept session and no spare and is older than a set age (see [Default numbers](implementation.md#default-numbers)). A provider says why a sandbox ended, and `create` says when an image could not be pulled. A run that fails for it has a reason of its own (`out_of_memory`, `out_of_disk`, `image_not_pulled`, `sandbox_killed`), and its thread records it. **Why.** A crash between the creation of a sandbox and its record leaves one that nothing tracks, and it runs until someone finds it.
 - From 0.1 the sandbox provides dedicated streaming reads and writes for [task files](runs-and-sandboxes.md#storage). The fake and local providers, and Docker from 0.2, obey the same workspace path, byte limit and cancellation rules. They require no command installed in the sandbox to transfer a file. `writeFile` and `readFile` remain for small files such as configuration and results. A command can still transfer a repository through the streams of `spawn`. 0.4 measures the start of a run on a large repository as well.
+  - Both operations take a [task path](../../packages/engine/src/definition/file-path.ts) relative to the workspace. An invalid path gives `outside`. A file with another hard link gives `not_a_file` as well as a symbolic link.
+  - A read opens on demand and reads to the end, normally in [256 KiB chunks](implementation.md#default-numbers). It checks the size at open and counts the bytes as it reads. Growth past `maxBytes` gives `too_large`. An end before the size at open gives `short_read`. Stopping the consumer closes the file.
+  - A write takes the byte count from the catalogue. It finishes each write before asking for more bytes. An early end gives `short_read`, extra bytes give `too_large` and a fault of the source passes through. Only a complete write replaces the destination. The local provider closes a private file next to the workspace, checks the destination again and renames the file into place. Failure or interruption before the rename discards the private file.
 
 Implementations in the first version:
 
