@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
@@ -50,20 +51,21 @@ function checkout(t: TestContext) {
     '-qm',
     'fixture',
   )
+  env.PATH = `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [resolve('scripts/check-report.ts'), ...args], {
       cwd,
       encoding: 'utf8',
-      env: {
-        ...env,
-        PATH: `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`,
-      },
+      env,
     })
-  return { cwd, run, revision: git('rev-parse', 'HEAD') }
+  return { cwd, env, run, revision: git('rev-parse', 'HEAD') }
 }
 
 test('a passing check gives both readers the same revision, verdict and local evidence', (t) => {
-  const { cwd, run, revision } = checkout(t)
+  const { cwd, env, run, revision } = checkout(t)
+  env.GIT_DIR = join(cwd, 'absent', '.git')
+  env.GIT_WORK_TREE = join(cwd, 'absent')
+  env.GIT_INDEX_FILE = join(cwd, 'absent', 'index')
   const result = run('--json')
   assert.equal(result.status, 0, result.stderr + result.stdout)
   const row = JSON.parse(result.stdout)
@@ -90,7 +92,8 @@ test('a failing check points to one diagnostic and retains the rest', (t) => {
   const { cwd, run, revision } = checkout(t)
   writeFileSync(
     join(cwd, 'lint.js'),
-    `console.error('src/api.ts:8:2 lint/style/noVar ━━━')
+    `console.error('command not found: example')
+console.error('src/api.ts:8:2 lint/style/noVar ━━━')
 console.error('  × Use let instead.')
 console.error('more evidence')
 process.exitCode = 1`,
@@ -201,6 +204,39 @@ test('an interrupted task cannot pass or count as a rule violation', (t) => {
   assert.equal(JSON.parse(result.stdout).status, 'incomplete', result.stdout)
 })
 
+test('interrupting the reporter signals the Unix check group', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { cwd, env } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `process.on('SIGTERM', () => {
+  require('node:fs').writeFileSync('stopped', 'yes')
+  process.exit(1)
+})
+console.error('lint: FAIL ready')
+setTimeout(() => process.exit(1), 5000)`,
+  )
+  const reporter = spawn(
+    process.execPath,
+    [resolve('scripts/check-report.ts'), '--json'],
+    { cwd, env },
+  )
+  let output = ''
+  reporter.stdout.setEncoding('utf8').on('data', (chunk) => {
+    output += chunk
+  })
+  reporter.stderr.once('data', () => reporter.kill('SIGTERM'))
+  const [code] = await once(reporter, 'close')
+  assert.equal(code, 1)
+  assert.equal(JSON.parse(output).status, 'incomplete', output)
+  assert.equal(readFileSync(join(cwd, 'stopped'), 'utf8'), 'yes')
+})
+
 test('the log keeps partial lines on different streams separate', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
@@ -234,7 +270,7 @@ test('a test failure names the failed file even when another file passed first',
     join(cwd, 'lint.js'),
     `console.log('✓ test/first.test.ts (2 tests)')
 console.log('× keeps the original result')
-console.error('FAIL  |pure| test/second.test.ts > keeps the original result')
+console.error('FAIL  |pure| test\\\\second.test.ts > keeps the original result')
 console.error('')
 console.error('AssertionError: expected 3 to equal 4')
 process.exitCode = 1`,
@@ -269,7 +305,7 @@ test('a Node test pairs its repeated failure title with the coded assertion', (t
     join(cwd, 'lint.js'),
     `console.log('✖ keeps the original result')
 console.log('✖ failing tests:')
-console.log('test at scripts/sample.test.ts:8:1')
+console.log('test at scripts\\\\sample.test.ts:8:1')
 console.log('✖ keeps the original result')
 console.log('  AssertionError [ERR_ASSERTION]: expected the first answer')
 process.exitCode = 1`,

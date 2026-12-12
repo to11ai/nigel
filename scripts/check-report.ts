@@ -24,6 +24,7 @@ let evidence: string | null = null
 type Task = {
   taskId: string
   directory: string
+  command?: string
   execution?: { exitCode?: number | null }
 }
 
@@ -48,14 +49,16 @@ function diagnosis(task: Task, log: string) {
     .map((line) => line.slice(prefix.length).trim())
     .filter(Boolean)
   const detail = lines.join('\n')
-  const missing = lines.find(
-    (line) =>
-      line.startsWith('command not found: ') ||
-      /^\S+: command not found$/.test(line) ||
-      /^(?:\/bin\/)?(?:ba)?sh: .*: (?:command )?not found$/.test(line),
-  )
+  const command = task.command?.trim().split(/\s+/, 1)[0]
+  const missing = lines.find((line) => {
+    const name =
+      line.match(/^command not found: (\S+)$/)?.[1] ??
+      line.match(
+        /^(?:(?:\/bin\/)?(?:ba)?sh: (?:\d+: )?)?(\S+): (?:command )?not found$/,
+      )?.[1]
+    return name && name === command
+  })
   if (
-    missing ||
     task.execution?.exitCode === 126 ||
     task.execution?.exitCode === 127 ||
     task.execution?.exitCode === windowsCommandNotFound
@@ -88,12 +91,18 @@ function diagnosis(task: Task, log: string) {
         ? `${titles[0]}: ${errors[0]}`
         : (titles[0] ?? errors[0])
   }
+  if (!failure && missing)
+    return {
+      status: 'infrastructure_error',
+      rule: task.taskId,
+      observed: missing,
+    }
   const file =
-    failure?.match(/^FAIL .*?([\w./-]+\.test\.ts)/)?.[1] ??
-    detail.match(/^(?:test at |❯ ).*?([\w./-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]
+    failure?.match(/^FAIL .*?([\w.\\/-]+\.test\.ts)/)?.[1] ??
+    detail.match(/^(?:test at |❯ ).*?([\w.\\/-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]
   return {
     location: file
-      ? [task.directory, file].filter(Boolean).join('/')
+      ? [task.directory, file].filter(Boolean).join('/').replaceAll('\\', '/')
       : task.directory || null,
     rule: task.taskId,
     observed:
@@ -103,8 +112,13 @@ function diagnosis(task: Task, log: string) {
 }
 
 async function check() {
+  const env = { ...process.env }
   const git = (...args: string[]) =>
-    execFileSync('git', args, { encoding: 'utf8' }).trim()
+    execFileSync('git', args, { env, encoding: 'utf8' }).trim()
+  // Why: hooks can export another checkout's index and worktree.
+  const local = new Set(git('rev-parse', '--local-env-vars').split(/\r?\n/))
+  for (const key of Object.keys(env))
+    if (local.has(key.toUpperCase())) delete env[key]
   revision = git('rev-parse', 'HEAD')
   if (git('status', '--porcelain')) revision += '-dirty'
   if (
@@ -132,7 +146,12 @@ async function check() {
       '--continue=dependencies-successful',
       ...(filter ? [filter] : []),
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+    {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: !windows,
+    },
   )
   let reported = false
   for (const input of [child.stdout, child.stderr]) {
@@ -153,6 +172,15 @@ async function check() {
   let interrupted = false
   function interrupt(signal: NodeJS.Signals) {
     interrupted = true
+    if (!windows && child.pid) {
+      // Why: a descendant can hold the pipes open after pnpm exits.
+      try {
+        process.kill(-child.pid, signal)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+      return
+    }
     if (
       windows &&
       child.pid &&
@@ -161,7 +189,7 @@ async function check() {
     ) {
       // Why: ending cmd.exe alone leaves pnpm and Turbo holding the output pipes.
       const stopped = spawnSync(
-        `${process.env.SystemRoot}\\System32\\taskkill.exe`,
+        `${env.SystemRoot}\\System32\\taskkill.exe`,
         ['/pid', String(child.pid), '/t', '/f'],
         { stdio: 'ignore', windowsHide: true },
       )
