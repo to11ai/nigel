@@ -298,8 +298,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
-            if (held.busy === 'closing') return yield* Effect.interrupt
-            resume(time.currentTimeMillisUnsafe())
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -324,12 +322,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               asked = reply.questions?.at(-1)
             return reply
           },
-          lock.withPermit,
-          // A call already waits for its reply while queued behind a flush.
+          // Admit the call before it queues behind a flush. A later handoff
+          // waits for that queue and must not discard an admitted result.
           (call) =>
             Effect.acquireUseRelease(
               clock.tool,
-              () => call,
+              () => {
+                if (held.busy === 'closing') return Effect.interrupt
+                resume(time.currentTimeMillisUnsafe())
+                return lock.withPermit(call)
+              },
               () => clock.replied,
             ),
           Effect.catch((fault) => {

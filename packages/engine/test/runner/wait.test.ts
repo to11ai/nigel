@@ -125,6 +125,56 @@ it.effect('a pending pause report blocks only its own place', () =>
   ),
 )
 
+it.effect(
+  'a result queued behind an append before the claim returns still wins',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const a = yield* asking()
+        const form = yield* inProcess
+        const flush = yield* Deferred.make<void>()
+        let claims = 0
+        let writing = false
+        yield* runWithFakes(
+          [
+            ask,
+            { type: 'idle', background: ['build'], after: 2000 },
+            { type: 'say', text: 'Built.' },
+            { type: 'wait', duration: 1000 },
+            submit,
+            { type: 'hang' },
+          ],
+          {
+            places: 1,
+            overrides: {
+              claim: (input) =>
+                ++claims === 2
+                  ? Effect.delay(form.claim(input), 3500)
+                  : form.claim(input),
+              append: (batch) => {
+                if (!batch.events.some((e) => e.type === 'agent.message'))
+                  return form.append(batch)
+                writing = true
+                return Effect.andThen(Deferred.await(flush), form.append(batch))
+              },
+            },
+          },
+        )
+        yield* a.waiting
+        const b = yield* asking()
+        yield* untilTask(b.id, (t) => t.runs[b.run]?.state === 'running')
+        assert.isTrue(writing)
+        yield* Deferred.succeed(flush, undefined)
+        yield* b.waiting
+        const done = yield* untilTask(
+          a.id,
+          (t) => t.state === 'finished' || t.runs[a.run]?.state === 'paused',
+        )
+        assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
+      }),
+    ),
+)
+
 it.effect.each(['early', 'late'])(
   'a restart blocks claims and frees the place after cleanup but before the report: %s result reply',
   (reply) =>
