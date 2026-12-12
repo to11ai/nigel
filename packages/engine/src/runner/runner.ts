@@ -1,4 +1,12 @@
-import { Clock, Effect, Result, Schedule, Semaphore, Stream } from 'effect'
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Result,
+  Schedule,
+  Semaphore,
+  Stream,
+} from 'effect'
 import type { Claimed } from '../runs/claim.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
 import { defaults } from '../store/defaults.ts'
@@ -16,6 +24,7 @@ import { listedTools, ToolServer } from './tools.ts'
 interface Held {
   run: string
   attempt: number
+  ended: Deferred.Deferred<void>
   ready?: number
 }
 
@@ -85,6 +94,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         return reply
       },
       lock.withPermit,
+      // The handle has no error channel. Signal the owner and let the
+      // session close cancel the call instead of inventing a tool reply.
+      Effect.catchTag('AttemptRefusedError', () =>
+        Effect.andThen(Deferred.succeed(held.ended, undefined), Effect.never),
+      ),
       Effect.orDie,
     ),
   )
@@ -140,9 +154,17 @@ export const startRunner = Effect.fn('startRunner')(function* (
   const heartbeat = Effect.gen(function* () {
     if (!held.size) return
     const now = yield* Clock.currentTimeMillis
-    yield* api.heartbeat({
-      attempts: Array.from(held, (one) => beat(one, now)),
+    const sent = Array.from(held)
+    const replies = yield* api.heartbeat({
+      attempts: sent.map((one) => beat(one, now)),
     })
+    for (const reply of replies) {
+      if (reply.alive) continue
+      const one = sent.find(
+        (h) => h.run === reply.run && h.attempt === reply.attempt,
+      )
+      if (one) yield* Deferred.succeed(one.ended, undefined)
+    }
   })
   const claim = Effect.gen(function* () {
     if (held.size >= places) return
@@ -151,12 +173,23 @@ export const startRunner = Effect.fn('startRunner')(function* (
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
     if (!claimed) return
     const { run, attempt, spec } = claimed
-    const one = { run, attempt }
+    const one = { run, attempt, ended: yield* Deferred.make<void>() }
     held.add(one)
+    const confirm = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      api.confirm(beat(one, now)),
+    )
     yield* Effect.gen(function* () {
-      const outcome = yield* Effect.scoped(attemptWork(one, spec))
-      yield* api.end({ ...beat(one, yield* Clock.currentTimeMillis), outcome })
+      const outcome = yield* Effect.scoped(
+        Effect.raceFirst(attemptWork(one, spec), Deferred.await(one.ended)),
+      )
+      if (outcome)
+        yield* api.end({
+          ...beat(one, yield* Clock.currentTimeMillis),
+          outcome,
+        })
+      else yield* confirm
     }).pipe(
+      Effect.catchTag('AttemptRefusedError', () => confirm),
       Effect.catch((fault) =>
         Effect.logError('An attempt stopped before its report', {
           run,

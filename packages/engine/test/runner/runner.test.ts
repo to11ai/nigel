@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
+import { cancelTask } from '../../src/engine/move.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import {
@@ -12,7 +13,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { withStore } from '../helpers/store.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 const plan = `process:
   start: plan
@@ -27,6 +28,40 @@ const submit = {
   name: 'submit_result',
   args: { result: {} },
 } as const
+
+it.effect(
+  'a heartbeat ends a cancelled hanging attempt and frees its place',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [submit, { type: 'hang' }],
+          1,
+        )
+        yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        const next = yield* createTask(newTask(project))
+        const waiting = yield* queuedRun(next.id)
+        yield* cancelTask({ task: id, writer: 'person', actor: alice })
+        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        assert.strictEqual(task.state, 'cancelled')
+        assert.deepInclude(task.runs[run], {
+          state: 'cancelled',
+          holder: null,
+          result: null,
+        })
+        assert.deepInclude(
+          (yield* eventsOf(id)).find((e) => e.type === 'run.over')?.payload,
+          { way: 'confirmed' },
+        )
+        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        yield* untilTask(next.id, (t) => t.runs[waiting]?.result != null)
+      }),
+    ),
+)
 
 it.effect(
   'explains why an action could not run before reporting the failure',
