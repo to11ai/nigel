@@ -461,16 +461,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             // A prompted end proves the answer arrived. Only a terminal end
             // waits for its delivery method; a restart may already be working.
             if (delivery && !event.unprompted) {
-              const { question, ended, received } = delivery
+              const { question, ended } = delivery
               if (asked === question) {
                 asked = undefined
                 activeAtWait = undefined
               }
               yield* Deferred.succeed(ended, undefined)
-              if (kept || event.reason !== 'end')
-                yield* Deferred.await(received)
             }
             if (kept || event.reason !== 'end') {
+              const pending = delivery
+              if (pending && (yield* Deferred.isDone(pending.ended)))
+                yield* Deferred.await(pending.received)
               reason =
                 event.reason === 'end' ? 'no_result' : stopped[event.reason]
               return false

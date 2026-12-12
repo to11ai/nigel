@@ -150,6 +150,42 @@ it.effect.each(['answer', 'reminder'])(
     ),
 )
 
+it.effect.each(['submit', 'fail'])(
+  'a self-start that ends with %s still confirms the preceding answer',
+  (outcome) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [ask]
+              : [
+                  { type: 'idle', background: ['build'], after: 100 },
+                  outcome === 'submit'
+                    ? submit
+                    : { type: 'fail', text: 'Stopped.' },
+                ],
+          { ackDelay: 2000 },
+        )
+        yield* waiting
+        yield* answer
+        yield* untilTask(id, (t) =>
+          outcome === 'submit'
+            ? t.state === 'finished'
+            : t.runs[run]?.state === 'failed',
+        )
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.deepEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'steering.delivered')
+            .map((e) => e.payload),
+          [{ messages: [{ id: 1, kind: 'answers', way: 'next_turn' }] }],
+        )
+      }),
+    ),
+)
+
 it.effect(
   'a late receipt cannot pause a new turn that asks while it is working',
   () =>
