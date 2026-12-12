@@ -8,13 +8,12 @@ import type { Actor, Trust } from '../store/event.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
-import { finishWait } from './end-questions.ts'
+import { endQuestions, finishWait } from './end-questions.ts'
 import { endAtTaskLimit, taskTimeUsedUp } from './end-run.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
-import { postComment, refuseEnded } from './move.ts'
+import { addSteering, postComment, refuseEnded } from './move.ts'
 import {
-  messageOf,
   type PromptText,
   retoldAnswer,
   retoldQuestion,
@@ -150,7 +149,7 @@ interface Question {
 }
 
 // In 0.1 every user is an owner. Only a question for others needs the mark.
-const asOwner = ({ asked }: Question, actor: Actor) =>
+const asOwner = ({ asked }: Pick<Question, 'asked'>, actor: Actor) =>
   asked !== null && !asked.includes(actor.name ?? actor.id)
     ? { as_owner: true as const }
     : {}
@@ -215,11 +214,38 @@ const closeQuestion = Effect.fnUntraced(function* (
   yield* endWait(context, question.run)
 })
 
+interface Redirect {
+  readonly texts: ReadonlyArray<PromptText>
+  readonly cursor: string
+}
+
+export const redirectWait = Effect.fnUntraced(function* (
+  context: TaskContext,
+  run: string,
+  actor: Actor,
+  redirect: Redirect,
+) {
+  const skipped = yield* endQuestions(context, 'skipped', actor, run)
+  for (const question of skipped) {
+    yield* context.append({
+      type: 'question.skipped',
+      payload: {
+        number: question.number,
+        reason: 'redirect',
+        ...asOwner(question, actor),
+      },
+      actor,
+    })
+  }
+  yield* endWait(context, run, redirect)
+})
+
 /**
  * Ends the wait of a run when none of its questions is open, in the change
  * that closed the last one, with no event of its own. A waiting run is
  * running again and gets one steering message of the kind `answers` with
- * every question of the run that closed since it began to wait. A paused
+ * every question of the run that closed since it began to wait, or a
+ * redirect with just the answered questions and the instruction. A paused
  * run is queued again for its next attempt and gets no message, because
  * the prompt of that attempt holds every question and every answer. The
  * task is open when it has no open question and no open gate any more. A
@@ -229,6 +255,7 @@ const closeQuestion = Effect.fnUntraced(function* (
 const endWait = Effect.fnUntraced(function* (
   context: TaskContext,
   run: string,
+  redirect?: Redirect,
 ) {
   const { tx, task } = context
   const [open] = yield* tx.query(
@@ -244,7 +271,7 @@ const endWait = Effect.fnUntraced(function* (
      returning state, attempt`,
     [task.id, run],
   )
-  if (ended?.state === 'running') yield* tellAnswers(context, run)
+  if (ended?.state === 'running') yield* tellAnswers(context, run, redirect)
   yield* finishWait(context, run)
   if (ended?.state === 'queued' && (yield* taskTimeUsedUp(context))) {
     yield* endAtTaskLimit(context, {
@@ -256,20 +283,20 @@ const endWait = Effect.fnUntraced(function* (
   }
 })
 
-// Writes the steering message of the kind `answers` for a run whose wait
-// ended: every question of the run that it was not told yet, in the order of their numbers, each with its text and how it closed.
-// It names the `question.asked` and `question.answered` events whose text
-// it holds.
+// A redirect carries only answered questions. Both kinds of message name
+// every event whose text they hold, so a removal empties the whole message.
 const tellAnswers = Effect.fnUntraced(function* (
   context: TaskContext,
   run: string,
+  redirect?: Redirect,
 ) {
   const { tx, task } = context
   const questions = yield* tx.query(
     `select number, text, asked, state, answer, closed_by from questions
       where task = $1 and run = $2 and not told
+        and ($3 or state = 'answered')
       order by number`,
-    [task.id, run],
+    [task.id, run, redirect === undefined],
   )
   const numbers = questions.map(({ number }) => Number(number))
   // Why the number in the payload: a removed event holds only its mark, and
@@ -292,11 +319,13 @@ const tellAnswers = Effect.fnUntraced(function* (
     ]),
   )
   const person = (text: string): PromptText => ({ text, trust: 'person' })
-  const texts: Array<PromptText> = [
-    person(
-      'None of your questions is open now. Decide a skipped question yourself.',
-    ),
-  ]
+  const texts: Array<PromptText> = redirect
+    ? []
+    : [
+        person(
+          'None of your questions is open now. Decide a skipped question yourself.',
+        ),
+      ]
   const named: Array<number> = []
   for (const question of questions) {
     const number = Number(question.number)
@@ -327,18 +356,14 @@ const tellAnswers = Effect.fnUntraced(function* (
     )
     if (answered !== undefined) named.push(answered.position)
   }
-  yield* tx.query(
-    `insert into steering (task, run, number, kind, text, events, questions)
-     values ($1, $2,
-             (select coalesce(max(number), 0) + 1 from steering
-               where run = $2),
-             'answers', $3, $4::bigint[], $5)`,
-    [
-      task.id,
-      run,
-      yield* messageOf(texts),
-      named.sort((a, b) => a - b),
-      numbers,
-    ],
+  if (redirect) texts.push(...redirect.texts)
+  const answers = { events: named.sort((a, b) => a - b), questions: numbers }
+  yield* addSteering(
+    context,
+    run,
+    texts,
+    redirect
+      ? { kind: 'redirect', cursor: redirect.cursor, answers }
+      : { kind: 'answers', answers },
   )
 })

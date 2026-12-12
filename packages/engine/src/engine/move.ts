@@ -127,33 +127,53 @@ export const postComment = Effect.fnUntraced(function* (
     trust,
   )
   for (const { id } of runs) {
-    yield* addSteering(context, String(id), 'comment', retold, added.cursor)
+    yield* addSteering(context, String(id), retold, {
+      kind: 'comment',
+      cursor: added.cursor,
+    })
   }
   const path: CommentPath = runs.length > 0 ? 'run' : 'thread'
   return path
 })
 
+interface Answers {
+  readonly events: ReadonlyArray<number>
+  /** Includes questions retold from structure alone. */
+  readonly questions: ReadonlyArray<number>
+}
+
 /**
  * Writes the next steering message of a run, with the whole text that the
- * agent reads, and names the event whose text it holds, so that a removal
- * of that event empties it.
+ * agent reads, and names every event whose text it holds, so that a removal
+ * of any of them empties it.
  */
 export const addSteering = Effect.fnUntraced(function* (
   context: TaskContext,
   run: string,
-  kind: 'comment' | 'redirect',
   texts: ReadonlyArray<PromptText>,
-  cursor: string,
+  message:
+    | { kind: 'comment'; cursor: string }
+    | { kind: 'redirect'; cursor: string; answers?: Answers }
+    | { kind: 'answers'; answers: Answers },
 ) {
+  const answers = message.kind === 'comment' ? undefined : message.answers
   yield* context.tx.query(
-    `insert into steering (task, run, number, kind, text, events)
+    `insert into steering (task, run, number, kind, text, events, redirect_ends_wait, questions)
      values ($1, $2,
              (select coalesce(max(number), 0) + 1 from steering
                where run = $2),
-             $3, $4,
-             array(select position from events
-                    where task = $1 and cursor = $5))`,
-    [context.task.id, run, kind, yield* messageOf(texts), cursor],
+             $3, $4, $5::bigint[] || array(select position from events
+                    where task = $1 and cursor = $6), $7, $8)`,
+    [
+      context.task.id,
+      run,
+      message.kind,
+      yield* messageOf(texts),
+      answers?.events ?? [],
+      message.kind === 'answers' ? null : message.cursor,
+      message.kind === 'redirect' && answers !== undefined,
+      answers?.questions ?? [],
+    ],
   )
 })
 
