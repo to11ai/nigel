@@ -402,10 +402,18 @@ export const harnessNotice = textEvents('harness.notice')
  * A compaction as one `session.compacted` event, whose summary is cut at
  * `defaults.runner.messageBytes`.
  */
-export const sessionCompacted = (masker: Masker, summary: string) =>
-  made('session.compacted', {
-    summary: pieces(safe(masker, summary), defaults.runner.messageBytes)[0],
-  })
+export const sessionCompacted = (masker: Masker, summary?: string) =>
+  made(
+    'session.compacted',
+    summary === undefined
+      ? {}
+      : {
+          summary: pieces(
+            safe(masker, summary),
+            defaults.runner.messageBytes,
+          )[0],
+        },
+  )
 
 // The bytes of a text in the canonical form, without its quotes.
 const formBytes = (text: string) => bytes(JSON.stringify(text)) - 2

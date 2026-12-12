@@ -1,20 +1,50 @@
-import { type Cause, Effect, Exit, Fiber, Queue, Stream } from 'effect'
+import {
+  type Cause,
+  Clock,
+  Deferred,
+  type Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Queue,
+  Stream,
+} from 'effect'
 import type {
   HarnessAdapter,
   HarnessEvent,
   Session,
   SessionSpec,
 } from './types.ts'
+import { HarnessError, HarnessStartError } from './types.ts'
 
 export interface SessionRecord {
   readonly env: Readonly<Record<string, string>>
   readonly config: string
   readonly messages: ReadonlyArray<string>
+  readonly joined: ReadonlyArray<string>
   readonly keys: ReadonlyArray<string>
   readonly ended: boolean
 }
 
+type TurnEnd = Extract<HarnessEvent, { type: 'turn_end' }>
+
 export type Step =
+  | { readonly type: 'break'; readonly reason: HarnessError['reason'] }
+  | {
+      readonly type: 'idle'
+      readonly background: ReadonlyArray<string>
+      readonly after?: Duration.Input
+    }
+  | { readonly type: 'wait'; readonly duration: Duration.Input }
+  | { readonly type: 'hang' | 'stuck' }
+  | (Extract<HarnessEvent, { type: 'permission' }> & {
+      readonly allow: ReadonlyArray<Step>
+      readonly deny: ReadonlyArray<Step>
+    })
+  | { readonly type: 'fail'; readonly text: string }
+  | Extract<HarnessEvent, { type: 'usage' | 'notice' }>
+  | { readonly type: 'compact'; readonly summary?: string }
+  | ({ readonly type: 'stop' } & Omit<TurnEnd, 'type' | 'background'>)
   | { readonly type: 'say'; readonly text: string }
   | { readonly type: 'call'; readonly name: string; readonly args: unknown }
   | (Omit<Extract<HarnessEvent, { type: 'tool_call' }>, 'status'> & {
@@ -23,27 +53,69 @@ export type Step =
 
 const encoder = new TextEncoder()
 
+type StartFailure = { readonly start?: number } & (
+  | { readonly reason: 'harness_version' | 'tool_server' }
+  | {
+      readonly reason: 'mode_not_confirmed'
+      readonly requestedMode: string
+      readonly foundMode?: string
+    }
+  | { readonly reason: 'not_started'; readonly cause: unknown }
+)
+
 export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
   function* (options: {
     readonly name?: string
     readonly versions?: ReadonlyArray<string>
+    readonly failStart?: StartFailure
+    readonly injectMidTurn?: boolean
     readonly script: (
       turn: number,
       message: string,
       session: SessionRecord,
     ) => ReadonlyArray<Step>
   }) {
+    const clock = yield* Clock.Clock
     const record: SessionRecord[] = []
+    let starts = 0
     const start = Effect.fn('fake.start')(function* (spec: SessionSpec) {
+      starts++
+      const failure = options.failStart
+      if (
+        failure &&
+        (failure.start === undefined || failure.start === starts)
+      ) {
+        const { start: _, ...fields } = failure
+        return yield* new HarnessStartError({
+          message: `Fake harness failed to start: ${failure.reason}`,
+          cause: undefined,
+          ...fields,
+        })
+      }
+      type Answer = Deferred.Deferred<
+        'next_turn' | 'during_turn' | 'not_delivered',
+        HarnessError
+      >
+      const answers = new Map<string, Answer>()
       const scope = yield* Effect.scope
-      const events = yield* Queue.unbounded<HarnessEvent, Cause.Done>()
+      type Work =
+        | { message: string; key: string; answer: Answer }
+        | { steps: Step[] }
+      const pending = yield* Queue.unbounded<Work | 'finished'>()
+      const waiting: Work[] = []
+      const events = yield* Queue.unbounded<
+        HarnessEvent,
+        Cause.Done | HarnessError
+      >()
       const raw = yield* Queue.unbounded<Uint8Array, Cause.Done>()
       const messages: string[] = []
+      const joined: string[] = []
       const keys: string[] = []
       const entry = {
         env: spec.env,
         config: spec.sandbox.config,
         messages,
+        joined,
         keys,
         ended: false,
       }
@@ -51,6 +123,8 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           entry.ended = true
+          for (const answer of answers.values())
+            Deferred.doneUnsafe(answer, Effect.succeed('not_delivered'))
           Queue.endUnsafe(events)
           Queue.endUnsafe(raw)
         }),
@@ -61,10 +135,83 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
       }
 
+      const wait = (duration: Duration.Input) =>
+        Effect.provideService(Effect.sleep(duration), Clock.Clock, clock)
+      let turn = 0
+      let broken: Effect.Effect<never, HarnessError> | undefined
+      let stuck = false
+      let permission:
+        | { id: string; reply: Deferred.Deferred<'allow' | 'deny'> }
+        | undefined
       const play = Effect.fn('fake.play')(
-        function* (turn: number, message: string) {
-          for (const step of options.script(turn, message, entry)) {
+        function* (next: Work): Effect.fn.Return<TurnEnd, HarnessError> {
+          let steps: Step[]
+          if ('steps' in next) steps = next.steps
+          else {
+            steps = options.script(++turn, next.message, entry).toReversed()
+            Deferred.doneUnsafe(next.answer, Effect.succeed('next_turn'))
+          }
+          while (true) {
+            const step = steps.pop()
+            if (!step)
+              return { type: 'turn_end', reason: 'end', background: [] }
             switch (step.type) {
+              case 'break':
+                return yield* new HarnessError({
+                  reason: step.reason,
+                  message: `Fake adapter failed: ${step.reason}`,
+                  cause: undefined,
+                })
+              case 'wait':
+                yield* wait(step.duration)
+                break
+              case 'idle':
+                if (step.after !== undefined) {
+                  yield* Effect.forkIn(
+                    Effect.andThen(
+                      wait(step.after),
+                      Queue.offer(pending, { steps }),
+                    ),
+                    scope,
+                  )
+                }
+                return {
+                  type: 'turn_end',
+                  reason: 'end',
+                  background: step.background,
+                }
+              case 'hang':
+              case 'stuck':
+                stuck = step.type === 'stuck'
+                return yield* Effect.never
+              case 'permission': {
+                const { allow, deny, ...request } = step
+                const reply = yield* Deferred.make<'allow' | 'deny'>()
+                permission = { id: request.id, reply }
+                emit(request)
+                const decision = yield* Deferred.await(reply)
+                permission = undefined
+                steps.push(
+                  ...(decision === 'allow' ? allow : deny).toReversed(),
+                )
+                break
+              }
+              case 'fail':
+                return {
+                  type: 'turn_end',
+                  reason: 'error',
+                  detail: step.text,
+                  background: [],
+                }
+              case 'notice':
+              case 'usage':
+                emit(step)
+                break
+              case 'compact':
+                emit({ ...step, type: 'compaction' })
+                break
+              case 'stop':
+                return { ...step, type: 'turn_end', background: [] }
               case 'say':
                 emit({ type: 'message', text: step.text })
                 break
@@ -82,10 +229,17 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         },
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            if (Exit.isSuccess(exit) || Exit.hasInterrupts(exit)) {
+            permission = undefined
+            if (Exit.isSuccess(exit)) emit(exit.value)
+            else if (!Exit.hasInterrupts(exit)) {
+              broken = Effect.failCause(exit.cause)
+              Queue.failCauseUnsafe(events, exit.cause)
+              for (const answer of answers.values())
+                Deferred.doneUnsafe(answer, broken)
+            } else {
               emit({
                 type: 'turn_end',
-                reason: Exit.isSuccess(exit) ? 'end' : 'cancelled',
+                reason: 'cancelled',
                 background: [],
               })
             }
@@ -93,26 +247,67 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         ),
       )
 
-      let running: Fiber.Fiber<void> | undefined
+      let running: Fiber.Fiber<TurnEnd, HarnessError> | undefined
+      yield* Effect.forkScoped(
+        Effect.gen(function* () {
+          while (!broken) {
+            const incoming = yield* Queue.take(pending)
+            if (broken) return
+            if (incoming !== 'finished') {
+              if (running && options.injectMidTurn && 'message' in incoming) {
+                messages.push(incoming.message)
+                keys.push(incoming.key)
+                joined.push(incoming.message)
+                Deferred.doneUnsafe(
+                  incoming.answer,
+                  Effect.succeed('during_turn'),
+                )
+                continue
+              }
+              // Only a message joining a live turn can pass an earlier restart.
+              waiting.push(incoming)
+            }
+            if (running) continue
+            const next = waiting.shift()
+            if (!next) continue
+            if ('message' in next) {
+              messages.push(next.message)
+              keys.push(next.key)
+            }
+            running = yield* Effect.forkChild(play(next), {
+              startImmediately: true,
+            })
+            running.addObserver(() => {
+              running = undefined
+              if (waiting.length) Queue.offerUnsafe(pending, 'finished')
+            })
+          }
+        }),
+      )
       return {
         events: Stream.fromQueue(events),
         raw: Stream.fromQueue(raw),
         send: Effect.fn('fake.send')(function* (message: string, key: string) {
+          const previous = answers.get(key)
+          if (previous) return yield* Deferred.await(previous)
           if (entry.ended) return 'not_delivered' as const
-          messages.push(message)
-          keys.push(key)
-          running = yield* Effect.forkIn(
-            play(messages.length, message),
-            scope,
-            { startImmediately: true },
-          )
-          return 'next_turn' as const
+          if (broken) return yield* broken
+          const answer: Answer = Deferred.makeUnsafe()
+          answers.set(key, answer)
+          Queue.offerUnsafe(pending, { message, key, answer })
+          return yield* Deferred.await(answer)
         }),
         interrupt: () =>
-          Effect.suspend(() =>
-            running ? Fiber.interrupt(running) : Effect.void,
-          ),
-        decidePermission: () => Effect.void,
+          Effect.suspend(() => {
+            if (broken) return broken
+            return running && !stuck ? Fiber.interrupt(running) : Effect.void
+          }),
+        decidePermission: (id, decision) =>
+          Effect.gen(function* () {
+            if (broken) return yield* broken
+            if (permission?.id === id)
+              yield* Deferred.succeed(permission.reply, decision)
+          }),
       } satisfies Session
     })
     return {
@@ -124,7 +319,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       skillsFolder: 'skills',
       capabilities: {
         resume: false,
-        injectMidTurn: false,
+        injectMidTurn: options.injectMidTurn ?? false,
         interrupt: true,
         permissionRequests: true,
         usage: true,
