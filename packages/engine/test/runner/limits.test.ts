@@ -2,6 +2,7 @@ import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
+import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import type { Step } from '../../src/harness/fake.ts'
@@ -200,26 +201,43 @@ for (const source of ['interrupt', 'stream'] as const)
         ),
     )
 
-it.effect('a late reminder refusal cannot replace a budget stop', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { id, end } = yield* plan()
-      const { sessions } = yield* runWithFakes(
-        [
-          { type: 'idle', background: [], after: 1000 },
-          { type: 'say', text: 'Working again.' },
-          { type: 'stuck' },
-        ],
-        { secondSend: Effect.as(Effect.sleep(6000), 'not_delivered' as const) },
-      )
-      yield* untilTask(id, () => !!sessions[0]?.messages.length)
-      yield* TestClock.adjust(3000)
-      const task = yield* end
-      assert.strictEqual(task.reason, 'run_failed:budget_time')
-      assert.strictEqual(sessions[0]?.interrupts, 1)
-      assert.closeTo(task.activeMs, 20_000, 500)
-    }),
-  ),
+it.effect.each(['reminder', 'comment'])(
+  'a late %s refusal cannot replace a budget stop',
+  (kind) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const { sessions } = yield* runWithFakes(
+          [
+            {
+              type: 'idle',
+              background: kind === 'comment' ? ['build'] : [],
+              after: 2500,
+            },
+            { type: 'say', text: 'Working again.' },
+            { type: 'stuck' },
+          ],
+          {
+            secondSend: Effect.as(Effect.sleep(6000), 'not_delivered' as const),
+          },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        if (kind === 'comment') {
+          yield* commentTask({
+            task: id,
+            actor: alice,
+            writer: 'person',
+            text: 'Continue.',
+          })
+          yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        }
+        yield* TestClock.adjust(3000)
+        const task = yield* end
+        assert.strictEqual(task.reason, 'run_failed:budget_time')
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.closeTo(task.activeMs, 20_000, 500)
+      }),
+    ),
 )
 
 it.effect(

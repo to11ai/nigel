@@ -2,10 +2,12 @@ import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Logger, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
+import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import {
@@ -47,6 +49,103 @@ const submit = {
   name: 'submit_result',
   args: { result: {} },
 } as const
+
+it.effect(
+  'a comment and redirect during setup follow the skills in the first prompt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles({
+          ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
+          'skills/lint/SKILL.md': 'Check style.',
+        })
+        const { id } = yield* createTask(newTask(project))
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [{ type: 'wait', duration: 2000 }, submit],
+          {
+            answer: () => ({ takes: 3000 }),
+          },
+        )
+        yield* untilTask(id, () => sandboxes.length > 0)
+        yield* commentTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Check spacing.',
+        })
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Use tabs.',
+        })
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(sessions[0]?.interrupts, 0)
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        assert.match(
+          sessions[0]?.messages[0] ?? '',
+          /# Skills[\s\S]+the stage wins\.\n\nComment from alice:\n\nCheck spacing\.\n\nRedirect from alice:\n\nUse tabs\.$/,
+        )
+        assert.deepStrictEqual(
+          (yield* eventsOf(id)).find((e) => e.type === 'steering.delivered')
+            ?.payload,
+          {
+            messages: [
+              { id: 1, kind: 'comment', way: 'next_turn' },
+              { id: 2, kind: 'redirect', way: 'next_turn' },
+            ],
+          },
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'a held comment replaces the reminder but a kept result leaves later comments for the next stage',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions } = yield* runWithFakes((turn) =>
+          turn === 1
+            ? [{ type: 'wait', duration: 3000 }]
+            : [
+                { type: 'wait', duration: 3000 },
+                { ...submit, args: { result: { plan: 'Ready.' } } },
+                { type: 'wait', duration: 3000 },
+              ],
+        )
+        const comment = (text: string) =>
+          commentTask({ task: id, writer: 'person', actor: alice, text })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment('Plan it.')
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        assert.strictEqual(
+          sessions[0]?.messages[1],
+          'Comment from alice:\n\nPlan it.',
+        )
+        yield* comment('Before result.')
+        yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        yield* comment('After result.')
+        yield* untilTask(id, () => !!sessions[1]?.messages.length)
+        assert.lengthOf(sessions[0]?.attempts ?? [], 2)
+        assert.match(
+          sessions[1]?.messages[0] ?? '',
+          /Before result\.[\s\S]+After result\./,
+        )
+        const events = yield* eventsOf(id)
+        assert.isFalse(events.some((e) => e.type === 'harness.notice'))
+        assert.deepStrictEqual(
+          events
+            .filter((e) => e.type === 'steering.delivered')
+            .map((e) => e.payload),
+          [{ messages: [{ id: 1, kind: 'comment', way: 'next_turn' }] }],
+        )
+      }),
+    ),
+)
 
 for (const folder of ['custom', undefined]) {
   it.effect(

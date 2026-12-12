@@ -512,6 +512,7 @@ nigel is built with nigel, so it restarts on new code while tasks are open. A ta
   - `pnpm test:crash` runs the tests that inject faults (see below).
   - `NIGEL_TEST_DATABASE_URL` names a PostgreSQL server of the contributor in place of the embedded test server. The address logs in as the owner role, and such a server serves one run at a time. An empty value starts the embedded server.
   - `NIGEL_TEST_DATABASE_LOG=1` prints the log of the embedded test server as it comes. Without it the log is shown only when the server does not start.
+- The embedded server runs the migrations once and closes that database to connections. Each test database starts as a copy. **Why.** Running every migration for each fresh database costs more than copying it. Upgrade tests run migrations up to the version they need. Watch mode and a contributor's server run migrations for each database because files can change between runs and the server can outlive them.
 - The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
 - Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
 - An adapter for a real harness is also tested with recorded sessions. The frames that the harness sent are replayed through the adapter, without a model.
