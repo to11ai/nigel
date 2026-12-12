@@ -10,6 +10,7 @@ import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
+import { readSteering } from '../../src/engine/steering.ts'
 import { walkTask } from '../../src/engine/walk.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
@@ -506,6 +507,7 @@ describe('a zero character in text that enters the engine', () => {
             ['move', moveTask({ task: zero, stage: 'plan', ...who })],
             ['cancel', cancelTask({ task: zero, ...who })],
             ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+            ['read steering', readSteering({ task: zero })],
             ['walk', walkTask(zero)],
             [
               'run action',
@@ -646,6 +648,7 @@ describe('a zero character in text that enters the engine', () => {
           ['decide', decideGate({ ...answer, decision: 'approved' })],
           ['signal', signalGate({ ...answer, gate: 'merged', payload: {} })],
           ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+          ['read steering', readSteering({ task: zero })],
           ['walk', walkTask(zero)],
           [
             'run action',
