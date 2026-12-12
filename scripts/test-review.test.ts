@@ -51,10 +51,15 @@ test('warns without vetoing a smaller suite and names missing quarantine details
   assert.doesNotMatch(result.stdout, /missing (owner|reason)/)
   writeFileSync(
     file,
-    `it.effect.skip('one', check) // owner: alice; reason: race; exit condition: fixed clock\n`,
+    `it.effect.skip('one', check) // owner: alice; reason: clock doesn't advance; exit condition: runner's clock advances\n`,
   )
-  assert.doesNotMatch(review().stdout, /missing/)
-  writeFileSync(file, `test.skip('held', check)\ntest('slow', check, 5000)\n`)
+  const documented = review().stdout
+  assert.match(documented, /review skip/)
+  assert.doesNotMatch(documented, /missing/)
+  writeFileSync(
+    file,
+    `test.skip('// owner: alice', check)\ntest('slow', check, 5000)\n`,
+  )
   const held = review().stdout
   assert.match(held, /missing owner/)
   assert.match(held, /missing reason/)

@@ -43,7 +43,8 @@ for (const path of git(...diff, '--name-only', '-z', base, '--').split('\0')) {
     if (removed && /^-\s*(?:\[.*\]|\{.*\}|['"`].*['"`]),\s*$/.test(line))
       warn('check for a removed table case')
     if (/^.\s*['"`]/.test(line)) continue
-    const code = line.replace(/`[^`]*`|'[^']*'|"[^"]*"/g, '')
+    // Consume the whole comment before treating apostrophes in it as quotes.
+    const code = line.replace(/(\/\/.*)|`[^`]*`|'[^']*'|"[^"]*"/g, '$1')
     if (
       /\b(?:toMatchInlineSnapshot|toThrowErrorMatchingInlineSnapshot)\(/.test(
         line,
@@ -74,8 +75,9 @@ for (const path of git(...diff, '--name-only', '-z', base, '--').split('\0')) {
       )
     ) {
       warn('review skip or quarantine')
+      const comment = code.match(/\/\/.*/)?.[0] ?? ''
       for (const field of ['owner', 'reason', 'exit condition']) {
-        if (!new RegExp(`\\b${field}:\\s*[^;\\s]`, 'i').test(code))
+        if (!new RegExp(`\\b${field}:\\s*[^;\\s]`, 'i').test(comment))
           warn(`missing ${field}`)
       }
     }
