@@ -44,9 +44,9 @@ export interface SteeringMessage {
   /** Its number within its run, the same each time that it comes. */
   readonly id: number
   readonly kind: 'answers' | 'comment' | 'redirect'
-  readonly text: string
-  /** The highest question number in the round that these answers closed. */
+  /** The newest question closed by this set of answers. */
   readonly lastQuestion?: number
+  readonly text: string
 }
 
 const Heartbeat = Schema.Struct({
@@ -233,11 +233,10 @@ const deliver = Effect.fnUntraced(function* (
       (row): SteeringMessage => ({
         id: Number(row.number),
         kind: row.kind as SteeringMessage['kind'],
+        ...(row.kind === 'answers' && {
+          lastQuestion: Number(row.last_question),
+        }),
         text: String(row.text),
-        ...(row.kind === 'answers' &&
-          row.last_question !== null && {
-            lastQuestion: Number(row.last_question),
-          }),
       }),
     )
     .sort((a, b) => a.id - b.id)

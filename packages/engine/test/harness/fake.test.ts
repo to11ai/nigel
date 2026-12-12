@@ -142,6 +142,7 @@ it.effect(
           delivered: 2,
           reason: 'end',
           background: ['watch'],
+          unprompted: true,
         },
       ])
       assert.deepStrictEqual(fake.record[0]?.messages, ['go', 'more'])

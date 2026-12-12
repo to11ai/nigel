@@ -82,6 +82,8 @@ export const defaults = {
   runner: {
     places: 4,
     heartbeatMs: 1000,
+    warmMs: 600_000,
+    reminderMs: 300_000,
     claimMs: 1000,
     backgroundIdleMs: 10 * 60 * 1000,
     setupMs: 30 * 60 * 1000,

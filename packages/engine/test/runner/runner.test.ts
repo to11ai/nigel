@@ -498,8 +498,9 @@ for (const delayed of [false, true]) {
           }
           const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
           assert.strictEqual(task.reason, 'run_failed:no_result')
-          assert.lengthOf(sessions[0]?.messages ?? [], 3)
-          assert.strictEqual(sessions[0]?.messages[2], sessions[0]?.messages[1])
+          assert.lengthOf(sessions[0]?.messages ?? [], 4)
+          assert.include(sessions[0]?.messages[2], '8080.')
+          assert.strictEqual(sessions[0]?.messages[3], sessions[0]?.messages[1])
         }),
       ),
   )
@@ -616,9 +617,22 @@ start: [fetch, checkout]`,
         })
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
+        const form = yield* inProcess
+        const firstBeat = yield* Deferred.make<void>()
+        const ended = yield* Deferred.make<void>()
         const { sandboxes, sessions, beats } = yield* runWithFakes(
           [{ type: 'say', text: 'setup-value agent-value auth-value' }, submit],
           {
+            overrides: {
+              heartbeat: (input) =>
+                Effect.tap(form.heartbeat(input), () =>
+                  Deferred.succeed(firstBeat, undefined),
+                ),
+              end: (input) =>
+                Effect.tap(form.end(input), () =>
+                  Deferred.succeed(ended, undefined),
+                ),
+            },
             secrets: [
               ['INSTALL', 'setup-value'],
               ['ACCESS', 'agent-value'],
@@ -632,7 +646,15 @@ start: [fetch, checkout]`,
                   : {},
           },
         )
-        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        // The database runs in real time. Let the first beat finish before
+        // advancing through the second and keep time still after checkout.
+        yield* untilTask(id, () => sandboxes[0]?.commands.length === 4)
+        yield* TestClock.adjust(1000)
+        yield* Deferred.await(firstBeat)
+        yield* TestClock.adjust(2000)
+        yield* Deferred.await(ended)
+        const task = yield* foldTask(yield* Database, id)
+        assert.strictEqual(task.state, 'finished')
         const root = `/fake/${run}-1`
         const key = sessions[0]?.env.NIGEL_IDEMPOTENCY_KEY
         assert.isDefined(key)
