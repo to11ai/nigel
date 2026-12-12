@@ -17,6 +17,7 @@ import { Effect } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import type { TestProject } from 'vitest/node'
 import { Database } from '../../src/store/database.ts'
+import { migrate, readMigrations } from '../../src/store/migrate.ts'
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -27,6 +28,7 @@ declare module 'vitest' {
     databaseOwnerAddress: string
     /** Logs in as `nigel_app` to the same database. */
     databaseAppAddress: string
+    databaseTemplate: boolean
   }
 }
 
@@ -41,6 +43,9 @@ export async function setup(project: TestProject): Promise<void> {
     ownerAddress = server.address
   }
   const appPassword = randomBytes(16).toString('hex')
+  // Why only for a single run on our own server: a watch may see new
+  // migrations, and the contributor's server outlives the run.
+  const template = server !== undefined && !project.config.watch
   await Effect.runPromise(
     Effect.gen(function* () {
       const owner = yield* Database.connect(ownerAddress)
@@ -61,6 +66,18 @@ export async function setup(project: TestProject): Promise<void> {
       yield* owner.query(
         `${role.length === 1 ? 'alter' : 'create'} role nigel_app login password '${appPassword}'`,
       )
+      if (template) {
+        yield* owner.query('create database nigel_migrated')
+        const address = new URL(ownerAddress)
+        address.pathname = '/nigel_migrated'
+        yield* readMigrations.pipe(
+          Effect.flatMap(migrate),
+          Effect.provide(Database.layer(address.href)),
+        )
+        yield* owner.query(
+          'alter database nigel_migrated allow_connections false',
+        )
+      }
     }).pipe(Effect.scoped),
   )
   const appAddress = new URL(ownerAddress)
@@ -68,6 +85,7 @@ export async function setup(project: TestProject): Promise<void> {
   appAddress.password = appPassword
   project.provide('databaseOwnerAddress', ownerAddress)
   project.provide('databaseAppAddress', appAddress.href)
+  project.provide('databaseTemplate', template)
 }
 
 export async function teardown(): Promise<void> {
