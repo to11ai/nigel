@@ -438,6 +438,7 @@ The table gives the current file limits. Once the whole [file handoff](runs-and-
 | One file of a definition | 1 MB |
 | All files of one definition | 16 MB |
 | Maps and lists inside one another in one file of a definition | 64 levels |
+| Real time without progress in one [case](definitions.md#tests-of-a-definition) | 30 s |
 | Maps and lists inside one another in a value that is written in the canonical form | 64 levels |
 | Stages of one process, a loop and each stage inside it counted | 1,000 |
 | Folders and links that reading one definition passes through | 10,000 |
@@ -515,7 +516,10 @@ nigel is built with nigel, so it restarts on new code while tasks are open. A ta
   - `NIGEL_TEST_DATABASE_URL` names a PostgreSQL server of the contributor in place of the embedded test server. The address logs in as the owner role, and such a server serves one run at a time. An empty value starts the embedded server.
   - `NIGEL_TEST_DATABASE_LOG=1` prints the log of the embedded test server as it comes. Without it the log is shown only when the server does not start.
 - The embedded server runs the migrations once and closes that database to connections. Each test database starts as a copy. **Why.** Running every migration for each fresh database costs more than copying it. Upgrade tests run migrations up to the version they need. Watch mode and a contributor's server run migrations for each database because files can change between runs and the server can outlive them.
-- The fake harness adapter and a fake sandbox allow end-to-end tests of the control plane without a model.
+- [Cases of a definition](definitions.md#tests-of-a-definition) and integration tests use the same scripts for the fake harness and sandbox. A script gives results, failures and workspace files by stage and entry. An interrupted attempt and its replacement see the same inputs. The script for [nigel's own acceptance path](../roadmap.md#01-nigel-builds-nigel) supplies the scenarios for the crash tests and the stored threads as well.
+- Test `nigel validate` and `nigel test` on fixtures independent of `.nigel/`. Both commands use the same CLI routing, path rules and reporting of problems. `nigel test` uses the PostgreSQL startup of `nigel up` with a fresh folder. It needs neither a running deployment nor a real harness.
+- Test each generic capability on a definition outside software development. For example, run a command that fails without starting a harness, give an editor the article without the writer's notes, and publish the approved version after a revision. The cases need no model, login or live service.
+- Accept [`reads`](tasks-and-process.md#the-process) in a definition only when all the ways the engine supplies context enforce it. In one integration test try to retrieve the same hidden result and file through the prompt, both forms of `get_task`, the file catalogue, the workspace and `with`. Check that a selected producer still reaches the agent.
 - Each plug-in interface has a conformance kit, and every shipped plug-in passes it.
 - An adapter for a real harness is also tested with recorded sessions. The frames that the harness sent are replayed through the adapter, without a model.
 - A change of the version of the protocol library, of a wrapper or of a harness runs the tests under `test/live` for that harness before it is merged (see [AGENTS.md](../../AGENTS.md#tests)). **Why.** A recorded session replays what the older version sent. It cannot show that a new version starts in another mode, loads another file or asks about fewer calls.
