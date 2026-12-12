@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The intended write."
+    },
+    "dispatch": {
+      "type": "string",
+      "description": "The authorised submission, which may have escaped."
+    },
+    "incarnation": {
+      "type": "string",
+      "description": "The control plane that authorised the dispatch."
+    }
+  },
+  "required": [
+    "id",
+    "dispatch",
+    "incarnation"
+  ],
+  "additionalProperties": false
+}

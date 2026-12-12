@@ -195,7 +195,8 @@ const masked = (masker: Masker, text: string) =>
     : replaced(text, spansOf(masker.pattern, text))
 
 // The text, mended and masked.
-const safe = (masker: Masker, text: string) => masked(masker, mended(text))
+export const safe = (masker: Masker, text: string) =>
+  masked(masker, mended(text))
 
 // A value that nests deeper than the canonical form takes.
 const tooDeepMark = Symbol('too deep')

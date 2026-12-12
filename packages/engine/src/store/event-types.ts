@@ -788,6 +788,69 @@ export const eventTypes = {
     content: ['key', 'text'],
     endsAttempt: false,
   }),
+  'mutation.dispatched': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      id: Schema.String.annotate({ description: 'The intended write.' }),
+      dispatch: Schema.String.annotate({
+        description: 'The authorised submission, which may have escaped.',
+      }),
+      incarnation: Schema.String.annotate({
+        description: 'The control plane that authorised the dispatch.',
+      }),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'mutation.intended': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      id: Schema.String.annotate({
+        description: 'The key sent to the controlled destination.',
+      }),
+      binding: Schema.Int.annotate({
+        description:
+          'The approved revision of the destination, account and contract.',
+      }),
+      operation: Schema.Literal('controlled.append').annotate({
+        description: 'The approved operation.',
+      }),
+      recovery: Schema.Literal('manual').annotate({
+        description:
+          'An uncertain write requires a decision and cannot repeat.',
+      }),
+      text: Schema.String.annotate({
+        description: 'The masked text to append.',
+      }),
+    }),
+    content: ['text'],
+    endsAttempt: false,
+  }),
+  'mutation.settled': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      id: Schema.String.annotate({ description: 'The intended write.' }),
+      dispatch: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The submission, absent on withdrawal.',
+        }),
+      ),
+      state: Schema.Literals(['cancelled', 'unknown', 'succeeded']).annotate({
+        description:
+          'Withdrawn before dispatch, uncertain, or confirmed by the destination.',
+      }),
+      receipt: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The masked confirmation of the change.',
+        }),
+      ),
+    }),
+    content: ['receipt'],
+    endsAttempt: false,
+  }),
   'payload.removed': eventType({
     class: 'process',
     v: 1,
