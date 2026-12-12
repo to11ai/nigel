@@ -246,10 +246,20 @@ function report({
   const reference = (r: Reference) =>
     `${r.repository.nameWithOwner === name ? '' : r.repository.nameWithOwner}#${r.number}`
   const claimsByIssue = new Map<number, Pull[]>()
-  for (const issue of issues.values())
+  const fallbackParents = new Map<number, number>()
+  const fallbackChildren = new Map<number, number>()
+  for (const issue of issues.values()) {
     claimsByIssue.set(issue.number, [
       ...issue.closedByPullRequestsReferences.nodes,
     ])
+    if (!issue.parent) {
+      const parent = /^Part of #(\d+)\b/im.exec(issue.body)
+      if (parent) {
+        fallbackParents.set(issue.number, Number(parent[1]))
+        fallbackChildren.set(Number(parent[1]), issue.number)
+      }
+    }
+  }
   // Why: GitHub ignores closing keywords when the PR targets a prerequisite branch.
   for (const pr of pulls) {
     if (pr.baseRefName === defaultBase) continue
@@ -304,6 +314,8 @@ function report({
         `PR claim ${prs.map((p) => `${reference(p)} into ${p.baseRefName}`).join(', ')}`,
       )
     if (claims) return result('claimed', `${claims} assigned`)
+    const child = fallbackChildren.get(issue.number)
+    if (child) return result('unknown', `unverified parent of #${child}`)
     let source = issue
     while (true) {
       if (openDecision(source))
@@ -318,6 +330,25 @@ function report({
         return result('blocked', `wontfix on #${source.number}`)
       if (roles[0] !== 'ready-for-agent')
         return result('human', `${roles[0]} on #${source.number}`)
+      const fallback = fallbackParents.get(source.number)
+      if (fallback)
+        return result(
+          'unknown',
+          `unverified parent #${fallback} on #${source.number}`,
+        )
+      const listed = /^Blocked by:[ \t]*#\d+(?:,[ \t]*#\d+)*/im.exec(
+        source.body,
+      )
+      const unverified = listed?.[0]
+        .match(/#\d+/g)
+        ?.filter(
+          (id) => !source.blockedBy.nodes.some((b) => reference(b) === id),
+        )
+      if (unverified?.length)
+        return result(
+          'unknown',
+          `unverified blockers ${unverified.join(', ')} on #${source.number}`,
+        )
       if (!source.parent) break
       const parent =
         source.parent.repository.nameWithOwner === name

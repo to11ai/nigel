@@ -293,6 +293,28 @@ test('an open blocker on the spec also holds its nested descendants', () => {
   assert.match(result.stdout, /#4 blocked: .*#2.*#1/)
 })
 
+test('fallback relationships alone cannot establish availability', () => {
+  const result = run([
+    page([
+      ticket(1),
+      { ...ticket(2), body: 'Part of #1\n\nWork' },
+      { ...ticket(3), body: 'Blocked by: #2, #4' },
+      { ...ticket(4), body: 'A note about part of #1.' },
+      {
+        ...ticket(5),
+        body: 'Blocked by: #6, #4',
+        blockedBy: connection(blocker(6, 'CLOSED')),
+      },
+    ]),
+  ])
+  assert.equal(result.status, 0)
+  assert.match(result.stdout, /#1 unknown: .*#2/)
+  assert.match(result.stdout, /#2 unknown: .*#1/)
+  assert.match(result.stdout, /#3 unknown: .*#2/)
+  assert.match(result.stdout, /#4 ready:/)
+  assert.match(result.stdout, /#5 unknown: .*#4/)
+})
+
 test('text keeps one printable line per issue while JSON preserves the original fields', () => {
   const title = 'Résumé\npart two\u001b\u2028end'
   const observation = page([{ ...ticket(1), title }])
