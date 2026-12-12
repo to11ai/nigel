@@ -710,9 +710,12 @@ export const startRunner = Effect.fn('startRunner')(function* (
   })
   const claim = Effect.gen(function* () {
     let chosen: Held | undefined
-    if (held.size > places) return
-    if (held.size === places) {
-      for (const one of held) {
+    // A success report still needs a heartbeat, but no longer takes a place.
+    const occupied = Array.from(held).filter(
+      (one) => !Deferred.isDoneUnsafe(one.released),
+    )
+    if (occupied.length >= places) {
+      for (const one of occupied) {
         if (
           !one.busy &&
           one.idle !== undefined &&

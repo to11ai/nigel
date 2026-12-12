@@ -104,15 +104,18 @@ it.effect.each(['early', 'late'])(
         const cleaned = yield* Deferred.make<void>()
         const report = yield* Deferred.make<void>()
         const { sessions, sandboxes } = yield* runWithFakes(
-          [
-            ask,
-            { type: 'idle', background: ['build'], after: 100 },
-            { type: 'say', text: 'Working.' },
-            { type: 'wait', duration: 3000 },
-            { type: 'idle', background: ['build'], after: 2000 },
-            submit,
-            { type: 'hang' },
-          ],
+          (_, __, session) =>
+            session.keys[0] === `${a.run}:1:message:1`
+              ? [
+                  ask,
+                  { type: 'idle', background: ['build'], after: 100 },
+                  { type: 'say', text: 'Working.' },
+                  { type: 'wait', duration: 3000 },
+                  { type: 'idle', background: ['build'], after: 2000 },
+                  submit,
+                  { type: 'hang' },
+                ]
+              : [ask],
           {
             places: 1,
             sandboxCleanup: Deferred.await(cleaned),
@@ -145,6 +148,9 @@ it.effect.each(['early', 'late'])(
         yield* Deferred.succeed(cleaned, undefined)
         yield* b.waiting
         assert.isTrue(sandboxes[0]?.ended)
+        const c = yield* asking()
+        yield* c.waiting
+        assert.isTrue(sandboxes[1]?.ended)
         yield* Deferred.succeed(report, undefined)
         const done = yield* untilTask(a.id, (t) => t.state === 'finished')
         assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
