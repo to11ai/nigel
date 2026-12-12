@@ -33,8 +33,8 @@ const noText: Listed = {
     foldEvents: 'folds events that were read, and asks the database nothing',
   },
   'src/engine/prompt.ts': {
-    resultReminder:
-      'writes the reminder from a stage schema and asks the database nothing',
+    resultReminder: 'formats the result schema without reaching the database',
+    skillsSection: 'lists sandbox paths without reaching the database',
   },
   'src/engine/trust.ts': {
     lowest: 'compares trust levels',

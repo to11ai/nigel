@@ -599,6 +599,7 @@ export const kindOfCaller = <
 const storeWords = {
   reason: 'the reason',
   actor: 'the id or the name of the actor',
+  subAgents: 'a harness type qualified for delegation',
 } as const satisfies Record<UnstorableTextError['input'], string>
 
 const StoreInput = Schema.Literals([

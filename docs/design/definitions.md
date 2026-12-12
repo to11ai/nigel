@@ -19,6 +19,10 @@ processes/<name>.yaml     optional further processes that a stage can run (from 
 
 The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
 
+From 0.1 an agent file may name `capabilities: { delegation: required }` in its front matter. Without `capabilities`, delegation is `auto`: the harness may use native sub-agents if it qualifies. An explicit map starts with delegation `off`, even `capabilities: {}`. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
+
+An explicit policy reserves 19 bytes in `run.spec` for the longer decision, `"delegation":false` with its comma. Without a policy the decision shares the allowance for prompt events. **Why.** A v1 definition that filled its allowance must still pass. The claim checks the actual list and gives `prompt_too_large` if it does not fit.
+
 ```yaml
 # project.yaml
 schema: v1
@@ -247,6 +251,7 @@ skills: [grilling, tdd@stable]
 - `nigel apply` resolves every reference to one version and stores the skill's files in the definition snapshot. A running task therefore keeps the skills it started with. `nigel apply` lists each skill whose resolved version differs from the active definition, with its digest and with who stored it. **Why.** A label can move between two applies, and the person who applies would otherwise take the new version without seeing it.
 - A stage can add skills to those of its agent with its own `skills` list. One agent can then do several kinds of work, for example write a spec in one stage and review code in another.
 - The runner writes each skill into the folder where the harness looks for skills. The harness adapter names that folder. When an adapter names none, the runner writes the skills into a folder `skills` of the configuration folder of the attempt, so an agent never works without the skills of its stage.
+- Before writing any skill file the runner checks the adapter folder, each skill name and each file path as relative paths. A file must stay inside its own skill folder.
 - The runner names the file of every skill in the prompt. The agent therefore reads the skills of its stage even when the harness would not load them by itself. The section stands at the end of the prompt of the first turn. Its fixed words, and those of the reminder, lie with the other fixed texts of the engine, and the runner fills in the paths and the result schema. **Why.** One place owns the words that an agent reads, and only the runner knows the paths.
 - A skill that was written for a chat works unchanged. The agent is told that "the user" means the people on the task, and that the stage prompt wins where it disagrees with a skill.
 - A harness can act on the front matter of a skill that it loads, for example on a field that allows a tool in advance. Each adapter names the fields that its harness acts on, and `nigel validate` names each skill that holds one. The skill is stored as it is, because `run.spec` holds its digest.
