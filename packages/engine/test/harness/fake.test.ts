@@ -331,6 +331,34 @@ it.effect.each(['harness_gone', 'protocol', 'close'] as const)(
     }),
 )
 
+it.effect(
+  'closing before insertion releases both senders and discards a late insertion',
+  () =>
+    Effect.gen(function* () {
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const fake = yield* fakeHarnessAdapter({
+        delivery: () => ({ insert }),
+        script: () => [],
+      })
+      const scope = yield* Scope.make()
+      const session = yield* Scope.provide(scope)(fake.start(yield* spec))
+      const send = () =>
+        Effect.forkScoped(session.send('go', 'a'), { startImmediately: true })
+      const first = yield* send()
+      const repeat = yield* send()
+      yield* TestClock.adjust('1 second')
+      assert.isUndefined(first.pollUnsafe())
+      assert.isUndefined(repeat.pollUnsafe())
+      yield* Scope.close(scope, Exit.void)
+      assert.strictEqual(yield* Fiber.join(first), 'not_delivered')
+      assert.strictEqual(yield* Fiber.join(repeat), 'not_delivered')
+      yield* Deferred.succeed(insert, 'insert')
+      yield* TestClock.adjust('1 second')
+      assert.deepStrictEqual(fake.record[0]?.messages, [])
+      assert.deepStrictEqual(fake.record[0]?.keys, [])
+    }),
+)
+
 it.effect('closing releases a pending reply before slow cleanup finishes', () =>
   Effect.gen(function* () {
     const reply = yield* Deferred.make<void>()
