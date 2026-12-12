@@ -250,42 +250,211 @@ it.live(
   { timeout: 3000 },
 )
 
-it.live('forgets a group when the last child leaves after the leader', () =>
+it.live(
+  'never signals a saved group even when its replacement has no leader',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* localSandboxProvider({
+        root: yield* temporary,
+        killDelayMs: 50,
+      })
+      const box = yield* provider.create({ id: 'reuse' })
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const child = yield* Effect.provideService(
+        box.spawn(['/bin/sh', '-c', 'echo $$; read line; exit 0'], {
+          env: {},
+        }),
+        Scope.Scope,
+        scope,
+      )
+      assert.strictEqual((yield* Stream.runHead(child.stdout))._tag, 'Some')
+      // Both the original group with a surviving child and a replacement
+      // whose leader has exited answer the same two probes.
+      let probes = 0
+      const signals: unknown[] = []
+      const spy = vi
+        .spyOn(process, 'kill')
+        .mockImplementation((target, signal) => {
+          if (signal !== 0) {
+            signals.push(signal)
+            return true
+          }
+          if (target < 0 && ++probes <= 3) return true
+          throw Object.assign(new Error('Gone'), { code: 'ESRCH' })
+        })
+      try {
+        yield* Stream.run(Stream.make(Buffer.from('go\n')), child.stdin)
+        assert.deepStrictEqual(yield* child.end, { kind: 'exited', code: 0 })
+        yield* Scope.close(scope, Exit.void)
+        assert.deepStrictEqual(signals, [])
+      } finally {
+        spy.mockRestore()
+      }
+    }),
+)
+
+it.live(
+  'the guard remains the group leader after a command starts a service and exits',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* localSandboxProvider({
+        root: yield* temporary,
+        killDelayMs: 75,
+      })
+      const box = yield* provider.create({ id: 'service' })
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const child = yield* Effect.provideService(
+        box.spawn(
+          [
+            '/bin/sh',
+            '-c',
+            `trap '' TERM; /bin/sleep 5 >/dev/null 2>&1 & echo "$PPID $!"; /bin/ps -o pgid= -p $$; exit 7`,
+          ],
+          { env: {} },
+        ),
+        Scope.Scope,
+        scope,
+      )
+      const [parent, service, group] = Buffer.concat(
+        yield* Stream.runCollect(child.stdout),
+      )
+        .toString()
+        .trim()
+        .split(/\s+/)
+        .map(Number)
+      assert.deepStrictEqual(yield* child.end, { kind: 'exited', code: 7 })
+      assert.strictEqual(group, parent)
+      assert.isDefined(service)
+      assert.isDefined(group)
+      assert.isTrue(process.kill(group, 0))
+      assert.isTrue(process.kill(service, 0))
+      yield* Scope.close(scope, Exit.void)
+      assert.throws(() => process.kill(-group, 0), /ESRCH/)
+    }),
+)
+
+it.live(
+  'closing a scope does not require a reader for a full output pipe',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* localSandboxProvider({
+        root: yield* temporary,
+        killDelayMs: 50,
+      })
+      const box = yield* provider.create({ id: 'full' })
+      const child = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const command = yield* box.spawn(
+            [
+              process.execPath,
+              '-e',
+              `process.stdout.write(Buffer.alloc(1024*1024)); setTimeout(()=>console.error('ready'),100);setTimeout(()=>{},5000)`,
+            ],
+            { env: {} },
+          )
+          yield* Stream.runHead(command.stderr)
+          return command
+        }),
+      )
+      assert.strictEqual((yield* child.end).kind, 'signaled')
+    }),
+  { timeout: 3000 },
+)
+
+it.live(
+  'waits after escalation before removing the workspace or reporting destruction',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* localSandboxProvider({
+        root: yield* temporary,
+        killDelayMs: 50,
+      })
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const box = yield* Effect.provideService(
+        provider.create({ id: 'slow' }),
+        Scope.Scope,
+        scope,
+      )
+      const child = yield* box.spawn(
+        ['/bin/sh', '-c', `trap '' TERM; echo ready; exec /bin/sleep 5`],
+        { env: {} },
+      )
+      yield* Stream.runHead(child.stdout)
+      const waiting = yield* Effect.forkChild(box.ended, {
+        startImmediately: true,
+      })
+      const kill = process.kill.bind(process)
+      let remaining = 2
+      const spy = vi
+        .spyOn(process, 'kill')
+        .mockImplementation((target, signal) => {
+          if (signal === 0 && target < 0) {
+            try {
+              return kill(target, signal)
+            } catch (cause) {
+              // Model a descendant that is still exiting after the owner died.
+              if (
+                (cause as NodeJS.ErrnoException).code === 'ESRCH' &&
+                remaining > 0
+              ) {
+                assert.isTrue(existsSync(box.workspace))
+                assert.isUndefined(waiting.pollUnsafe())
+                remaining--
+                return true
+              }
+              throw cause
+            }
+          }
+          return kill(target, signal)
+        })
+      try {
+        yield* Scope.close(scope, Exit.void)
+        assert.strictEqual((yield* box.ended).reason, 'destroyed')
+        assert.strictEqual(remaining, 0)
+        assert.isFalse(existsSync(box.workspace))
+        assert.deepStrictEqual(yield* child.end, {
+          kind: 'signaled',
+          signal: 'SIGKILL',
+        })
+      } finally {
+        spy.mockRestore()
+      }
+    }),
+)
+
+it.live('fails closed when the group number stays occupied', () =>
   Effect.gen(function* () {
     const provider = yield* localSandboxProvider({
       root: yield* temporary,
       killDelayMs: 50,
     })
-    const box = yield* provider.create({ id: 'reuse' })
     const scope = yield* Scope.fork(yield* Effect.scope)
-    const child = yield* Effect.provideService(
-      box.spawn(['/bin/sh', '-c', 'echo $$ >&2; /bin/sleep 0.3 & exit 0'], {
-        env: {},
-      }),
+    const box = yield* Effect.provideService(
+      provider.create({ id: 'occupied' }),
       Scope.Scope,
       scope,
     )
-    const pid = Number(
-      Buffer.concat(yield* Stream.runCollect(child.stderr)).toString(),
+    const child = yield* Effect.provideService(
+      box.spawn(['/bin/true'], { env: {} }),
+      Scope.Scope,
+      scope,
     )
-    assert.isAbove(pid, 1)
-    assert.deepStrictEqual(yield* child.end, { kind: 'exited', code: 0 })
-    yield* Stream.runDrain(child.stdout)
-    // Simulate reuse only after the real child has exited. Never send a
-    // destructive signal to a number whose owner the test no longer knows.
-    const kill = process.kill.bind(process)
-    const signals: unknown[] = []
+    yield* child.end
+    let probes = 0
     const spy = vi
       .spyOn(process, 'kill')
       .mockImplementation((target, signal) => {
-        if (target === pid && signal === 0) return true
-        if (target !== -pid) return kill(target, signal)
-        if (signal !== 0) signals.push(signal)
-        return true
+        assert.strictEqual(signal, 0)
+        assert.isBelow(target, 0)
+        if (++probes < 20) return true
+        throw Object.assign(new Error('Gone'), { code: 'ESRCH' })
       })
     try {
-      yield* Scope.close(scope, Exit.void)
-      assert.deepStrictEqual(signals, [])
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(Scope.close(scope, Exit.void))),
+      )
+      assert.strictEqual((yield* box.ended).reason, 'killed')
+      assert.isTrue(existsSync(box.workspace))
     } finally {
       spy.mockRestore()
     }

@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { Deferred, Duration, Effect, Semaphore } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { localFiles } from './local-files.ts'
-import { startProcess } from './process.ts'
+import { guardedProcess } from './process.ts'
 import { type Sandbox, SandboxError, type SandboxProvider } from './types.ts'
 
 // A command can leave a read-only tree. Restore access only on directories,
@@ -58,7 +58,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
       return yield* notCreated('Invalid sandbox id')
     const dir = join(root, id)
     const ended = yield* Deferred.make<{
-      reason: 'destroyed'
+      reason: 'destroyed' | 'killed'
       detail?: string
     }>()
     const running = new Set<Effect.Effect<void>>()
@@ -121,7 +121,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
                 exit._tag === 'Success'
                   ? { reason: 'destroyed' }
                   : {
-                      reason: 'destroyed',
+                      reason: 'killed',
                       detail: `Sandbox cleanup failed: ${exit.cause}`,
                     },
               )
@@ -134,7 +134,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
       active(
         Effect.gen(function* () {
           const folder = yield* directory(cwd ?? paths.workspace)
-          const { handle, stop } = yield* startProcess(
+          const { handle, stop } = guardedProcess(
             command,
             env,
             folder,

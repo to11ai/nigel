@@ -1,6 +1,13 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { Socket } from 'node:net'
+import { createInterface } from 'node:readline'
 import { PassThrough, type Readable } from 'node:stream'
-import { Clock, Effect, Fiber, type Scope, Sink, Stream } from 'effect'
+import { fileURLToPath } from 'node:url'
+import { Effect, Sink, Stream } from 'effect'
+import {
+  type GuardRequest,
+  type GuardResult,
+  startProcess,
+} from './process-guard.mjs'
 import { type Process, type ProcessEnd, SandboxError } from './types.ts'
 
 function pipeError(cause: unknown) {
@@ -18,43 +25,39 @@ function output(pipe: Readable) {
   buffer.on('error', () => {})
   buffer.once('close', () => pipe.resume())
   pipe.on('error', (error) => buffer.destroy(error))
+  pipe.once('close', () => buffer.end())
   pipe.pipe(buffer)
   return Stream.fromAsyncIterable<Uint8Array, SandboxError>(buffer, pipeError)
 }
 
-function send(target: number, signal: NodeJS.Signals | 0) {
+function groupExists(pid: number) {
   try {
-    return process.kill(target, signal)
+    return process.kill(-pid, 0)
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code
     if (code === 'ESRCH') return false
-    if (code === 'EPERM' && signal === 0) return true
+    if (code === 'EPERM') return true
     throw cause
   }
 }
 
-export const startProcess = Effect.fnUntraced(function* (
+export function guardedProcess(
   command: readonly string[],
   env: Readonly<Record<string, string>>,
   cwd: string,
   killDelayMs: number,
-): Effect.fn.Return<
-  { handle: Process; stop: Effect.Effect<void> },
-  never,
-  Scope.Scope
-> {
-  const [program, ...args] = command
-  let child: ChildProcessWithoutNullStreams
+): { handle: Process; stop: Effect.Effect<void> } {
+  const guard = fileURLToPath(new URL('./process-guard.mjs', import.meta.url))
+  let child: ReturnType<typeof startProcess>
   try {
-    // Why an own, undefined key: Node otherwise copies the runner's coverage path.
-    const variables: NodeJS.ProcessEnv = Object.create(null)
-    variables.NODE_V8_COVERAGE = undefined
-    child = spawn(program ?? '', args, {
-      cwd,
-      detached: true,
-      // Fail the start if Node tries to add its permission flags to NODE_OPTIONS.
-      env: Object.freeze(Object.assign(variables, env)),
-    })
+    child = startProcess(
+      [process.execPath, guard],
+      {},
+      {
+        detached: true,
+        stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      },
+    )
   } catch (cause) {
     return {
       handle: {
@@ -66,13 +69,21 @@ export const startProcess = Effect.fnUntraced(function* (
       stop: Effect.void,
     }
   }
-  const result = Promise.withResolvers<ProcessEnd>()
-  child.once('error', (error) =>
-    result.resolve({ kind: 'not_started', detail: error.message }),
-  )
-  const end = Effect.promise(() => result.promise)
+  const result = Promise.withResolvers<GuardResult>()
+  const closed = Promise.withResolvers<void>()
+  child.once('error', (error) => {
+    result.resolve({ kind: 'not_started', detail: error.message })
+    closed.resolve()
+  })
+  const end: Effect.Effect<ProcessEnd> = Effect.promise(() => result.promise)
   // Node can run out of descriptors before it creates any pipes.
-  if (!child.stdin)
+  const [control, input, stdout, stderr] = child.stdio.slice(3)
+  if (
+    !(input instanceof Socket) ||
+    !(stdout instanceof Socket) ||
+    !(stderr instanceof Socket) ||
+    !(control instanceof Socket)
+  )
     return {
       handle: {
         stdin: Sink.fail(pipeError(undefined)),
@@ -83,24 +94,26 @@ export const startProcess = Effect.fnUntraced(function* (
       stop: Effect.void,
     }
   const pid = child.pid
-  let exited = false
-  let retired = false
-  function signalGroup(signal: NodeJS.Signals | 0) {
-    if (!pid || retired) return false
-    // After reaping our leader, a live process with its PID belongs to a
-    // different lifetime. Check again before escalation, even between polls.
-    if ((exited && send(pid, 0)) || !send(-pid, signal)) retired = true
-    return !retired
-  }
-  child.once('exit', (code, signal) => {
-    exited = true
+  const lines = createInterface({ input: control })
+  lines.on('error', () => {})
+  lines.once('line', (line) => result.resolve(JSON.parse(line)))
+  const drained = new Promise<void>((resolve) =>
+    control.once('close', () => resolve()),
+  )
+  child.once('exit', async (_code, signal) => {
+    await drained
     result.resolve(
-      code === null
-        ? { kind: 'signaled', signal: String(signal) }
-        : { kind: 'exited', code },
+      signal
+        ? { kind: 'signaled', signal }
+        : {
+            kind: 'not_started',
+            detail: 'The process guard exited without a result.',
+          },
     )
+    closed.resolve()
   })
-  const input = child.stdin
+  const request: GuardRequest = { command, env, cwd, killDelayMs }
+  control.write(`${JSON.stringify(request)}\n`)
   // A failed write reports the error to its callback and emits it as well.
   input.on('error', () => {})
   const write = (chunk: Uint8Array) =>
@@ -114,34 +127,27 @@ export const startProcess = Effect.fnUntraced(function* (
   )
   const handle = {
     stdin,
-    stdout: output(child.stdout),
-    stderr: output(child.stderr),
+    stdout: output(stdout),
+    stderr: output(stderr),
     end,
   }
-  // A service started in the background can outlive its command. Retire
-  // the number when the group empties, not at the end of a long-lived scope.
-  const watcher = yield* Effect.forkScoped(
-    Effect.gen(function* () {
-      yield* end
-      while (signalGroup(0)) yield* Effect.sleep(25)
-    }),
-  )
   const stop = Effect.gen(function* () {
-    yield* Fiber.interrupt(watcher)
-    if (signalGroup('SIGTERM')) {
-      // The leader can exit while its children still hold the group.
-      const start = yield* Clock.currentTimeNanos
-      while (signalGroup(0)) {
-        const elapsed =
-          Number((yield* Clock.currentTimeNanos) - start) / 1_000_000
-        if (elapsed >= killDelayMs) {
-          signalGroup('SIGKILL')
-          break
-        }
-        yield* Effect.sleep(Math.min(25, killDelayMs - elapsed))
-      }
+    if (!control.destroyed) control.write('stop\n')
+    yield* Effect.promise(() => closed.promise)
+    // A paused pipe cannot see EOF until someone reads it. Release its
+    // descriptor even if the caller abandoned the stream at scope exit.
+    input.destroy()
+    stdout.destroy()
+    stderr.destroy()
+    // SIGKILL ends the owner too. A descendant can still be exiting, but
+    // a reused number or an unreaped zombie can stay visible indefinitely.
+    for (let waited = 0; pid && groupExists(pid); waited += 10) {
+      if (waited >= killDelayMs)
+        return yield* Effect.die(
+          new Error(`Process group ${pid} is still present.`),
+        )
+      yield* Effect.sleep(10)
     }
-    yield* end
   })
   return { handle, stop }
-})
+}

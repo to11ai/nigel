@@ -1,5 +1,5 @@
 import { expect, expectTypeOf, test } from 'vitest'
-import type { startProcess } from '../../src/sandbox/process.ts'
+import type { startProcess } from '../../src/sandbox/process-guard.mjs'
 import { filesUnder, importsOf, isCode, type SourceFile } from './source.ts'
 
 function starters(files: SourceFile[]) {
@@ -14,7 +14,15 @@ function starters(files: SourceFile[]) {
 
 test('only the process starter imports child_process and it requires the environment', async () => {
   const files = (await filesUnder(['src'])).filter((file) => isCode(file.path))
-  expect(starters(files)).toEqual(['src/sandbox/process.ts'])
+  expect(starters(files)).toEqual(['src/sandbox/process-guard.mjs'])
+  const guard = files.find(
+    (file) => file.path === 'src/sandbox/process-guard.mjs',
+  )
+  expect(
+    importsOf(guard?.text ?? '').every((item) =>
+      item.specifier.startsWith('node:'),
+    ),
+  ).toBe(true)
   expect(
     starters([
       { path: 'other.ts', text: "import {spawn} from 'node:child_process'" },
