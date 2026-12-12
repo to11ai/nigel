@@ -149,6 +149,9 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   // The value of each YAML text as YAML read it, for where a result came
   // from.
   const values = new Map<string, unknown>()
+  // The schema discards every `reads`, so keep YAML faults separate. A
+  // discarded item leaves the selection unknown, not one producer shorter.
+  const discardedSelections = new Set<string>()
 
   // Reads one YAML text with the schema of its file type, key by key.
   // Every YAML text of a definition is read here. `forms` finds the faults
@@ -177,7 +180,14 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
       return undefined
     }
     problems.push(...yaml.problems)
-    for (const path of yaml.unread) notReadAt(file, path)
+    for (const path of yaml.unread) {
+      notReadAt(file, path)
+      if (file === 'project.yaml' && path.includes('reads')) {
+        discardedSelections.add(
+          pointer(path.slice(0, path.lastIndexOf('reads') + 1)),
+        )
+      }
+    }
     if (yaml.value === undefined) {
       fileNotRead(file, yaml.problems[0]?.code ?? 'yaml_syntax')
       return undefined
@@ -331,7 +341,10 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     skills: Object.fromEntries(skills),
     schemas: Object.fromEntries(schemas),
     resultFrom,
-    readsAt: (stage) => writtenAt([...segmentsOf(stage), 'reads']),
+    readsAt: (stage) =>
+      discardedSelections.has(`${stage}/reads`)
+        ? undefined
+        : writtenAt([...segmentsOf(stage), 'reads']),
     notRead,
     positionOf,
     keysAt: keysIn(files, parsed),

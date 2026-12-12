@@ -73,6 +73,28 @@ describe('the example issue-to-pr', () => {
 })
 
 describe('producer selections', () => {
+  test.each([
+    'reads: [plan]\n            reads: []',
+    'reads: *missing',
+    'reads: [*missing]',
+  ])(
+    'does not infer a selection from discarded YAML: %s',
+    async (declaration) => {
+      const files = await changes(
+        implementKey(
+          `${declaration}\n            with: { TEXT: task.results.plan.plan }`,
+        ),
+      )
+      const { problems } = validateDefinition(files)
+      expect(problems.some(({ code }) => code.startsWith('yaml_'))).toBe(true)
+      expect(
+        problems.filter(
+          ({ code }) => code === 'invalid_reads' || code === 'undeclared_read',
+        ),
+      ).toEqual([])
+    },
+  )
+
   test('a read of all results requires every producer, including gates but excluding loops', async () => {
     const files = await changes(
       implementKey(
