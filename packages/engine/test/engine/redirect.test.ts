@@ -3,9 +3,11 @@ import { Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask } from '../../src/engine/move.ts'
+import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
+import { pauseAttempt } from '../../src/runs/pause.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import type { EventType } from '../../src/store/event-types.ts'
@@ -13,7 +15,6 @@ import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { applyProcess, chain, claimOf, newTask } from '../helpers/engine.ts'
-import { byHand } from '../helpers/fold.ts'
 import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -90,6 +91,113 @@ const confirmed = (run: string) =>
   )
 
 describe('a redirect', () => {
+  for (const paused of [true, false]) {
+    it.effect(
+      `queues the same run when a pause comes ${paused ? 'before the redirect' : 'before confirmation of the redirect'}`,
+      () =>
+        withStore(({ owner }) =>
+          Effect.gen(function* () {
+            const { task, attempt } = yield* running
+            const { run } = attempt
+            yield* call(attempt, 'ask', {
+              questions: [{ text: 'Which port?' }],
+            })
+            const pause = pauseAttempt({
+              ...attempt,
+              activeMs: 0,
+              reason: 'warm_period',
+            })
+            if (paused) yield* pause
+            yield* redirectTask({ task, text: 'Use HTTPS.', ...by })
+            if (!paused) {
+              yield* heartbeat({ attempts: [{ ...attempt, activeMs: 0 }] })
+              yield* pause
+            }
+            const folded = yield* foldTask(owner, task)
+            assert.strictEqual(folded.state, 'open')
+            assert.strictEqual(folded.runs[run]?.state, 'queued')
+            assert.deepStrictEqual(folded.questions[1], {
+              run,
+              state: 'skipped',
+              by: alice,
+            })
+            const rows = yield* rowsOf(owner, task)
+            assert.deepStrictEqual(
+              rows.map((row) => row.kind),
+              paused ? [] : ['redirect'],
+            )
+            const next = yield* claimOf(task)
+            assert.deepStrictEqual([next.run, next.attempt], [run, 2])
+            assert.include(
+              next.spec.kind === 'agent' ? next.spec.prompt : '',
+              'Redirect from alice:\n\nUse HTTPS.',
+            )
+          }),
+        ),
+    )
+  }
+
+  it.effect(
+    'ends a wait with the answers and instruction in one redirect',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* running
+          const { run } = attempt
+          yield* call(attempt, 'ask', {
+            questions: [
+              { text: 'Which port?' },
+              { text: 'Which host?', to: ['bob'] },
+              { text: 'Which user?' },
+            ],
+          })
+          yield* answerQuestion({ task, question: 1, text: '8080.', ...by })
+          yield* redirectTask({ task, text: 'Use HTTPS.', ...by })
+          const events = yield* threadOf(task)
+          assert.deepStrictEqual(
+            events
+              .filter((e) => e.type === 'question.skipped')
+              .map(({ actor, payload }) => ({ actor, payload })),
+            [
+              {
+                actor: alice,
+                payload: { number: 2, reason: 'redirect', as_owner: true },
+              },
+              { actor: alice, payload: { number: 3, reason: 'redirect' } },
+            ],
+          )
+          const folded = yield* foldTask(owner, task)
+          assert.strictEqual(folded.state, 'open')
+          assert.strictEqual(folded.runs[run]?.state, 'running')
+          assert.deepStrictEqual(folded.questions, {
+            1: { run, state: 'answered', by: alice },
+            2: { run, state: 'skipped', by: alice, to: ['bob'] },
+            3: { run, state: 'skipped', by: alice },
+          })
+          const rows = yield* rowsOf(owner, task)
+          assert.strictEqual(rows.length, 1)
+          assert.strictEqual(rows[0]?.kind, 'redirect')
+          assert.match(
+            String(rows[0]?.text),
+            /Which port\?[\s\S]*Answer from alice:\n\n8080\.\n\nRedirect from alice:\n\nUse HTTPS\.$/u,
+          )
+          assert.deepStrictEqual(
+            rows[0]?.events,
+            ['question.asked', 'question.answered', 'redirect.requested'].map(
+              (type) => String(events.find((e) => e.type === type)?.cursor),
+            ),
+          )
+          yield* confirmed(run)
+          assert.deepInclude(
+            yield* Effect.flip(
+              pauseAttempt({ ...attempt, activeMs: 0, reason: 'warm_period' }),
+            ),
+            { _tag: 'PauseRefusedError', why: 'not_waiting' },
+          )
+        }),
+      ),
+  )
+
   it.effect(
     'appends redirect.requested and reaches a running agent as a message that is written whole',
     () =>
@@ -154,7 +262,7 @@ describe('a redirect', () => {
   )
 
   it.effect(
-    'is refused with no_live_run when no agent of the task runs, and writes nothing',
+    'writes nothing and returns no_live_run for queued, action and cancelled runs',
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
@@ -164,19 +272,11 @@ describe('a redirect', () => {
             newTask(project, { start: 'triage' }),
           )
           yield* claimOf(action)
-          // The agent waits.
-          const { id: waiting } = yield* createTask(newTask(project))
-          const { run } = yield* claimOf(waiting)
-          yield* owner.query(
-            `update runs set state = 'waiting' where id = $1`,
-            [run],
-          )
-          yield* byHand(owner, waiting, 'a run waits without a question')
           // The run of the plan is queued and not claimed.
           const { id: queued } = yield* createTask(newTask(project))
           const { id: cancelled } = yield* createTask(newTask(project))
           yield* cancelTask({ task: cancelled, ...by })
-          for (const task of [queued, action, waiting, cancelled]) {
+          for (const task of [queued, action, cancelled]) {
             const before = yield* countOf(owner, task)
             assert.deepInclude(
               yield* Effect.flip(
