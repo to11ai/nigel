@@ -451,6 +451,46 @@ it.effect(
     ),
 )
 
+it.effect('a pending idle comment needs no interrupt before cancellation', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const { sessions, beats } = yield* runWithFakes(
+        (turn) =>
+          turn === 1
+            ? [{ type: 'idle', background: ['build'] }]
+            : [{ type: 'hang' }],
+        {
+          harness: {
+            delivery: (_, text) =>
+              text.endsWith('Pending.') ? { insert } : {},
+          },
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* comment(id, 'Pending.')
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+      yield* redirectTask({
+        task: id,
+        actor: alice,
+        writer: 'person',
+        text: 'Change.',
+      })
+      yield* untilTask(id, () => beats.some((b) => b.steering.length === 2))
+      yield* TestClock.adjust(500)
+      assert.strictEqual(sessions[0]?.interrupts, 0)
+      yield* Deferred.succeed(insert, 'cancel')
+      yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+      assert.strictEqual(sessions[0]?.interrupts, 0)
+      assert.strictEqual(
+        sessions[0]?.messages[1],
+        'Comment from alice:\n\nPending.\n\nRedirect from alice:\n\nChange.',
+      )
+    }),
+  ),
+)
+
 it.effect(
   'a comment inserted after idle starts work the redirect must stop',
   () =>

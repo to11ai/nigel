@@ -506,6 +506,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let delivered = 0
       let stopReminder: Effect.Effect<void> = Effect.void
       let prompted = false
+      // The silence clock starts before insertion and includes outstanding
+      // tool replies. Neither proves there is foreground work to interrupt.
+      const foreground = Latch.makeUnsafe(false)
       const working = () => {
         prompted = true
         idleUntil = undefined
@@ -561,6 +564,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 const now = time.currentTimeMillisUnsafe()
                 resume(now)
                 clock.sent(now)
+                foreground.openUnsafe()
                 working()
                 return call
               },
@@ -955,6 +959,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           })
           let way: Effect.Success<typeof receipt>
           if (last.kind === 'comment' && !first) {
+            if (idle) foreground.closeUnsafe()
+            else foreground.openUnsafe()
             // Race only the join. Cancelling the send would withdraw a comment
             // whose insertion the harness has not yet decided.
             const pending = yield* Effect.forkChild(receipt, {
@@ -971,8 +977,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             ) {
               resolvingComment = true
               const settled = yield* Effect.gen(function* () {
-                if (clock.working() && !(yield* stopTurn))
-                  return 'uncertain' as const
+                while (!pending.pollUnsafe() || foreground.isOpen()) {
+                  if (foreground.isOpen()) {
+                    if (!(yield* stopTurn)) return 'uncertain' as const
+                  } else {
+                    yield* Effect.raceFirst(
+                      Fiber.await(pending),
+                      foreground.await,
+                    )
+                  }
+                }
                 const outcome = yield* Fiber.join(pending)
                 // An insertion after the interrupted end started another turn.
                 if (outcome === 'next_turn') {
@@ -980,6 +994,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   if (delivered < expected && !(yield* stopTurn))
                     return 'uncertain' as const
                 }
+                if (!foreground.isOpen()) clock.idle()
                 return outcome
               }).pipe(Effect.timeoutOption(defaults.runner.interruptMs))
               if (
@@ -1013,6 +1028,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
+          if (event.type === 'turn_end') foreground.closeUnsafe()
+          else if (resumesWork(event)) foreground.openUnsafe()
           if (interrupting() && event.type === 'turn_end') {
             reason = 'budget_time'
             return false
