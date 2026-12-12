@@ -8,6 +8,7 @@ import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { Secrets } from '../../src/runner/secrets.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
+import { memoryTranscripts, Transcripts } from '../../src/runner/transcripts.ts'
 import type { Batch } from '../../src/runs/append.ts'
 import type { Heartbeat, SteeringMessage } from '../../src/runs/heartbeat.ts'
 import {
@@ -32,6 +33,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     answer,
     overrides,
     cleanup,
+    transcripts = memoryTranscripts(),
     connected,
     secrets = [
       ['GITHUB_TOKEN', 'setup-value'],
@@ -53,6 +55,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     replyAfter?: Effect.Effect<void>
     places?: number
     overrides?: Partial<RunnerForm>
+    transcripts?: Transcripts['Service']
     cleanup?: Effect.Effect<void>
     answer?: (command: string) => CommandAnswer
     secrets?: ReadonlyArray<readonly [string, string]>
@@ -81,6 +84,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     places,
   ).pipe(
     Effect.provideService(Secrets, Secrets.fromList(secrets)),
+    Effect.provideService(Transcripts, transcripts),
     Effect.provideService(
       RunnerApi,
       RunnerApi.make({
