@@ -119,6 +119,41 @@ it.effect(
     ),
 )
 
+it.effect.each([false, true])(
+  'an unsolicited or orphaned helper fails the protocol (delegation: %s)',
+  (delegation) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        yield* runWithFakes(
+          [
+            {
+              type: 'sub_agent',
+              status: 'started',
+              execution: 2,
+              parent: delegation ? 1 : null,
+              name: 'check',
+            },
+            { type: 'fail', text: 'end' },
+          ],
+          {
+            harness: { subAgents: delegation },
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) => fake.start({ ...spec, delegation: true }),
+            }),
+          },
+        )
+        yield* ended('harness_protocol')
+        assert.isFalse(
+          (yield* readThread(yield* Database, id)).some(
+            (e) => e.type === 'sub_agent.started',
+          ),
+        )
+      }),
+    ),
+)
+
 it.effect('a kept result wins even when the harness then disappears', () =>
   withStore(() =>
     Effect.gen(function* () {

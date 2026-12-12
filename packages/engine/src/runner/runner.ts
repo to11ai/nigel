@@ -41,6 +41,7 @@ import {
   permissionDecided,
   type SafeEvent,
   sessionEvents,
+  subAgentEvent,
   toolArguments,
 } from './step.ts'
 import { listedTools, ToolServer } from './tools.ts'
@@ -69,6 +70,7 @@ const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
 const resumesWork = (event: HarnessEvent) =>
+  event.type !== 'sub_agent' &&
   event.type !== 'notice' &&
   event.type !== 'usage' &&
   event.type !== 'compaction'
@@ -714,6 +716,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (held.busy === 'send') delete held.busy
         }
       })
+      // Keep closed executions too: a repeated start cannot reopen one.
+      const children = new Map<number, number | null>()
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
           if (expired === 'limit' && event.type === 'turn_end') {
@@ -737,6 +741,31 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return false
           }
           const now = yield* Clock.currentTimeMillis
+          if (event.type === 'sub_agent') {
+            const { execution, status } = event
+            const start = children.get(execution)
+            if (start === null || (status === 'started' && start !== undefined))
+              return true
+            if (
+              !spec.delegation ||
+              !Number.isSafeInteger(execution) ||
+              execution < 1 ||
+              (status === 'started'
+                ? event.parent !== null && !children.has(event.parent)
+                : start === undefined)
+            ) {
+              return yield* new HarnessError({
+                reason: 'protocol',
+                message: 'Unexpected sub-agent execution or missing launch.',
+                cause: undefined,
+              })
+            }
+            children.set(execution, status === 'started' ? now : null)
+            yield* enqueue([
+              subAgentEvent(masker, event, Math.max(0, now - (start ?? now))),
+            ])
+            return true
+          }
           if (resumesWork(event)) {
             working()
             resume(now)

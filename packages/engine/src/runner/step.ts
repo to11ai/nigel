@@ -423,9 +423,35 @@ export const agentMessage = textEvents('agent.message')
 /** A notice as `harness.notice` events. */
 export const harnessNotice = textEvents('harness.notice')
 
+export function subAgentEvent(
+  masker: Masker,
+  event: Extract<HarnessEvent, { type: 'sub_agent' }>,
+  duration: number,
+) {
+  const { execution, status } = event
+  if (status !== 'started')
+    return made(`sub_agent.${status}`, { execution, duration_ms: duration })
+  const { parent } = event
+  const known = event.model !== undefined
+  const [name, model] = fitTexts(
+    { execution, parent, name: '', ...(known && { model: '' }) },
+    safe(masker, event.name),
+    safe(masker, event.model ?? ''),
+  )
+  return made('sub_agent.started', {
+    execution,
+    parent,
+    name,
+    ...(known && { model }),
+  })
+}
+
 export function sessionEvents(
   masker: Masker,
-  event: Exclude<HarnessEvent, { type: 'turn_end' | 'permission' }>,
+  event: Exclude<
+    HarnessEvent,
+    { type: 'turn_end' | 'permission' | 'sub_agent' }
+  >,
 ): SafeEvent[] {
   switch (event.type) {
     case 'message':
