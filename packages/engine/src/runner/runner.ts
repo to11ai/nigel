@@ -348,40 +348,43 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       const { model } = spec.harness
       const abandonedSession = yield* Deferred.make<void>()
-      const start = Effect.gen(function* () {
-        const session = yield* adapter.start(
-          {
-            sandbox,
-            instructions: spec.instructions,
-            delegation: spec.delegation,
-            ...(model !== undefined && { model }),
-            env: env(agent),
-            tools,
-          },
-          Effect.andThen(
-            Deferred.succeed(abandonedSession, undefined),
-            abandoned('session'),
-          ),
-        )
-        // The session closes its raw stream during cleanup, even when the
-        // engine ends the attempt while the tool server is connecting.
-        const raw = Stream.interruptWhen(
-          session.raw,
-          Deferred.await(abandonedSession),
-        )
-        const reader = yield* Effect.forkIn(
-          captureTranscript(raw, masker),
-          attemptScope,
-        )
-        held.transcript = {
-          bytes: Fiber.join(reader),
-          missing: Effect.suspend(() =>
-            notice('Could not store the raw transcript of this attempt.'),
-          ),
-        }
-        if (adapter.engineTools === 'http') yield* tools.connected
-        return session
-      })
+      const open = adapter.start(
+        {
+          sandbox,
+          instructions: spec.instructions,
+          delegation: spec.delegation,
+          ...(model !== undefined && { model }),
+          env: env(agent),
+          tools,
+        },
+        Effect.andThen(
+          Deferred.succeed(abandonedSession, undefined),
+          abandoned('session'),
+        ),
+      )
+      // A timeout or engine end can interrupt startup and connection, but
+      // must not lose the reader once the adapter has returned a session.
+      const start = Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const session = yield* restore(open)
+          const raw = Stream.interruptWhen(
+            session.raw,
+            Deferred.await(abandonedSession),
+          )
+          const reader = yield* Effect.forkIn(
+            captureTranscript(raw, masker),
+            attemptScope,
+          )
+          held.transcript = {
+            bytes: Fiber.join(reader),
+            missing: Effect.suspend(() =>
+              notice('Could not store the raw transcript of this attempt.'),
+            ),
+          }
+          if (adapter.engineTools === 'http') yield* restore(tools.connected)
+          return session
+        }),
+      )
       const session = yield* Effect.timeout(start, startMs)
       yield* append([yield* listedTools(masker, tools)])
       let sends = 0
