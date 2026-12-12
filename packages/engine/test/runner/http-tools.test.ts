@@ -1,8 +1,4 @@
 import { assert, it } from '@effect/vitest'
-import {
-  Client,
-  StreamableHTTPClientTransport,
-} from '@modelcontextprotocol/client'
 import { Deferred, Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
@@ -11,20 +7,8 @@ import { catalogue } from '../../src/runner/catalogue.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { connect } from '../helpers/mcp.ts'
 import { withStore } from '../helpers/store.ts'
-
-const connect = Effect.fnUntraced(function* (address: string, token: string) {
-  const client = new Client({ name: 'fake', version: '1.0' })
-  yield* Effect.addFinalizer(() => Effect.promise(() => client.close()))
-  yield* Effect.promise(() =>
-    client.connect(
-      new StreamableHTTPClientTransport(new URL(address), {
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
-      }),
-    ),
-  )
-  return client
-})
 
 it.effect(
   'a runner defect gives the client only a generic protocol error',

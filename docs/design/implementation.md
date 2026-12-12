@@ -503,6 +503,7 @@ nigel is built with nigel, so it restarts on new code while tasks are open. A ta
 
 ## Testing
 
+- **Engine tools in 0.1.** The [question and result tests](../../packages/engine/test/runner/questions-results.test.ts) run each case twice, once through the in-process handle and once through an MCP client over HTTP. Each run has its own database. The tests check what the harness receives against the task's thread and the next turn of the fake session.
 - **Task files in 0.1.** `pnpm check` runs the provider-free content factory with small binary fixtures, local storage, approval and download. Exercise boundaries, split secrets, interrupted transfers, disk exhaustion, concurrent work and accounting at 50 GiB without allocating that much space.
 - **Large-file integration in 0.1.** A separate job attaches, restores and downloads a real 5 GiB file, checks the downloaded digest and compares peak resident memory with a smaller transfer. Measure the increase over idle including native buffers, excluding filesystem page cache and unrelated processes. The targets are at most 64 MiB for one transfer and 256 MiB for four concurrent transfers. These are acceptance targets, not deployment settings.
 
