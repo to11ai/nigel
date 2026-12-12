@@ -25,6 +25,7 @@ const runs = {
 } as const
 
 export const defaults = {
+  plugins: { cleanupMs: 15_000 },
   local: { warmMs: 7_200_000, killDelayMs: 5_000 },
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,

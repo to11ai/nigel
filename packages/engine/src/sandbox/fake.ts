@@ -7,6 +7,7 @@ import {
   Exit,
   Fiber,
   type Schema,
+  Scope,
   Sink,
   Stream,
 } from 'effect'
@@ -61,6 +62,7 @@ export interface RecordedSandbox {
 
 interface FakeOptions {
   readonly name: string
+  readonly cleanup?: Effect.Effect<void>
   readonly warmPeriod?: Duration.Input
   readonly answer?: (command: Command) => CommandAnswer
 }
@@ -217,7 +219,6 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
     id,
     image,
   }) {
-    const scope = yield* Effect.scope
     const ended = yield* Deferred.make<void>()
     const files = new Map<string, Uint8Array>()
     const links = new Map<string, string>()
@@ -243,6 +244,10 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
         }),
     )
 
+    // Why a child scope: a stalled provider must leave commands for the service to end.
+    const scope = yield* Effect.scope
+    const commandsScope = options.cleanup ? yield* Scope.fork(scope) : scope
+    if (options.cleanup) yield* Scope.addFinalizer(scope, options.cleanup)
     const { publicFiles, directory, writeResult } = fakeFiles(entry)
     const spawn: Sandbox['spawn'] = Effect.fnUntraced(function* (
       command,
@@ -272,7 +277,7 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
       })
       // The sandbox owns every command, even one started in a separate scope.
       const fiber = yield* Effect.acquireRelease(
-        Effect.forkIn(run, scope, { startImmediately: true }),
+        Effect.forkIn(run, commandsScope, { startImmediately: true }),
         (running) => {
           closed = true
           return Fiber.interrupt(running)

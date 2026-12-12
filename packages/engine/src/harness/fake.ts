@@ -1,4 +1,4 @@
-import { type Cause, Effect, Exit, Fiber, Queue, Stream } from 'effect'
+import { type Cause, Effect, Exit, Fiber, Queue, Scope, Stream } from 'effect'
 import type {
   HarnessAdapter,
   HarnessEvent,
@@ -26,6 +26,7 @@ const encoder = new TextEncoder()
 export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
   function* (options: {
     readonly name?: string
+    readonly cleanup?: Effect.Effect<void>
     readonly versions?: ReadonlyArray<string>
     readonly script: (
       turn: number,
@@ -55,6 +56,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           Queue.endUnsafe(raw)
         }),
       )
+      if (options.cleanup) yield* Scope.addFinalizer(scope, options.cleanup)
 
       function emit(event: HarnessEvent) {
         Queue.offerUnsafe(events, event)
