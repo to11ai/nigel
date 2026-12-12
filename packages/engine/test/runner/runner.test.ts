@@ -1510,7 +1510,7 @@ start: [fetch]`,
         })
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { sandboxes, beats } = yield* runWithFakes([], {
+        const { sandboxes, beats, batches } = yield* runWithFakes([], {
           adapter: null,
           secrets: [
             ['INSTALL', 'setup-value'],
@@ -1548,11 +1548,17 @@ start: [fetch]`,
             NIGEL_RESULT_FILE: path,
           },
         })
-        yield* untilTask(id, () =>
-          beats.some((b) =>
-            b.attempts.some((a) => a.run === run && a.activeMs > 0),
-          ),
+        yield* untilTask(
+          id,
+          () =>
+            beats.some((b) =>
+              b.attempts.some((a) => a.run === run && a.activeMs > 0),
+            ) &&
+            batches.some((b) =>
+              b.events.some((e) => e.type === 'action.output'),
+            ),
         )
+        assert.strictEqual(box.files.get(path)?.length, 0)
         assert.isFalse(box.ended)
         assert.deepStrictEqual(
           (yield* eventsOf(id))
