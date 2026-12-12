@@ -6,6 +6,7 @@
 // Why plain functions: the step needs no service, and its cases are many.
 
 import { Result } from 'effect'
+import type { HarnessEvent } from '../harness/types.ts'
 import { CanonicalError, canonicalLimits, tooDeep } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
@@ -279,6 +280,22 @@ const pieces = (text: string, limit: number): ReadonlyArray<string> => {
 const made = (type: string, payload: unknown) =>
   ({ type, payload }) as SafeEvent
 
+export const toolDefinitions = (
+  masker: Masker,
+  tools: ReadonlyArray<{ name: string; digest: string }>,
+) =>
+  made('run.tools', {
+    servers: [
+      {
+        name: 'nigel',
+        tools: tools.map(({ name, digest }) => ({
+          name: safe(masker, name),
+          digest,
+        })),
+      },
+    ],
+  })
+
 /**
  * The text of a stream once its bytes became text, the text was mended and
  * the secrets were masked, without the cut.
@@ -397,6 +414,40 @@ export const agentMessage = textEvents('agent.message')
 
 /** A notice as `harness.notice` events. */
 export const harnessNotice = textEvents('harness.notice')
+
+export function sessionEvents(
+  masker: Masker,
+  event: Exclude<HarnessEvent, { type: 'turn_end' | 'permission' }>,
+): SafeEvent[] {
+  switch (event.type) {
+    case 'message':
+      return agentMessage(masker, event.text)
+    case 'notice':
+      return harnessNotice(masker, event.text)
+    case 'compaction':
+      return [sessionCompacted(masker, event.summary)]
+    case 'tool_call': {
+      const { id, kind, title, status } = event
+      return [toolCall(masker, { id, kind, title, status })]
+    }
+    case 'usage': {
+      const { context, tokens, cost } = event
+      return [
+        made('usage', {
+          ...(context && { context }),
+          ...(tokens && {
+            tokens: tokens.map(({ model, kind, count }) => ({
+              model: safe(masker, model),
+              kind: safe(masker, kind),
+              count,
+            })),
+          }),
+          ...(cost && { cost: { usd: cost.usd, source: 'harness' } }),
+        } satisfies PayloadOf<'usage'>),
+      ]
+    }
+  }
+}
 
 /**
  * A compaction as one `session.compacted` event, whose summary is cut at

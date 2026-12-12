@@ -106,7 +106,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       const pending = yield* Queue.unbounded<Work | 'finished'>()
       const waiting: Work[] = []
       const events = yield* Queue.unbounded<
-        HarnessEvent,
+        HarnessEvent | { type: 'drain'; done: Deferred.Deferred<void> },
         Cause.Done | HarnessError
       >()
       const raw = yield* Queue.unbounded<Uint8Array, Cause.Done>()
@@ -133,7 +133,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       )
       if (options.cleanup) yield* Scope.addFinalizer(scope, options.cleanup)
 
+      let emitted = false
       function emit(event: HarnessEvent) {
+        emitted = true
         Queue.offerUnsafe(events, event)
         Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
       }
@@ -219,6 +221,13 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 emit({ type: 'message', text: step.text })
                 break
               case 'call':
+                // A call must not overtake events still in the adapter queue.
+                if (emitted) {
+                  const done = yield* Deferred.make<void>()
+                  Queue.offerUnsafe(events, { type: 'drain', done })
+                  yield* Deferred.await(done)
+                  emitted = false
+                }
                 yield* spec.tools.call(step.name, step.args)
                 break
               case 'tool_call': {
@@ -288,7 +297,13 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         }),
       )
       return {
-        events: Stream.fromQueue(events),
+        events: Stream.flatMap(Stream.fromQueue(events), (event) =>
+          event.type === 'drain'
+            ? Stream.drain(
+                Stream.fromEffect(Deferred.succeed(event.done, undefined)),
+              )
+            : Stream.succeed(event),
+        ),
         raw: Stream.fromQueue(raw),
         send: Effect.fn('fake.send')(function* (message: string, key: string) {
           const previous = answers.get(key)

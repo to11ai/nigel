@@ -80,6 +80,11 @@ export const defaults = {
   // Why from `runs`: the step cuts an event to the size that the runner API
   // takes.
   runner: {
+    places: 4,
+    heartbeatMs: 1000,
+    claimMs: 1000,
+    batchMs: 500,
+    batchEvents: 50,
     maskedChars: 8,
     outputBytes: runs.eventBytes,
     messageBytes: runs.textBytes,

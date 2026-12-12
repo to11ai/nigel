@@ -165,6 +165,24 @@ test('the events that a runner appends are limited as the table of default numbe
   ).toBe(`${textBytes / 1024} KB`)
 })
 
+test('the runner uses the places and intervals of the table', () => {
+  const { places, heartbeatMs, claimMs, batchMs, batchEvents } = defaults.runner
+  expect(
+    defaultOf(
+      'Runs that a runner holds at the same time with the `local` provider',
+    )?.split(';')[0],
+  ).toBe(`${places}`)
+  expect(defaultOf('Heartbeat of the runner of `nigel up`')).toContain(
+    `${heartbeatMs / 1000} s,`,
+  )
+  expect(defaultOf('A runner asks for a run')).toContain(
+    `every ${claimMs / 1000} s,`,
+  )
+  expect(defaultOf('A runner sends the events that it holds')).toBe(
+    `after ${batchMs} ms, or at ${batchEvents} events`,
+  )
+})
+
 test('the one step of the runner masks and cuts as the table of default numbers says', () => {
   const { maskedChars, outputBytes, messageBytes, toolCallBytes } =
     defaults.runner

@@ -39,8 +39,12 @@ const noText: Listed = {
     checkLeases: 'takes whether the engine has just started, and no text',
   },
   'src/store/canonical.ts': {
+    canonical: 'writes a value in canonical form without reaching the database',
     withHalvesReplaced:
       'gives a value back with its texts mended, and asks the database nothing',
+  },
+  'src/store/hash.ts': {
+    sha256: 'hashes a text without reaching the database',
   },
   'src/store/ids.ts': {
     decodeId: 'reads an id apart, and asks the database nothing',

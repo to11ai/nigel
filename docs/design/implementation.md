@@ -61,7 +61,7 @@ src/engine/         creating tasks, the process engine, gates, questions, the te
 src/runs/           the runner API and leases
 src/harness/        the harness adapter interface, the fake, the ACP adapter
 src/sandbox/        the sandbox provider interface, the fake, the local provider
-src/runner/         the runner: agent runs, action runs, permissions, the tool server
+src/runner/         claims and heartbeats, agent attempts, the tool server and the one step
 src/api/            the HTTP API and its client
 src/cli/            the command line
 src/local/          the one-command local start
@@ -139,7 +139,9 @@ nigel's code is written with Effect ([why](../adr/0001-effect-as-the-programming
   - **One copy of Effect.** Every plug-in lives in the workspace, so one lock file gives all of them the copy of `effect` that the engine runs on. **Why.** Two copies share no fiber, no service and no schema.
   - In 0.1 a process is started with `node:child_process` behind a module of nigel's own, because the process module of Effect is marked unstable.
   - **A fake follows the clock of a test.** It is made inside an effect and waits with `Effect.sleep`, so a turn that waits one minute takes no real time under the `TestClock`. A trial on 2026-12-09 showed that a wait with `setTimeout` takes real time there.
-- **The runner** is made by one effect in a scope. It takes the runner API, the two services that hold the plug-ins, the tool server, the secrets and the store of the raw transcripts as services, and it claims from then on. It has one member, `stop`: it takes no new run, stops the work of each run, gives the runs back and ends when every report is made. The end of its scope without `stop` ends every session and every sandbox and reports nothing, as a crash does. A test of a crash ends the scope, and so does a `nigel up` that lost its database. A test waits on the state of its task and never on the runner. No runner exists yet. #10 builds it.
+- **The runner.** [`startRunner`](../../packages/engine/src/runner/runner.ts) takes its id and the number of its places in a scope. Its services are `RunnerApi`, `HarnessAdapters`, `SandboxProviders` and [`ToolServer`](../../packages/engine/src/runner/tools.ts). One fiber claims while a place is free. Another sends one heartbeat for all the attempts, counting active time from when each sandbox is ready. Each attempt has its own scope. A report follows the close of that scope, so the session ends before the sandbox and both end before the report. Closing the runner's scope interrupts the work and makes no report, as a crash would. A [test](../../packages/engine/test/runner/runner.test.ts) waits on the state of its task and never on the runner.
+  - **The first path.** The runner starts an agent with the sandbox home as `HOME`, sends the prompt of the spec and reports success when the turn ends with a result that `submit_result` answered it kept. An action gets a notice and `could_not_run`, so the engine queues it again. Setup, secrets, skills, further turns, fault handling, transcripts and a `stop` that gives runs back belong to the rest of #10.
+  - **Names of an attempt.** The sandbox id is `<run>-<attempt>`. A send, a batch and a tool call use `<run>:<attempt>:<kind>:<number>`, with `message`, `batch` and `call` counted separately from 1. The in-process server needs no connection. `run.tools` records its tools in order under `nigel`. The digest covers the canonical object with `name`, `description` and `inputSchema`.
   - **Why the stop is no part of the end of the scope.** Effect runs a clean-up to its end. A stop that reports to a database that is gone would hang the shutdown.
 
 ## Starting a harness in 0.1
