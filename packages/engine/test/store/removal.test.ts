@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { decideGate } from '../../src/engine/answer.ts'
 import { fileActions } from '../../src/engine/background.ts'
@@ -1352,7 +1352,7 @@ describe('a removal of artifact.added with a file', () => {
     const { task } = yield* createProjectAndTask
     const attempt = yield* claimed
     const blobs = memoryBlobs()
-    const digest = yield* blobs.put(task, Uint8Array.of(1))
+    const digest = yield* blobs.put(task, Stream.succeed(Uint8Array.of(1)))
     const attach = (path: string) =>
       Effect.gen(function* () {
         yield* callTool({
@@ -1395,7 +1395,7 @@ describe('a removal of artifact.added with a file', () => {
           publish(
             task,
             Effect.gen(function* () {
-              yield* blobs.put(task, Uint8Array.of(1))
+              yield* blobs.put(task, Stream.succeed(Uint8Array.of(1)))
               yield* attach('next')
             }),
           ),
@@ -1475,7 +1475,7 @@ describe('a removal of artifact.added with a file', () => {
           const { deleteFileStep } = yield* fileActions
           const digest = yield* blobs.put(
             task,
-            new TextEncoder().encode('private'),
+            Stream.succeed(new TextEncoder().encode('private')),
           )
           const attempt = yield* claimed
           const attach = (id: string, file: { digest: string; size: number }) =>

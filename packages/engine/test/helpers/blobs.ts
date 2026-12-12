@@ -1,18 +1,22 @@
 import { createHash } from 'node:crypto'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
 import type { BlobStore } from '../../src/runner/blobs.ts'
 
 export function memoryBlobs(): BlobStore {
   const files = new Map<string, Uint8Array>()
   return {
-    put: (task, bytes) =>
-      Effect.sync(() => {
+    put: (task, source) =>
+      Effect.gen(function* () {
+        const bytes = Buffer.concat(yield* Stream.runCollect(source))
         const digest = createHash('sha256').update(bytes).digest('hex')
         files.set(`${task}/${digest}`, new Uint8Array(bytes))
         return digest
       }),
     read: (task, digest) =>
-      Effect.sync(() => files.get(`${task}/${digest}`)?.slice()),
+      Effect.sync(() => {
+        const bytes = files.get(`${task}/${digest}`)
+        return bytes && Stream.succeed(bytes.slice())
+      }),
     delete: (task, digest) =>
       Effect.sync(() => {
         files.delete(`${task}/${digest}`)
