@@ -98,6 +98,8 @@ export const defaults = {
     silenceFailureMs: 1_800_000,
     maskedChars: 8,
     outputBytes: runs.eventBytes,
+    outputHeadBytes: 768 * 1024,
+    outputTailBytes: 256 * 1024,
     messageBytes: runs.textBytes,
     toolCallBytes: runs.eventBytes,
   },
