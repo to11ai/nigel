@@ -16,6 +16,16 @@ The repository and its issues are public. An issue holds no secret, no token and
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
+## Ticket readiness
+
+`pnpm ready` reads open issues in the current repository through `gh`. `pnpm ready --json` prints the same report as one array. **Ready means available for consideration.** The command never approves, claims or starts work. It reads no comments and makes no model calls.
+
+- An issue with children or a `Parent spec` line is blocked even before the split or after every child closes. An assignee or an open PR that closes a ticket counts as a claim.
+- The ticket and its open parent each need `ready-for-agent` as their only [triage label](triage-labels.md). Missing or conflicting triage gives `unknown`, `wontfix` blocks work and other triage needs a human. A `Decision:` or `- [ ] Decision:` line or a heading `Decisions to settle`, `Open decisions` or `Outstanding decisions` on either issue needs a human. Remove the marker or check the box when settled. No label or prose proves approval.
+- Open native blockers on either issue block work. The default branch is the base unless the ticket declares `Stack base: #123` on its own line. That one blocker must have exactly one open closing PR with a live branch in this repository. Otherwise the base is unknown. The prerequisite still merges first.
+
+`pnpm ready --replay < pages.json` reads an array of recorded GraphQL responses instead of contacting GitHub. A cycle, repeated page, incomplete response (including more than 100 labels, blockers or closing PRs per issue) or failed query exits 1 with `unknown` and no candidates. Individual unknown tickets remain in a complete report, which exits 0.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_

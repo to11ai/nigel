@@ -1,0 +1,348 @@
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+
+const query = `query($owner:String!, $name:String!, $after: String) {
+  repository(owner:$owner, name:$name) {
+    nameWithOwner
+    defaultBranchRef { name }
+    issues(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes {
+        number title body parent { number repository { nameWithOwner } }
+        subIssues { totalCount } assignees { totalCount }
+        labels(first: 100) { totalCount nodes { name } }
+        blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }
+        closedByPullRequestsReferences(first: 100, includeClosedPrs: false) {
+          totalCount nodes { number repository { nameWithOwner } baseRefName headRef { name } isCrossRepository state }
+        }
+      }
+    }
+  }
+}`
+
+type Connection<T> = { totalCount: number; nodes: T[] }
+type Reference = { number: number; repository: { nameWithOwner: string } }
+type Issue = {
+  number: number
+  title: string
+  body: string
+  parent: Reference | null
+  subIssues: { totalCount: number }
+  assignees: { totalCount: number }
+  labels: Connection<{ name: string }>
+  blockedBy: Connection<Reference & { state: string }>
+  closedByPullRequestsReferences: Connection<
+    Reference & {
+      baseRefName: string
+      headRef: { name: string } | null
+      isCrossRepository: boolean
+      state: string
+    }
+  >
+}
+type Page = {
+  errors?: unknown
+  data: {
+    repository: {
+      nameWithOwner: string
+      defaultBranchRef: { name: string }
+      issues: Connection<Issue> & {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null }
+      }
+    }
+  }
+}
+
+function github(after: string | null): Page {
+  const args = [
+    'api',
+    'graphql',
+    '-F',
+    'owner={owner}',
+    '-F',
+    'name={repo}',
+    '-f',
+    `query=${query}`,
+  ]
+  if (after) args.push('-f', `after=${after}`)
+  return JSON.parse(
+    execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }),
+  )
+}
+
+function read(next: (cursor: string | null) => Page | undefined) {
+  const issues = new Map<number, Issue>()
+  const seen = new Set<string>()
+  let cursor: string | null = null
+  let base: string | undefined
+  let name: string | undefined
+  let count: number | undefined
+  do {
+    const page = next(cursor)
+    if (!page) throw Error('Incomplete issue pages')
+    if (page.errors) throw Error('GitHub returned partial data')
+    const repo = page.data.repository
+    const { nodes, totalCount, pageInfo } = repo.issues
+    count ??= totalCount
+    base ??= repo.defaultBranchRef.name
+    name ??= repo.nameWithOwner
+    if (
+      !name ||
+      name !== repo.nameWithOwner ||
+      !base ||
+      base !== repo.defaultBranchRef.name ||
+      count !== totalCount ||
+      typeof pageInfo.hasNextPage !== 'boolean'
+    )
+      throw Error('Incomplete or inconsistent issue pages')
+    for (const issue of nodes) {
+      if (issues.has(issue.number))
+        throw Error(`Repeated issue #${issue.number}`)
+      for (const field of [
+        'labels',
+        'blockedBy',
+        'closedByPullRequestsReferences',
+      ] as const) {
+        const list = issue[field]
+        if (!Array.isArray(list.nodes) || list.nodes.length !== list.totalCount)
+          throw Error(`Incomplete ${field} for #${issue.number}`)
+      }
+      if (
+        issue.labels.nodes.some(
+          (label) => typeof label?.name !== 'string' || !label.name,
+        )
+      )
+        throw Error(`Incomplete label for #${issue.number}`)
+      if (
+        issue.closedByPullRequestsReferences.nodes.some(
+          (pr) =>
+            !Number.isInteger(pr.number) ||
+            !pr.repository.nameWithOwner ||
+            !pr.baseRefName ||
+            pr.state !== 'OPEN' ||
+            typeof pr.isCrossRepository !== 'boolean' ||
+            (pr.headRef !== null && !pr.headRef?.name),
+        )
+      )
+        throw Error(`Incomplete closing PR for #${issue.number}`)
+      if (
+        !Number.isInteger(issue.number) ||
+        !Number.isInteger(issue.subIssues.totalCount) ||
+        !Number.isInteger(issue.assignees.totalCount) ||
+        (issue.parent !== null &&
+          (!issue.parent?.repository.nameWithOwner ||
+            !Number.isInteger(issue.parent.number))) ||
+        typeof issue.body !== 'string' ||
+        !issue.title
+      )
+        throw Error(`Incomplete issue #${issue.number}`)
+      issues.set(issue.number, issue)
+    }
+    cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null
+    if (pageInfo.hasNextPage) {
+      if (!cursor || seen.has(cursor))
+        throw Error('Missing or repeated issue cursor')
+      if (!nodes.length || issues.size >= count)
+        throw Error('Inconsistent issue count')
+      seen.add(cursor)
+    }
+  } while (cursor)
+  if (issues.size !== count)
+    throw Error(`Incomplete issue pages: received ${issues.size} of ${count}`)
+  return { issues, base, name }
+}
+
+function checkGraph(issues: Map<number, Issue>, name: string) {
+  const path = new Set<number>()
+  const done = new Set<number>()
+  function visit(issue: Issue) {
+    if (done.has(issue.number)) return
+    if (path.has(issue.number))
+      throw Error(
+        `Cycle: ${[...path, issue.number].map((n) => `#${n}`).join(' -> ')}`,
+      )
+    path.add(issue.number)
+    if (issue.parent?.repository.nameWithOwner === name) {
+      const parent = issues.get(issue.parent.number)
+      if (parent) visit(parent)
+    }
+    for (const b of issue.blockedBy.nodes) {
+      if (
+        !['OPEN', 'CLOSED'].includes(b.state) ||
+        !b.repository.nameWithOwner ||
+        !Number.isInteger(b.number)
+      )
+        throw Error(`Incomplete blocker for #${issue.number}`)
+      if (b.repository.nameWithOwner !== name) continue
+      const dependency = issues.get(b.number)
+      if ((b.state === 'OPEN') !== Boolean(dependency))
+        throw Error(`Inconsistent blocker #${b.number} for #${issue.number}`)
+      if (dependency) visit(dependency)
+    }
+    path.delete(issue.number)
+    done.add(issue.number)
+  }
+  for (const issue of issues.values()) visit(issue)
+}
+
+const triageLabels = new Set([
+  'ready-for-agent',
+  'ready-for-human',
+  'needs-info',
+  'needs-triage',
+  'wontfix',
+])
+
+function triage(issue: Issue) {
+  return issue.labels.nodes
+    .map((label) => label.name)
+    .filter((name) => triageLabels.has(name))
+}
+
+function openDecision(issue: Issue) {
+  return /^(?:#+ (?:Decisions to settle|Open decisions|Outstanding decisions)\s*$|(?:- \[ \] )?Decision:)/im.test(
+    issue.body,
+  )
+}
+
+function openBlockers(issue: Issue) {
+  return issue.blockedBy.nodes.filter((b) => b.state === 'OPEN')
+}
+
+function report({ issues, base: defaultBase, name }: ReturnType<typeof read>) {
+  checkGraph(issues, name)
+  const reference = (r: Reference) =>
+    `${r.repository.nameWithOwner === name ? '' : r.repository.nameWithOwner}#${r.number}`
+  return Array.from(issues.values(), (issue) => {
+    const blockers = openBlockers(issue)
+    const labels = triage(issue)
+    const parent =
+      issue.parent?.repository.nameWithOwner === name
+        ? issues.get(issue.parent.number)
+        : undefined
+    const claims = issue.assignees.totalCount
+    const prs = issue.closedByPullRequestsReferences.nodes
+    const stack = issue.body.match(/^Stack base:.*$/gim) ?? []
+    let base =
+      prs.length === 1
+        ? prs[0]?.baseRefName
+        : stack.length || prs.length
+          ? null
+          : defaultBase
+    const result = (
+      status: 'blocked' | 'ready' | 'unknown' | 'human' | 'claimed',
+      reason: string,
+    ) => ({
+      number: issue.number,
+      title: issue.title,
+      status,
+      reason,
+      base,
+      parent: issue.parent?.number,
+      blockers: blockers.map(reference),
+      labels,
+      claims,
+    })
+    if (issue.subIssues.totalCount || /^Parent spec\b/im.test(issue.body))
+      return result(
+        'blocked',
+        `parent spec (${issue.subIssues.totalCount} children)`,
+      )
+    if (prs.length)
+      return result(
+        'claimed',
+        `closing PR ${prs.map((p) => `${reference(p)} into ${p.baseRefName}`).join(', ')}`,
+      )
+    if (claims) return result('claimed', `${claims} assigned`)
+    if (issue.parent && !parent)
+      return result('unknown', `missing open parent ${reference(issue.parent)}`)
+    for (const source of parent ? [issue, parent] : [issue]) {
+      if (openDecision(source))
+        return result('human', `outstanding decision on #${source.number}`)
+      const roles = triage(source)
+      if (roles.length !== 1)
+        return result(
+          'unknown',
+          `missing or conflicting triage on #${source.number}`,
+        )
+      if (roles[0] === 'wontfix')
+        return result('blocked', `wontfix on #${source.number}`)
+      if (roles[0] !== 'ready-for-agent')
+        return result('human', `${roles[0]} on #${source.number}`)
+    }
+    if (parent) {
+      const pending = openBlockers(parent)
+      if (pending.length)
+        return result(
+          'blocked',
+          `parent #${parent.number} waits on ${pending.map(reference).join(', ')}`,
+        )
+    }
+    if (stack.length) {
+      const ref = /^Stack base: #(\d+)\s*$/i.exec(stack.join('\n'))
+      const target =
+        ref &&
+        blockers.find(
+          (b) =>
+            b.repository.nameWithOwner === name && b.number === Number(ref[1]),
+        )
+      const source = target && issues.get(target.number)
+      const pulls = source?.closedByPullRequestsReferences.nodes
+      const pr = pulls?.length === 1 && pulls[0]
+      if (
+        !source ||
+        !pr ||
+        pr.repository.nameWithOwner !== name ||
+        pr.isCrossRepository !== false ||
+        !pr.headRef?.name
+      )
+        return result(
+          'unknown',
+          'stack base needs one open blocker with one local PR branch',
+        )
+      base = pr.headRef.name
+      const others = blockers.filter((b) => b !== target)
+      if (others.length)
+        return result(
+          'blocked',
+          `waiting on ${others.map(reference).join(', ')}`,
+        )
+      return result(
+        'ready',
+        `stack on #${source.number} via PR #${pr.number}; merge prerequisite first`,
+      )
+    }
+    if (blockers.length)
+      return result(
+        'blocked',
+        `waiting on ${blockers.map(reference).join(', ')}`,
+      )
+    return result(
+      'ready',
+      'ready-for-agent, unclaimed, no open blockers or decision markers',
+    )
+  })
+}
+
+const json = process.argv.includes('--json')
+try {
+  const pages: Page[] | undefined = process.argv.includes('--replay')
+    ? JSON.parse(readFileSync(0, 'utf8'))
+    : undefined
+  if (process.argv.includes('--replay') && !Array.isArray(pages))
+    throw Error('Expected an array of GitHub pages')
+  const rows = report(read(pages ? () => pages.shift() : github))
+  if (pages?.length) throw Error('Unexpected repeated or extra pages')
+  if (json) console.log(JSON.stringify(rows))
+  else
+    for (const row of rows)
+      console.log(
+        `#${row.number} ${row.status}: ${row.reason}; base ${row.base ?? 'unknown'}${row.parent ? `; parent #${row.parent}` : ''} | ${row.title}`,
+      )
+} catch (error) {
+  const reason = error instanceof Error ? error.message : String(error)
+  console.log(
+    json ? JSON.stringify({ status: 'unknown', reason }) : `unknown: ${reason}`,
+  )
+  process.exitCode = 1
+}
