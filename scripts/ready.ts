@@ -236,9 +236,33 @@ function openBlockers(issue: Issue) {
   return issue.blockedBy.nodes.filter((b) => b.state === 'OPEN')
 }
 
+function templateReferences(body: string, name: string) {
+  let section = ''
+  let parent: string | undefined
+  const blockers = new Set<string>()
+  for (const line of body.split(/\r?\n/)) {
+    const heading = /^#{1,6}\s+(.+)/.exec(line)
+    if (heading) {
+      section = heading[1]?.trim().toLowerCase() ?? ''
+      continue
+    }
+    if (section !== 'parent' && section !== 'blocked by') continue
+    const match =
+      /^\s*(?:[-*+]\s+)?\[?(?:([\w.-]+\/[\w.-]+)#|#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i.exec(
+        line,
+      )
+    if (!match) continue
+    const repo = match[1] ?? match[2] ?? name
+    const ref = `${repo.toLowerCase() === name.toLowerCase() ? '' : repo}#${match[3]}`
+    if (section === 'parent') parent ??= ref
+    else blockers.add(ref)
+  }
+  return { parent, blockers }
+}
+
 function* stackedClaims(body: string, name: string) {
   const closing =
-    /^(?:[-*] )?(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
+    /^(?:[-*] )?(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
   for (const sentence of body.split(/[\r\n]|[.!?](?=\s)/)) {
     // A comma can continue a declaration list, but cannot start one in prose.
     for (const item of sentence.split(/[,;]/)) {
@@ -264,17 +288,29 @@ function report({
   const reference = (r: Reference) =>
     `${r.repository.nameWithOwner === name ? '' : r.repository.nameWithOwner}#${r.number}`
   const claimsByIssue = new Map<number, Pull[]>()
-  const fallbackParents = new Map<number, number>()
+  const fallbackParents = new Map<number, string>()
+  const fallbackBlockers = new Map<number, string[]>()
   const fallbackChildren = new Map<number, number>()
   for (const issue of issues.values()) {
     claimsByIssue.set(issue.number, [
       ...issue.closedByPullRequestsReferences.nodes,
     ])
+    const template = templateReferences(issue.body, name)
+    const listed = /^Blocked by:[ \t]*#\d+(?:,[ \t]*#\d+)*/im.exec(issue.body)
+    for (const id of listed?.[0].match(/#\d+/g) ?? []) template.blockers.add(id)
+    fallbackBlockers.set(
+      issue.number,
+      [...template.blockers].filter(
+        (id) => !issue.blockedBy.nodes.some((b) => reference(b) === id),
+      ),
+    )
     if (!issue.parent) {
-      const parent = /^Part of #(\d+)\b/im.exec(issue.body)
+      const parent =
+        /^Part of (#\d+)\b/im.exec(issue.body)?.[1] ?? template.parent
       if (parent) {
-        fallbackParents.set(issue.number, Number(parent[1]))
-        fallbackChildren.set(Number(parent[1]), issue.number)
+        fallbackParents.set(issue.number, parent)
+        if (parent.startsWith('#'))
+          fallbackChildren.set(Number(parent.slice(1)), issue.number)
       }
     }
   }
@@ -344,16 +380,9 @@ function report({
       if (fallback)
         return result(
           'unknown',
-          `unverified parent #${fallback} on #${source.number}`,
+          `unverified parent ${fallback} on #${source.number}`,
         )
-      const listed = /^Blocked by:[ \t]*#\d+(?:,[ \t]*#\d+)*/im.exec(
-        source.body,
-      )
-      const unverified = listed?.[0]
-        .match(/#\d+/g)
-        ?.filter(
-          (id) => !source.blockedBy.nodes.some((b) => reference(b) === id),
-        )
+      const unverified = fallbackBlockers.get(source.number)
       if (unverified?.length)
         return result(
           'unknown',

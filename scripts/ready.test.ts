@@ -248,6 +248,7 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     ticket(4),
     ticket(5),
     ticket(6),
+    ticket(7),
   ])
   observation.data.repository.pullRequests = connection({
     number: 90,
@@ -258,6 +259,7 @@ test('a stacked PR claims its explicit ticket and supplies the next branch, neve
     isCrossRepository: false,
     body: `Closes #1, resolves #4. Part of #3.
 This PR fixes #5. Closes https://github.com/acme/api/issues/6
+Fixes GH-7
 Fixes acme/web#3. Resolves https://github.com/acme/web/issues/3
 In a separate PR, fix #3. Out of scope; resolve #3 later.
 Does not fix #3. This PR does not yet fix #3.`,
@@ -272,6 +274,7 @@ Does not fix #3. This PR does not yet fix #3.`,
   assert.equal(rows[3].status, 'claimed')
   assert.equal(rows[4].status, 'claimed')
   assert.equal(rows[5].status, 'claimed')
+  assert.equal(rows[6].status, 'claimed')
   observation.data.repository.pullRequests.totalCount = 2
   assert.equal(run([observation]).status, 1)
 })
@@ -308,6 +311,17 @@ test('fallback relationships alone cannot establish availability', () => {
         body: 'Blocked by: #6, #4',
         blockedBy: connection(blocker(6, 'CLOSED')),
       },
+      { ...ticket(7), body: '## Parent\r\n\r\n#8 holds the spec.' },
+      ticket(8),
+      {
+        ...ticket(9),
+        body: '## Blocked by\n\n- #6\n- [#4](https://github.com/acme/api/issues/4)',
+        blockedBy: connection(blocker(6, 'CLOSED')),
+      },
+      {
+        ...ticket(10),
+        body: '## Blocked by\n\nNone (can start immediately).\n## References\n- #1',
+      },
     ]),
   ])
   assert.equal(result.status, 0)
@@ -316,6 +330,10 @@ test('fallback relationships alone cannot establish availability', () => {
   assert.match(result.stdout, /#3 unknown: .*#2/)
   assert.match(result.stdout, /#4 ready:/)
   assert.match(result.stdout, /#5 unknown: .*#4/)
+  assert.match(result.stdout, /#7 unknown: .*#8/)
+  assert.match(result.stdout, /#8 unknown: .*#7/)
+  assert.match(result.stdout, /#9 unknown: unverified blockers #4/)
+  assert.match(result.stdout, /#10 ready:/)
 })
 
 test('text keeps one printable line per issue while JSON preserves the original fields', () => {
