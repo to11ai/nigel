@@ -966,7 +966,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   if (delivered < expected && !(yield* stopTurn))
                     return 'uncertain' as const
                 }
-                yield* clock.drained.await
                 return outcome
               }).pipe(Effect.timeoutOption(defaults.runner.interruptMs))
               if (
@@ -976,6 +975,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               )
                 return { state: 'giveBack' } as const
               resolvingComment = false
+              yield* clock.drained.await
               way = settled.value
               if (way === 'not_delivered') {
                 refusedComment = false

@@ -291,15 +291,16 @@ it.effect.each([0, 1800])(
     ),
 )
 
-it.effect.each([false, true])(
-  'a late result reply cannot block a redirect or restore its dropped result (earlier comment: %s)',
-  (earlier) =>
+it.effect.each(['same heartbeat', 'held', 'pending'])(
+  'a late result reply cannot block a redirect or restore its dropped result (comment: %s)',
+  (timing) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking()
         const form = yield* inProcess
         const tools = yield* Deferred.make<EngineTools>()
         const release = yield* Deferred.make<void>()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -309,6 +310,10 @@ it.effect.each([false, true])(
                 : [submit],
           {
             injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Keep it small.') ? { insert } : {},
+            },
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
@@ -324,12 +329,16 @@ it.effect.each([false, true])(
           },
         )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        if (timing === 'pending') {
+          yield* comment(id, 'Keep it small.')
+          yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        }
         yield* Effect.forkChild(
           (yield* Deferred.await(tools)).call(submit.name, submit.args),
         )
         yield* untilTask(id, (t) => t.runs[run]?.result != null)
-        yield* comment(id, 'Keep it small.')
-        if (earlier)
+        if (timing !== 'pending') yield* comment(id, 'Keep it small.')
+        if (timing === 'held')
           yield* untilTask(id, () => beats.some((b) => b.steering.length === 1))
         yield* redirectTask({
           task: id,
@@ -338,6 +347,7 @@ it.effect.each([false, true])(
           text: 'Try again.',
         })
         yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* Deferred.succeed(insert, 'cancel')
         // The foreground stopped in time. Only the engine reply is late.
         yield* TestClock.adjust(16000)
         assert.isFalse(sessions[0]?.ended)
