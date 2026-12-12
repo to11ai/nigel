@@ -9,6 +9,8 @@
   },
   "scripts": {
     "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test",
+    "ready": "node scripts/ready.ts",
+    "test": "node --test scripts/*.test.ts",
     "lint": "biome check ."
   },
   "devDependencies": {
