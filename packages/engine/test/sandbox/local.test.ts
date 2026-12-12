@@ -76,6 +76,25 @@ it.live(
     }),
 )
 
+it.live('cleans up after a command removes its launch record', () =>
+  Effect.gen(function* () {
+    const provider = yield* localSandboxProvider({ root: yield* temporary })
+    const box = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const sandbox = yield* provider.create({ id: 'missing' })
+        const child = yield* sandbox.spawn(
+          ['/bin/sh', '-c', '/bin/rm ../.nigel-work-*'],
+          { env: {} },
+        )
+        assert.deepStrictEqual(yield* child.end, { kind: 'exited', code: 0 })
+        return sandbox
+      }),
+    )
+    assert.strictEqual((yield* box.ended).reason, 'destroyed')
+    assert.isFalse(existsSync(dirname(box.workspace)))
+  }),
+)
+
 for (const fault of ['shutdown', 'disk failure']) {
   it.live(`a ${fault} during registration prevents dispatch`, () =>
     Effect.gen(function* () {

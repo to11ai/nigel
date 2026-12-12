@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { open, unlink, writeFile } from 'node:fs/promises'
+import { open, rm, writeFile } from 'node:fs/promises'
 import { Socket } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -225,7 +225,7 @@ export async function guardedProcess(
         )
       yield* Effect.sleep(10)
     }
-    if (registered) yield* Effect.promise(() => unlink(record))
+    if (registered) yield* Effect.promise(() => rm(record, { force: true }))
   })
   return { handle, stop }
 }
