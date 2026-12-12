@@ -338,7 +338,9 @@ it.effect.each([false, true])(
           text: 'Try again.',
         })
         yield* untilTask(id, () => sessions[0]?.interrupts === 1)
-        yield* TestClock.adjust(1000)
+        // The foreground stopped in time. Only the engine reply is late.
+        yield* TestClock.adjust(16000)
+        assert.isFalse(sessions[0]?.ended)
         assert.strictEqual(sessions[0]?.interrupts, 1)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         yield* Deferred.succeed(release, undefined)

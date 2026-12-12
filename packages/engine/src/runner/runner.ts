@@ -779,7 +779,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         )
         redirecting.closeUnsafe()
         redirected = undefined
-        yield* clock.drained.await
         return true
       })
       const waitForRedirect = Effect.gen(function* () {
@@ -850,6 +849,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 kept = false
                 return failed('interrupt_timeout')
               }
+              // A slow engine reply cannot undo a timely foreground stop.
+              yield* clock.drained.await
               // A heartbeat may have replaced the offer during the interrupt.
               yield* Queue.offer(held.wake, undefined)
               continue
@@ -965,6 +966,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   if (delivered < expected && !(yield* stopTurn))
                     return 'uncertain' as const
                 }
+                yield* clock.drained.await
                 return outcome
               }).pipe(Effect.timeoutOption(defaults.runner.interruptMs))
               if (
