@@ -632,7 +632,8 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, ended } = yield* queued
-      const { sessions } = yield* runWithFakes(
+      const lost = yield* Deferred.make<void>()
+      const { sessions, batches } = yield* runWithFakes(
         [
           {
             type: 'tool_call',
@@ -647,16 +648,23 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
           places: 1,
           provider: (fake) => ({
             ...fake,
-            create: (spec) =>
-              Effect.map(fake.create(spec), (sandbox) => ({
+            create: Effect.fnUntraced(function* (spec) {
+              const sandbox = yield* fake.create(spec)
+              if (yield* Deferred.isDone(lost)) return sandbox
+              return {
                 ...sandbox,
-                ended: Effect.as(Effect.sleep(400), {
+                ended: Effect.as(Deferred.await(lost), {
                   reason: 'killed' as const,
                 }),
-              })),
+              }
+            }),
           }),
         },
       )
+      yield* untilTask(id, () =>
+        batches.some((b) => b.events.some((e) => e.type === 'tool.call')),
+      )
+      yield* Deferred.succeed(lost, undefined)
       assert.match((yield* ended('could_not_run')).join(), /killed/)
       yield* TestClock.adjust('11 seconds')
       yield* untilTask(id, () => !!sessions[1]?.messages.length)

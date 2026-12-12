@@ -92,7 +92,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
-  yield* startRunner(
+  const { stop } = yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
     places,
@@ -178,6 +178,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
   )
   return {
+    stop,
     sessions: adapter.record,
     sandboxes: provider.record,
     batches,
