@@ -1,4 +1,4 @@
-import { Schema } from 'effect'
+import { Effect, Schema } from 'effect'
 import { laterPlaces } from './later.ts'
 import { Budget, listOf, Text } from './values.ts'
 
@@ -38,8 +38,28 @@ export const AgentFile = Schema.Struct({
   }).annotate({ description: 'The harness that runs the agent.' }),
   capabilities: Schema.optionalKey(
     Schema.Struct({
-      delegation: Schema.optionalKey(
-        Schema.Literals(['auto', 'off', 'required']).annotate({
+      files: Schema.Literals(['none', 'read', 'write']).pipe(
+        Schema.withDecodingDefaultKey(Effect.succeed('none' as const)),
+        Schema.annotateEncoded({
+          description:
+            'File access: none, read (including listing and search) or write (including read).',
+        }),
+      ),
+      shell: Schema.Boolean.pipe(
+        Schema.withDecodingDefaultKey(Effect.succeed(false)),
+        Schema.annotateEncoded({
+          description: 'Whether the agent may use a shell, as a boolean.',
+        }),
+      ),
+      web: Schema.Literals(['none', 'search', 'fetch', 'both']).pipe(
+        Schema.withDecodingDefaultKey(Effect.succeed('none' as const)),
+        Schema.annotateEncoded({
+          description: 'Web access: none, search, fetch or both.',
+        }),
+      ),
+      delegation: Schema.Literals(['auto', 'off', 'required']).pipe(
+        Schema.withDecodingDefaultKey(Effect.succeed('off' as const)),
+        Schema.annotateEncoded({
           description:
             'Native delegation to sub-agents: auto, off or required.',
         }),
