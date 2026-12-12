@@ -160,7 +160,7 @@ interface Held {
   predecessor?: Deferred.Deferred<void>
   released: Deferred.Deferred<void>
   wake: Queue.Queue<void>
-  answers: SteeringMessage[]
+  steering: SteeringMessage[]
   sent: number
   confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
 }
@@ -614,14 +614,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }),
         )
       const send = (text: string) =>
-        session.send(text, `${key}:message:${++sends}`)
-      clock.sent(time.currentTimeMillisUnsafe())
-      const prompt = Effect.map(
-        send(spec.prompt + skillsSection(paths)),
-        (way) => {
+        Effect.map(session.send(text, `${key}:message:${++sends}`), (way) => {
           if (way !== 'not_delivered') prompted = true
-        },
-      )
+          return way
+        })
+      const prompt = spec.prompt + skillsSection(paths)
+      const promptFault = yield* Deferred.make<never, HarnessError>()
+      let expected = 0
       let reason: FailureReason | undefined
       const warmMs =
         spec.environment.warmMs ??
@@ -633,10 +632,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const waits = yield* Queue.sliding<number>(1)
       let activeAtWait: number | undefined
       let warmUntil = 0
+      let refusedComment = false
       let delivery:
         | {
-            question: number
-            ended: Deferred.Deferred<void>
+            question: number | undefined
+            startsTurn: boolean
+            ended: Deferred.Deferred<'accepted' | 'withdraw'>
             received: Deferred.Deferred<void>
           }
         | undefined
@@ -652,93 +653,190 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
         }
       })
+      const remind = Effect.fnUntraced(function* (number: number) {
+        const message = resultReminder(spec.result)
+        const id = `${key}:message:${++sends}`
+        // A comment must not overtake a queued reminder. Interrupt the
+        // send and retrieve its original decision before counting a turn.
+        const sending = yield* Effect.forkChild(
+          Effect.raceFirst(
+            session.send(message, id),
+            Effect.as(Queue.take(held.wake), 'wake' as const),
+          ).pipe(
+            Effect.flatMap((way) =>
+              way === 'wake' && !expired && !asked && !kept
+                ? session.send(message, id)
+                : Effect.succeed(way),
+            ),
+            Effect.timeoutOrElse({
+              duration: defaults.runner.reminderMs,
+              orElse: () => Effect.succeed('timeout' as const),
+            }),
+          ),
+          { startImmediately: true },
+        )
+        stopReminder = Fiber.interrupt(sending)
+        yield* Fiber.await(sending)
+        stopReminder = Effect.void
+        if (
+          !expired &&
+          !asked &&
+          !kept &&
+          delivered < number &&
+          reminder === number
+        ) {
+          const receipt = yield* Effect.result(Fiber.join(sending))
+          if (Result.isFailure(receipt)) {
+            yield* Deferred.fail(receiptFault, receipt.failure)
+            return
+          }
+          if (
+            receipt.success === 'not_delivered' &&
+            held.steering[0]?.kind === 'comment'
+          ) {
+            reminder = 'due'
+            return
+          }
+          if (
+            receipt.success === 'not_delivered' ||
+            receipt.success === 'timeout'
+          ) {
+            yield* Deferred.succeed(receiptFault, 'not_delivered')
+            return
+          }
+          receivedAt = time.currentTimeMillisUnsafe()
+          clock.sent(receivedAt)
+          yield* recordReminder(number)
+        }
+      })
       // A send can wait for the session. Keep reading events and renewing leases.
       const steer = Effect.gen(function* () {
         while (true) {
-          yield* Queue.take(held.wake)
-          if (kept || expired) continue
-          if (reminder === 'due') {
-            if (asked) continue
-            // Withdrawn messages consume a key but never count as delivered.
-            const number = delivered + 1
-            reminder = number
-            const sending = yield* Effect.forkChild(
-              send(resultReminder(spec.result)).pipe(
-                Effect.timeoutOrElse({
-                  duration: defaults.runner.reminderMs,
-                  orElse: () => Effect.succeed('not_delivered' as const),
-                }),
-              ),
-              { startImmediately: true },
-            )
-            stopReminder = Fiber.interrupt(sending)
-            yield* Fiber.await(sending)
-            stopReminder = Effect.void
-            if (
-              !expired &&
-              !asked &&
-              !kept &&
-              delivered < number &&
-              reminder === number
-            ) {
-              const receipt = yield* Effect.result(Fiber.join(sending))
-              if (Result.isFailure(receipt)) {
-                yield* Deferred.fail(receiptFault, receipt.failure)
-                continue
-              }
-              if (receipt.success === 'not_delivered') {
-                yield* Deferred.succeed(receiptFault, receipt.success)
-                continue
-              }
-              receivedAt = time.currentTimeMillisUnsafe()
-              clock.sent(receivedAt)
-              yield* recordReminder(number)
+          const first = sends === 0
+          if (!first) yield* Queue.take(held.wake)
+          // A tool may already have committed a question or a result while
+          // the runner still waits for its reply. Never hold the lock for send.
+          if (held.steering[0]?.kind === 'comment')
+            yield* lock.withPermit(Effect.void)
+          if (expired || kept) return yield* Effect.never
+          if (held.busy) continue
+          const messages = held.steering
+          if (first) {
+            clock.sent(time.currentTimeMillisUnsafe())
+            // A plain prompt needs no steering receipt. Its turn can end first.
+            if (!messages.length) {
+              expected = 1
+              yield* Effect.forkChild(
+                Effect.catchCause(send(prompt), (cause) =>
+                  Deferred.failCause(promptFault, cause),
+                ),
+                { startImmediately: true },
+              )
+              continue
             }
+          }
+          if (reminder === 'due' && messages[0]?.kind !== 'comment') {
+            if (asked) continue
+            reminder = delivered + 1
+            yield* remind(reminder)
+            if (held.steering.length) yield* Queue.offer(held.wake, undefined)
             continue
           }
-          const answers = held.answers
-          const last = answers.at(-1)
-          if (
-            held.idle === undefined ||
-            asked === undefined ||
-            !last ||
-            last.id <= held.sent ||
-            last.lastQuestion !== asked
+          const idle = idleUntil !== undefined || reminder === 'due'
+          let count = 1
+          if (first) count = messages.length
+          else if (asked !== undefined) {
+            if (
+              held.idle === undefined ||
+              time.currentTimeMillisUnsafe() >= warmUntil
+            )
+              continue
+            count = messages.findIndex((m) => m.lastQuestion === asked) + 1
+          } else {
+            if (messages[0]?.kind !== 'comment') continue
+            if (idle) {
+              count = messages.length
+              reminder = undefined
+              working()
+              clock.sent(time.currentTimeMillisUnsafe())
+            } else if (!adapter.capabilities.injectMidTurn) continue
+          }
+          const last = messages[count - 1]
+          if (!last) continue
+          // A turn can end between choosing to inject and the harness taking
+          // the comment. Count accepted messages, not keys of withdrawn sends.
+          const previous = Math.max(
+            expected,
+            delivered,
+            typeof reminder === 'number' ? reminder : 0,
           )
-            continue
-          if (held.busy || time.currentTimeMillisUnsafe() >= warmUntil) continue
-          // A silent turn may be ahead of the answers in the session's queue.
-          // Its end still belongs to the wait, not to the answer turn.
+          expected = previous + 1
+          const priorId = held.sent
           held.busy = 'send'
           held.sent = last.id
+          const batch = messages.splice(0, count)
+          const texts = batch.map((m) => m.text)
+          if (first) texts.unshift(prompt)
           delivery = {
             question: asked,
-            ended: yield* Deferred.make<void>(),
-            received: yield* Deferred.make<void>(),
+            startsTurn: first || idle,
+            ended: Deferred.makeUnsafe<'accepted' | 'withdraw'>(),
+            received: Deferred.makeUnsafe<void>(),
           }
           const question = delivery.question
+          const sending = send(texts.join('\n\n'))
+          refusedComment = false
           const way = yield* Effect.raceFirst(
-            Effect.map(send(answers.map((m) => m.text).join('\n\n')), (way) => {
+            Effect.map(sending, (way) => {
               // Record acceptance before the race interrupts its timer.
-              if (way === 'not_delivered') return
-              for (const { id } of answers) held.confirmed.push({ id, way })
-              if (asked !== question) return
+              if (way === 'not_delivered') {
+                refusedComment = question === undefined
+                expected = previous
+                return way
+              }
+              for (const { id } of batch) held.confirmed.push({ id, way })
+              if (question === undefined || asked !== question) return
               const now = time.currentTimeMillisUnsafe()
               if (held.idle !== undefined) clock.sent(now)
               resume(now)
               asked = undefined
               activeAtWait = undefined
             }),
-            Deferred.await(delivery.ended).pipe(
-              Effect.andThen(Effect.sleep(defaults.runner.reminderMs)),
-              Effect.as('missing' as const),
+            Effect.flatMap(Deferred.await(delivery.ended), (end) =>
+              end === 'withdraw'
+                ? Effect.succeed(end)
+                : Effect.as(
+                    Effect.sleep(defaults.runner.reminderMs),
+                    'missing' as const,
+                  ),
             ),
           )
           if (way === 'missing' && !expired) return failed('could_not_run')
+          if (way === 'withdraw') {
+            // The older turn end cannot prove withdrawal. Repeating the same
+            // key retrieves the receipt even if insertion won the race.
+            const receipt = yield* Effect.timeoutOption(
+              sending,
+              defaults.runner.reminderMs,
+            )
+            if (Option.isNone(receipt)) {
+              if (!expired) return failed('could_not_run')
+            } else if (receipt.value === 'not_delivered') {
+              expected = previous
+              held.sent = priorId
+              held.steering.unshift(...batch)
+            } else {
+              for (const { id } of batch)
+                held.confirmed.push({ id, way: receipt.value })
+            }
+          }
+          if (way === 'not_delivered' && delivery.startsTurn && !expired)
+            return failed('could_not_run')
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
           // Warm expiry can close the attempt while the receipt is in flight.
           if (held.busy === 'send') delete held.busy
+          if (held.steering.length) yield* Queue.offer(held.wake, undefined)
         }
       })
       const handle = (event: HarnessEvent) =>
@@ -775,15 +873,33 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               yield* recordReminder(reminder)
               yield* stopReminder
             }
-            // A prompted end proves the answer arrived. Only a terminal end
+            if (
+              event.reason === 'end' &&
+              !kept &&
+              !asked &&
+              delivered < expected
+            ) {
+              if (delivery) delivery.startsTurn = true
+              reminder = undefined
+              clock.sent(now)
+              return true
+            }
+            // A prompted end proves the message arrived. Only a terminal end
             // waits for its delivery method; a restart may already be working.
-            if (delivery && !event.unprompted) {
+            if (
+              delivery &&
+              delivered < expected &&
+              delivery.question === undefined &&
+              (asked || kept)
+            ) {
+              yield* Deferred.succeed(delivery.ended, 'withdraw')
+            } else if (delivery && !event.unprompted) {
               const { question, ended } = delivery
               if (asked === question) {
                 asked = undefined
                 activeAtWait = undefined
               }
-              yield* Deferred.succeed(ended, undefined)
+              yield* Deferred.succeed(ended, 'accepted')
             }
             if (kept || event.reason !== 'end') {
               const pending = delivery
@@ -803,15 +919,24 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 warmUntil = now + warmMs
               }
             } else {
+              // A refusal can arrive before the end that made the session
+              // idle. Retry instead of sending a reminder in its place.
+              if (refusedComment) {
+                reason = 'could_not_run'
+                return false
+              }
               const background =
                 !adapter.capabilities.backgroundList ||
                 event.background.length > 0
-              if (!background && reminder !== undefined) {
+              const comments = held.steering[0]?.kind === 'comment'
+              if (!background && !comments && reminder !== undefined) {
+                if (delivery) yield* Deferred.await(delivery.received)
                 reason = 'no_result'
                 return false
               }
               idleUntil =
                 now + (background ? defaults.runner.backgroundIdleMs : 0)
+              if (comments) yield* Queue.offer(held.wake, undefined)
               return true
             }
             yield* lock.withPermit(flush)
@@ -894,6 +1019,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           // Work may have resumed while the last batch awaited its receipt.
           if (idleUntil === undefined || reading.pollUnsafe())
             return yield* Fiber.join(reading)
+          if (held.steering[0]?.kind === 'comment') {
+            yield* Queue.offer(held.wake, undefined)
+            return yield* Fiber.join(reading)
+          }
           idleUntil = undefined
           if (reminder !== undefined) {
             reason = 'no_result'
@@ -970,9 +1099,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       // A pending receipt says nothing about the end of a turn we interrupted.
       return yield* Effect.raceAllFirst([
-        Effect.andThen(Effect.raceFirst(prompt, stop), Effect.never),
+        Effect.flatMap(
+          Effect.raceAllFirst([stop, Deferred.await(promptFault), steer]),
+          (outcome) => (outcome ? Effect.succeed(outcome) : Effect.never),
+        ),
         runTurn,
-        steer,
         expiry,
         // A restart may have submitted a result whose reply is still in flight.
         Effect.andThen(
@@ -1129,10 +1260,12 @@ export const startRunner = Effect.fn('startRunner')(function* (
       if (!reply.alive) yield* Deferred.succeed(one.ended, undefined)
       else {
         one.confirmed.splice(0, attempts[index]?.confirmed.length ?? 0)
-        one.answers = reply.steering.filter(
-          (m) => m.kind === 'answers' && m.id > one.sent,
-        )
-        if (one.answers.length) yield* Queue.offer(one.wake, undefined)
+        one.steering = []
+        for (const message of reply.steering) {
+          if (message.kind === 'redirect') break
+          if (message.id > one.sent) one.steering.push(message)
+        }
+        if (one.steering.length) yield* Queue.offer(one.wake, undefined)
       }
     }
   })
@@ -1181,7 +1314,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       ...(chosen && { predecessor: chosen.released }),
       released: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
-      answers: [],
+      steering: [],
       sent: 0,
       confirmed: [],
     }
