@@ -687,6 +687,152 @@ for (const stalled of [true, false])
       ),
   )
 
+it.effect(
+  'a failed reminder reports the send fault without claiming delivery',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { ended } = yield* queued
+        yield* runWithFakes([], {
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                send: (message, key) =>
+                  key.endsWith(':1')
+                    ? session.send(message, key)
+                    : Effect.andThen(
+                        Effect.sleep(1000),
+                        Effect.fail(
+                          new HarnessError({
+                            reason: 'protocol',
+                            message: 'bad receipt',
+                            cause: undefined,
+                          }),
+                        ),
+                      ),
+              })),
+          }),
+        })
+        assert.deepStrictEqual(yield* ended('harness_protocol'), [
+          'Harness: bad receipt',
+        ])
+      }),
+    ),
+)
+
+it.effect(
+  'an unfinished tool from a restart cannot hide a silent reminder',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const { sessions } = yield* runWithFakes((turn) =>
+          turn === 1
+            ? [
+                { type: 'idle', background: ['build'], after: '5 minutes' },
+                { type: 'wait', duration: '6 minutes' },
+                {
+                  type: 'tool_call',
+                  id: '1',
+                  kind: 'read',
+                  title: 'unfinished',
+                  startOnly: true,
+                },
+              ]
+            : [{ type: 'hang' }],
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('11 minutes')
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        yield* TestClock.adjust('5 minutes')
+        yield* ended('harness_silent')
+      }),
+    ),
+)
+
+it.effect.each(['failure', 'refusal'])(
+  'a queued confirming end survives a late receipt %s',
+  (kind) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { ended } = yield* queued
+        const form = yield* inProcess
+        yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? []
+              : [
+                  { type: 'notice', text: 'Building.' },
+                  { type: 'wait', duration: 800 },
+                  { type: 'notice', text: 'Build started.' },
+                  { type: 'idle', background: ['build'], after: 2000 },
+                  { type: 'stop', reason: 'quota' },
+                ],
+          {
+            overrides: {
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'harness.notice')
+                  ? Effect.delay(form.append(batch), 1500)
+                  : form.append(batch),
+            },
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  send: (message, key) =>
+                    key.endsWith(':1')
+                      ? session.send(message, key)
+                      : Effect.andThen(
+                          session.send(message, key),
+                          Effect.delay(
+                            kind === 'refusal'
+                              ? Effect.succeed('not_delivered' as const)
+                              : Effect.fail(
+                                  new HarnessError({
+                                    reason: 'protocol',
+                                    message: 'late failure',
+                                    cause: undefined,
+                                  }),
+                                ),
+                            1000,
+                          ),
+                        ),
+                })),
+            }),
+          },
+        )
+        assert.match((yield* ended('quota')).join(), /Sent a reminder/)
+      }),
+    ),
+)
+
+it.effect('a reminder can end before either send receipt arrives', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { ended } = yield* queued
+      const { sessions } = yield* runWithFakes(
+        (turn) => (turn === 1 ? [] : [{ type: 'stop', reason: 'quota' }]),
+        {
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                send: (message, key) =>
+                  Effect.andThen(session.send(message, key), Effect.never),
+              })),
+          }),
+        },
+      )
+      assert.match((yield* ended('quota')).join(), /Sent a reminder/)
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+    }),
+  ),
+)
+
 it.effect('a turn can answer before the send receipt arrives', () =>
   withStore(() =>
     Effect.gen(function* () {

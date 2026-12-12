@@ -8,6 +8,7 @@ import { answerQuestion } from '../../src/engine/questions.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import type { AttemptOver } from '../../src/runs/confirm.ts'
+import { SandboxError, SandboxFileError } from '../../src/sandbox/types.ts'
 import { canonical } from '../../src/store/canonical.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
@@ -40,6 +41,620 @@ const submit = {
   name: 'submit_result',
   args: { result: {} },
 } as const
+
+for (const folder of ['custom', undefined]) {
+  it.effect(
+    `writes and names skills in ${folder ?? 'the fallback folder'}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const files = yield* fixtureFiles
+          const { project } = yield* applyFiles({
+            ...withProcess(files, `${plan}      skills: [lint]\n`),
+            'agents/planner.md': (files['agents/planner.md'] ?? '').replace(
+              '---',
+              '---\nskills: [review]',
+            ),
+            'skills/review/SKILL.md': 'Read the notes.',
+            'skills/review/docs/notes.md': 'Résumé\n',
+            'skills/lint/SKILL.md': 'Check style.',
+          })
+          const { id } = yield* createTask(newTask(project))
+          const { sessions, sandboxes } = yield* runWithFakes(
+            [submit],
+            folder ? { skillsFolder: folder } : {},
+          )
+          yield* untilTask(id, (t) => t.state === 'finished')
+          const root = `${sessions[0]?.config}/${folder ?? 'skills'}`
+          const written = sandboxes[0]?.files
+          assert.isDefined(written)
+          assert.deepStrictEqual(
+            Object.fromEntries(
+              Array.from(written, ([path, bytes]) => [
+                path,
+                new TextDecoder().decode(bytes),
+              ]),
+            ),
+            {
+              [`${root}/review/SKILL.md`]: 'Read the notes.',
+              [`${root}/review/docs/notes.md`]: 'Résumé\n',
+              [`${root}/lint/SKILL.md`]: 'Check style.',
+            },
+          )
+          const spec = (yield* eventsOf(id)).find((e) => e.type === 'run.spec')
+            ?.payload as { prompt: { digest: string } }
+          const prompt = yield* readContent(
+            yield* Database,
+            id,
+            spec.prompt.digest,
+          )
+          assert.deepStrictEqual(sessions[0]?.messages, [
+            `${prompt}
+
+# Skills
+
+Read each of these files before you start, and follow it:
+
+- ${root}/review/SKILL.md
+- ${root}/lint/SKILL.md
+
+Where a skill speaks of "the user", it means the people on this task. You reach them only with the tool ask.
+Where a skill and the section "Stage" disagree, the stage wins.`,
+          ])
+        }),
+      ),
+  )
+}
+
+it.effect('rejects an invalid relative skill path before writing it', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyFiles({
+        ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
+        'skills/lint/SKILL.md': 'Check style.',
+        'skills/lint/docs/../notes.md': 'Notes.',
+      })
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions, sandboxes } = yield* runWithFakes([submit])
+      const task = yield* untilTask(
+        id,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+      )
+      assert.strictEqual(task.runs[run]?.state, 'queued')
+      assert.isEmpty(sessions)
+      assert.strictEqual(sandboxes[0]?.files.size, 0)
+    }),
+  ),
+)
+
+for (const error of [
+  new SandboxFileError({
+    reason: 'not_a_file',
+    message: 'SKILL.md is a directory',
+    cause: undefined,
+  }),
+  new SandboxError({
+    reason: 'not_supported',
+    message: 'Writes disabled',
+    cause: undefined,
+  }),
+])
+  it.effect(
+    `reports a failed skill write (${error.reason}) before starting the harness`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyFiles({
+            ...withProcess(
+              yield* fixtureFiles,
+              `${plan}      skills: [lint]\n`,
+            ),
+            'skills/lint/SKILL.md': 'Check style.',
+          })
+          const { id } = yield* createTask(newTask(project))
+          const run = yield* queuedRun(id)
+          const { sessions } = yield* runWithFakes([submit], {
+            provider: (fake) => ({
+              ...fake,
+              create: (spec) =>
+                Effect.map(fake.create(spec), (sandbox) => ({
+                  ...sandbox,
+                  writeFile: () => Effect.fail(error),
+                })),
+            }),
+          })
+          yield* untilTask(
+            id,
+            (t) =>
+              t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+          )
+          assert.isEmpty(sessions)
+          const events = yield* eventsOf(id)
+          assert.deepInclude(
+            events.find((e) => e.type === 'run.retried')?.payload,
+            { reason: 'could_not_run' },
+          )
+          assert.deepStrictEqual(
+            events.find((e) => e.type === 'harness.notice')?.payload,
+            { text: `Could not install skills: ${error.message}` },
+          )
+        }),
+      ),
+  )
+
+it.effect('reminds once, then fails two empty turns in a row', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(`${plan}      result:
+        type: object
+        required: [summary]
+`)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes([])
+      const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+      assert.strictEqual(task.runs[run]?.state, 'failed')
+      assert.strictEqual(task.reason, 'run_failed:no_result')
+      assert.deepStrictEqual(sessions[0]?.keys, [
+        `${run}:1:message:1`,
+        `${run}:1:message:2`,
+      ])
+      assert.strictEqual(
+        sessions[0]?.messages[1],
+        `You ended your turn without handing in a result. Do not repeat the work. Hand in the result now with the tool submit_result, or ask a person with the tool ask.
+
+The result must match this JSON Schema:
+
+{
+  "type": "object",
+  "required": [
+    "summary"
+  ]
+}`,
+      )
+      assert.deepStrictEqual(
+        (yield* eventsOf(id)).filter((e) => e.type === 'harness.notice'),
+        [
+          {
+            type: 'harness.notice',
+            payload: {
+              text: 'The turn ended without a result and without a question. Sent a reminder.',
+            },
+          },
+        ],
+      )
+    }),
+  ),
+)
+
+it.effect('accepts a result on the reminder even with background work', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes((turn) =>
+        turn === 1 ? [] : [submit, { type: 'idle', background: ['build'] }],
+      )
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.state, 'finished')
+      assert.strictEqual(task.runs[run]?.state, 'succeeded')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      const types = (yield* eventsOf(id)).map((event) => event.type)
+      assert.deepStrictEqual(
+        types.filter(
+          (type) => type === 'harness.notice' || type === 'result.submitted',
+        ),
+        ['harness.notice', 'result.submitted'],
+      )
+    }),
+  ),
+)
+
+it.effect('a trailing notice leaves the original idle deadline in place', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const { sessions } = yield* runWithFakes(
+        [
+          { type: 'idle', background: ['build'], after: '5 minutes' },
+          { type: 'notice', text: 'Usage recorded.' },
+          { type: 'hang' },
+        ],
+        { injectMidTurn: true },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* TestClock.adjust('9 minutes')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      yield* TestClock.adjust('1 minute')
+      yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+      assert.include(sessions[0]?.messages[1] ?? '', 'submit_result')
+    }),
+  ),
+)
+
+it.effect(
+  'a result ahead of a queued reminder finishes at its own turn end',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const { sessions } = yield* runWithFakes((turn) =>
+          turn === 1
+            ? [
+                { type: 'idle', background: ['build'], after: '5 minutes' },
+                { type: 'wait', duration: '6 minutes' },
+                submit,
+              ]
+            : [{ type: 'hang' }],
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('10 minutes')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* TestClock.adjust('1 minute')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.isTrue(sessions[0]?.ended)
+      }),
+    ),
+)
+
+it.effect(
+  'a question ahead of a queued reminder starts the warm wait instead',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: '5 minutes' },
+                  { type: 'wait', duration: '6 minutes' },
+                  {
+                    type: 'call',
+                    name: 'ask',
+                    args: { questions: [{ text: 'Which port?' }] },
+                  },
+                ]
+              : [{ type: 'hang' }],
+          { warmPeriod: 3000 },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('11 minutes')
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      }),
+    ),
+)
+
+it.effect('the end before a queued reminder cannot fail its turn', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes((turn) =>
+        turn === 1
+          ? [
+              { type: 'idle', background: ['build'], after: '5 minutes' },
+              { type: 'notice', text: 'Usage recorded.' },
+              { type: 'wait', duration: '6 minutes' },
+              { type: 'notice', text: 'Build complete.' },
+              { type: 'notice', text: 'Logs ready.' },
+            ]
+          : [{ type: 'wait', duration: '1 second' }, submit],
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* TestClock.adjust('10 minutes')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      yield* TestClock.adjust('1 minute')
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.state, 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+    }),
+  ),
+)
+
+it.effect(
+  'work resumed during the immediate reminder flush gets no reminder',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const form = yield* inProcess
+        const { sessions } = yield* runWithFakes(
+          [
+            { type: 'notice', text: 'Build logs ready.' },
+            { type: 'idle', background: [], after: 100 },
+            { type: 'say', text: 'Build finished.' },
+            { type: 'wait', duration: '3 seconds' },
+            submit,
+          ],
+          {
+            injectMidTurn: true,
+            overrides: {
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'harness.notice')
+                  ? Effect.delay(form.append(batch), 2000)
+                  : form.append(batch),
+            },
+          },
+        )
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      }),
+    ),
+)
+
+it.effect(
+  'work read during the idle deadline flush takes precedence over a reminder',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const form = yield* inProcess
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: '599 seconds' },
+                  { type: 'notice', text: 'Build logs ready.' },
+                  { type: 'wait', duration: 1200 },
+                  { type: 'say', text: 'Build finished.' },
+                  { type: 'wait', duration: '3 seconds' },
+                  submit,
+                ]
+              : [],
+          {
+            injectMidTurn: true,
+            overrides: {
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'harness.notice')
+                  ? Effect.delay(form.append(batch), 2000)
+                  : form.append(batch),
+            },
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('10 minutes')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      }),
+    ),
+)
+
+it.effect(
+  'a background submission keeps its turn alive past the old idle deadline',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const { sessions } = yield* runWithFakes([
+          { type: 'idle', background: ['build'], after: '9 minutes' },
+          submit,
+          { type: 'wait', duration: '2 minutes' },
+          { type: 'say', text: 'Finished cleanup.' },
+        ])
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('9 minutes')
+        yield* untilTask(id, (t) =>
+          Object.values(t.runs).some((r) => r.result !== null),
+        )
+        yield* TestClock.adjust('2 minutes')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        assert.isTrue(
+          (yield* eventsOf(id)).some((e) => e.type === 'agent.message'),
+        )
+      }),
+    ),
+)
+
+it.effect('counts ten idle minutes with background work before reminding', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes((turn) =>
+        turn === 1 ? [{ type: 'idle', background: ['build'] }] : [submit],
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* TestClock.adjust('9 minutes')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      yield* TestClock.adjust('1 minute')
+      const task = yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      assert.isAtLeast(task.runs[run]?.activeMs ?? 0, 600000)
+    }),
+  ),
+)
+
+for (const backgroundList of [true, false]) {
+  it.effect(
+    `resumes without a reminder when backgroundList is ${backgroundList}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(plan)
+          const { id } = yield* createTask(newTask(project))
+          const { sessions } = yield* runWithFakes(
+            [
+              {
+                type: 'idle',
+                background: backgroundList ? ['build'] : [],
+                after: 500,
+              },
+              { type: 'say', text: 'Build finished.' },
+              submit,
+            ],
+            { backgroundList },
+          )
+          yield* untilTask(id, (t) => t.state === 'finished')
+          assert.lengthOf(sessions[0]?.messages ?? [], 1)
+          assert.isFalse(
+            (yield* eventsOf(id)).some((e) => e.type === 'harness.notice'),
+          )
+        }),
+      ),
+  )
+}
+
+for (const delayed of [false, true]) {
+  it.effect(
+    `a resumed turn gets a fresh reminder with ${delayed ? 'a delayed' : 'an earlier'} answer heartbeat`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(plan)
+          const { id } = yield* createTask(newTask(project))
+          const form = yield* inProcess
+          const release = yield* Deferred.make<void>()
+          const { sessions } = yield* runWithFakes(
+            (turn) =>
+              turn === 2
+                ? [
+                    {
+                      type: 'call',
+                      name: 'ask',
+                      args: { questions: [{ text: 'Which port?' }] },
+                    },
+                    { type: 'idle', background: ['build'], after: 4000 },
+                    { type: 'say', text: 'Build finished.' },
+                  ]
+                : [],
+            {
+              overrides: delayed
+                ? {
+                    heartbeat: (input) =>
+                      Effect.andThen(
+                        Deferred.await(release),
+                        form.heartbeat(input),
+                      ),
+                  }
+                : {},
+            },
+          )
+          yield* untilTask(id, (t) => t.state === 'waiting')
+          yield* answerQuestion({
+            task: id,
+            question: 1,
+            text: '8080.',
+            writer: 'person',
+            actor: alice,
+          })
+          if (delayed) {
+            yield* TestClock.adjust('5 seconds')
+            assert.lengthOf(sessions[0]?.messages ?? [], 2)
+            yield* Deferred.succeed(release, undefined)
+          }
+          const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+          assert.strictEqual(task.reason, 'run_failed:no_result')
+          assert.lengthOf(sessions[0]?.messages ?? [], 4)
+          assert.include(sessions[0]?.messages[2], '8080.')
+          assert.strictEqual(sessions[0]?.messages[3], sessions[0]?.messages[1])
+        }),
+      ),
+  )
+}
+
+it.effect('a delayed answer cannot close a newer question', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const form = yield* inProcess
+      const release = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        [
+          {
+            type: 'call',
+            name: 'ask',
+            args: { questions: [{ text: 'Which port?' }] },
+          },
+          { type: 'idle', background: ['build'], after: 2000 },
+          {
+            type: 'call',
+            name: 'ask',
+            args: { questions: [{ text: 'Which host?' }] },
+          },
+          { type: 'wait', duration: 3000 },
+          { type: 'idle', background: [], after: 1000 },
+          submit,
+        ],
+        {
+          overrides: {
+            heartbeat: (input) =>
+              Effect.andThen(Deferred.await(release), form.heartbeat(input)),
+          },
+        },
+      )
+      yield* untilTask(id, (t) => t.state === 'waiting')
+      yield* answerQuestion({
+        task: id,
+        question: 1,
+        text: '8080.',
+        writer: 'person',
+        actor: alice,
+      })
+      yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
+      yield* Deferred.succeed(release, undefined)
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+    }),
+  ),
+)
+
+it.effect('a notice after asking does not hide silence inside the turn', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      yield* runWithFakes([
+        {
+          type: 'call',
+          name: 'ask',
+          args: { questions: [{ text: 'Which port?' }] },
+        },
+        { type: 'notice', text: 'Still working.' },
+        { type: 'hang' },
+      ])
+      yield* untilTask(id, (t) => t.state === 'waiting')
+      yield* TestClock.adjust('31 minutes')
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.reason, 'run_failed:harness_silent')
+    }),
+  ),
+)
+
+it.effect('an open question takes precedence over a reminder', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const { sessions } = yield* runWithFakes([
+        {
+          type: 'call',
+          name: 'ask',
+          args: { questions: [{ text: 'Which port?' }] },
+        },
+        { type: 'idle', background: [], after: 500 },
+        submit,
+      ])
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+    }),
+  ),
+)
 
 it.effect(
   'setup, start and the harness get only their own variables and mask the whole attempt',
