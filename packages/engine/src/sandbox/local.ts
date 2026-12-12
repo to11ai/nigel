@@ -15,6 +15,15 @@ import { type Sandbox, SandboxError, type SandboxProvider } from './types.ts'
 
 const mark = '.nigel-sandbox'
 
+async function ownedFolder(path: string) {
+  const info = await lstat(path)
+  return (
+    info.isDirectory() &&
+    info.uid === process.geteuid?.() &&
+    (info.mode & 0o022) === 0
+  )
+}
+
 // A command can leave a read-only tree. Restore access only on directories,
 // never on links or files that may have another name outside the sandbox.
 async function restoreAccess(dir: string): Promise<void> {
@@ -59,13 +68,30 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
   yield* Effect.tryPromise({
     try: async () => {
       await mkdir(root, { recursive: true, mode: 0o700 })
+      if (!(await ownedFolder(root)))
+        throw new Error(
+          'The sandbox root must be a directory owned by the runner and not writable by group or others.',
+        )
       for (const entry of await readdir(root, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue
         const dir = join(root, entry.name)
-        const file = await lstat(join(dir, mark)).catch((cause) => {
-          if (cause.code !== 'ENOENT') throw cause
-        })
-        if (file?.isFile() && file.size === 0) await removeFolder(dir)
+        try {
+          if (!(await ownedFolder(dir))) continue
+          const file = await lstat(join(dir, mark))
+          if (
+            !file.isFile() ||
+            file.uid !== process.geteuid?.() ||
+            file.size !== 0
+          )
+            continue
+        } catch (cause) {
+          // Without a visible mark we cannot even change the folder's mode.
+          const code = (cause as NodeJS.ErrnoException).code
+          if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM')
+            continue
+          throw cause
+        }
+        await removeFolder(dir)
       }
     },
     catch: notCreated,

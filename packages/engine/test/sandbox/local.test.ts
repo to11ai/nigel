@@ -85,6 +85,47 @@ it.live(
     }),
 )
 
+it.live('refuses a shared root and ignores marks in shared folders', () =>
+  Effect.gen(function* () {
+    const root = yield* temporary
+    const folder = join(root, 'project')
+    mkdirSync(folder, { mode: 0o700 })
+    const mark = join(folder, '.nigel-sandbox')
+    writeFileSync(mark, '')
+    chmodSync(root, 0o770)
+    const error = yield* Effect.flip(localSandboxProvider({ root }))
+    assert.strictEqual(error.reason, 'not_created')
+    assert.isTrue(existsSync(mark))
+    chmodSync(root, 0o755)
+    chmodSync(folder, 0o777)
+    yield* localSandboxProvider({ root })
+    assert.isTrue(existsSync(mark))
+  }),
+)
+
+it.live(
+  'an inaccessible folder does not block cleanup of other sandboxes',
+  () =>
+    Effect.gen(function* () {
+      const root = yield* temporary
+      const locked = join(root, 'locked')
+      const abandoned = join(root, 'abandoned')
+      mkdirSync(locked)
+      mkdirSync(abandoned, { mode: 0o700 })
+      writeFileSync(join(abandoned, '.nigel-sandbox'), '')
+      yield* Effect.acquireRelease(
+        Effect.sync(() => chmodSync(locked, 0)),
+        () => Effect.sync(() => chmodSync(locked, 0o700)),
+      )
+      yield* localSandboxProvider({ root })
+      assert.isFalse(existsSync(abandoned))
+      assert.strictEqual(
+        (yield* Effect.promise(() => fs.lstat(locked))).mode & 0o777,
+        0,
+      )
+    }),
+)
+
 for (const scenario of ['request', 'stop', 'incomplete', 'exhausted']) {
   it.live(`the runner closes a guard with broken pipes: ${scenario}`, () =>
     Effect.gen(function* () {
