@@ -96,7 +96,8 @@ function turnClock(held: Held) {
     return true
   })
   const replied = Effect.gen(function* () {
-    reset(yield* Clock.currentTimeMillis)
+    // A reply can outlive its interrupted turn. Only activity starts work again.
+    if (failAt !== Infinity) reset(yield* Clock.currentTimeMillis)
     if (--waiting === 0) drained.openUnsafe()
   })
   const activity = Effect.fnUntraced(function* (event: HarnessEvent) {
@@ -313,10 +314,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     })
     // During the interrupt wait the reader must be able to reach turn_end
     // even if the engine has not acknowledged a full batch.
+    const redirecting = Latch.makeUnsafe(false)
     const flush = Effect.suspend(() =>
-      interrupting() || (!sending && !pending.length)
+      interrupting() || redirecting.isOpen() || (!sending && !pending.length)
         ? Effect.void
-        : Effect.raceFirst(drain, Deferred.await(closing)),
+        : Effect.raceAllFirst([
+            drain,
+            Deferred.await(closing),
+            redirecting.await,
+          ]),
     )
     const enqueue = Effect.fnUntraced(function* (
       events: ReadonlyArray<SafeEvent>,
@@ -328,7 +334,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         // Let the reader pass the blocked receipt once, then apply backpressure
         // again. The interrupt deadline still cancels the drain independently.
         if (pending.length >= defaults.runner.batchEvents)
-          yield* interrupting() ? drain : flush
+          yield* interrupting() || redirecting.isOpen() ? drain : flush
       }
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
@@ -423,7 +429,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       // Admit one submission even when an earlier batch holds the append lock.
       const resultSlot = yield* Semaphore.make(1)
       const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
-        yield* flush
+        // Only the event reader can pass a blocked receipt during a redirect.
+        if (sending || pending.length)
+          yield* Effect.raceFirst(drain, Deferred.await(closing))
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
         const reply = yield* Effect.raceFirst(
@@ -500,7 +508,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                     Deferred.await(closing),
                     Effect.interrupt,
                   )
-                resume(time.currentTimeMillisUnsafe())
+                const now = time.currentTimeMillisUnsafe()
+                resume(now)
+                clock.sent(now)
                 working()
                 return call
               },
@@ -715,8 +725,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (!first) yield* Queue.take(held.wake)
           // A tool may already have committed a question or a result while
           // the runner still waits for its reply. Never hold the lock for send.
-          if (held.steering[0]?.kind === 'comment')
-            yield* lock.withPermit(Effect.void)
+          if (held.steering[0]?.kind === 'comment') yield* clock.drained
           if (expired) return yield* Effect.never
           if (held.busy) continue
           const messages = held.steering
@@ -761,18 +770,22 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               continue
             if (clock.working()) {
               redirected = Deferred.makeUnsafe()
+              redirecting.openUnsafe()
               const ended =
                 adapter.capabilities.interrupt &&
                 (yield* Effect.raceFirst(
                   Deferred.await(redirected),
                   Effect.andThen(session.interrupt(), Effect.never),
                 ).pipe(Effect.timeoutOption(defaults.runner.interruptMs)))
+              redirecting.closeUnsafe()
               redirected = undefined
               if (!ended || Option.isNone(ended)) {
                 forced = true
                 kept = false
                 return failed('interrupt_timeout')
               }
+              // Settle old replies before clearing the result and question.
+              yield* clock.drained
               // A heartbeat may have replaced the offer during the interrupt.
               yield* Queue.offer(held.wake, undefined)
               continue
@@ -828,6 +841,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           const question = delivery.question
           const sending = send(texts.join('\n\n'))
+          const confirm = (way: 'next_turn' | 'during_turn') => {
+            for (const { id, kind } of batch) {
+              if (kind === 'redirect') held.redirects.add(id)
+              held.confirmed.push({ id, way })
+            }
+          }
           refusedComment = false
           const way = yield* Effect.raceFirst(
             Effect.map(sending, (way) => {
@@ -837,8 +856,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 expected = previous
                 return way
               }
-              if (last.kind === 'redirect') held.redirects.add(last.id)
-              for (const { id } of batch) held.confirmed.push({ id, way })
+              confirm(way)
               if (question === undefined || asked !== question) return
               const now = time.currentTimeMillisUnsafe()
               if (held.idle !== undefined) clock.sent(now)
@@ -869,10 +887,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               expected = previous
               held.sent = priorId
               held.steering.unshift(...batch)
-            } else {
-              for (const { id } of batch)
-                held.confirmed.push({ id, way: receipt.value })
-            }
+            } else confirm(receipt.value)
           }
           if (way === 'not_delivered' && delivery.startsTurn && !expired)
             return failed('could_not_run')

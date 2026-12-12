@@ -174,6 +174,119 @@ const comment = (task: string, text: string) =>
   commentTask({ task, writer: 'person', actor: alice, text })
 
 it.effect(
+  'a late result reply cannot restore the result dropped by a redirect',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        const form = yield* inProcess
+        const tools = yield* Deferred.make<EngineTools>()
+        const release = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [{ type: 'hang' }]
+              : turn === 2
+                ? [{ type: 'wait', duration: 3000 }]
+                : [submit],
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.andThen(
+                  Deferred.succeed(tools, spec.tools),
+                  fake.start(spec),
+                ),
+            }),
+            overrides: {
+              callTool: (input) =>
+                Effect.tap(form.callTool(input), () => Deferred.await(release)),
+            },
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* Effect.forkChild(
+          (yield* Deferred.await(tools)).call(submit.name, submit.args),
+        )
+        yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Try again.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* TestClock.adjust(1000)
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* Deferred.succeed(release, undefined)
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.include(
+          sessions[0]?.messages[2],
+          'You ended your turn without handing in a result.',
+        )
+      }),
+    ),
+)
+
+it.effect('a blocked batch cannot hide the end of a redirected turn', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run } = yield* asking()
+      const form = yield* inProcess
+      const release = yield* Deferred.make<void>()
+      const keys: string[] = []
+      const { sessions } = yield* runWithFakes(
+        (turn) =>
+          turn === 1
+            ? [
+                ...Array.from({ length: 50 }, () => ({
+                  type: 'say' as const,
+                  text: 'Working.',
+                })),
+                { type: 'hang' },
+              ]
+            : [{ type: 'wait', duration: 2000 }, submit],
+        {
+          overrides: {
+            append: (batch) =>
+              Effect.gen(function* () {
+                const receipt = yield* form.append(batch)
+                if (batch.events.some((e) => e.type === 'agent.message')) {
+                  keys.push(batch.key)
+                  yield* Deferred.await(release)
+                }
+                return receipt
+              }),
+          },
+        },
+      )
+      yield* untilTask(id, () => keys.length > 0)
+      yield* redirectTask({
+        task: id,
+        writer: 'person',
+        actor: alice,
+        text: 'Change direction.',
+      })
+      yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+      yield* TestClock.adjust(16000)
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      yield* Deferred.succeed(release, undefined)
+      const done = yield* untilTask(id, (t) => t.state === 'finished')
+      assert.strictEqual(done.runs[run]?.state, 'succeeded')
+      assert.lengthOf(keys, 2)
+      assert.strictEqual(keys[1], keys[0])
+      assert.lengthOf(
+        (yield* eventsOf(id)).filter((e) => e.type === 'agent.message'),
+        50,
+      )
+    }),
+  ),
+)
+
+it.effect(
   'a repeated redirect waits for the interrupted turn once and confirms again',
   () =>
     withStore(() =>
