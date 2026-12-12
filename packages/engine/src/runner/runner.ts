@@ -23,9 +23,9 @@ import type { SteeringMessage } from '../runs/heartbeat.ts'
 import type { FailureReason } from '../runs/reasons.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
+import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
 import { Secrets } from './secrets.ts'
-import { runCommand } from './setup.ts'
 import {
   harnessNotice,
   maskerOf,
@@ -152,7 +152,7 @@ type BaseEnvironment = Readonly<Record<'PATH' | 'LANG' | 'TERM', string>>
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
-  spec: Claimed['spec'],
+  claim: Claimed['spec'],
   { PATH, LANG, TERM }: BaseEnvironment,
 ) {
   const { run, attempt } = held
@@ -166,18 +166,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       key: `${key}:batch:${++batches}`,
       events,
     })
-  if (spec.kind === 'action') {
-    yield* append(
-      harnessNotice(maskerOf([]), 'This runner runs no action yet.'),
-    )
-    return failed('could_not_run')
-  }
   const secrets = yield* Secrets
-  const agent = new Set(spec.secrets)
-  if (spec.harness.auth !== undefined) agent.add(spec.harness.auth)
+  const runSecrets = new Set(claim.secrets)
+  if (claim.kind === 'agent' && claim.harness.auth !== undefined)
+    runSecrets.add(claim.harness.auth)
   const values = new Map<string, string>()
   let missing: string | undefined
-  for (const name of new Set([...spec.environment.secrets, ...agent])) {
+  for (const name of new Set([...claim.environment.secrets, ...runSecrets])) {
     const value = yield* secrets.get(name)
     if (value === undefined) missing ??= name
     else values.set(name, value)
@@ -201,12 +196,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
     })
   const work = Effect.gen(function* () {
-    const adapter = yield* (yield* HarnessAdapters).get(spec.harness.type)
+    const target =
+      claim.kind === 'action'
+        ? claim
+        : {
+            ...claim,
+            adapter: yield* (yield* HarnessAdapters).get(claim.harness.type),
+          }
     const provider = yield* (yield* SandboxProviders).get(
-      spec.environment.provider,
+      claim.environment.provider,
     )
-    const server = yield* ToolServer
-    const { image } = spec.environment
+    const { image } = claim.environment
     const sandbox = yield* provider.create(
       {
         id: `${run}-${attempt}`,
@@ -221,7 +221,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       delete held.idle
     }
     const variables = Object.fromEntries(
-      spec.variables.map(({ name, value }) => [name, value]),
+      claim.variables.map(({ name, value }) => [name, value]),
     )
     const env = (names: ReadonlySet<string>) => ({
       PATH,
@@ -258,28 +258,53 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (pending.length === defaults.runner.batchEvents) yield* flush
       }
     }, lock.withPermit)
-    const prepare = Effect.gen(function* () {
+    const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         const environment = env(
-          new Set(phase === 'setup' ? spec.environment.secrets : []),
+          new Set(phase === 'setup' ? claim.environment.secrets : []),
         )
-        for (const command of spec.environment[phase]) {
-          const failure = yield* runCommand(
+        for (const command of claim.environment[phase]) {
+          const end = yield* runCommand(
             sandbox,
             environment,
             phase,
             command,
+            defaults.runner.setupMs,
             masker,
             enqueue,
           )
-          if (failure) return failure
+          if (end === 'timeout') return failed('setup_timeout')
+          if (end?.kind !== 'exited' || end.code !== 0)
+            return failed('setup_failed')
         }
       }
       held.ready = yield* Clock.currentTimeMillis
+      if (target.kind === 'agent') return target
+      const path = `${sandbox.temp}/result.json`
+      yield* sandbox.writeFile(path, new Uint8Array())
+      const end = yield* runCommand(
+        sandbox,
+        { ...env(runSecrets), NIGEL_RESULT_FILE: path },
+        'action',
+        target.command,
+        target.timeLimitMs,
+        masker,
+        enqueue,
+      )
+      if (end === 'timeout') return failed('timeout')
+      if (end?.kind === 'signaled') return failed('outcome_unknown')
+      if (end?.kind !== 'exited') return failed('could_not_run')
+      const result = { ok: end.code === 0, exit_code: end.code }
+      const read = yield* readResult(sandbox, path, masker)
+      if (read === 'invalid' && result.ok) return failed('result_invalid')
+      return {
+        state: 'succeeded',
+        result: read === 'invalid' ? result : { ...read, ...result },
+      } as const
     })
     const drive = Effect.gen(function* () {
-      const failure = yield* Effect.raceFirst(
-        Effect.tap(prepare, () => lock.withPermit(flush)),
+      const spec = yield* Effect.raceFirst(
+        Effect.tap(commands, () => lock.withPermit(flush)),
         Effect.forever(
           Effect.andThen(
             Effect.sleep(defaults.runner.batchMs),
@@ -287,7 +312,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           ),
         ),
       )
-      if (failure) return failed(failure)
+      if ('state' in spec) return spec
+      const { adapter } = spec
+      const server = yield* ToolServer
       const time = yield* Clock.Clock
       let expired = false
       const tools = yield* server.open(
@@ -343,7 +370,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             sandbox,
             instructions: spec.instructions,
             ...(model !== undefined && { model }),
-            env: env(agent),
+            env: env(runSecrets),
             tools,
           },
           abandoned('session'),
@@ -581,8 +608,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       Effect.map(sandbox.ended, (end) => ({ state: 'lost' as const, end })),
       Effect.ensuring(drive, Effect.yieldNow),
     ).pipe(
-      Effect.catchTag(['HarnessError', 'SandboxError'], (error) =>
-        Effect.succeed(error),
+      Effect.catchTag(
+        ['HarnessError', 'SandboxError', 'SandboxFileError'],
+        (error) => Effect.succeed(error),
       ),
     )
     // A lost sandbox cannot answer a tool that still holds the permit.
@@ -594,6 +622,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if ('_tag' in result) {
+      if (result._tag === 'SandboxFileError')
+        return yield* fault(`Could not create result file: ${result.message}`)
       if (result._tag === 'SandboxError')
         return yield* fault(`Sandbox ended: ${result.message}`)
       return yield* fault(
