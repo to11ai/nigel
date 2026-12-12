@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
+import { answerQuestion } from '../../src/engine/questions.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import type { AttemptOver } from '../../src/runs/confirm.ts'
 import { readContent } from '../../src/store/content.ts'
@@ -57,8 +58,7 @@ for (const folder of ['custom', undefined]) {
             [submit],
             1,
             undefined,
-            undefined,
-            folder,
+            folder ? { skillsFolder: folder } : {},
           )
           yield* untilTask(id, (t) => t.state === 'finished')
           const root = `${sessions[0]?.config}/${folder ?? 'skills'}`
@@ -191,23 +191,72 @@ it.effect('counts ten idle minutes with background work before reminding', () =>
   ),
 )
 
-it.effect('an event resumes background work without a reminder', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { project } = yield* applyProcess(plan)
-      const { id } = yield* createTask(newTask(project))
-      const { sessions } = yield* runWithFakes([
-        { type: 'idle', background: ['build'], after: 500 },
-        { type: 'say', text: 'Build finished.' },
-        submit,
-      ])
-      yield* untilTask(id, (t) => t.state === 'finished')
-      assert.lengthOf(sessions[0]?.messages ?? [], 1)
-      assert.isFalse(
-        (yield* eventsOf(id)).some((e) => e.type === 'harness.notice'),
-      )
-    }),
-  ),
+for (const backgroundList of [true, false]) {
+  it.effect(
+    `resumes without a reminder when backgroundList is ${backgroundList}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(plan)
+          const { id } = yield* createTask(newTask(project))
+          const { sessions } = yield* runWithFakes(
+            [
+              {
+                type: 'idle',
+                background: backgroundList ? ['build'] : [],
+                after: 500,
+              },
+              { type: 'say', text: 'Build finished.' },
+              submit,
+            ],
+            1,
+            undefined,
+            { backgroundList },
+          )
+          yield* untilTask(id, (t) => t.state === 'finished')
+          assert.lengthOf(sessions[0]?.messages ?? [], 1)
+          assert.isFalse(
+            (yield* eventsOf(id)).some((e) => e.type === 'harness.notice'),
+          )
+        }),
+      ),
+  )
+}
+
+it.effect(
+  'a turn that resumes after the last answer gets a fresh reminder',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const { sessions } = yield* runWithFakes((turn) =>
+          turn === 2
+            ? [
+                {
+                  type: 'call',
+                  name: 'ask',
+                  args: { questions: [{ text: 'Which port?' }] },
+                },
+                { type: 'idle', background: ['build'], after: 4000 },
+                { type: 'say', text: 'Build finished.' },
+              ]
+            : [],
+        )
+        yield* untilTask(id, (t) => t.state === 'waiting')
+        yield* answerQuestion({
+          task: id,
+          question: 1,
+          text: '8080.',
+          writer: 'person',
+          actor: alice,
+        })
+        const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+        assert.strictEqual(task.reason, 'run_failed:no_result')
+        assert.lengthOf(sessions[0]?.messages ?? [], 3)
+        assert.strictEqual(sessions[0]?.messages[2], sessions[0]?.messages[1])
+      }),
+    ),
 )
 
 it.effect('an open question takes precedence over a reminder', () =>
@@ -330,7 +379,7 @@ it.effect(
                 }),
               ),
           },
-          Effect.sleep(16_000),
+          { cleanup: Effect.sleep(16_000) },
         ).pipe(
           Effect.provide(
             Logger.layer([

@@ -15,8 +15,15 @@ export const runWithFakes = Effect.fnUntraced(function* (
   steps: ReadonlyArray<Step> | ((turn: number) => ReadonlyArray<Step>),
   places?: number,
   overrides?: Partial<RunnerForm>,
-  cleanup?: Effect.Effect<void>,
-  skillsFolder?: string,
+  {
+    cleanup,
+    skillsFolder,
+    backgroundList = true,
+  }: {
+    cleanup?: Effect.Effect<void>
+    skillsFolder?: string
+    backgroundList?: boolean
+  } = {},
 ) {
   const { skillsFolder: _folder, ...adapter } = yield* fakeHarnessAdapter({
     name: 'claude-code',
@@ -50,7 +57,11 @@ export const runWithFakes = Effect.fnUntraced(function* (
     Effect.provideService(
       HarnessAdapters,
       yield* HarnessAdapters.fromList([
-        { ...adapter, ...(skillsFolder !== undefined && { skillsFolder }) },
+        {
+          ...adapter,
+          capabilities: { ...adapter.capabilities, backgroundList },
+          ...(skillsFolder !== undefined && { skillsFolder }),
+        },
       ]),
     ),
     Effect.provideService(

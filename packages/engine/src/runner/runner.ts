@@ -32,6 +32,8 @@ interface Held {
   ended: Deferred.Deferred<void>
   ready?: number
   stopped?: number
+  questionsOpen?: boolean
+  lastAnswers?: number
 }
 
 const beat = ({ run, attempt, ready, stopped }: Held, now: number) => ({
@@ -91,7 +93,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     paths.push(`${root}/SKILL.md`)
   }
   let kept = false
-  let asked = false
+  let reminded = false
   let calls = 0
   let pending: SafeEvent[] = []
   // A tool call and the end must wait for an append already in flight.
@@ -122,7 +124,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           arguments: safe.success.arguments,
         })
         if (tool === 'submit_result' && reply.ok) kept = true
-        if (tool === 'ask' && reply.ok) asked = true
+        if (tool === 'ask' && reply.ok) {
+          held.questionsOpen = true
+          reminded = false
+        }
         return reply
       },
       lock.withPermit,
@@ -149,11 +154,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const send = (text: string) =>
     session.send(text, `${key}:message:${++messages}`)
   yield* send(spec.prompt + skillsSection(paths))
-  let reminded = false
   const remind = Effect.gen(function* () {
     yield* lock.withPermit(flush)
     if (kept) return false
-    if (asked) return true
+    if (held.questionsOpen) return true
     if (reminded) return false
     const delivery = yield* send(resultReminder(spec.result))
     if (delivery === 'not_delivered') return false
@@ -189,11 +193,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         next = pull
         if (event.type === 'turn_end') {
           if (event.reason !== 'end' || kept) return
-          if (asked) {
-            reminded = false
-            continue
-          }
-          if (event.background.length) next = waitForBackground
+          if (held.questionsOpen) continue
+          if (!adapter.capabilities.backgroundList || event.background.length)
+            next = waitForBackground
           else if (!(yield* remind)) return
         } else if (event.type === 'permission')
           yield* session.decidePermission(event.id, 'deny')
@@ -256,11 +258,21 @@ export const startRunner = Effect.fn('startRunner')(function* (
       attempts: sent.map((one) => beat(one, now)),
     })
     for (const reply of replies) {
-      if (reply.alive) continue
       const one = sent.find(
         (h) => h.run === reply.run && h.attempt === reply.attempt,
       )
-      if (one) yield* Deferred.succeed(one.ended, undefined)
+      if (!one) continue
+      if (!reply.alive) {
+        yield* Deferred.succeed(one.ended, undefined)
+        continue
+      }
+      // A repeated answer must not close a later round of questions.
+      for (const message of reply.steering) {
+        if (message.kind === 'answers' && message.id > (one.lastAnswers ?? 0)) {
+          one.lastAnswers = message.id
+          one.questionsOpen = false
+        }
+      }
     }
   })
   const claim = Effect.gen(function* () {
