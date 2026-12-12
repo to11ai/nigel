@@ -588,6 +588,26 @@ describe('an expression that reads a name of the CEL library', () => {
 // nothing is known from every function of that name. `of` and `none` are
 // functions of its namespace `optional` only.
 describe('the functions of optional values', () => {
+  for (const type of ['string', 'integer', 'boolean', 'array']) {
+    for (const step of ['.?merged', '[?0]']) {
+      test(`${step} on ${type}`, async () => {
+        const schema =
+          type === 'array'
+            ? 'type: array, items: { type: string }'
+            : `type: ${type}`
+        const files = await changes([
+          planFields(`                items: { ${schema} }\n`),
+          checkWhen(`task.results.plan.items${step}.hasValue()`),
+        ])
+        expect(found(files)).toEqual(
+          type === 'array' && step === '[?0]'
+            ? []
+            : [`error type_mismatch project.yaml ${check}/when`],
+        )
+      })
+    }
+  }
+
   const said = async (when: string) =>
     validateDefinition(await changes([checkWhen(when)]))
       .problems.filter(({ code }) =>

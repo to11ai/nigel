@@ -5,6 +5,7 @@ import {
   TypeError as CelTypeError,
   Environment,
   EvaluationError,
+  Optional,
   ParseError,
 } from '@marcbachmann/cel-js'
 import { Effect, Result, Schema } from 'effect'
@@ -1308,10 +1309,27 @@ environment.registerFunction(matchesSignature, matches)
 // number with a fraction are both numbers and compare by value, and `null`
 // compares with every type. The library takes no operator of nigel's own in
 // place of its `==` for a list or a map, so before an evaluation each `==`,
-// `!=` and `in` of the expression is written as a call of a function below
-// (see `withOwnComparisons`).
+// `!=` and `in` of the expression is written as a call of its own
+// (see `forEvaluation`).
 const equalsFunction = 'nigel_equals'
 const inFunction = 'nigel_in'
+const receiverFunction = 'nigel_receiver'
+
+// The library treats a wrong kind as a missing value. Check the receiver
+// and return it intact so the library still handles absence and final nulls.
+function checkedReceiver(receiver: unknown, step: string): unknown {
+  const value = receiver instanceof Optional ? receiver.orValue(null) : receiver
+  if (value === null) return receiver
+  const sort = sortOf(value)
+  const field = step.startsWith('.?')
+  if (sort !== 'map' && (field || sort !== 'list')) {
+    throw new EvaluationFault(
+      'type_mismatch',
+      `${step} reads ${field ? 'a field' : 'an item'} of ${kindOf(value)}`,
+    )
+  }
+  return receiver
+}
 
 // The environment that evaluates an expression written with those calls. A
 // call adds a level where the operator added none, so its limit on depth is
@@ -1328,6 +1346,7 @@ const runtime = environment
     (a: unknown, b: unknown) => sameValue(a, b, '=='),
   )
   .registerFunction(`${inFunction}(dyn, dyn): bool`, isIn)
+  .registerFunction(`${receiverFunction}(dyn, string): dyn`, checkedReceiver)
 
 // The `==` and the `in` of the library: `==` for two values of one sort
 // that are no list and no map, and `in` for a container that is no list.
@@ -1414,11 +1433,10 @@ function entriesOf(map: unknown): ReadonlyArray<readonly [unknown, unknown]> {
   return map instanceof Map ? [...map] : Object.entries(map as object)
 }
 
-// The text of a parsed expression in which each `==`, `!=` and `in` is a
-// call of nigel's own comparison. A literal keeps the text that the author
-// wrote, and a part is put in parentheses only where the order of the
-// operators asks for it.
-function withOwnComparisons(text: string, tree: ExpressionTree): string {
+// The text with nigel's comparisons and checks of optional receivers.
+// A literal keeps the text that the author wrote, and a part is put in
+// parentheses only where the order of the operators asks for it.
+function forEvaluation(text: string, tree: ExpressionTree): string {
   // How tightly each operator binds, as the parser of the library reads
   // them: a higher number binds tighter.
   const ternary = 1
@@ -1469,13 +1487,22 @@ function withOwnComparisons(text: string, tree: ExpressionTree): string {
         ]
       }
       case '.':
-      case '.?':
         return [`${receiver(node.args[0])}${node.op}${node.args[1]}`, atom]
       case '[]':
+        return [`${receiver(node.args[0])}[${print(node.args[1])[0]}]`, atom]
+      case '.?':
       case '[?]': {
-        const open = node.op === '[]' ? '[' : '[?'
+        const left = print(node.args[0])[0]
+        const step =
+          node.op === '.?'
+            ? `.?${node.args[1]}`
+            : `[?${print(node.args[1])[0]}]`
+        const label =
+          node.op === '.?'
+            ? step
+            : `[?${text.slice(node.args[1].start, node.args[1].end)}]`
         return [
-          `${receiver(node.args[0])}${open}${print(node.args[1])[0]}]`,
+          `${receiverFunction}(${left}, ${JSON.stringify(label)})${step}`,
           atom,
         ]
       }
@@ -2132,7 +2159,7 @@ const evaluate = (
     return Effect.try({
       try: () =>
         withinDeadline(() => {
-          const run = runtime.parse(withOwnComparisons(text, program.ast))
+          const run = runtime.parse(forEvaluation(text, program.ast))
           for (const [name, value] of valuesRead(program.ast, variables)) {
             limitLists(name, value)
           }
