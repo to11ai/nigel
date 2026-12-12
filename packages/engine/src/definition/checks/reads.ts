@@ -43,10 +43,16 @@ export const reads: CrossCheck = ({ read }) => {
   const readIn = (expression: NamedExpression) => {
     const read = new Set<GraphStage>()
     const guarded = new Set<GraphStage>()
-    for (const { stage, through, field, guarded: inHas } of expression.reads) {
+    for (const {
+      stage,
+      through,
+      steps,
+      field,
+      guarded: inHas,
+    } of expression.reads) {
       if (stage === undefined || through !== 'task.results') continue
       if (inHas && field.length === 0) guarded.add(stage)
-      else read.add(stage)
+      else if (!steps[1]?.optional) read.add(stage)
     }
     return { read, guarded }
   }
@@ -68,7 +74,7 @@ export const reads: CrossCheck = ({ read }) => {
           file,
           path,
           message: `${quoted(reader.name)} does not need ${quoted(stage.name)}, so the result of ${quoted(stage.name)} may not be there when this expression is read`,
-          hint: `Guard the read with has(task.results.${stage.name}), or let ${quoted(reader.name)} follow from ${quoted(stage.name)}.`,
+          hint: `Guard the read with has(task.results.${stage.name}) or task.results.?${stage.name}, or let ${quoted(reader.name)} follow from ${quoted(stage.name)}.`,
         })
       }
       const by = skippedBy(read, stage, reader)
@@ -79,7 +85,7 @@ export const reads: CrossCheck = ({ read }) => {
           file,
           path,
           message: `${quoted(stage.name)} can be skipped by ${whenOf(stage, by)}, so its result may not be there when this expression is read`,
-          hint: `Guard the read with has(task.results.${stage.name}).`,
+          hint: `Guard the read with has(task.results.${stage.name}) or task.results.?${stage.name}.`,
         })
       }
     }

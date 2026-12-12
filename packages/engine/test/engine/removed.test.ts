@@ -96,6 +96,27 @@ const faults = (task: string) =>
 
 describe('a removed result', () => {
   it.effect(
+    'an optional read cannot replace a removed result with a fallback',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            process(
+              '',
+              '      when: task.results.?plan.plan.orValue("") != ""',
+            ),
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, { plan: 'Add GET /health.' })
+          yield* implementWithoutPlan(id, 'https://example.com/acme/api/1')
+          assert.deepStrictEqual(yield* faults(id), [
+            'the result of the stage "plan" was removed; a move of the task decides how it goes on',
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
     'stops nothing by itself, and stops the step whose `has()` reads it',
     () =>
       withStore((database) =>

@@ -232,7 +232,7 @@ describe('the positions of the items', () => {
     )
     expect(problems.map(({ code }) => code)).toEqual(['field_can_be_null'])
     expect(problems[0]?.hint).toBe(
-      'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it.',
+      'No comparison guards a value at or below an index that is not written as a whole number. Walk the list with a macro, and compare the value with null inside it. Or read through it with .? and end with orValue().',
     )
   })
 
