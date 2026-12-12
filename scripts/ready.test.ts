@@ -33,6 +33,7 @@ function page(
       repository: {
         ...repository,
         defaultBranchRef: { name: 'main' },
+        pullRequests: connection<unknown>(),
         issues: {
           nodes,
           totalCount,
@@ -237,7 +238,33 @@ test('only an explicit stack on a live local PR can satisfy that one prerequisit
   assert.match(rows[2].reason, /#2/)
 })
 
-test('an open blocker on the spec also holds its child', () => {
+test('a stacked PR claims its explicit ticket and supplies the next branch, never a mere mention', () => {
+  const observation = page([
+    ticket(1),
+    { ...ticket(2), body: 'Stack base: #1', blockedBy: connection(blocker(1)) },
+    ticket(3),
+  ])
+  observation.data.repository.pullRequests = connection({
+    number: 90,
+    repository,
+    state: 'OPEN',
+    baseRefName: 'previous',
+    headRef: { name: 'next' },
+    isCrossRepository: false,
+    body: 'Closes #1. Part of #3.\nFixes acme/web#3.\nDoes not fix #3.',
+  })
+  const result = run([observation], '--json')
+  assert.equal(result.status, 0, result.stdout)
+  const rows = JSON.parse(result.stdout)
+  assert.equal(rows[0].status, 'claimed')
+  assert.match(rows[0].reason, /#90/)
+  assert.equal(rows[1].base, 'next')
+  assert.equal(rows[2].status, 'ready')
+  observation.data.repository.pullRequests.totalCount = 2
+  assert.equal(run([observation]).status, 1)
+})
+
+test('an open blocker on the spec also holds its nested descendants', () => {
   const result = run([
     page([
       ticket(1),
@@ -246,10 +273,15 @@ test('an open blocker on the spec also holds its child', () => {
         subIssues: { totalCount: 1 },
         blockedBy: connection(blocker(1)),
       },
-      { ...ticket(3), parent: { number: 2, repository } },
+      {
+        ...ticket(3),
+        parent: { number: 2, repository },
+        subIssues: { totalCount: 1 },
+      },
+      { ...ticket(4), parent: { number: 3, repository } },
     ]),
   ])
-  assert.match(result.stdout, /#3 blocked: .*#2.*#1/)
+  assert.match(result.stdout, /#4 blocked: .*#2.*#1/)
 })
 
 test('text keeps one printable line per issue while JSON preserves the original fields', () => {

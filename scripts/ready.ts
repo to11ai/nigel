@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-const query = `query($owner:String!, $name:String!, $after: String) {
+const query = `query($owner:String!, $name:String!, $after: String, $first:Boolean!) {
   repository(owner:$owner, name:$name) {
     nameWithOwner
     defaultBranchRef { name }
+    pullRequests(states: OPEN, first: 100) @include(if:$first) {
+      totalCount nodes { body ...Pull }
+    }
     issues(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
       totalCount pageInfo { hasNextPage endCursor }
       nodes {
@@ -13,15 +16,24 @@ const query = `query($owner:String!, $name:String!, $after: String) {
         labels(first: 100) { totalCount nodes { name } }
         blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }
         closedByPullRequestsReferences(first: 100, includeClosedPrs: false) {
-          totalCount nodes { number repository { nameWithOwner } baseRefName headRef { name } isCrossRepository state }
+          totalCount nodes { ...Pull }
         }
       }
     }
   }
+}
+fragment Pull on PullRequest {
+  number repository { nameWithOwner } baseRefName headRef { name } isCrossRepository state
 }`
 
 type Connection<T> = { totalCount: number; nodes: T[] }
 type Reference = { number: number; repository: { nameWithOwner: string } }
+type Pull = Reference & {
+  baseRefName: string
+  headRef: { name: string } | null
+  isCrossRepository: boolean
+  state: string
+}
 type Issue = {
   number: number
   title: string
@@ -31,14 +43,7 @@ type Issue = {
   assignees: { totalCount: number }
   labels: Connection<{ name: string }>
   blockedBy: Connection<Reference & { state: string }>
-  closedByPullRequestsReferences: Connection<
-    Reference & {
-      baseRefName: string
-      headRef: { name: string } | null
-      isCrossRepository: boolean
-      state: string
-    }
-  >
+  closedByPullRequestsReferences: Connection<Pull>
 }
 type Page = {
   errors?: unknown
@@ -46,6 +51,7 @@ type Page = {
     repository: {
       nameWithOwner: string
       defaultBranchRef: { name: string }
+      pullRequests?: Connection<Pull & { body: string }>
       issues: Connection<Issue> & {
         pageInfo: { hasNextPage: boolean; endCursor: string | null }
       }
@@ -61,6 +67,8 @@ function github(after: string | null): Page {
     'owner={owner}',
     '-F',
     'name={repo}',
+    '-F',
+    `first=${after === null}`,
     '-f',
     `query=${query}`,
   ]
@@ -70,8 +78,20 @@ function github(after: string | null): Page {
   )
 }
 
+function incompletePull(pr: Pull) {
+  return (
+    !Number.isInteger(pr.number) ||
+    !pr.repository.nameWithOwner ||
+    !pr.baseRefName ||
+    pr.state !== 'OPEN' ||
+    typeof pr.isCrossRepository !== 'boolean' ||
+    (pr.headRef !== null && !pr.headRef?.name)
+  )
+}
+
 function read(next: (cursor: string | null) => Page | undefined) {
   const issues = new Map<number, Issue>()
+  let pulls: (Pull & { body: string })[] = []
   const seen = new Set<string>()
   let cursor: string | null = null
   let base: string | undefined
@@ -95,6 +115,23 @@ function read(next: (cursor: string | null) => Page | undefined) {
       typeof pageInfo.hasNextPage !== 'boolean'
     )
       throw Error('Incomplete or inconsistent issue pages')
+    if (!cursor) {
+      const list = repo.pullRequests
+      if (
+        !list ||
+        !Array.isArray(list.nodes) ||
+        list.nodes.length !== list.totalCount ||
+        new Set(list.nodes.map((p) => p.number)).size !== list.totalCount ||
+        list.nodes.some(
+          (p) =>
+            incompletePull(p) ||
+            p.repository.nameWithOwner !== name ||
+            typeof p.body !== 'string',
+        )
+      )
+        throw Error('Incomplete or repeated open PRs')
+      pulls = list.nodes
+    }
     for (const issue of nodes) {
       if (issues.has(issue.number))
         throw Error(`Repeated issue #${issue.number}`)
@@ -113,17 +150,7 @@ function read(next: (cursor: string | null) => Page | undefined) {
         )
       )
         throw Error(`Incomplete label for #${issue.number}`)
-      if (
-        issue.closedByPullRequestsReferences.nodes.some(
-          (pr) =>
-            !Number.isInteger(pr.number) ||
-            !pr.repository.nameWithOwner ||
-            !pr.baseRefName ||
-            pr.state !== 'OPEN' ||
-            typeof pr.isCrossRepository !== 'boolean' ||
-            (pr.headRef !== null && !pr.headRef?.name),
-        )
-      )
+      if (issue.closedByPullRequestsReferences.nodes.some(incompletePull))
         throw Error(`Incomplete closing PR for #${issue.number}`)
       if (
         !Number.isInteger(issue.number) ||
@@ -149,7 +176,7 @@ function read(next: (cursor: string | null) => Page | undefined) {
   } while (cursor)
   if (issues.size !== count)
     throw Error(`Incomplete issue pages: received ${issues.size} of ${count}`)
-  return { issues, base, name }
+  return { issues, base, name, pulls }
 }
 
 function checkGraph(issues: Map<number, Issue>, name: string) {
@@ -209,19 +236,37 @@ function openBlockers(issue: Issue) {
   return issue.blockedBy.nodes.filter((b) => b.state === 'OPEN')
 }
 
-function report({ issues, base: defaultBase, name }: ReturnType<typeof read>) {
+function report({
+  issues,
+  base: defaultBase,
+  name,
+  pulls,
+}: ReturnType<typeof read>) {
   checkGraph(issues, name)
   const reference = (r: Reference) =>
     `${r.repository.nameWithOwner === name ? '' : r.repository.nameWithOwner}#${r.number}`
+  const claimsByIssue = new Map<number, Pull[]>()
+  for (const issue of issues.values())
+    claimsByIssue.set(issue.number, [
+      ...issue.closedByPullRequestsReferences.nodes,
+    ])
+  // Why: GitHub ignores closing keywords when the PR targets a prerequisite branch.
+  for (const pr of pulls) {
+    if (pr.baseRefName === defaultBase) continue
+    const closing =
+      /^[ \t]*(?:[-*] )?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/gim
+    for (const [, repo, number] of pr.body.matchAll(closing)) {
+      if (repo && repo.toLowerCase() !== name.toLowerCase()) continue
+      const claims = claimsByIssue.get(Number(number))
+      if (claims && !claims.some((p) => reference(p) === reference(pr)))
+        claims.push(pr)
+    }
+  }
   return Array.from(issues.values(), (issue) => {
     const blockers = openBlockers(issue)
     const labels = triage(issue)
-    const parent =
-      issue.parent?.repository.nameWithOwner === name
-        ? issues.get(issue.parent.number)
-        : undefined
     const claims = issue.assignees.totalCount
-    const prs = issue.closedByPullRequestsReferences.nodes
+    const prs = claimsByIssue.get(issue.number) ?? []
     const stack = issue.body.match(/^Stack base:.*$/gim) ?? []
     let base =
       prs.length === 1
@@ -251,12 +296,11 @@ function report({ issues, base: defaultBase, name }: ReturnType<typeof read>) {
     if (prs.length)
       return result(
         'claimed',
-        `closing PR ${prs.map((p) => `${reference(p)} into ${p.baseRefName}`).join(', ')}`,
+        `PR claim ${prs.map((p) => `${reference(p)} into ${p.baseRefName}`).join(', ')}`,
       )
     if (claims) return result('claimed', `${claims} assigned`)
-    if (issue.parent && !parent)
-      return result('unknown', `missing open parent ${reference(issue.parent)}`)
-    for (const source of parent ? [issue, parent] : [issue]) {
+    let source = issue
+    while (true) {
       if (openDecision(source))
         return result('human', `outstanding decision on #${source.number}`)
       const roles = triage(source)
@@ -269,14 +313,23 @@ function report({ issues, base: defaultBase, name }: ReturnType<typeof read>) {
         return result('blocked', `wontfix on #${source.number}`)
       if (roles[0] !== 'ready-for-agent')
         return result('human', `${roles[0]} on #${source.number}`)
-    }
-    if (parent) {
+      if (!source.parent) break
+      const parent =
+        source.parent.repository.nameWithOwner === name
+          ? issues.get(source.parent.number)
+          : undefined
+      if (!parent)
+        return result(
+          'unknown',
+          `missing open parent ${reference(source.parent)}`,
+        )
       const pending = openBlockers(parent)
       if (pending.length)
         return result(
           'blocked',
           `parent #${parent.number} waits on ${pending.map(reference).join(', ')}`,
         )
+      source = parent
     }
     if (stack.length) {
       const ref = /^Stack base: #(\d+)\s*$/i.exec(stack.join('\n'))
@@ -287,8 +340,8 @@ function report({ issues, base: defaultBase, name }: ReturnType<typeof read>) {
             b.repository.nameWithOwner === name && b.number === Number(ref[1]),
         )
       const source = target && issues.get(target.number)
-      const pulls = source?.closedByPullRequestsReferences.nodes
-      const pr = pulls?.length === 1 && pulls[0]
+      const candidates = source && claimsByIssue.get(source.number)
+      const pr = candidates?.length === 1 && candidates[0]
       if (
         !source ||
         !pr ||
