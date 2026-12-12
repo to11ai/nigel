@@ -257,6 +257,96 @@ it.effect(
     ),
 )
 
+it.effect(
+  'notices during the interrupt wait apply backpressure without delaying closure',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const api = yield* inProcess
+        const release = yield* Deferred.make<void>()
+        let read = 0
+        const { sessions } = yield* runWithFakes(
+          [
+            { type: 'wait', duration: 6000 },
+            ...Array.from({ length: 150 }, () => ({
+              type: 'notice' as const,
+              text: 'Still working.',
+            })),
+            { type: 'stuck' },
+          ],
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  interrupt: () => Effect.void,
+                  events: Stream.tap(session.events, () =>
+                    Effect.sync(() => {
+                      read++
+                    }),
+                  ),
+                })),
+            }),
+            overrides: {
+              append: (batch) =>
+                batch.events.length === 50
+                  ? Effect.andThen(Deferred.await(release), api.append(batch))
+                  : api.append(batch),
+            },
+          },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* TestClock.adjust(7000)
+        assert.strictEqual(read, 50)
+        yield* TestClock.adjust(14_000)
+        assert.isTrue(sessions[0]?.ended)
+        yield* Deferred.succeed(release, undefined)
+        assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
+        assert.lengthOf(
+          (yield* eventsOf(id)).filter((e) => e.type === 'harness.notice'),
+          51,
+        )
+      }),
+    ),
+)
+
+for (const when of ['before', 'after'] as const)
+  it.effect(
+    `expiry ${when} the result commits repeats the unanswered call once with its id`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, run, end } = yield* plan()
+          const api = yield* inProcess
+          const ids: string[] = []
+          yield* runWithFakes([submit('first'), submit('second')], {
+            overrides: {
+              callTool: (input) => {
+                ids.push(input.id)
+                if (ids.length !== 2) return api.callTool(input)
+                return when === 'before'
+                  ? Effect.never
+                  : Effect.andThen(api.callTool(input), Effect.never)
+              },
+            },
+          })
+          const task = yield* end
+          assert.deepInclude(task.runs[run], {
+            state: 'succeeded',
+            result: { plan: 'second' },
+          })
+          assert.lengthOf(ids, 3)
+          assert.strictEqual(ids[1], ids[2])
+          assert.lengthOf(
+            (yield* eventsOf(id)).filter((e) => e.type === 'result.submitted'),
+            2,
+          )
+        }),
+      ),
+  )
+
 it.effect('a result received before expiry survives a blocked batch', () =>
   withStore(() =>
     Effect.gen(function* () {

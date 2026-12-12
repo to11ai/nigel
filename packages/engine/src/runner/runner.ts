@@ -273,7 +273,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (counted.has(item.type) && ++messages > defaults.runs.messages)
           continue
         pending.push(item)
-        if (pending.length === defaults.runner.batchEvents) yield* flush
+        // Let the reader pass the blocked receipt once, then apply backpressure
+        // again. The interrupt deadline still cancels the drain independently.
+        if (pending.length >= defaults.runner.batchEvents)
+          yield* expired === 'limit' ? drain : flush
       }
     }, lock.withPermit)
     const prepare = Effect.gen(function* () {
@@ -312,11 +315,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         yield* flush
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
-        submissions.delete(input)
         const reply = yield* Effect.raceFirst(
           api.callTool(input),
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
+        submissions.delete(input)
         if (input.tool === 'submit_result' && reply.ok) {
           kept = true
           resultUntil =
@@ -681,8 +684,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // A missing batch receipt must not keep the harness alive past its limit.
     if (expired === 'limit') yield* Scope.close(sessionScope, Exit.void)
     yield* lock.withPermit(drain)
-    // An interrupt cancels the adapter's caller, not a submission already
-    // received and still queued behind the last batch.
+    // A submission may have committed before the interrupt cancelled its
+    // caller. Reuse the original id for every unanswered submission.
     if (expired === 'limit') {
       for (const input of submissions) {
         if ((yield* api.callTool(input)).ok) kept = true
