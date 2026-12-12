@@ -84,6 +84,8 @@ export const runCommand = Effect.fn('runner.runCommand')(
   },
   Effect.scoped,
   Effect.catchTag(['SandboxError', 'SandboxFileError'], (error) =>
-    error.reason === 'ended' ? Effect.fail(error) : Effect.void,
+    error.reason === 'ended'
+      ? Effect.fail(error)
+      : Effect.succeed({ kind: 'not_started' as const, detail: error.message }),
   ),
 )
