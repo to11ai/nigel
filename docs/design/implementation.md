@@ -323,6 +323,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min in a container, 2 h with the `local` provider |
 | Wait between SIGTERM and SIGKILL for a local process group | 5 s |
+| Unread bytes drained per local pipe at cleanup | 1 MB |
 | Wait for a session or sandbox to clean up, then for the remaining processes to stop together | 15 s per wait |
 | Wait for a turn to end after an interrupt | 15 s |
 | A runner that stops waits for the running command of an action | 15 s |

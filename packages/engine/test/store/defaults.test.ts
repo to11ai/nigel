@@ -28,6 +28,9 @@ test('the local provider uses the warm period and signal delay of the table', ()
   expect(
     defaultOf('Wait between SIGTERM and SIGKILL for a local process group'),
   ).toBe(`${defaults.local.killDelayMs / 1000} s`)
+  expect(defaultOf('Unread bytes drained per local pipe at cleanup')).toBe(
+    `${defaults.local.drainBytes / 1024 / 1024} MB`,
+  )
 })
 
 test('the page of a thread is the one of the table of default numbers', () => {
