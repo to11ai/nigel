@@ -75,7 +75,7 @@ The runner listens for sandbox loss before the first command. A loss reported wi
 | What happens | The run ends as | Tried again |
 | --- | --- | --- |
 | A named secret has no value | `secret_missing`, and a notice names the secret | no |
-| The runner has no adapter for the harness type, or the sandbox is not created | `could_not_run`, with a notice | yes |
+| The runner has no adapter for the harness type, cannot create the sandbox or cannot write a skill file | `could_not_run`, with a notice | yes |
 | `setup` or `start` fails, or runs too long | `setup_failed`, `setup_timeout` | no |
 | The start fails for the version, a required tool server, the protocol or the login | `harness_version`, `tool_server`, `harness_protocol`, `login`, with a notice | no |
 | The start gives `not_started` or `mode_not_confirmed`, or startup including the connection takes too long | `could_not_run`, with a notice that names both modes when they differ | yes |
@@ -87,7 +87,7 @@ The runner listens for sandbox loss before the first command. A loss reported wi
 | A turn stops with a fault, or as cancelled when the runner did not interrupt it | `harness_error` | no |
 | The process of the harness is gone, or the sandbox ended by itself | `could_not_run`, with a notice that says what broke | yes |
 | The stream, a send or a permission decision fails with `protocol` | `harness_protocol`, with a notice | no |
-| Two turns end without a result and without a question | `no_result` | no |
+| Two turns in a row end without a result and without a question | `no_result` | no |
 | The time limit of the run passes | `budget_time` | no |
 
 - **Silence.** Each event starts the [intervals](implementation.md#default-numbers) again. A tool call from its start to its completion or failure, and the wait for an engine tool's reply, count as work. The last reply or end starts a fresh interval. The runner gives one notice per stretch of silence. A stream that closes without a turn end or a typed fault counts as `harness_protocol`.
