@@ -5,7 +5,7 @@ import {
   symlinkSync,
   truncateSync,
 } from 'node:fs'
-import fs, { mkdtemp, rm } from 'node:fs/promises'
+import fs, { mkdtemp, rename, rm } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -35,6 +35,21 @@ for (const [name, provider] of Object.entries({
   local,
 })) {
   const create = Effect.flatMap(provider, (p) => p.create({ id: 'transfer' }))
+  it.effect(`${name} checks sandbox lifetime on the EOF pull`, () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const box = yield* Scope.provide(create, scope)
+      yield* box.writeFile(path, Uint8Array.of(1))
+      yield* box.writeFile('empty', new Uint8Array())
+      const empty = yield* Stream.toPull(box.readTaskFile('empty', 0))
+      const read = Stream.runForEach(box.readTaskFile(path, 1), () =>
+        Scope.close(scope, Exit.void),
+      )
+      assert.strictEqual((yield* Effect.flip(read)).reason, 'ended')
+      assert.propertyVal(yield* Effect.flip(empty), 'reason', 'ended')
+    }),
+  )
+
   it.effect(
     `${name} stops a reader when its sandbox closes between pulls`,
     () =>
@@ -209,6 +224,36 @@ for (const [name, provider] of Object.entries({
       }),
   )
 }
+
+it.effect(
+  'local reads the opened file when its path is replaced before stat',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* local
+      const box = yield* provider.create({ id: 'snapshot' })
+      yield* box.writeFile(path, Uint8Array.of(1))
+      yield* box.writeFile('next', Uint8Array.of(2))
+      const { open } = fs
+      const swap = vi
+        .spyOn(fs, 'open')
+        .mockImplementationOnce(async (name, flags, mode) => {
+          const handle = await open(name, flags, mode)
+          await rename(join(box.workspace, 'next'), join(box.workspace, path))
+          return handle
+        })
+      syncBuiltinESMExports()
+      try {
+        assert.deepStrictEqual(
+          yield* Stream.runCollect(box.readTaskFile(path, 1)),
+          [Uint8Array.of(1)],
+        )
+        assert.deepStrictEqual(yield* box.readFile(path, 1), Uint8Array.of(2))
+      } finally {
+        swap.mockRestore()
+        syncBuiltinESMExports()
+      }
+    }),
+)
 
 it.effect('local honors interruption during the final destination check', () =>
   Effect.gen(function* () {

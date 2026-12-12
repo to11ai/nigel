@@ -111,7 +111,8 @@ export function localFiles(
           (file) => Effect.promise(() => file.close()),
         )
         const stat = yield* active(fileOperation(path, () => handle.stat()))
-        if (!stat.isFile() || stat.nlink !== 1)
+        // A replacement can leave the open file with no name.
+        if (!stat.isFile() || stat.nlink > 1)
           return yield* fault(path, 'not_a_file')
         if (stat.size > maxBytes) return yield* fault(path, 'too_large')
         return Stream.unfold(0, (offset) =>

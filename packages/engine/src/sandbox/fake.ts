@@ -242,6 +242,7 @@ function fakeFiles(
         }
         return Stream.fromIterable(parts(), { chunkSize: 1 }).pipe(
           Stream.tap(() => active),
+          Stream.concat(Stream.fromEffectDrain(active)),
         )
       }),
     )
