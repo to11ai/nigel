@@ -497,6 +497,62 @@ it.effect('a result read denied after exit is not a lost sandbox', () =>
   ),
 )
 
+it.effect(
+  'losing the sandbox during the final append keeps the action result',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: publish
+  stages:
+    publish:
+      run: publish
+      environment: docker-node
+`)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const lost = yield* Deferred.make<void>()
+        const form = yield* inProcess
+        yield* runWithFakes([], {
+          answer: (name) =>
+            name === 'publish'
+              ? { stdout: ['published'], result: { version: 2 } }
+              : {},
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                ended: Effect.as(Deferred.await(lost), {
+                  reason: 'killed' as const,
+                }),
+              })),
+          }),
+          overrides: {
+            append: (batch) =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(lost, undefined)
+                yield* Effect.sleep(100)
+                return yield* form.append(batch)
+              }),
+          },
+        })
+        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        assert.deepStrictEqual(task.runs[run]?.result, {
+          ok: true,
+          exit_code: 0,
+          version: 2,
+        })
+        assert.strictEqual(task.state, 'finished')
+        const events = yield* readThread(yield* Database, id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'action.output'),
+          1,
+        )
+      }),
+    ),
+)
+
 it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   withStore(() =>
     Effect.gen(function* () {

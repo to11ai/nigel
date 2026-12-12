@@ -259,6 +259,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       }
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
+    let actionEnd: ReportedOutcome | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         const environment = env(
@@ -300,11 +301,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (end?.kind !== 'exited') return failed('could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
       const read = yield* readResult(sandbox, path, masker)
-      if (read === 'invalid' && result.ok) return failed('result_invalid')
-      return {
-        state: 'succeeded',
-        result: read === 'invalid' ? result : { ...read, ...result },
-      } as const
+      actionEnd =
+        read === 'invalid' && result.ok
+          ? failed('result_invalid')
+          : {
+              state: 'succeeded',
+              result: read === 'invalid' ? result : { ...read, ...result },
+            }
+      return actionEnd
     })
     const drive = Effect.gen(function* () {
       const spec = yield* Effect.raceFirst(
@@ -609,7 +613,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // Subscribe before spawning. Give an already signalled loss priority over
     // the command exit or harness fault it caused.
     const result = yield* Effect.raceFirst(
-      Effect.map(sandbox.ended, (end) => ({ state: 'lost' as const, end })),
+      Effect.map(
+        sandbox.ended,
+        (end) => actionEnd ?? { state: 'lost' as const, end },
+      ),
       Effect.ensuring(drive, Effect.yieldNow),
     ).pipe(
       Effect.catchTag(
