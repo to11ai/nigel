@@ -134,7 +134,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
       active(
         Effect.gen(function* () {
           const folder = yield* directory(cwd ?? paths.workspace)
-          const { handle, stop } = startProcess(
+          const { handle, stop } = yield* startProcess(
             command,
             env,
             folder,

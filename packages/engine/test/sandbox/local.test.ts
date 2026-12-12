@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Duration, Effect, Exit, Scope, Stream } from 'effect'
+import { vi } from 'vitest'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 
 const temporary = Effect.acquireRelease(
@@ -247,6 +248,48 @@ it.live(
       yield* Stream.runDrain(child.stdout).pipe(Effect.timeout('1 second'))
     }),
   { timeout: 3000 },
+)
+
+it.live('forgets a group when the last child leaves after the leader', () =>
+  Effect.gen(function* () {
+    const provider = yield* localSandboxProvider({
+      root: yield* temporary,
+      killDelayMs: 50,
+    })
+    const box = yield* provider.create({ id: 'reuse' })
+    const scope = yield* Scope.fork(yield* Effect.scope)
+    const child = yield* Effect.provideService(
+      box.spawn(['/bin/sh', '-c', 'echo $$ >&2; /bin/sleep 0.3 & exit 0'], {
+        env: {},
+      }),
+      Scope.Scope,
+      scope,
+    )
+    const pid = Number(
+      Buffer.concat(yield* Stream.runCollect(child.stderr)).toString(),
+    )
+    assert.isAbove(pid, 1)
+    assert.deepStrictEqual(yield* child.end, { kind: 'exited', code: 0 })
+    yield* Stream.runDrain(child.stdout)
+    // Simulate reuse only after the real child has exited. Never send a
+    // destructive signal to a number whose owner the test no longer knows.
+    const kill = process.kill.bind(process)
+    const signals: unknown[] = []
+    const spy = vi
+      .spyOn(process, 'kill')
+      .mockImplementation((target, signal) => {
+        if (target === pid && signal === 0) return true
+        if (target !== -pid) return kill(target, signal)
+        if (signal !== 0) signals.push(signal)
+        return true
+      })
+    try {
+      yield* Scope.close(scope, Exit.void)
+      assert.deepStrictEqual(signals, [])
+    } finally {
+      spy.mockRestore()
+    }
+  }),
 )
 
 it.live(
