@@ -3,7 +3,14 @@
 // is not stable.
 
 import type { Stats } from 'node:fs'
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import {
+  lstat,
+  opendir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+} from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Effect, Schema } from 'effect'
 import { definitionLimits, limitPassed } from './limits.ts'
@@ -76,8 +83,7 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
 
   const files: Record<string, string> = {}
   const problems: Array<Problem> = []
-  let count = 0
-  let total = 0
+  const countFile = fileCounter()
   // The folders and links that the walk has passed through.
   let passed = 0
 
@@ -101,17 +107,8 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
 
   const readOne = (path: string, real: string, stats: Stats) =>
     Effect.gen(function* () {
-      count += 1
-      if (count > definitionLimits.files) {
-        return yield* refuse(limitPassed('files'))
-      }
-      if (stats.size > definitionLimits.fileBytes) {
-        return yield* refuse(limitPassed('fileBytes', path))
-      }
-      total += stats.size
-      if (total > definitionLimits.totalBytes) {
-        return yield* refuse(limitPassed('totalBytes'))
-      }
+      const limit = countFile(path, stats.size)
+      if (limit) return yield* refuse(limit)
       files[path] = yield* io(real, () => readFile(real, 'utf8'))
     })
 
@@ -159,17 +156,87 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
 
   for (const name of [...topFiles, ...topFolders].sort()) {
     const real = join(top, name)
-    const exists = yield* io(real, () =>
-      lstat(real).then(
-        () => true,
-        (error: unknown) => (isMissing(error) ? false : Promise.reject(error)),
-      ),
-    )
-    if (exists) yield* walk(name, real, new Set([top]))
+    if (yield* entryAt(real)) yield* walk(name, real, new Set([top]))
   }
 
   if (problems.length > 0) return yield* refused(problems)
   return files as DefinitionFiles
+})
+
+function entryAt(path: string) {
+  return io(path, () =>
+    lstat(path).catch((error: unknown) =>
+      isMissing(error) ? undefined : Promise.reject(error),
+    ),
+  )
+}
+
+function fileCounter() {
+  let count = 0
+  let total = 0
+  return (path: string, bytes: number) => {
+    if (++count > definitionLimits.files) return limitPassed('files')
+    if (bytes > definitionLimits.fileBytes)
+      return limitPassed('fileBytes', path)
+    total += bytes
+    return total > definitionLimits.totalBytes
+      ? limitPassed('totalBytes')
+      : undefined
+  }
+}
+
+// Unlike the definition walk, this walk follows no links, even inside the
+// root. Count invalid entries too, before sorting or reporting them.
+export const readCaseFiles = Effect.fnUntraced(function* (dir: string) {
+  const top = yield* io(dir, () => realpath(dir))
+  const folder = join(top, 'tests')
+  const files: Record<string, string> = {}
+  const problems: Problem[] = []
+  const fault = (file: string, code: string, message: string) => {
+    problems.push({ file, path: '/', level: 'error', code, message })
+  }
+  const stats = yield* entryAt(folder)
+  if (stats && !stats.isDirectory()) {
+    fault(
+      'tests',
+      'case_folder',
+      `${folder} must be a directory, not a link or file`,
+    )
+    return { files, problems }
+  }
+  const names = yield* io(folder, async () => {
+    const names: string[] = []
+    if (stats) {
+      for await (const entry of await opendir(folder)) {
+        names.push(entry.name)
+        if (names.length > definitionLimits.files) break
+      }
+    }
+    return names.sort()
+  })
+  if (names.length === 0)
+    fault('tests', 'empty_suite', `no cases found in ${folder}`)
+  if (names.length > definitionLimits.files) {
+    problems.push(limitPassed('files', 'tests'))
+    return { files, problems }
+  }
+  const countFile = fileCounter()
+  for (const name of names) {
+    const file = `tests/${name}`
+    const real = join(folder, name)
+    const entry = yield* io(real, () => lstat(real))
+    if (!entry.isFile() || !name.endsWith('.yaml')) {
+      fault(file, 'case_file', `only regular .yaml files belong in ${folder}`)
+      continue
+    }
+    const limit = countFile(file, entry.size)
+    if (limit) {
+      problems.push({ ...limit, file })
+      break
+    }
+    files[file] = yield* io(real, () => readFile(real, 'utf8'))
+  }
+  return { files, problems }
 })
 
 // Runs one call of the file module. What it throws becomes the error.

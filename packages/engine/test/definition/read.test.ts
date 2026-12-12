@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { checkSuite } from '../../src/definition/cases.ts'
+import { definitionLimits } from '../../src/definition/limits.ts'
 import { parseDefinition } from '../../src/definition/parse.ts'
 import {
   DefinitionFolderError,
@@ -41,6 +43,234 @@ const example = (files: Record<string, string> = {}) =>
     })
     return { folder, definition }
   })
+
+const exampleCase = `task: { title: Draft }
+stages:
+  plan: [{ plan: Write, extra: { free: true } }]
+expect: { path: [planning, plan, plan_approval], state: waiting, stage: plan_approval }
+`
+
+describe('checking all cases before running any', () => {
+  it.effect(
+    'still checks case structure when a definition link escapes the root',
+    () =>
+      Effect.gen(function* () {
+        const { folder, definition } = yield* example({
+          'tests/bad.yaml': 'task: {}\nexpect: { path: [], state: finished }',
+          'tests/raw.yaml': `${exampleCase}#\0`,
+        })
+        yield* Effect.promise(() =>
+          symlink(folder, join(definition, 'agents/other.md')),
+        )
+        const checked = yield* checkSuite(definition)
+        assert.isUndefined(checked.suite)
+        assert.sameMembers(
+          checked.problems.map((p) => p.code),
+          ['link_outside', 'missing_key', 'unrecordable_text'],
+        )
+      }),
+  )
+
+  it.effect(
+    'names the missing or empty folder and refuses a link in its place',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example()
+        const folder = join(definition, 'tests')
+        const refused = Effect.fnUntraced(function* (expected: string) {
+          const checked = yield* checkSuite(definition)
+          assert.isUndefined(checked.suite)
+          assert.include(
+            checked.problems.find((p) => p.code === expected)?.message ?? '',
+            folder,
+          )
+        })
+        yield* refused('empty_suite')
+        yield* Effect.promise(() => mkdir(folder))
+        yield* refused('empty_suite')
+        yield* Effect.promise(() => rm(folder, { recursive: true }))
+        yield* Effect.promise(() => symlink(join(definition, 'agents'), folder))
+        yield* refused('case_folder')
+      }),
+  )
+
+  it.effect(
+    'rejects nested entries, links and other extensions without reading them',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example({
+          'tests/nested/x.yaml': '[',
+          'tests/a.yml': '[',
+          'tests/ok.yaml': exampleCase,
+        })
+        yield* Effect.promise(() =>
+          symlink('ok.yaml', join(definition, 'tests/link.yaml')),
+        )
+        const checked = yield* checkSuite(definition)
+        assert.deepStrictEqual(
+          checked.problems
+            .filter((p) => p.level === 'error')
+            .map((p) => [p.code, p.file]),
+          [
+            ['case_file', 'tests/a.yml'],
+            ['case_file', 'tests/link.yaml'],
+            ['case_file', 'tests/nested'],
+          ],
+        )
+      }),
+  )
+
+  it.effect(
+    'counts case bytes independently and stops before parsing a file over the limit',
+    () =>
+      Effect.gen(function* () {
+        const full = `${exampleCase}#`.padEnd(definitionLimits.fileBytes, 'x')
+        const files = Object.fromEntries(
+          Array.from(
+            {
+              length: definitionLimits.totalBytes / definitionLimits.fileBytes,
+            },
+            (_, i) => [`tests/c${i}.yaml`, full],
+          ),
+        )
+        const { definition } = yield* example(files)
+        assert.isDefined((yield* checkSuite(definition)).suite)
+        yield* Effect.promise(() =>
+          writeFile(join(definition, 'tests/z.yaml'), '['),
+        )
+        const checked = yield* checkSuite(definition)
+        assert.deepStrictEqual(
+          checked.problems
+            .filter((p) => p.level === 'error')
+            .map((p) => [p.code, p.file]),
+          [['limit', 'tests/z.yaml']],
+        )
+      }),
+  )
+
+  it.effect(
+    'keeps arbitrary result data and returns named cases in order despite warnings',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example({
+          'tests/a-b.yaml': exampleCase,
+          'tests/a.yaml': exampleCase,
+        })
+        const { suite, problems } = yield* checkSuite(definition)
+        assert.isTrue(problems.some((p) => p.level === 'warning'))
+        assert.deepStrictEqual(
+          suite?.cases.map((c) => c.name),
+          ['a', 'a-b'],
+        )
+        assert.deepStrictEqual(suite?.cases[0]?.task, {
+          title: 'Draft',
+          body: '',
+          labels: [],
+        })
+        assert.deepStrictEqual(suite?.cases[0]?.stages.plan, [
+          { plan: 'Write', extra: { free: true } },
+        ])
+      }),
+  )
+
+  it.effect(
+    'checks independent faults across malformed files, stage kinds and stops',
+    () =>
+      Effect.gen(function* () {
+        const { definition } = yield* example({
+          'tests/Bad.yaml': 'task: [',
+          'tests/stop.yaml': `task: { title: Draft, files: {} }
+stages: { planning: [], plan_approval: [], a/b: [], check: [{ exit_code: 0 }] }
+expect: { path: [plan, plan, end, missing], state: waiting, stage: plan, reason: stopped, extra: true }
+outputs: {}
+`,
+          'tests/decision.yaml':
+            'task: { title: Draft }\nexpect: { path: [], state: needs_decision }',
+          'tests/finished.yaml':
+            'task: { title: Draft }\nexpect: { path: [], state: finished, stage: plan }',
+        })
+        const { problems } = yield* checkSuite(definition)
+        assert.sameMembers(
+          problems
+            .filter((p) => p.level === 'error')
+            .map((p) => `${p.code}:${p.path}`),
+          [
+            'name_form:/',
+            'yaml_syntax:/',
+            'unknown_key:/task/files',
+            'case_kind:/stages/planning',
+            'case_kind:/stages/plan_approval',
+            'case_kind:/stages/check',
+            'unknown_stage:/stages/a~1b',
+            'unknown_stage:/expect/path/2',
+            'unknown_stage:/expect/path/3',
+            'case_kind:/expect/stage',
+            'case_expect:/expect/reason',
+            'unknown_key:/expect/extra',
+            'unknown_key:/outputs',
+            'case_expect:/expect/stage',
+            'case_expect:/expect/reason',
+            'case_expect:/expect/stage',
+          ],
+        )
+      }),
+  )
+
+  it.effect('checks a stage name even when its script is not a list', () =>
+    Effect.gen(function* () {
+      const { definition } = yield* example({
+        'tests/typo.yaml': `task: { title: Draft }
+stages: { paln: { plan: Write } }
+expect: { path: [], state: finished }`,
+      })
+      const { problems } = yield* checkSuite(definition)
+      const faults = problems.filter((p) => p.path === '/stages/paln')
+      assert.lengthOf(faults, 2)
+      assert.include(
+        faults.map((p) => p.code),
+        'unknown_stage',
+      )
+    }),
+  )
+
+  it.effect('withholds even the first case for faults in the last', () =>
+    Effect.gen(function* () {
+      const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+        'project.yaml'
+      ]
+      assert.isDefined(project)
+      const { definition } = yield* example({
+        'project.yaml': project.replace(
+          'agent: builder',
+          'agent: builder\n            when: "false"',
+        ),
+        'tests/first.yaml': exampleCase,
+        'tests/last.yaml': `task: { title: Draft, start: plan }
+stages:
+  plan: [{ plan: 12 }]
+  implement: [timeout]
+expect: { path: [], state: finished }
+`,
+      })
+      const checked = yield* checkSuite(definition)
+      assert.isUndefined(checked.suite)
+      const errors = checked.problems.filter((p) => p.level === 'error')
+      assert.sameDeepMembers(
+        errors.map(({ file, path, line, column }) => [
+          file,
+          path,
+          line,
+          column,
+        ]),
+        [
+          ['tests/last.yaml', '/task/start', 1, 23],
+          ['tests/last.yaml', '/stages/plan/0/plan', 3, 12],
+          ['tests/last.yaml', '/stages/implement/0', 4, 15],
+        ],
+      )
+    }),
+  )
+})
 
 describe('reading a definition folder', () => {
   it.effect(

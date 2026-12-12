@@ -19,6 +19,15 @@ import { type ParsedYaml, readYaml } from './yaml.ts'
 // The files of a definition: the path of each file in the folder, and its text.
 export type DefinitionFiles = Readonly<Record<string, string>>
 
+// A caller can supply a map directly, without the folder reader.
+export function withoutCases(files: DefinitionFiles): DefinitionFiles {
+  if (!Object.keys(files).some((path) => path.startsWith('tests/')))
+    return files
+  return Object.fromEntries(
+    Object.entries(files).filter(([path]) => !path.startsWith('tests/')),
+  )
+}
+
 export interface Definition {
   readonly project: Project
   // Each file by its name: `agents/planner.md` is the agent `planner`.
@@ -92,7 +101,8 @@ export type Partly<T> = T extends string | number | boolean | null | undefined
     ? ReadonlyArray<Partly<Item> | undefined>
     : { readonly [Key in keyof T]?: Partly<T[Key]> }
 
-export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
+export function parseDefinition(input: DefinitionFiles): ParsedDefinition {
+  const files = withoutCases(input)
   // A definition that passes a limit on its files is not read further.
   const limits = limitsPassed(files)
   if (limits.length > 0) {
@@ -123,10 +133,10 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   // pair, and a caller that hands the files in can give one.
   const unstorableFiles = new Set<string>()
   for (const [file, text] of Object.entries(files)) {
-    const held = unstorable(text)
-    if (held === undefined) continue
+    const problem = unstorableFile(file, text)
+    if (problem === undefined) continue
     unstorableFiles.add(file)
-    problems.push(unstorableFile(file, text, held))
+    problems.push(problem)
   }
 
   // The places that were not read, by file, as JSON pointers.
@@ -459,11 +469,12 @@ function fileUnchecked(file: string, error: string): Problem {
 // The problem of a file whose text holds what nigel cannot store, at the
 // first zero character, or at the first half of a character pair in a text
 // without one.
-function unstorableFile(
+export function unstorableFile(
   file: string,
   text: string,
-  held: NonNullable<ReturnType<typeof unstorable>>,
-): Problem {
+): Problem | undefined {
+  const held = unstorable(text)
+  if (held === undefined) return undefined
   // Why `Cs`: with the flag `u` it matches half of a character pair and no
   // whole pair.
   const at =

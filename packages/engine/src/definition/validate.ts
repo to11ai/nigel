@@ -2,6 +2,7 @@ import { crossChecks } from './checks/index.ts'
 import {
   type Definition,
   type DefinitionFiles,
+  type ParsedDefinition,
   parseDefinition,
 } from './parse.ts'
 import { once, type Problem } from './problem.ts'
@@ -15,21 +16,29 @@ export interface ValidatedDefinition {
   readonly definition: Definition | undefined
 }
 
+interface Deployment {
+  // The names of the secrets that the deployment has stored. Each place
+  // that names another secret then gets a warning.
+  readonly storedSecrets?: ReadonlyArray<string>
+  /** Harness types qualified for native delegation in this deployment. */
+  readonly subAgents?: ReadonlyArray<string> | undefined
+}
+
 // Validates the files of a definition as a whole: the parser reads every
 // file to its end, and the cross-checks then check how the files fit
 // together, in the same pass. The command line and `nigel apply` ask this
 // one question. It does not throw.
 export function validateDefinition(
   files: DefinitionFiles,
-  deployment: {
-    // The names of the secrets that the deployment has stored. Each place
-    // that names another secret then gets a warning.
-    readonly storedSecrets?: ReadonlyArray<string>
-    /** Harness types qualified for native delegation in this deployment. */
-    readonly subAgents?: ReadonlyArray<string> | undefined
-  } = {},
+  deployment: Deployment = {},
 ): ValidatedDefinition {
-  const { definition, problems, read } = parseDefinition(files)
+  return validateParsedDefinition(parseDefinition(files), deployment)
+}
+
+export function validateParsedDefinition(
+  { definition, problems, read }: ParsedDefinition,
+  deployment: Deployment = {},
+): ValidatedDefinition {
   const { storedSecrets } = deployment
   const subAgents = new Set(deployment.subAgents)
   // A problem of a cross-check gets the position of its key, or of the
