@@ -6,13 +6,17 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
+import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
   eventsOf,
   newTask,
   queuedRun,
+  withProcess,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const plan = `process:
@@ -28,6 +32,130 @@ const submit = {
   name: 'submit_result',
   args: { result: {} },
 } as const
+
+it.effect(
+  'sends only the first events of the attempt and one final count',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { messages } = defaults.runs
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            Object.assign(defaults.runs, { messages })
+          }),
+        )
+        Object.assign(defaults.runs, { messages: 3 })
+        const { batches } = yield* runWithFakes([
+          { type: 'tool_call', id: 'a', kind: 'read', title: 'first' },
+          { type: 'say', text: 'x'.repeat(65537) },
+          { type: 'tool_call', id: 'b', kind: 'edit', title: 'second' },
+          { type: 'notice', text: 'still here' },
+          submit,
+        ])
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(task.runs[run]?.state, 'succeeded')
+        assert.deepStrictEqual(
+          batches.flatMap((b) => b.events.map((e) => e.type)),
+          [
+            'run.tools',
+            'tool.call',
+            'tool.call',
+            'agent.message',
+            'harness.notice',
+            'harness.notice',
+          ],
+        )
+        assert.deepStrictEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'harness.notice')
+            .map((e) => e.payload),
+          [
+            { text: 'still here' },
+            {
+              text: 'Left out 3 agent messages and tool calls above the limit of the attempt.',
+            },
+          ],
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'answers from the first matching permission rule and records why',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const files = yield* fixtureFiles
+        const { project } = yield* applyFiles({
+          ...withProcess(files, plan),
+          'agents/planner.md': (files['agents/planner.md'] ?? '').replace(
+            'permissions:',
+            `permissions:
+  - { kind: read, match: '*', decision: deny }
+  - { kind: '*', match: 'a.[x]+**b*c', decision: allow }
+  - { kind: edit, match: 'a*', decision: ask }
+  - { kind: execute, match: 'x?', decision: deny }`,
+          ),
+        })
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const cases = [
+          ['read', 'a.[x]+bc', 'deny', 1],
+          ['edit', 'a.[x]+\nbbc', 'allow', 2],
+          ['edit', 'a.[x]+bc', 'allow', 2],
+          ['edit', 'aZxbc', 'deny', 3],
+          ['execute', 'x?', 'deny', 4],
+          ['execute', 'xx?', 'allow', undefined],
+          ['execute', 'x?\n', 'allow', undefined],
+        ] as const
+        const { sessions } = yield* runWithFakes([
+          ...cases.map(([kind, subject], i) => ({
+            type: 'permission' as const,
+            id: String(i),
+            kind,
+            subject,
+            title: 'Check',
+            allow: [{ type: 'say' as const, text: 'allow' }],
+            deny: [{ type: 'say' as const, text: 'deny' }],
+          })),
+          submit,
+        ])
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(task.runs[run]?.state, 'succeeded')
+        assert.isTrue(sessions[0]?.ended)
+        const thread = yield* readThread(yield* Database, id)
+        assert.deepStrictEqual(
+          thread
+            .filter((e) => e.type === 'permission.decided')
+            .map(({ actor, trust, payload }) => ({ actor, trust, payload })),
+          cases.map(
+            ([kind, subject, decision, rule]) =>
+              ({
+                actor: { kind: 'runner', id: 'runner-1' },
+                trust: 'agent',
+                payload: {
+                  kind,
+                  subject,
+                  title: 'Check',
+                  decision,
+                  ...(rule !== undefined && { rule }),
+                },
+              }) as const,
+          ),
+        )
+        assert.deepStrictEqual(
+          thread
+            .filter((e) => e.type === 'agent.message')
+            .map((e) => e.payload),
+          cases.map((c) => ({ text: c[2] })),
+        )
+        assert.isFalse(thread.some((e) => e.type === 'harness.notice'))
+      }),
+    ),
+)
 
 it.effect(
   'a heartbeat ends a cancelled hanging attempt and frees its place',
@@ -214,7 +342,13 @@ it.effect(
         yield* runWithFakes([
           { type: 'say', text: 'first\0' },
           { type: 'call', name: 'post_update', args: { text: 'second\0' } },
-          { type: 'tool_call', id: '1', kind: 'read', title: 'file\0' },
+          {
+            type: 'tool_call',
+            id: '1',
+            kind: 'read',
+            title: 'file\0',
+            subAgent: 'helper\0',
+          },
           { type: 'usage', cost: { usd: 0.2, source: 'price_table' } },
           { type: 'usage', tokens: [{ model: 'm\0', kind: 'in', count: 4 }] },
           { type: 'notice', text: 'notice\0' },
@@ -244,8 +378,20 @@ it.effect(
         assert.deepStrictEqual(turn.map((e) => e.payload).slice(0, 7), [
           { text: 'first�' },
           { text: 'second�' },
-          { id: '1', kind: 'read', title: 'file�', status: 'started' },
-          { id: '1', kind: 'read', title: 'file�', status: 'completed' },
+          {
+            id: '1',
+            kind: 'read',
+            title: 'file�',
+            status: 'started',
+            sub_agent: 'helper�',
+          },
+          {
+            id: '1',
+            kind: 'read',
+            title: 'file�',
+            status: 'completed',
+            sub_agent: 'helper�',
+          },
           { cost: { usd: 0.2, source: 'harness' } },
           { tokens: [{ model: 'm�', kind: 'in', count: 4 }] },
           { text: 'notice�' },

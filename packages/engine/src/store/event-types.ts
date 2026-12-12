@@ -75,6 +75,18 @@ export const linkPattern = /^https?:\/\/[^\s"<>\p{Cc}]+$/u
 // A verdict on one entry of a stage.
 const verdict = Schema.Struct({ stage: stageName, entry: entryNumber })
 
+const toolKind = Schema.Literals([
+  'read',
+  'edit',
+  'delete',
+  'move',
+  'search',
+  'execute',
+  'think',
+  'fetch',
+  'other',
+]).annotate({ description: 'The kind of the call.' })
+
 // Where the subject of an approval comes from: a stage, and the field of
 // its result when the subject names one.
 const subjectReference = {
@@ -846,6 +858,24 @@ export const eventTypes = {
     content: ['text'],
     endsAttempt: false,
   }),
+  'permission.decided': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      kind: toolKind,
+      subject: Schema.String,
+      title: Schema.String,
+      decision: Schema.Literals(['allow', 'deny']),
+      rule: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+          description:
+            'The first matching rule, counted from 1. Absent for the default allow.',
+        }),
+      ),
+    }),
+    content: ['subject', 'title'],
+    endsAttempt: false,
+  }),
   'question.answered': eventType({
     class: 'process',
     v: 1,
@@ -1518,25 +1548,20 @@ export const eventTypes = {
       id: Schema.String.annotate({
         description: 'The id of the call within the session.',
       }),
-      kind: Schema.Literals([
-        'read',
-        'edit',
-        'delete',
-        'move',
-        'search',
-        'execute',
-        'think',
-        'fetch',
-        'other',
-      ]).annotate({ description: 'The kind of the call.' }),
+      kind: toolKind,
       title: Schema.String.annotate({
         description: 'What the call does, as the harness names it.',
       }),
+      sub_agent: Schema.optionalKey(
+        Schema.String.annotate({
+          description: 'The sub-agent that made the call, when one did.',
+        }),
+      ),
       status: Schema.Literals(['started', 'completed', 'failed']).annotate({
         description: 'Whether the call started, completed or failed.',
       }),
     }),
-    content: ['title'],
+    content: ['title', 'sub_agent'],
     endsAttempt: false,
   }),
   'update.posted': eventType({

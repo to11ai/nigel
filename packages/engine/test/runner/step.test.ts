@@ -8,6 +8,7 @@ import {
   type Masker,
   maskerOf,
   outputStream,
+  permissionDecided,
   type SafeEvent,
   sessionCompacted,
   textStream,
@@ -535,10 +536,11 @@ describe('an event is cut to its size', () => {
 
 test('a tool call whose id alone passes its size gets its id cut, with a mark', () => {
   const id = 'é'.repeat(defaults.runner.toolCallBytes)
+  const title = 'read a file from the working directory'
   const event = toolCall(none, {
     id,
     kind: 'read',
-    title: 'read a file',
+    title,
     status: 'started',
   })
   const form = Effect.runSync(canonical(event.payload))
@@ -548,7 +550,7 @@ test('a tool call whose id alone passes its size gets its id cut, with a mark', 
     readonly title: string
   }
   expect(payload.title.endsWith('…')).toBe(true)
-  expect('read a file'.startsWith(payload.title.slice(0, -1))).toBe(true)
+  expect(title.startsWith(payload.title.slice(0, -1))).toBe(true)
   expect(payload.id.endsWith('…')).toBe(true)
   expect(id.startsWith(payload.id.slice(0, -1))).toBe(true)
 })
@@ -712,8 +714,31 @@ describe('the events that the engine takes after the step', () => {
           harnessNotice(masker, long),
           [sessionCompacted(masker, long)],
           [
+            permissionDecided(masker, {
+              kind: 'read',
+              subject: `${secret}\0${long}`,
+              title: secret,
+              decision: 'deny',
+              rule: 2,
+            }),
+            permissionDecided(masker, {
+              kind: 'edit',
+              subject: long,
+              title: long,
+              decision: 'allow',
+            }),
+            toolCall(masker, {
+              id: long,
+              kind: 'execute',
+              title: long,
+              sub_agent: long,
+              status: 'completed',
+            }),
+          ],
+          [
             toolCall(masker, {
               id: 'toolu_01\u0000',
+              sub_agent: secret,
               kind: 'execute',
               title: `"${long}\u0000`,
               status: 'started',
@@ -736,6 +761,10 @@ describe('the events that the engine takes after the step', () => {
         )
         assert.deepInclude(reply, { ok: true })
         const thread = yield* readThread(yield* Database, task)
+        const decision = thread.find((e) => e.type === 'permission.decided')
+          ?.payload as { subject: string; title: string }
+        assert.match(decision.subject, /^\*\*\*�é+…$/u)
+        assert.strictEqual(decision.title, '***')
         const update = thread.find(({ type }) => type === 'update.posted')
         assert.deepStrictEqual(update?.payload, { text: 'found \ufffd ***' })
         assert.isFalse(JSON.stringify(thread).includes(secret))

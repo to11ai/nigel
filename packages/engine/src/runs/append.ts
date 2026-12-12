@@ -51,6 +51,7 @@ const appendable: ReadonlySet<string> = new Set<EventType>([
   'harness.notice',
   'run.tools',
   'session.compacted',
+  'permission.decided',
 ])
 
 // What a model wrote or did: the agent is the actor, at the level `agent`.
@@ -62,7 +63,7 @@ const byAgent: ReadonlySet<string> = new Set<EventType>([
 ])
 
 // The types that an attempt stores up to `defaults.runs.messages` of.
-const counted: ReadonlySet<string> = new Set<EventType>([
+export const counted: ReadonlySet<string> = new Set<EventType>([
   'agent.message',
   'tool.call',
 ])
@@ -225,7 +226,8 @@ const checked = Effect.fnUntraced(function* (
   const events: Array<CheckedEvent> = []
   for (const [index, event] of batch.events.entries()) {
     const named = `the event ${index} (${event.type})`
-    if (byAgent.has(event.type) && agent === undefined) {
+    const decision = event.type === 'permission.decided'
+    if ((byAgent.has(event.type) || decision) && agent === undefined) {
       return yield* refuse(
         index,
         `${named} needs an agent, and an action run has none`,
@@ -271,9 +273,8 @@ const checked = Effect.fnUntraced(function* (
       index,
       type: event.type,
       payload,
-      ...(byAgent.has(event.type)
-        ? { actor: agent as Actor, trust: 'agent' }
-        : { actor: runner, trust: 'external' }),
+      actor: byAgent.has(event.type) ? (agent as Actor) : runner,
+      trust: byAgent.has(event.type) || decision ? 'agent' : 'external',
     })
   }
   return events
@@ -317,7 +318,10 @@ const overLimit = (
   ) {
     return `holds more than ${eventBytes / 1024} KB of output`
   }
-  if (type === 'tool.call' && formPasses(eventBytes)) {
+  if (
+    (type === 'tool.call' || type === 'permission.decided') &&
+    formPasses(eventBytes)
+  ) {
     return `is larger than ${eventBytes / 1024} KB`
   }
   if (formPasses(defaults.thread.payload)) {

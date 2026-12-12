@@ -103,7 +103,7 @@ export type HarnessEvent =
   | ({
       readonly type: 'tool_call'
       readonly subAgent?: string
-    } & PayloadOf<'tool.call'>)
+    } & Omit<PayloadOf<'tool.call'>, 'sub_agent'>)
   | ({ readonly type: 'usage' } & PayloadOf<'usage'>)
   | {
       readonly type: 'permission'
