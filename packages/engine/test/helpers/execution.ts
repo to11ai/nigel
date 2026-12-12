@@ -1,0 +1,89 @@
+import { Clock, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
+import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
+import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
+import { inProcess, RunnerApi } from '../../src/runner/api.ts'
+import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
+import { startRunner } from '../../src/runner/runner.ts'
+import { ToolServer } from '../../src/runner/tools.ts'
+import type { Batch } from '../../src/runs/append.ts'
+import type { Heartbeat } from '../../src/runs/heartbeat.ts'
+import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import { Database } from '../../src/store/database.ts'
+
+export const runWithFakes = Effect.fnUntraced(function* (
+  steps: ReadonlyArray<Step>,
+  places?: number,
+) {
+  const adapter = yield* fakeHarnessAdapter({
+    name: 'claude-code',
+    versions: ['1.2.3'],
+    script: () => steps,
+  })
+  const provider = yield* fakeSandboxProvider({ name: 'docker' })
+  const form = yield* inProcess
+  const batches: (Batch & { at: number; sent: number })[] = []
+  const beats: (Heartbeat & { at: number })[] = []
+  yield* startRunner('runner-1', places).pipe(
+    Effect.provideService(
+      RunnerApi,
+      RunnerApi.make({
+        ...form,
+        append: (batch) =>
+          Effect.gen(function* () {
+            const at = yield* Clock.currentTimeMillis
+            const result = yield* form.append(batch)
+            batches.push({ ...batch, at, sent: yield* Clock.currentTimeMillis })
+            return result
+          }),
+        heartbeat: (beat) =>
+          Effect.gen(function* () {
+            beats.push({ ...beat, at: yield* Clock.currentTimeMillis })
+            return yield* form.heartbeat(beat)
+          }),
+      }),
+    ),
+    Effect.provideService(
+      HarnessAdapters,
+      yield* HarnessAdapters.fromList([adapter]),
+    ),
+    Effect.provideService(
+      SandboxProviders,
+      yield* SandboxProviders.fromList([provider]),
+    ),
+    Effect.provideService(
+      ToolServer,
+      ToolServer.inProcess([
+        {
+          name: 'submit_result',
+          description: 'Submit',
+          inputSchema: { type: 'object' },
+        },
+        { name: 'post_update', description: 'Update', inputSchema: {} },
+      ]),
+    ),
+  )
+  return {
+    sessions: adapter.record,
+    sandboxes: provider.record,
+    batches,
+    beats,
+  }
+})
+
+export const untilTask = Effect.fnUntraced(function* (
+  task: string,
+  reached: (state: FoldedTask) => boolean,
+) {
+  const db = yield* Database
+  for (let step = 0; step < 200; step++) {
+    const state = yield* foldTask(db, task)
+    if (reached(state)) return state
+    // The database works in real time while the test clock stands still.
+    yield* TestClock.withLive(Effect.sleep(5))
+    yield* TestClock.adjust(100)
+  }
+  return yield* Effect.die(
+    new Error(`Task ${task} did not reach the expected state`),
+  )
+})
