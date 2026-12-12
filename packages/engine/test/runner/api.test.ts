@@ -270,7 +270,9 @@ describe('the runner API as a service', () => {
               .slice(0, report)
               .filter((e) => e.type === 'setup.output')
             assert.deepStrictEqual(sent[48]?.payload, { left_out: 3 })
-            assert.deepInclude(sent.at(-1)?.payload, { text: 'end' })
+            assert.deepInclude(sent.at(-1)?.payload, {
+              text: `${'a'.repeat(16381)}end`,
+            })
           }),
         ),
     )

@@ -194,9 +194,16 @@ export function attemptEvents(
     MutableList.appendAll(pending, cap.write(blocks))
     if (pending.length >= batchEvents) yield* flush
   }, lock.withPermit)
+  // Resume at the next block if the command flush was interrupted mid-batch.
+  const held = cap.end()
   const finishOutput = lock.withPermit(
     Effect.gen(function* () {
-      MutableList.appendAll(pending, cap.end())
+      while (true) {
+        const next = held.next()
+        if (next.done) break
+        MutableList.append(pending, next.value)
+        if (pending.length >= batchEvents) yield* flush
+      }
       yield* flush
     }),
   )
@@ -329,6 +336,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       if (Result.isFailure(created)) {
         if (created.failure.reason === 'ended') return yield* created.failure
+        yield* finishOutput
         yield* enqueue(
           harnessNotice(
             masker,

@@ -5,7 +5,7 @@
 //
 // Why plain functions: the step needs no service, and its cases are many.
 
-import { MutableList, Result } from 'effect'
+import { Result } from 'effect'
 import type { HarnessEvent } from '../harness/types.ts'
 import { CanonicalError, canonicalLimits, tooDeep } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
@@ -385,6 +385,15 @@ export interface OutputStream {
   readonly end: () => ReadonlyArray<OutputBlock>
 }
 
+function outputSource(named: OutputOf) {
+  // Reserve six bytes per output byte for JSON escapes such as \u0001.
+  const room =
+    defaults.thread.payload - bytes(JSON.stringify({ ...named, text: '' }))
+  const limit = Math.min(defaults.runner.outputBytes, Math.floor(room / 6))
+  const type = named.phase ? 'setup.output' : 'action.output'
+  return { named, type, limit } as const
+}
+
 /**
  * The output of a command as `setup.output` or `action.output` events of
  * at most `defaults.runner.outputBytes` of text each. A read that gives no
@@ -394,40 +403,95 @@ export const outputStream = (masker: Masker, of: OutputOf): OutputStream => {
   const stream = textStream(masker)
   // Why the command too: a definition can name a secret in it, such as a
   // token in the address of a clone.
-  const named = { ...of, command: safe(masker, of.command) }
-  // The command already fits in run.spec with more fields than this event.
-  // Reserve six bytes per output byte for JSON escapes such as \u0001.
-  const room =
-    defaults.thread.payload - bytes(JSON.stringify({ ...named, text: '' }))
-  const limit = Math.min(defaults.runner.outputBytes, Math.floor(room / 6))
-  const eventsOf = (text: string) =>
+  const { named, type, limit } = outputSource({
+    ...of,
+    command: safe(masker, of.command),
+  })
+  const events = (text: string) =>
     text === ''
       ? []
       : pieces(text, limit).map((piece) =>
-          made(of.phase ? 'setup.output' : 'action.output', {
-            ...named,
-            text: piece,
-          }),
+          made(type, { ...named, text: piece }),
         )
   return {
-    read: (input) => eventsOf(stream.read(input)),
-    end: () => eventsOf(stream.end()),
+    read: (input) => events(stream.read(input)),
+    end: () => events(stream.end()),
+  }
+}
+
+// A byte can change stream at every write. Keep a reference to the same
+// source for each byte and make events only as the sender drains them.
+function outputTail(capacity: number) {
+  type Source = ReturnType<typeof outputSource>
+  const data = Buffer.alloc(capacity)
+  const sources = new Array<Source>(capacity)
+  const last: Partial<Record<OutputOf['stream'], Source>> = {}
+  let written = 0
+  return {
+    add({ text, ...named }: OutputBlock['payload']) {
+      const { stream, command, phase } = named
+      let source = last[stream]
+      if (source?.named.command !== command || source.named.phase !== phase) {
+        source = outputSource(named)
+        last[stream] = source
+      }
+      for (const byte of Buffer.from(text)) {
+        const index = written++ % capacity
+        data[index] = byte
+        sources[index] = source
+      }
+    },
+    *drain(limit: number): Generator<SafeEvent> {
+      let start = Math.max(0, written - limit)
+      while (
+        start < written &&
+        (data.readUInt8(start % capacity) & 0xc0) === 0x80
+      )
+        start++
+      const omitted = start
+      while (start < written) {
+        const index = start % capacity
+        const source = sources[index] as Source
+        if (start && start === omitted)
+          yield made(source.type, { left_out: omitted })
+        let end = start + 1
+        while (
+          end < written &&
+          end - start < source.limit &&
+          sources[end % capacity] === source
+        )
+          end++
+        while (
+          end < written &&
+          (data.readUInt8(end % capacity) & 0xc0) === 0x80
+        )
+          end--
+        const stop = index + end - start
+        const text =
+          stop <= capacity
+            ? data.toString('utf8', index, stop)
+            : Buffer.concat([
+                data.subarray(index),
+                data.subarray(0, stop - capacity),
+              ]).toString()
+        yield made(source.type, { ...source.named, text })
+        start = end
+      }
+    },
   }
 }
 
 /** One attempt, after the streams have masked and cut their blocks. */
 export function outputCap(headBytes: number, tailBytes: number) {
-  const tail = MutableList.make<{ block: OutputBlock; size: number }>()
+  let tail: ReturnType<typeof outputTail> | undefined
   let room = headBytes
   let total = 0
-  let held = 0
-  let omitted = 0
   return {
     write(blocks: ReadonlyArray<OutputBlock>) {
       const send: OutputBlock[] = []
       for (let block of blocks) {
         const { type, payload } = block
-        let size = bytes(payload.text)
+        const size = bytes(payload.text)
         total += size
         if (size <= room) {
           send.push(block)
@@ -442,46 +506,20 @@ export function outputCap(headBytes: number, tailBytes: number) {
               made(type, { ...payload, text: data.toString('utf8', 0, room) }),
             )
           block = made(type, { ...payload, text: data.toString('utf8', room) })
-          size -= room
           room = 0
         }
-        MutableList.append(tail, { block, size })
-        held += size
-        // A character across the head boundary still fits until the total passes the cap.
-        if (total <= headBytes + tailBytes) continue
-        // Trim the oldest partial block only once, when the attempt ends.
-        while (held > tailBytes) {
-          const first = MutableList.take(tail)
-          if (first === MutableList.Empty) break
-          if (held - first.size < tailBytes) {
-            MutableList.prepend(tail, first)
-            break
-          }
-          held -= first.size
-          omitted += first.size
-        }
+        // Up to three bytes of a four-byte character may straddle the head.
+        tail ??= outputTail(tailBytes + 3)
+        tail.add(block.payload)
       }
       return send
     },
-    end(): SafeEvent[] {
-      const blocks = MutableList.takeAll(tail).map(({ block }) => block)
-      const first = blocks[0]
-      if (!first || total <= headBytes + tailBytes) return blocks
-      if (held > tailBytes) {
-        const data = Buffer.from(first.payload.text)
-        let cut = held - tailBytes
-        while (cut < data.length && (data.readUInt8(cut) & 0xc0) === 0x80) cut++
-        omitted += cut
-        if (cut === data.length) blocks.shift()
-        else
-          blocks[0] = made(first.type, {
-            ...first.payload,
-            text: data.toString('utf8', cut),
-          })
-      }
-      return omitted && blocks[0]
-        ? [made(blocks[0].type, { left_out: omitted }), ...blocks]
-        : blocks
+    *end(): Generator<SafeEvent> {
+      if (!tail) return
+      yield* tail.drain(
+        total <= headBytes + tailBytes ? tailBytes + 3 : tailBytes,
+      )
+      tail = undefined
     },
   }
 }

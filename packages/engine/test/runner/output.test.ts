@@ -5,6 +5,7 @@ import { expect, test } from 'vitest'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { maskerOf, outputCap, outputStream } from '../../src/runner/step.ts'
+import { SandboxFileError } from '../../src/sandbox/types.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
@@ -21,7 +22,7 @@ test('the mark counts whole missing characters and follows the type of the oldes
   expect(cap.write(blocks('ab😀c'))).toEqual(blocks('ab'))
   expect(cap.write(blocks('€xy'))).toEqual([])
   expect(cap.write(blocks('🙂!', action))).toEqual([])
-  expect(cap.end()).toEqual([
+  expect([...cap.end()]).toEqual([
     { type: 'setup.output', payload: { left_out: 9 } },
     ...blocks('y'),
     ...blocks('🙂!', action),
@@ -31,7 +32,50 @@ test('the mark counts whole missing characters and follows the type of the oldes
 test('a character straddling the head still fits at the exact attempt limit', () => {
   const cap = outputCap(5, 6)
   expect(cap.write(blocks('ab😀12345'))).toEqual(blocks('ab'))
-  expect(cap.end()).toEqual(blocks('😀12345'))
+  expect([...cap.end()]).toEqual(blocks('😀12345'))
+})
+
+test('one-byte writes share held blocks up to the event limit without joining streams', () => {
+  const cap = outputCap(4, 32 * 1024)
+  const out = outputStream(maskerOf([]), setup)
+  const error = outputStream(maskerOf([]), { ...setup, stream: 'error' })
+  cap.write(blocks('head'))
+  const byte = Buffer.from('x')
+  for (let i = 0; i < 32 * 1024; i++) cap.write(out.read(byte))
+  cap.write(error.read(Buffer.from('!')))
+  const held = [...cap.end()]
+  expect(held).toHaveLength(4)
+  expect(held).toEqual([
+    { type: 'setup.output', payload: { left_out: 1 } },
+    ...blocks('x'.repeat(16384)),
+    ...blocks('x'.repeat(16383)),
+    ...error.read(Buffer.from('!')),
+  ])
+})
+
+test('alternating single bytes drain lazily in stream order after the tail wraps', () => {
+  const cap = outputCap(4, 257)
+  const streams = (['out', 'error'] as const).map((stream) =>
+    outputStream(maskerOf([]), { ...setup, stream }),
+  )
+  for (let i = 0; i < 1000; i++) {
+    const source = streams[i % 2]
+    assert.isDefined(source)
+    cap.write(source.read(Buffer.from(String(i % 10))))
+  }
+  const held = cap.end()
+  expect(held.next().value).toEqual({
+    type: 'setup.output',
+    payload: { left_out: 739 },
+  })
+  for (let i = 743; i < 1000; i++) {
+    expect(held.next().value?.payload).toEqual({
+      ...setup,
+      stream: i % 2 ? 'error' : 'out',
+      text: String(i % 10),
+    })
+  }
+  expect(held.next().done).toBe(true)
 })
 
 const submit = {
@@ -57,6 +101,60 @@ start: [fetch]`,
   const { id } = yield* createTask(newTask(project))
   return { id, run: yield* queuedRun(id) }
 })
+
+it.effect(
+  'the held setup output precedes a notice that the result file could not be created',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* prepare(`process:
+  start: check
+  stages:
+    check:
+      run: check
+      environment: docker-node
+`)
+        const { sandboxes } = yield* runWithFakes([], {
+          answer: (command) =>
+            command === 'prepare' ? { stdout: '12345678discardfinish' } : {},
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                writeFile: () =>
+                  Effect.fail(
+                    new SandboxFileError({
+                      reason: 'not_a_file',
+                      message: 'Directory',
+                      cause: undefined,
+                    }),
+                  ),
+              })),
+          }),
+        })
+        yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+        )
+        assert.lengthOf(sandboxes[0]?.commands ?? [], 2)
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(
+          events
+            .filter(
+              (e) => e.type === 'setup.output' || e.type === 'harness.notice',
+            )
+            .map((e) => e.payload),
+          [
+            { ...setup, text: '12345678' },
+            { left_out: 7 },
+            { ...setup, text: 'finish' },
+            { text: 'Could not create result file: Directory' },
+          ],
+        )
+      }),
+    ),
+)
 
 for (const end of ['success', 'failure', 'timeout', 'cancel'] as const) {
   it.effect(
@@ -193,11 +291,9 @@ it.effect(
           output.map((e) => e.payload),
           [
             { left_out: 4 },
-            { ...action, text: '**' },
-            { ...action, text: 'FAIL' },
+            { ...action, text: '**FAIL' },
             { left_out: 4 },
-            { ...action, text: '**' },
-            { ...action, text: 'FAIL' },
+            { ...action, text: '**FAIL' },
           ],
         )
         assert.include(sessions[1]?.messages[0] ?? '', 'FAIL')
