@@ -390,10 +390,15 @@ export const outputStream = (masker: Masker, of: OutputOf): OutputStream => {
   // Why the command too: a definition can name a secret in it, such as a
   // token in the address of a clone.
   const named = { ...of, command: safe(masker, of.command) }
+  // The command already fits in run.spec with more fields than this event.
+  // Reserve six bytes per output byte for JSON escapes such as \u0001.
+  const room =
+    defaults.thread.payload - bytes(JSON.stringify({ ...named, text: '' }))
+  const limit = Math.min(defaults.runner.outputBytes, Math.floor(room / 6))
   const eventsOf = (text: string) =>
     text === ''
       ? []
-      : pieces(text, defaults.runner.outputBytes).map((piece) =>
+      : pieces(text, limit).map((piece) =>
           made('setup.output', { ...named, text: piece }),
         )
   return {
