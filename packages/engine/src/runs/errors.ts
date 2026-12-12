@@ -23,6 +23,7 @@ export class RunnerInputError extends Schema.TaggedError<RunnerInputError>()(
   {
     input: Schema.Literals([
       'runner',
+      'text',
       'providers',
       'harnesses',
       'subAgents',

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The intended write."
+    },
+    "dispatch": {
+      "type": "string",
+      "description": "The submission, absent on withdrawal."
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "cancelled",
+        "unknown",
+        "succeeded"
+      ],
+      "description": "Withdrawn before dispatch, uncertain, or confirmed by the destination."
+    },
+    "receipt": {
+      "type": "string",
+      "description": "The masked confirmation of the change."
+    }
+  },
+  "required": [
+    "id",
+    "state"
+  ],
+  "additionalProperties": false
+}

@@ -230,6 +230,7 @@ type ProcessEventType =
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
   | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.paused' | 'run.ended' | 'run.over'
   | 'permission.decided'
+  | 'mutation.intended' | 'mutation.dispatched' | 'mutation.settled'
   | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
   | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added' | 'memory.recorded'

@@ -12,11 +12,17 @@ import { redirectTask } from '../../src/engine/redirect.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
 import { readSteering } from '../../src/engine/steering.ts'
 import { walkTask } from '../../src/engine/walk.ts'
+import { maskerOf } from '../../src/runner/step.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
+import {
+  ControlledWrite,
+  intendMutation,
+  runMutation,
+} from '../../src/runs/mutation.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
@@ -37,6 +43,38 @@ import { alice, withStore } from '../helpers/store.ts'
 
 // A text that the database refuses: it holds a zero character.
 const zero = 'a\u0000b'
+
+it.effect(
+  'refuses a zero character before accepting or dispatching a write',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        assert.deepInclude(
+          yield* Effect.flip(
+            intendMutation({ run: 'run', attempt: 1, text: zero }),
+          ),
+          { _tag: 'RunnerInputError', input: 'text' },
+        )
+        assert.deepInclude(
+          yield* Effect.flip(
+            intendMutation({ run: zero, attempt: 1, text: 'note' }),
+          ),
+          { _tag: 'NotFoundError', what: 'run' },
+        )
+        assert.deepInclude(yield* Effect.flip(runMutation({ task: zero })), {
+          _tag: 'NotFoundError',
+          what: 'task',
+        })
+      }).pipe(
+        Effect.provideService(ControlledWrite, {
+          binding: 1,
+          approval: undefined,
+          masker: maskerOf([]),
+          append: () => Effect.die('invalid write'),
+        }),
+      ),
+    ),
+)
 
 // Two starts: an agent stage with a result schema, and an action without one.
 const process = `process:

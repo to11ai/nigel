@@ -7,8 +7,14 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { maskerOf } from '../../src/runner/step.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
+import {
+  ControlledWrite,
+  intendMutation,
+  runMutation,
+} from '../../src/runs/mutation.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import {
@@ -1675,6 +1681,55 @@ describe('a removal of question.answered', () => {
 })
 
 describe('the check that no table holds a removed text', () => {
+  it.effect(
+    'removes the write and receipt but replays their outcome without sending again',
+    () =>
+      withStore(({ app, owner }) =>
+        Effect.gen(function* () {
+          const { task } = yield* createProjectAndTask
+          const { run, attempt } = yield* claimed
+          const text = 'distinctive requested note'
+          const receipt = 'distinctive confirmed receipt'
+          let sends = 0
+          yield* Effect.gen(function* () {
+            assert.ok(yield* intendMutation({ run, attempt, text }))
+            assert.strictEqual(yield* runMutation({ task }), 'succeeded')
+            for (const content of [text, receipt])
+              assert.deepStrictEqual(yield* tablesHolding(owner, content), [
+                'events',
+              ])
+            const events = (yield* readThread(app, task)).slice(-3)
+            for (const event of events) yield* remove(task, event.cursor)
+            assert.strictEqual(yield* runMutation({ task }), 'succeeded')
+            assert.strictEqual(sends, 1)
+            for (const content of [text, receipt])
+              assert.deepStrictEqual(yield* tablesHolding(owner, content), [])
+            assert.isTrue((yield* verify(task)).fits)
+            const replay = withStructure(yield* readThread(app, task)).filter(
+              (e) => e.type.startsWith('mutation.'),
+            )
+            assert.deepInclude(replay[2]?.payload, { state: 'succeeded' })
+          }).pipe(
+            Effect.provideService(ControlledWrite, {
+              binding: 1,
+              approval: {
+                run,
+                attempt,
+                runner: 'runner-1',
+                recovery: 'manual',
+              },
+              masker: maskerOf([]),
+              append: () =>
+                Effect.sync(() => {
+                  sends++
+                  return receipt
+                }),
+            }),
+          )
+        }),
+      ),
+  )
+
   it.effect('names a table that holds the SHA-256 of the text', () =>
     withStore(({ owner }) =>
       Effect.gen(function* () {

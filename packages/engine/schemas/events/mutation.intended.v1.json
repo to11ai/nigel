@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The key sent to the controlled destination."
+    },
+    "binding": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "The approved revision of the destination, account and contract."
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "controlled.append"
+      ],
+      "description": "The approved operation."
+    },
+    "recovery": {
+      "type": "string",
+      "enum": [
+        "manual"
+      ],
+      "description": "An uncertain write requires a decision and cannot repeat."
+    },
+    "text": {
+      "type": "string",
+      "description": "The masked text to append."
+    }
+  },
+  "required": [
+    "id",
+    "binding",
+    "operation",
+    "recovery",
+    "text"
+  ],
+  "additionalProperties": false
+}

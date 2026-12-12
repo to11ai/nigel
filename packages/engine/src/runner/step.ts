@@ -195,7 +195,8 @@ const masked = (masker: Masker, text: string) =>
     : replaced(text, spansOf(masker.pattern, text))
 
 // The text, mended and masked.
-const safe = (masker: Masker, text: string) => masked(masker, mended(text))
+export const safe = (masker: Masker, text: string) =>
+  masked(masker, mended(text))
 
 // A value that nests deeper than the canonical form takes.
 const tooDeepMark = Symbol('too deep')
@@ -499,6 +500,13 @@ const cutTo = (text: string, room: number) => {
     index += units
   }
   return text.slice(0, index) + cutMark
+}
+
+/** Keep confirmation even when the complete receipt would not fit the event. */
+export const safeReceipt = (masker: Masker, reply: string) => {
+  const text = safe(masker, reply)
+  const limit = defaults.runner.messageBytes
+  return formBytes(text) <= limit ? text : cutTo(text, limit)
 }
 
 // Keep the second text unless even the mark of the first would not fit.
