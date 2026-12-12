@@ -138,6 +138,55 @@ describe('a redirect', () => {
   }
 
   it.effect(
+    'get_task retells a removed answer carried by a redirect but no skip that it left out',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt } = yield* running
+          yield* call(attempt, 'ask', {
+            questions: [{ text: 'Which port?' }, { text: 'Which host?' }],
+          })
+          yield* answerQuestion({ task, question: 1, text: '8080.', ...by })
+          const answer = (yield* threadOf(task)).find(
+            (e) => e.type === 'question.answered',
+          )
+          yield* removePayload(task, String(answer?.cursor), 'A secret.', alice)
+          yield* redirectTask({ task, text: 'Use HTTPS.', ...by })
+          const read = Effect.gen(function* () {
+            const reply = yield* call(attempt, 'get_task', {})
+            if (!('task' in reply)) return assert.fail('expected the task')
+            return reply.task.thread
+          })
+          const before = yield* read
+          assert.isEmpty(before.notes)
+          assert.lengthOf(
+            before.questions.filter(
+              ({ text }) => text === '(Not answered yet.)',
+            ),
+            2,
+          )
+          yield* heartbeat({ attempts: [{ ...attempt, activeMs: 0 }] })
+          assert.deepStrictEqual(yield* read, {
+            notes: [
+              { text: 'Redirect from alice:', trust: 'person' },
+              { text: 'Use HTTPS.', trust: 'person' },
+            ],
+            questions: [
+              { text: 'Question 1:', trust: 'person' },
+              { text: 'Which port?', trust: 'agent' },
+              { text: 'Answer from alice:', trust: 'external' },
+              { text: '(This answer was removed.)', trust: 'person' },
+              { text: 'Question 2:', trust: 'person' },
+              { text: 'Which host?', trust: 'agent' },
+              { text: '(Not answered yet.)', trust: 'person' },
+            ],
+            followUps: [],
+          })
+        }),
+      ),
+  )
+
+  it.effect(
     'ends a wait with the answers and instruction in one redirect',
     () =>
       withStore(({ owner }) =>

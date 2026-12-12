@@ -136,6 +136,12 @@ export const postComment = Effect.fnUntraced(function* (
   return path
 })
 
+interface Answers {
+  readonly events: ReadonlyArray<number>
+  /** Includes questions retold from structure alone. */
+  readonly questions: ReadonlyArray<number>
+}
+
 /**
  * Writes the next steering message of a run, with the whole text that the
  * agent reads, and names every event whose text it holds, so that a removal
@@ -147,24 +153,26 @@ export const addSteering = Effect.fnUntraced(function* (
   texts: ReadonlyArray<PromptText>,
   message:
     | { kind: 'comment'; cursor: string }
-    | { kind: 'redirect'; cursor: string; answers?: ReadonlyArray<number> }
-    | { kind: 'answers'; answers: ReadonlyArray<number> },
+    | { kind: 'redirect'; cursor: string; answers?: Answers }
+    | { kind: 'answers'; answers: Answers },
 ) {
+  const answers = message.kind === 'comment' ? undefined : message.answers
   yield* context.tx.query(
-    `insert into steering (task, run, number, kind, text, events, redirect_ends_wait)
+    `insert into steering (task, run, number, kind, text, events, redirect_ends_wait, questions)
      values ($1, $2,
              (select coalesce(max(number), 0) + 1 from steering
                where run = $2),
              $3, $4, $5::bigint[] || array(select position from events
-                    where task = $1 and cursor = $6), $7)`,
+                    where task = $1 and cursor = $6), $7, $8)`,
     [
       context.task.id,
       run,
       message.kind,
       yield* messageOf(texts),
-      message.kind === 'comment' ? [] : (message.answers ?? []),
+      answers?.events ?? [],
       message.kind === 'answers' ? null : message.cursor,
-      message.kind === 'redirect' && message.answers !== undefined,
+      message.kind === 'redirect' && answers !== undefined,
+      answers?.questions ?? [],
     ],
   )
 })

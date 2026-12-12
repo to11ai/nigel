@@ -21,7 +21,9 @@ function refusedImports(path: string, text: string) {
 test('a plug-in interface imports only Effect, the interfaces and types of the engine', async () => {
   const files = await filesUnder(['src/harness', 'src/sandbox'])
   const found: string[] = []
-  expect(files.some(({ path }) => path === 'src/sandbox/types.ts')).toBe(true)
+  expect(files.map(({ path }) => path)).toEqual(
+    expect.arrayContaining(interfaces),
+  )
   for (const { path, text } of files) {
     if (!interfaces.includes(path)) continue
     for (const { line, specifier } of refusedImports(path, text)) {

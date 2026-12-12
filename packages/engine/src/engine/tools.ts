@@ -19,7 +19,12 @@ import { Text } from '../store/input.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { checkFiles } from './file-limits.ts'
-import { memoriesOf, structured } from './prompt.ts'
+import {
+  memoriesOf,
+  type PromptText,
+  structured,
+  threadOfAttempt,
+} from './prompt.ts'
 import { byStage, readState } from './state.ts'
 import { toolArguments } from './tool-arguments.ts'
 import { textTrust } from './trust.ts'
@@ -49,6 +54,11 @@ export interface TaskView {
   }
   /** The stage at which the task stands, or nothing before its first. */
   readonly stage: string | null
+  readonly thread: {
+    readonly notes: ReadonlyArray<PromptText>
+    readonly questions: ReadonlyArray<PromptText>
+    readonly followUps: ReadonlyArray<PromptText>
+  }
   /** The latest result of each stage that has one. */
   readonly results: Readonly<
     Record<string, { readonly value: unknown; readonly trust: Trust }>
@@ -136,10 +146,10 @@ const countOfRun = Effect.fnUntraced(function* (
 
 /**
  * Answers the title, the body, the labels, the stage, the latest result of
- * each stage and what a removal emptied, each text with its trust level. It
+ * each stage, the thread the attempt got and what a removal emptied. It
  * adds no marks and records no read.
  */
-const getTask: Tool = Effect.fnUntraced(function* (context, _run, args) {
+const getTask: Tool = Effect.fnUntraced(function* (context, run, args) {
   if (!isObject(args) || Object.keys(args).length > 0) {
     return refused('arguments', 'get_task takes no argument')
   }
@@ -163,6 +173,7 @@ const getTask: Tool = Effect.fnUntraced(function* (context, _run, args) {
         body: { text: task.inputs.body, trust: trust.body },
         labels: { values: task.labels, trust: trust.labels },
         stage: state.stage ?? null,
+        thread: yield* threadOfAttempt(tx, task.id, run.id, run.attempt),
         results,
         removed: {
           title: emptied.some((copy) => copy.what === 'title'),
