@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
+import { ToolServer } from '../../src/runner/tools.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
@@ -663,6 +664,24 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
       assert.include(sessions[1]?.messages[0] ?? '', 'unfinished read')
     }),
   ),
+)
+
+it.effect(
+  'an HTTP session that never lists tools times out without a prompt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const { sessions } = yield* runWithFakes([], {
+          server: yield* ToolServer.http,
+          adapter: (fake) => ({ ...fake, engineTools: 'http' }),
+        })
+        yield* untilTask(id, () => sessions.length === 1)
+        yield* TestClock.adjust('5 minutes')
+        assert.match((yield* ended('could_not_run')).join(), /5 min/)
+        assert.deepInclude(sessions[0], { ended: true, messages: [] })
+      }),
+    ),
 )
 
 for (const stalled of [true, false])

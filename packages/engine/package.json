@@ -8,9 +8,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@hono/node-server": "^2.1.11",
     "@marcbachmann/cel-js": "8.0.0",
+    "@modelcontextprotocol/server": "^2.4.0",
     "ajv": "^8.20.0",
     "effect": "^4.1.7",
+    "hono": "^4.13.23",
     "pg": "^8.23.1",
     "re2js": "2.10.0",
     "yaml": "^2.9.1"
@@ -18,6 +21,7 @@
   "devDependencies": {
     "@effect/tsgo": "0.74.1",
     "@effect/vitest": "4.1.7",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^24.19.4",
     "@types/pg": "^8.23.1",
     "embedded-postgres": "18.7.0-beta.19",
