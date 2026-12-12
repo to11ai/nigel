@@ -333,6 +333,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
     let actionEnd: ReportedOutcome | undefined
+    let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         const environment = env(
@@ -391,14 +392,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (end?.kind === 'signaled') return failed('outcome_unknown')
       if (end?.kind !== 'exited') return failed('could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
-      const read = yield* readResult(sandbox, path, masker)
-      actionEnd =
-        read === 'invalid' && result.ok
+      const read = yield* readResult(sandbox, path, masker, result.ok)
+      if (typeof read === 'string') {
+        actionEnd = result.ok
           ? failed('result_invalid')
-          : {
-              state: 'succeeded',
-              result: read === 'invalid' ? result : { ...read, ...result },
-            }
+          : { state: 'succeeded', result }
+        // A sandbox loss can interrupt a wait for the output batch to finish.
+        resultNotice = read
+      } else {
+        actionEnd = { state: 'succeeded', result: { ...read, ...result } }
+      }
       return actionEnd
     })
     const drive = Effect.gen(function* () {
@@ -1014,6 +1017,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       yield* notice(
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
+    if (resultNotice !== undefined) yield* notice(resultNotice)
     if ('_tag' in result) {
       if (
         result._tag === 'SandboxFileError' ||

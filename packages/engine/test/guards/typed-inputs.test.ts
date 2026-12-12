@@ -31,7 +31,7 @@ const judged: Judged = {
     '/outcome/reason':
       'is one of the reasons of a failed run, and the way in refuses any other text with the input reason',
     '/outcome/result/file':
-      'is judged under the lock of its task: a file that holds a zero character appends result.rejected and fails the run with result_invalid, which a decode before the lock cannot write',
+      'is judged under the lock of its task: a file that holds a zero character appends result.rejected, which a decode before the lock cannot write',
   },
   'src/runs/heartbeat.ts heartbeat': {
     '/attempts/*/confirmed/*/way':

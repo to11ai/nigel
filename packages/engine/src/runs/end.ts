@@ -33,7 +33,7 @@ import { isFailureReason } from './reasons.ts'
 
 // Why the file and the reason are no types of a text: the way in judges
 // both. A file is checked under the lock of its task, and one that does not
-// fit appends `result.rejected` and fails the run, which a decode before the
+// fit appends `result.rejected`, which a decode before the
 // lock cannot write. A reason is one of the list of reasons, and any other
 // text is refused with the input `reason`.
 const ActionResult = Schema.Struct({
@@ -89,7 +89,8 @@ export type AttemptEnd = typeof AttemptEnd.Type
  * report. Without one, the success report counts as a
  * give-back if it crossed a redirect, and otherwise fails the run with
  * `no_result`. A result of an action that fails a check appends
- * `result.rejected` and fails the run with `result_invalid`. A run that
+ * `result.rejected`. A successful command then fails the run with
+ * `result_invalid`; a failed command keeps its verdict alone. A run that
  * could not run is tried again within limits. A reason that is not in the
  * list, and an input that does not fit, are a `RunnerInputError`, and
  * nothing is written.
@@ -298,6 +299,12 @@ const outcomeOf = Effect.fnUntraced(function* (
       run: run.id,
       ...(run.attempt === undefined ? {} : { attempt: run.attempt }),
     })
+    if (!handed.ok) {
+      return {
+        state: 'succeeded',
+        result: { ok: false, exit_code: handed.exit_code },
+      } satisfies RunOutcome
+    }
     return { state: 'failed', reason: 'result_invalid' } satisfies RunOutcome
   }
   return {
@@ -425,7 +432,7 @@ export const schemaErrors = Effect.fnUntraced(function* (
 /**
  * What does not fit in the result of an action of the stage: its form
  * always, and its schema without `ok` and `exit_code` when `ok` is true. The
- * file of a failed command is not checked.
+ * file of a failed command skips only the schema check.
  */
 export const actionErrors = Effect.fnUntraced(function* (
   context: TaskContext,
