@@ -1,5 +1,5 @@
 // A test run that `test/setup/database.test.ts` starts in a child process and
-// then interrupts. It starts the test server the way every run does.
+// then interrupts. It starts the server as the database project does.
 
 import { defineConfig } from 'vitest/config'
 
