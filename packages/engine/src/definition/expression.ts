@@ -927,13 +927,24 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       fallback: `${scope}:${parsed.text.slice(choice.start, choice.end)}`,
     }
   }
-  // A direct read contributes its own shape to the comparison. A computed
-  // fallback may supply null without leaving such a read in the record.
+  // Of the functions of CEL, dyn gives an unknown type. A nested orValue
+  // contributes its own reads and fallback, and cel.bind gives its body.
   const unknownFallback = (node: ExpressionTree): boolean => {
     if (node.op === 'value') return node.args === null
     if (node.op === '?:')
       return unknownFallback(node.args[1]) || unknownFallback(node.args[2])
-    return node.op === 'call' || node.op === 'rcall'
+    if (node.op === 'rcall' && node.args[0] === 'bind') {
+      const [variable, value, body] = node.args[2]
+      return (
+        body !== undefined &&
+        (unknownFallback(body) ||
+          (variable?.op === 'id' &&
+            isId(body, variable.args) &&
+            value !== undefined &&
+            unknownFallback(value)))
+      )
+    }
+    return node.op === 'call' && node.args[0] === 'dyn'
   }
   const visit = (part: unknown, bound: Bound, use: Use): Values => {
     if (Array.isArray(part)) {
@@ -995,7 +1006,11 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
           part,
           [then, otherwise],
           bound,
-          use.orValue ? conditionalUse(use, use.orValue, bound) : plain,
+          use.orValue
+            ? conditionalUse(use, use.orValue, bound)
+            : use.fallback
+              ? use
+              : plain,
         )
       }
       case 'list': {
@@ -1101,7 +1116,7 @@ export function expressionReads(parsed: ParsedExpression): ExpressionReads {
       if (variable?.op !== 'id' || value === undefined) return []
       const inner = new Map(bound)
       inner.set(variable.args, values)
-      return visit(body, inner, use.orValue ? use : plain)
+      return visit(body, inner, use.orValue || use.fallback ? use : plain)
     }
     const walked = visit(receiver, bound, plain)
     const [variable, ...rest] = args

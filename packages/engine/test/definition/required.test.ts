@@ -265,6 +265,30 @@ describe('one problem for each expression and result', () => {
 })
 
 test.each([
+  'size("")',
+  '"".size()',
+  'true ? size("") : 1',
+  'result.?count.orValue(1)',
+])('a non-null fallback %s cannot test presence', async (fallback) => {
+  const fields = withFields({ plan: text, count: { type: 'integer' } }, [
+    'plan',
+  ])
+  const files = await changes(
+    fields,
+    planKey(`passes: 'result.?count.orValue(${fallback}) != null'`),
+  )
+  const errors = validateDefinition(files).problems.filter(
+    (p) => p.level === 'error',
+  )
+  expect(errors).toMatchObject([
+    {
+      code: 'type_mismatch',
+      message: expect.stringContaining('can never be null'),
+    },
+  ])
+})
+
+test.each([
   ['dyn(null)', 0],
   ['true ? false : dyn(null)', 0],
   ['false', 1],
