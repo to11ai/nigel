@@ -512,10 +512,11 @@ it.effect('a closed input does not hide a command that never started', () =>
   ),
 )
 
-it.effect('a result read denied after exit is not a lost sandbox', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { project } = yield* applyProcess(`process:
+for (const operation of ['writeFile', 'readFile'] as const)
+  it.effect(`a denied result ${operation} is not a lost sandbox`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
   start: check
   stages:
     check:
@@ -523,33 +524,45 @@ it.effect('a result read denied after exit is not a lost sandbox', () =>
       environment: docker-node
       repeatable: true
 `)
-      const { id } = yield* createTask(newTask(project))
-      const run = yield* queuedRun(id)
-      yield* runWithFakes([], {
-        provider: (fake) => ({
-          ...fake,
-          create: (spec) =>
-            Effect.map(fake.create(spec), (sandbox) => ({
-              ...sandbox,
-              readFile: () =>
-                Effect.fail(
-                  new SandboxError({
-                    reason: 'not_supported',
-                    message: 'access denied',
-                    cause: undefined,
-                  }),
-                ),
-            })),
-        }),
-      })
-      const task = yield* untilTask(
-        id,
-        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
-      )
-      assert.strictEqual(task.runs[run]?.reason, 'result_invalid')
-    }),
-  ),
-)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes } = yield* runWithFakes([], {
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                [operation]: () =>
+                  Effect.fail(
+                    new SandboxError({
+                      reason: 'not_supported',
+                      message: 'access denied',
+                      cause: undefined,
+                    }),
+                  ),
+              })),
+          }),
+        })
+        const task = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        if (operation === 'readFile')
+          assert.strictEqual(task.runs[run]?.reason, 'result_invalid')
+        else {
+          assert.strictEqual(task.runs[run]?.state, 'queued')
+          assert.isFalse(
+            sandboxes[0]?.commands.some((c) => c.command[2] === 'verify'),
+          )
+          const events = yield* readThread(yield* Database, id)
+          assert.deepStrictEqual(
+            events.find((e) => e.type === 'harness.notice')?.payload,
+            { text: 'Could not create result file: access denied' },
+          )
+        }
+      }),
+    ),
+  )
 
 it.effect(
   'losing the sandbox during the final append keeps the action result',

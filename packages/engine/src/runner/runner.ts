@@ -289,7 +289,19 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       held.ready = yield* Clock.currentTimeMillis
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
-      yield* sandbox.writeFile(path, new Uint8Array())
+      const created = yield* Effect.result(
+        sandbox.writeFile(path, new Uint8Array()),
+      )
+      if (Result.isFailure(created)) {
+        if (created.failure.reason === 'ended') return yield* created.failure
+        yield* enqueue(
+          harnessNotice(
+            masker,
+            `Could not create result file: ${created.failure.message}`,
+          ).slice(0, 1),
+        )
+        return failed('could_not_run')
+      }
       // A loss can race the spawn reply, even after the command changed something.
       if (!target.repeatable) lossReason = 'outcome_unknown'
       const end = yield* runCommand(
@@ -626,9 +638,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       ),
       Effect.ensuring(drive, Effect.yieldNow),
     ).pipe(
-      Effect.catchTag(
-        ['HarnessError', 'SandboxError', 'SandboxFileError'],
-        (error) => Effect.succeed(error),
+      Effect.catchTag(['HarnessError', 'SandboxError'], (error) =>
+        Effect.succeed(error),
       ),
     )
     // A lost sandbox cannot answer a tool that still holds the permit.
@@ -640,8 +651,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if ('_tag' in result) {
-      if (result._tag === 'SandboxFileError')
-        return yield* fault(`Could not create result file: ${result.message}`)
       if (result._tag === 'SandboxError')
         return yield* fault(`Sandbox ended: ${result.message}`, lossReason)
       return yield* fault(
