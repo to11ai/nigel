@@ -171,7 +171,13 @@ it.effect(
     ),
 )
 
-for (const end of ['success', 'failure', 'timeout', 'cancel'] as const) {
+for (const end of [
+  'success',
+  'failure',
+  'timeout',
+  'cancel',
+  'stop',
+] as const) {
   it.effect(
     `agent preparation streams the head and handles its tail on ${end}`,
     () =>
@@ -184,7 +190,7 @@ for (const end of ['success', 'failure', 'timeout', 'cancel'] as const) {
       agent: planner
       prompt: Plan.
 `)
-          const { sessions, sandboxes, batches } = yield* runWithFakes(
+          const { sessions, sandboxes, batches, stop } = yield* runWithFakes(
             [submit],
             {
               secrets: [
@@ -207,6 +213,18 @@ for (const end of ['success', 'failure', 'timeout', 'cancel'] as const) {
             batches.flatMap((b) => b.events.map((e) => e.payload)),
             [head],
           )
+          if (end === 'stop') {
+            yield* stop
+            const thread = yield* eventsOf(id)
+            assert.strictEqual(thread.at(-1)?.type, 'run.released')
+            assert.deepStrictEqual(
+              thread
+                .filter((e) => e.type === 'setup.output')
+                .map((e) => e.payload),
+              [head, { left_out: 5 }, { ...setup, text: 'rdABCD' }],
+            )
+            return
+          }
           if (end === 'cancel')
             yield* cancelTask({ task: id, writer: 'person', actor: alice })
           if (end === 'timeout') yield* TestClock.adjust('30 minutes')
