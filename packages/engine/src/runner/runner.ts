@@ -384,7 +384,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }),
         )
       const remind = Effect.gen(function* () {
-        yield* lock.withPermit(flush)
         if (kept || reminded) return false
         if (held.waiting) return true
         reminded = true
@@ -422,6 +421,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             }),
           )
           if (Option.isSome(events)) return events.value
+          yield* lock.withPermit(flush)
+          // Work may have resumed while the last batch awaited its receipt.
+          if (reading.pollUnsafe()) return yield* Fiber.join(reading)
           idleUntil = undefined
           if (!(yield* remind)) return
           return yield* Fiber.join(reading)
@@ -462,7 +464,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 idleUntil =
                   (yield* Clock.currentTimeMillis) +
                   (background ? defaults.runner.backgroundIdleMs : 0)
-              else if (!(yield* remind)) return failed('no_result')
+              else {
+                yield* lock.withPermit(flush)
+                if (!(yield* remind)) return failed('no_result')
+              }
               continue
             }
             if (event.type === 'permission') {
@@ -540,7 +545,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if ('_tag' in result) {
-      if (result._tag === 'SandboxFileError')
+      if (
+        result._tag === 'SandboxFileError' ||
+        (result._tag === 'SandboxError' && result.reason !== 'ended')
+      )
         return yield* fault(`Could not install skills: ${result.message}`)
       if (result._tag === 'SandboxError')
         return yield* fault(`Sandbox ended: ${result.message}`)
