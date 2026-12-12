@@ -157,6 +157,28 @@ test('an unavailable command takes precedence over a rule failure in either orde
   }
 })
 
+test('a Windows command-not-found exit is a setup failure, not a signal', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `const fs = require('node:fs')
+fs.mkdirSync('.turbo/runs', { recursive: true })
+const tasks = [{ taskId: 'api#lint', directory: '', execution: { exitCode: 9009 } }]
+fs.writeFileSync('.turbo/runs/windows.json', JSON.stringify({ tasks }))
+console.log('Summary: .turbo/runs/windows.json')
+process.exitCode = 1`,
+  )
+  const result = run('--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.status, 'infrastructure_error', result.stdout)
+  assert.match(row.observed, /api#lint command unavailable/)
+})
+
 test('an interrupted task cannot pass or count as a rule violation', (t) => {
   const { cwd, run } = checkout(t)
   writeFileSync(join(cwd, 'lint.js'), `process.exit(130)`)

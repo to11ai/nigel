@@ -34,6 +34,13 @@ function compact(text: string) {
     .slice(0, 400)
 }
 
+// cmd.exe reports a missing command as 9009, even when no task started.
+const windowsCommandNotFound = 9009
+
+function interruptedExit(code: number) {
+  return code >= 128 && code !== windowsCommandNotFound
+}
+
 function diagnosis(task: Task, log: string) {
   const prefix = `${task.taskId.replace('#', ':')}: `
   const lines = log
@@ -51,7 +58,8 @@ function diagnosis(task: Task, log: string) {
   if (
     missing ||
     task.execution?.exitCode === 126 ||
-    task.execution?.exitCode === 127
+    task.execution?.exitCode === 127 ||
+    task.execution?.exitCode === windowsCommandNotFound
   )
     return {
       status: 'infrastructure_error',
@@ -143,11 +151,12 @@ async function check() {
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', interrupt)
   const [code, signal] = await once(child, 'close').finally(() => closeSync(fd))
-  if (interrupted || signal || code >= 128)
+  if (interrupted || signal || interruptedExit(code))
     return {
       status: 'incomplete',
       observed: `Check interrupted (${signal ?? code})`,
     }
+  if (code === windowsCommandNotFound) throw Error('pnpm command unavailable')
   const log = stripVTControlCharacters(readFileSync(path, 'utf8'))
   const summary = log
     .replaceAll('\\', '/')
@@ -161,7 +170,7 @@ async function check() {
   let failed: ReturnType<typeof diagnosis> | undefined
   for (const task of tasks) {
     const exit = task.execution?.exitCode
-    if (exit === undefined || exit >= 128)
+    if (exit === undefined || interruptedExit(exit))
       return {
         status: 'incomplete',
         observed: `${task.taskId} did not complete`,
