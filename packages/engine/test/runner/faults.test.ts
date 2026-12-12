@@ -5,6 +5,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
+import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
@@ -937,6 +938,12 @@ it.effect(
         assert.lengthOf(notices, 2)
         assert.match(notices[0] ?? '', /session/)
         assert.match(notices[1] ?? '', /sandbox/)
+        assert.deepInclude((yield* outstandingExecutions)[0], {
+          task: id,
+          held: false,
+          terminationPending: true,
+          cleanupPending: true,
+        })
       }),
     ),
 )

@@ -45,6 +45,14 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 
 The runner sends the events it holds, ends the session and then the sandbox, and appends a notice for each cleanup it gave up. At a [time limit](#control-at-the-edges) it closes the session before retrying outstanding events. The transcript reader lives through session closure in either order. The runner stores the [raw transcript](tasks-and-process.md#tasks-and-the-thread) before it reports the end, gives the attempt back, pauses it or confirms an end by the engine. **Why before the report.** Once the runner lets go, the control loop can delete an unwanted object. A later write would put removed text back. When the confirmation says the transcript is unwanted, the runner deletes it too. An attempt the engine already ended can only confirm: the runner logs cleanup faults and cannot append a notice to that attempt.
 
+**What outlives ownership (0.1)**
+
+An attempt ends when it loses authority to write. It is over when its runner no longer holds it. `run.over` keeps its meaning for an attempt that a change ended. Neither a result nor the end of ownership proves that execution stopped or that the provider reclaimed its resources. An accepted result stands even when either question remains open.
+
+On restart the engine reads held runs and unresolved executions in one database snapshot. A held run identifies the committed claim, including after cancellation and before confirmation. The provider, run and attempt identify the sandbox (`<run>-<attempt>`); `run.started` and `run.spec` describe the claim in the thread. No command needs a database record of its own.
+
+The change that clears the holder keeps one row per run and attempt only when termination, cleanup or both remain pending. A runner reports what remains with its end, give-back, pause or confirmation. A timeout closing either scope leaves both pending, as does loss of the lease or runner. A normal close needs no extra row. **Why in the same change.** A crash leaves either the claim or the outstanding work. A later attempt, a repeated confirmation and the end of the task cannot erase it.
+
 **Runs and leases**
 
 - Entering a stage queues a run. The run names an environment.

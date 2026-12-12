@@ -20,11 +20,12 @@ import {
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import { fileFaults, type PayloadOf, type Usage } from '../store/event-types.ts'
-import { Name, Text } from '../store/input.ts'
+import { Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { RunnerInputError } from './errors.ts'
+import { AttemptReport, retainExecution } from './executions.ts'
 import { type LockedRun, redirectPending, withAttempt } from './fence.ts'
 import { recordGiveBack } from './give-back.ts'
 import { ReadFile, runnerInput, validFile } from './input.ts'
@@ -73,10 +74,7 @@ const ReportedOutcome = Schema.Union([
 export type ReportedOutcome = typeof ReportedOutcome.Type
 
 const AttemptEnd = Schema.Struct({
-  run: Name.run,
-  attempt: Schema.Number,
-  /** The active time of the attempt in milliseconds. */
-  activeMs: Schema.Number,
+  ...AttemptReport.fields,
   outcome: ReportedOutcome,
 })
 
@@ -130,6 +128,7 @@ export const endAttempt = runnerInput(
       }
       return yield* withAttempt(end.run, end.attempt, (context, run) =>
         Effect.gen(function* () {
+          yield* retainExecution(context.tx, end.run, end.attempt, end.pending)
           const actor: Actor = { kind: 'runner', id: String(run.holder) }
           // Why check under the lock: submit_result may have committed even
           // when the runner lost its reply. A redirect clears that result.
