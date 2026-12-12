@@ -1257,7 +1257,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
     if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
-    yield* finishOutput
+    if ('state' in result && result.state === 'redirectFailed') {
+      // Send held events first, but do not wait for a receipt to end the turn.
+      const sending = yield* Effect.forkChild(finishOutput, {
+        startImmediately: true,
+      })
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* Fiber.join(sending)
+    } else yield* finishOutput
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
     if (interrupting() && submission && (yield* api.callTool(submission)).ok)

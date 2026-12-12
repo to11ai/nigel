@@ -1875,6 +1875,7 @@ it.effect.each([true, false])(
         const { id, run } = yield* asking()
         const transcripts = memoryTranscripts()
         const form = yield* inProcess
+        const receipt = yield* Deferred.make<void>()
         let starts = 0
         let blocked = false
         const order: string[] = []
@@ -1912,7 +1913,8 @@ it.effect.each([true, false])(
                     blocked = true
                     return Effect.never
                   }
-                  return Effect.tap(form.append(batch), record('events'))
+                  order.push('events')
+                  return Effect.tap(form.append(batch), Deferred.await(receipt))
                 }),
               giveBack: (input) => {
                 order.push('give-back')
@@ -1933,7 +1935,16 @@ it.effect.each([true, false])(
           yield* untilTask(id, () => sessions[0]?.interrupts === 1)
           yield* TestClock.adjust(14_000)
           assert.isFalse(sessions[0]?.ended)
-        }
+        } else
+          yield* untilTask(id, () =>
+            beats.some((beat) =>
+              beat.steering.some((m) => m.kind === 'redirect'),
+            ),
+          )
+        yield* TestClock.adjust(2000)
+        assert.isTrue(sessions[0]?.ended)
+        assert.deepStrictEqual(order, ['events', 'session'])
+        yield* Deferred.succeed(receipt, undefined)
         const done = yield* untilTask(
           id,
           (t) => t.state === 'finished' || t.state === 'needs_decision',
@@ -1954,7 +1965,6 @@ it.effect.each([true, false])(
         ])
         assert.lengthOf(sessions, 2)
         assert.isTrue(sandboxes[0]?.ended)
-        assert.isTrue(sessions[0]?.ended)
         assert.strictEqual(sessions[0]?.interrupts, interrupt ? 1 : 0)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         assert.match(
@@ -1983,6 +1993,57 @@ it.effect.each([true, false])(
             ? /did not end after the interrupt.*starts again with the redirect/
             : /cannot be interrupted.*starts again with the redirect/,
         )
+      }),
+    ),
+)
+
+it.effect(
+  'an unconfirmed redirect that ended a wait pauses a restarted turn',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting } = yield* asking()
+        let starts = 0
+        const { sessions, beats } = yield* runWithFakes(
+          () => {
+            if (++starts === 1) return [{ type: 'hang' }]
+            if (starts === 2)
+              return [
+                ask,
+                { type: 'idle', background: ['build'], after: 1000 },
+                { type: 'say', text: 'Restarted.' },
+                { type: 'hang' },
+              ]
+            return [submit]
+          },
+          { harness: { interrupt: false } },
+        )
+        const by = { task: id, actor: alice, writer: 'person' } as const
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* redirectTask({ ...by, text: 'Ask about the port.' })
+        assert.strictEqual((yield* waiting).runs[run]?.giveBacks, 1)
+        yield* untilTask(
+          id,
+          () => beats.filter((b) => b.attempts[0]?.attempt === 2).length >= 3,
+        )
+        yield* redirectTask({ ...by, text: 'Use port 8080.' })
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepInclude(done.runs[run], {
+          attempt: 3,
+          giveBacks: 0,
+          lostAttempts: 0,
+        })
+        assert.include(sessions[2]?.messages[0] ?? '', 'Use port 8080.')
+        const events = yield* eventsOf(id)
+        assert.deepInclude(
+          events.find((e) => e.type === 'run.paused')?.payload,
+          { reason: 'released' },
+        )
+        assert.lengthOf(
+          events.filter((e) => e.type === 'run.released'),
+          1,
+        )
+        assert.isFalse(events.some((e) => e.type === 'steering.delivered'))
       }),
     ),
 )
