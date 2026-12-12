@@ -420,7 +420,7 @@ const recordNone =
 
 /**
  * The parts that retell the thread, each left out when it has no entry.
- * `# Memory` holds the current memories of the task that were not removed.
+ * `# Memory` holds the memories of the task that no later memory replaced.
  * `# Decisions and notes` holds, oldest first, each answer at an approval
  * that has a note, every comment, every redirect, and every update of a run
  * of the stage of the run, in any entry of it. Why that stage alone: other
@@ -428,8 +428,8 @@ const recordNone =
  * `# Follow-ups` cover the whole task. A comment, a redirect, a note and an
  * answer have the level of their event, and so has the line that names who
  * wrote them. Memories, updates, questions and follow-ups have the level
- * `agent`. Except for memories, a removed entry stands as a line that says
- * so, with the structure the removal kept. Its event is not listed. It reads the
+ * `agent`. A removed entry stands as a line that says so, with the
+ * structure the removal kept. Its event is not listed. It reads the
  * newest updates whose texts can fit in `limits.chars` characters and
  * counts the older ones. Why: a stage can hold more updates than a prompt,
  * and the claim reads them under the lock of its task.
@@ -495,10 +495,18 @@ const threadParts = Effect.fnUntraced(function* (
       emptied.some((copy) => isObject(copy) && copy.what === 'gate_answer')
     )
   }
+  // The line of an entry whose payload a removal emptied.
+  const gone = (text: PromptText): PromptEntry => ({
+    texts: [text],
+    events: [],
+  })
   const memories: Array<PromptEntry> = []
   for (const placed of memoriesOf(read)) {
-    if (wasRemoved(placed.event)) continue
     const { stage, key, text } = membersOf(placed.event)
+    if (wasRemoved(placed.event)) {
+      memories.push(gone(person(`(a memory from ${stage} was removed)`)))
+      continue
+    }
     memories.push({
       texts: [
         person(`Memory from ${stage}:`),
@@ -521,11 +529,6 @@ const threadParts = Effect.fnUntraced(function* (
     const held = (texts: ReadonlyArray<PromptText>): PromptEntry => ({
       texts,
       events: removed ? [] : [placedEvent(placed)],
-    })
-    // The line of an entry whose payload a removal emptied.
-    const gone = (text: PromptText): PromptEntry => ({
-      texts: [text],
-      events: [],
     })
     // A line that names the actor of an event of a person. Why the level of
     // the event: its writer can choose the name.
