@@ -27,6 +27,11 @@ export function startProcess([program, ...args], env, options) {
 // it is making the call, even after the command and all its children exit.
 function supervise() {
   const control = new Socket({ fd: 3, readable: true, writable: true })
+  const killGroup = () => process.kill(-process.pid, 'SIGKILL')
+  // A runner can disappear during a request or while we report the result.
+  // Handle EOF before readline can deliver a truncated request.
+  control.once('end', killGroup)
+  control.on('error', killGroup)
   const lines = createInterface({ input: control })
   process.on('SIGTERM', () => {})
   let finished = false
@@ -55,6 +60,7 @@ function supervise() {
     ps.once('close', (code) => {
       if (code !== 0 || !owner || members) return
       clearTimeout(escalation)
+      control.off('end', killGroup)
       control.end()
     })
   }
@@ -88,10 +94,7 @@ function supervise() {
     }
     lines.once('line', () => {
       process.kill(-process.pid, 'SIGTERM')
-      escalation = setTimeout(
-        () => process.kill(-process.pid, 'SIGKILL'),
-        killDelayMs,
-      )
+      escalation = setTimeout(killGroup, killDelayMs)
       checkMembers()
     })
   })
