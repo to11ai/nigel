@@ -12,10 +12,11 @@
       "type": "string",
       "enum": [
         "person",
+        "redirect",
         "result",
         "run_ended"
       ],
-      "description": "A person skipped the question, the agent handed in a valid result, or the run ended."
+      "description": "A person skipped the question, an owner redirected the run, the agent handed in a valid result, or the run ended."
     },
     "as_owner": {
       "type": "boolean",
