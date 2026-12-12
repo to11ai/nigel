@@ -1,11 +1,12 @@
 import { assert, it } from '@effect/vitest'
-import { Clock, Deferred, Effect, Queue } from 'effect'
+import { Clock, Deferred, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
+import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
@@ -294,55 +295,96 @@ it.effect.each(['pause', 'result'])(
       Effect.gen(function* () {
         const a = yield* asking()
         const form = yield* inProcess
+        const claiming = yield* Deferred.make<void>()
+        const tools = yield* Deferred.make<EngineTools>()
+        const release = yield* Deferred.make<void>()
         const flush = yield* Deferred.make<void>()
+        const handoff = yield* Deferred.make<void>()
         let claims = 0
+        let writing = false
+        let attempted = false
         let calls = 0
-        yield* runWithFakes(
-          [
-            ask,
-            { type: 'idle', background: ['build'], after: 2000 },
-            { type: 'say', text: 'Built.' },
-            { type: 'wait', duration: 3500 },
-            submit,
-          ],
+        const { beats } = yield* runWithFakes(
+          () =>
+            claims === 1
+              ? [
+                  ask,
+                  { type: 'idle', background: ['build'], after: 0 },
+                  { type: 'say', text: 'Built.' },
+                  submit,
+                ]
+              : [ask],
           {
             places: 1,
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
                 Effect.gen(function* () {
-                  if (outcome === 'result' && claims === 1)
-                    yield* Effect.forkScoped(
-                      Effect.delay(
-                        spec.tools.call(submit.name, submit.args),
-                        3200,
-                      ),
-                    )
-                  return yield* fake.start(spec)
+                  if (claims !== 1) return yield* fake.start(spec)
+                  yield* Deferred.succeed(tools, spec.tools)
+                  const call: EngineTools['call'] = Effect.fnUntraced(
+                    function* (name, args) {
+                      if (name === submit.name) {
+                        yield* Deferred.await(handoff)
+                        attempted = true
+                      }
+                      return yield* spec.tools.call(name, args)
+                    },
+                  )
+                  const session = yield* fake.start({
+                    ...spec,
+                    tools: { ...spec.tools, call },
+                  })
+                  return {
+                    ...session,
+                    events: Stream.tap(session.events, (event) =>
+                      event.type === 'message'
+                        ? Deferred.await(claiming)
+                        : Effect.void,
+                    ),
+                  }
                 }),
             }),
             overrides: {
               claim: (input) =>
                 ++claims === 2
-                  ? Effect.delay(form.claim(input), 3500)
+                  ? Effect.gen(function* () {
+                      yield* Deferred.succeed(claiming, undefined)
+                      yield* Deferred.await(release)
+                      return yield* form.claim(input)
+                    })
                   : form.claim(input),
-              append: (batch) =>
-                batch.events.some((e) => e.type === 'agent.message')
-                  ? Effect.andThen(Deferred.await(flush), form.append(batch))
-                  : form.append(batch),
-              callTool: (input) =>
-                Effect.tap(form.callTool(input), () => {
-                  if (input.tool !== 'submit_result') return Effect.void
-                  calls++
-                  return Effect.sleep(1500)
-                }),
+              append: (batch) => {
+                if (!batch.events.some((e) => e.type === 'agent.message'))
+                  return form.append(batch)
+                writing = true
+                return Effect.andThen(Deferred.await(flush), form.append(batch))
+              },
+              callTool: (input) => {
+                if (input.tool === submit.name) calls++
+                return form.callTool(input)
+              },
             },
           },
         )
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
         yield* a.waiting
         const b = yield* asking()
-        yield* untilTask(b.id, (t) => t.runs[b.run]?.state === 'running')
-        yield* TestClock.adjust(2000)
+        yield* untilTask(a.id, () => writing)
+        if (outcome === 'result') {
+          const first = yield* Deferred.await(tools)
+          yield* Effect.forkChild(first.call(submit.name, submit.args), {
+            startImmediately: true,
+          })
+        }
+        yield* Deferred.succeed(release, undefined)
+        // The claim commits before the runner gets its reply. A heartbeat
+        // for the replacement shows the runner has taken the place.
+        yield* untilTask(b.id, () =>
+          beats.some((beat) => beat.attempts.some(({ run }) => run === b.run)),
+        )
+        yield* Deferred.succeed(handoff, undefined)
+        yield* untilTask(a.id, () => attempted)
         yield* Deferred.succeed(flush, undefined)
         yield* b.waiting
         const state = yield* untilTask(
