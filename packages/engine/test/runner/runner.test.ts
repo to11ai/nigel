@@ -960,6 +960,7 @@ it.effect(
               )
               .map(({ name }) => ({ type: 'call', name, args: args[name] })),
           {
+            harness: { subAgents: true },
             connected: Effect.never,
             adapter: (fake) => ({
               ...fake,
@@ -999,11 +1000,14 @@ it.effect(
         })
         const events = yield* eventsOf(id)
         const spec = events.find((e) => e.type === 'run.spec')?.payload as {
+          delegation: boolean
           prompt: { digest: string }
           harness: { versions: string[] }
         }
         assert.deepStrictEqual(spec.harness.versions, ['1.2.3'])
+        assert.deepInclude(spec, { delegation: true })
         assert.deepInclude(sessions[0], {
+          delegation: true,
           ended: true,
           keys: [`${run}:1:message:1`, `${run}:1:message:2`],
         })

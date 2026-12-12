@@ -18,6 +18,19 @@ import {
   memoryTranscripts,
 } from '../../src/runner/transcripts.ts'
 
+it.effect('keeps a leading surrogate pair when only that character fits', () =>
+  Effect.gen(function* () {
+    const raw = Stream.make(Buffer.from(`🙂${'x'.repeat(94)}`))
+    const bytes = yield* captureTranscript(raw, maskerOf([]), 63)
+    const object = Buffer.concat(yield* Stream.runCollect(bytes))
+    assert.isAtMost(object.length, 63)
+    assert.strictEqual(
+      gunzipSync(object).toString(),
+      '🙂\n[Remaining transcript left out]\n',
+    )
+  }),
+)
+
 it.effect(
   'caps compressed bytes and finishes the same stream with a last line',
   () =>

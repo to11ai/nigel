@@ -44,6 +44,7 @@ export interface HarnessAdapter {
     readonly clientTools: boolean
     readonly backgroundList: boolean
     readonly compaction: boolean
+    readonly subAgents: boolean
   }
   readonly engineTools: 'http' | 'call'
   readonly skillsFolder?: string
@@ -54,6 +55,7 @@ export interface HarnessAdapter {
 }
 
 export interface SessionSpec {
+  readonly delegation: boolean
   readonly sandbox: Sandbox
   readonly instructions: string
   readonly model?: string

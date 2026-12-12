@@ -34,15 +34,11 @@ export const captureTranscript = Effect.fnUntraced(function* (
   function write(text: string, last = false) {
     pending += text
     while (pending.length >= units || (last && pending.length)) {
+      const first = (pending.codePointAt(0) ?? 0) > 0xffff ? 2 : 1
       let end = Math.min(units, pending.length)
       while (true) {
         const unit = pending.charCodeAt(end)
         if (unit >= 0xdc00 && unit <= 0xdfff) end--
-        if (!end) {
-          full = true
-          pending = ''
-          return
-        }
         const bytes = Buffer.from(pending.slice(0, end))
         const block = deflateRawSync(bytes, {
           finishFlush: constants.Z_SYNC_FLUSH,
@@ -52,7 +48,12 @@ export const captureTranscript = Effect.fnUntraced(function* (
           pending = pending.slice(end)
           break
         }
-        end = Math.floor(end / 2)
+        if (end === first) {
+          full = true
+          pending = ''
+          return
+        }
+        end = Math.max(first, Math.floor(end / 2))
       }
     }
   }
