@@ -3,6 +3,7 @@
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
+import { skipRunQuestions } from '../engine/end-questions.ts'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { AskablePeople } from '../engine/people.ts'
@@ -26,7 +27,7 @@ import {
   redirectPending,
   taskOfRun,
 } from './fence.ts'
-import { runnerInput } from './input.ts'
+import { ReadFile, runnerInput, validFile } from './input.ts'
 
 // Why the id first: a call whose id holds a zero character is refused by
 // its id, also when it names a run that is not there.
@@ -44,9 +45,7 @@ const ToolCall = Schema.Struct({
    * SHA-256 of its bytes in hex and its size in bytes. Why from the runner:
    * the engine takes neither from the agent.
    */
-  file: Schema.optionalKey(
-    Schema.Struct({ digest: Text, size: Schema.Number }),
-  ),
+  file: Schema.optionalKey(ReadFile),
 })
 
 /** A call of an engine tool for an attempt. */
@@ -89,12 +88,7 @@ export const callTool = runnerInput(ToolCall, (call) =>
       })
     }
     const { file } = call
-    if (
-      file !== undefined &&
-      (!/^[0-9a-f]{64}$/u.test(file.digest) ||
-        !Number.isSafeInteger(file.size) ||
-        file.size < 0)
-    ) {
+    if (file !== undefined && !validFile(file)) {
       return yield* new RunnerInputError({
         input: 'file',
         message:
@@ -209,10 +203,11 @@ const submitResult = Effect.fnUntraced(function* (
   )
   const limit = defaults.run.validResults
   if (Number(submitted?.n) >= limit) {
+    const kept = run.result === null ? '' : ', and the newest one is kept'
     return {
       ok: false,
       fault: 'limit',
-      message: `A run hands in at most ${limit} valid results, and the newest one is kept. End your turn.`,
+      message: `A run hands in at most ${limit} valid results${kept}. End your turn.`,
     } satisfies ToolReply
   }
   const declared = yield* declaredStage(context, run.stage)
@@ -223,10 +218,10 @@ const submitResult = Effect.fnUntraced(function* (
       ? form
       : yield* schemaErrors(run.stage, declared?.result ?? noFields, result)
   if (errors.length === 0) {
-    yield* tx.query('update runs set result = $2 where id = $1', [
-      run.id,
-      JSON.stringify(result),
-    ])
+    yield* tx.query(
+      `update runs set result = $2, state = 'running' where id = $1`,
+      [run.id, JSON.stringify(result)],
+    )
     yield* append({
       type: 'result.submitted',
       payload: {
@@ -238,6 +233,7 @@ const submitResult = Effect.fnUntraced(function* (
       run: run.id,
       attempt,
     })
+    yield* skipRunQuestions(context, run.id, 'result')
     const reply = {
       ok: true,
       message:

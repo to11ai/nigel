@@ -61,7 +61,7 @@ describe('a call of a runner that got no answer', () => {
           attempt: 1,
           activeMs: 1,
           outcome: { state: 'failed', reason: 'setup_failed' },
-        }),
+        }).pipe(Effect.asVoid),
     ],
     [
       'a give-back',

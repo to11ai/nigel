@@ -43,6 +43,58 @@ const stages = '/process/stages'
 const plan = `${stages}/planning/loop/stages/plan`
 const check = `${stages}/build/loop/stages/check`
 
+describe('the files that a stage declares', () => {
+  test('checks each path at its key and names every declaration of a repeated path once', async () => {
+    const full = 'é'.repeat(250)
+    const paths = [
+      '/a',
+      'a/../b',
+      'a//b',
+      'a/',
+      '',
+      'a/./b',
+      'C:/a',
+      'a\\b',
+      `${full}a`,
+      full,
+      'x',
+      'x',
+      'x',
+      '/a',
+    ]
+    const validated = await changeOnly(
+      await changed(
+        'project.yaml',
+        '- url: result.pr_url',
+        paths
+          .map((path) => `- file: ${JSON.stringify(path)}`)
+          .join('\n              '),
+      ),
+    )
+    const at = `${stages}/build/loop/stages/implement/artifacts`
+    expect(validated.ok).toBe(false)
+    expect(validated.problems).toMatchObject([
+      ...paths.slice(0, 9).map((_, index) => ({
+        code: 'file_path',
+        path: `${at}/${index}/file`,
+        line: 40 + index,
+        column: 17,
+      })),
+      { code: 'file_path', path: `${at}/13/file` },
+      {
+        code: 'file_twice',
+        path: `${at}/13/file`,
+        message: expect.stringMatching(/"\/a".*1 and 14/u),
+      },
+      {
+        code: 'file_twice',
+        path: `${at}/11/file`,
+        message: expect.stringMatching(/"x".*11, 12 and 13/u),
+      },
+    ])
+  })
+})
+
 describe('the example issue-to-pr', () => {
   test('is valid, has no error and gives its definition', async () => {
     const validated = validateDefinition(await fixture('issue-to-pr'))

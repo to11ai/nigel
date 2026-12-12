@@ -38,6 +38,21 @@ async function validated(
 const shapeCodes = /^(needs_cycle|needs_other_start|parallel_stages)$/u
 
 describe('a process at the limit of its stages', () => {
+  test('a file declared many times gives one problem per stage', async () => {
+    const stages = Array.from({ length: limit }, (_, i) =>
+      stage(
+        `s${i}`,
+        `${i ? `      needs: s${i - 1}\n` : ''}      artifacts: [${'{ file: x }, '.repeat(60)}]\n`,
+      ),
+    ).join('')
+    const { problems, took, bytes } = await validated('s0', stages)
+    expect(bytes).toBeLessThan(fileBytes)
+    expect(problems.filter(({ code }) => code === 'file_twice')).toHaveLength(
+      limit,
+    )
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('a chain of 999 stages, each needing the one written after it', async () => {
     const count = limit - 1
     const chain = Array.from({ length: count }, (_, index) =>

@@ -73,16 +73,30 @@ export interface TimeLimit {
   readonly timeLimitOf: 'run' | 'task'
 }
 
-/** What a runner gets to start a run. The lists of names are sorted. */
+/** One file of the task at the claim, with its size in bytes. */
+export interface TaskFile {
+  readonly path: string
+  readonly digest: string
+  readonly size: number
+}
+
+/**
+ * What a runner gets to start a run. The lists of names are sorted.
+ * `files` gives the files of the task in thread order.
+ * `declaredFiles` gives the paths to report on success, in declaration order.
+ */
 export type RunSpec =
   | ({
       readonly kind: 'agent'
+      readonly files: ReadonlyArray<TaskFile>
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
+      readonly declaredFiles?: ReadonlyArray<string>
     } & AgentGiven &
       TimeLimit)
   | ({
       readonly kind: 'action'
+      readonly files: ReadonlyArray<TaskFile>
       readonly command: string
       readonly repeatable: boolean
       /** The exit code that says the command could not run. */
@@ -92,6 +106,7 @@ export type RunSpec =
       readonly secrets: ReadonlyArray<string>
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
+      readonly declaredFiles?: ReadonlyArray<string>
     } & TimeLimit)
 
 /**
@@ -112,7 +127,7 @@ export type RunStageKeys = (
       | 'env'
     >
 ) &
-  TimeLimit
+  TimeLimit & { readonly artifacts?: AgentStage['artifacts'] }
 
 /** What an agent file declares for a run. */
 export type AgentKeys = Pick<
@@ -199,6 +214,7 @@ export function specOf(
   environment: EnvironmentKeys,
   identity?: RunIdentity,
   given: ReadonlyArray<Variable> = [],
+  files: ReadonlyArray<TaskFile> = [],
 ): RunSpec {
   // Why `person` for a value of `env` and for a variable of nigel: the one is
   // the text of a definition that a member applied, and nigel sets the other.
@@ -220,7 +236,12 @@ export function specOf(
   const variables = [...byNameOf.values()].sort((a, b) =>
     byName(a.name, b.name),
   )
+  const declaredFiles = (stage.artifacts ?? []).flatMap((artifact) =>
+    artifact.kind === 'file' ? [artifact.file] : [],
+  )
   const common = {
+    files,
+    ...(declaredFiles.length === 0 ? {} : { declaredFiles }),
     environment: {
       name: environmentName,
       provider: environment.sandbox,
@@ -261,11 +282,12 @@ export const skillRecordOf = (skill: Skill) => ({
   ),
 })
 
-/** How `run.spec` holds the prompt of an agent run. */
+/** How `run.spec` holds the prompt and the list of task files. */
 export interface PromptRecord {
   /** The reference of the prompt, stored as salted content. */
   readonly reference: { readonly digest: string; readonly size: number }
-  /** The cursors of the events whose text the prompt holds. */
+  readonly files?: { readonly digest: string; readonly size: number }
+  /** The events of the prompt and the files, in thread order. */
   readonly events: ReadonlyArray<string>
 }
 
@@ -274,8 +296,8 @@ export interface PromptRecord {
  * the variables are structure, and their values by name are content. The
  * prompt of an agent run is recorded by its reference and the events whose
  * text it holds, the instructions and the skills by digest alone, and the
- * result schema and the permission rules not at all: the definition
- * snapshot of the task holds them.
+ * result schema, permission rules and declared paths not at all: the
+ * definition snapshot of the task holds them.
  */
 export function recordOf(spec: RunSpec, prompt: PromptRecord) {
   const { environment: env } = spec
@@ -296,12 +318,14 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
     time_limit_ms: spec.timeLimitMs,
     time_limit_of: spec.timeLimitOf,
   }
+  const files = prompt.files === undefined ? {} : { files: prompt.files }
   if (spec.kind === 'agent') {
     return {
       kind: 'agent' as const,
       agent: spec.agent,
       harness: spec.harness,
       prompt: prompt.reference,
+      ...files,
       events: prompt.events,
       instructions: sha256(spec.instructions),
       skills: spec.skills.map(skillRecordOf),
@@ -314,6 +338,8 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
   }
   return {
     kind: 'action' as const,
+    ...files,
+    ...(prompt.files === undefined ? {} : { events: prompt.events }),
     command: spec.command,
     repeatable: spec.repeatable,
     ...(spec.couldNotRun === undefined

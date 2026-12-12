@@ -1,6 +1,6 @@
 // An owner moves, cancels or raises the time budget of a task (see The
 // process in docs/design/tasks-and-process.md). A move and a cancel end the
-// live runs of the task and close its open gate in the same change.
+// live runs of the task and close its open questions and gate in the same change.
 
 import { Effect, Schema } from 'effect'
 import { quoted } from '../definition/words.ts'
@@ -9,6 +9,7 @@ import { InputActor, Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
+import { closeQuestions } from './end-questions.ts'
 import { endLiveRuns } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { closeGate, standingGate } from './gates.ts'
@@ -56,7 +57,7 @@ export const refuseEnded = (context: TaskContext, what: string) =>
     : Effect.void
 
 /**
- * Where a comment goes: `run` when a run of the task is running or
+ * Where a comment goes: `run` when an agent run of the task is running or
  * waiting, which gets it as a steering message, and `thread` otherwise,
  * where the next prompt holds it.
  */
@@ -98,9 +99,9 @@ export const addComment = Effect.fnUntraced(function* (
 })
 
 /**
- * Appends `comment.added` at the level of its writer. Each run of the task
- * that is running or waiting gets a steering message of the kind `comment`
- * that names the event. It gives where the comment went.
+ * Appends `comment.added` at the level of its writer and returns where the
+ * comment went. Each running or waiting agent run gets a steering message
+ * of the kind `comment` that names the event.
  */
 export const postComment = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -115,7 +116,8 @@ export const postComment = Effect.fnUntraced(function* (
     trust,
   })
   const runs = yield* tx.query(
-    `select id from runs where task = $1 and state in ('running', 'waiting')
+    `select id from runs
+      where task = $1 and kind = 'agent' and state in ('running', 'waiting')
       order by id`,
     [task.id],
   )
@@ -203,6 +205,7 @@ export const moveTask = ownerInput(TaskMove, (input) =>
       const unfinished = (yield* needsOf(tx, task.id))
         .filter(({ state }) => state !== 'finished')
         .map(({ id }) => String(id))
+      const questions = yield* closeQuestions(context, input.actor)
       yield* endLiveRuns(context, 'moved')
       const closed = yield* closeGate(context, open, 'moved', input.actor)
       yield* append({
@@ -212,6 +215,7 @@ export const moveTask = ownerInput(TaskMove, (input) =>
           to: target.name,
           ...(unfinished.length === 0 ? {} : { needs: unfinished }),
           ...closed,
+          ...questions,
         },
         actor: input.actor,
       })
@@ -228,7 +232,7 @@ export const moveTask = ownerInput(TaskMove, (input) =>
         verdicts: movedVerdicts(graph, target),
         emptied: decideAll(emptied),
       })
-      yield* walk(context, target)
+      yield* walk(context, { moved: target })
     }),
   ),
 )
@@ -247,13 +251,14 @@ export const cancelTask = ownerInput(TaskCancel, (input) =>
         context,
         yield* readState(context.tx, context.task.id),
       )
+      const questions = yield* closeQuestions(context, input.actor)
       yield* endLiveRuns(context, 'cancelled')
       const closed = yield* closeGate(context, open, 'cancelled', input.actor)
       yield* addComment(context, input)
       yield* context.save({ state: 'cancelled', reason: null })
       yield* context.append({
         type: 'task.cancelled',
-        payload: closed,
+        payload: { ...closed, ...questions },
         actor: input.actor,
       })
       yield* wakeNeeding(context)

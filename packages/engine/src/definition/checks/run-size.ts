@@ -44,7 +44,8 @@ export const runSize: CrossCheck = ({ read }) => {
   // task.created, which `measuredPrompt` holds: for each stage of the
   // process its run.ended or its gate.answered and the most valid results
   // of one run, the tool.call of each open call that the part for earlier
-  // attempts lists, the follow_up.added of each follow-up of the task, and
+  // attempts lists, the follow_up.added of each follow-up of the task,
+  // the memory.recorded of each key of the task, and
   // for each action stage the action.output of each block that the end of
   // the output of a failed result holds. Each is a cursor at its longest,
   // with its quotes and the comma before it. Why no note, comment or
@@ -54,7 +55,8 @@ export const runSize: CrossCheck = ({ read }) => {
     (stages.length * (1 + defaults.run.validResults) +
       actions * defaults.prompt.outputBlocks +
       defaults.prompt.openCalls +
-      defaults.tools.followUps) *
+      defaults.tools.followUps +
+      defaults.tools.memoryKeys) *
     (eventLimits.cursorChars + 3)
   // The payload of an agent run that is given nothing.
   const empty = bytesOf(specOf(noStage, '', noEnvironment))
@@ -146,9 +148,13 @@ export const runSize: CrossCheck = ({ read }) => {
       value: '',
       trust: 'external' as const,
     }))
+    // The measured stage holds the reference of the list and one cursor:
+    // task.created for an agent, the first file for an action.
+    const fileEvents = defaults.tools.paths - (stage.kind === 'run' ? 1 : 0)
     const size =
       fromEnvironment +
       given +
+      fileEvents * (eventLimits.cursorChars + 3) +
       bytesOf(
         specOf(
           stageKeys(stage, ownMs),
@@ -157,6 +163,7 @@ export const runSize: CrossCheck = ({ read }) => {
           identityOf(name),
           worked,
         ),
+        measuredStage,
       ) +
       worked.length * eventLimits.valueBytes
     if (size <= limit) continue
@@ -174,8 +181,8 @@ export const runSize: CrossCheck = ({ read }) => {
 // The bytes of the payload of `run.spec` for a spec. Why `JSON.stringify`:
 // the canonical form writes each string and each number as it does, and the
 // order of the members changes no length.
-const bytesOf = (spec: RunSpec) =>
-  Buffer.byteLength(JSON.stringify(recordOf(spec, measuredPrompt)), 'utf8')
+const bytesOf = (spec: RunSpec, record: PromptRecord = measuredPrompt) =>
+  Buffer.byteLength(JSON.stringify(recordOf(spec, record)), 'utf8')
 
 // The prompt of an agent run as the check counts it: its size with as many
 // digits as one stored content has, and the cursor of `task.created` at its
@@ -184,6 +191,8 @@ const measuredPrompt: PromptRecord = {
   reference: { digest: '0'.repeat(64), size: defaults.content.bytes },
   events: [`e${'0'.repeat(eventLimits.cursorChars - 10)}.00000000`],
 }
+
+const measuredStage = { ...measuredPrompt, files: measuredPrompt.reference }
 
 // Bytes in whole KB, rounded up, so a size above a limit never reads as the
 // limit.

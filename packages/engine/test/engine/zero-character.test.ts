@@ -16,6 +16,7 @@ import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
+import { pauseAttempt } from '../../src/runs/pause.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
@@ -526,6 +527,10 @@ describe('a zero character in text that enters the engine', () => {
             ['append', appendEvents({ ...of, key: 'k', events: [] })],
             ['heartbeat', heartbeat({ attempts: [{ ...of, activeMs: 1 }] })],
             ['give back', giveBack({ ...of, activeMs: 1 })],
+            [
+              'pause',
+              pauseAttempt({ ...of, activeMs: 1, reason: 'warm_period' }),
+            ],
             ['confirm', confirmOver({ ...of, activeMs: 1 })],
             ['end', report(of, { state: 'succeeded' })],
             ['tool', call(of, 'get_task', {})],
@@ -579,6 +584,10 @@ describe('a zero character in text that enters the engine', () => {
             }),
           ],
           ['give back', giveBack({ ...of, activeMs: 1 })],
+          [
+            'pause',
+            pauseAttempt({ ...of, activeMs: 1, reason: 'warm_period' }),
+          ],
           ['confirm', confirmOver({ ...of, activeMs: 1 })],
           ['end', report(of, { state: 'succeeded' })],
         ] as const
@@ -665,7 +674,7 @@ describe('a zero character in text that enters the engine', () => {
   )
 
   it.effect(
-    'refuses a claim, a batch and a tool call of a runner by the input that holds it',
+    'refuses a claim, a batch, a tool call and an end by the input that holds it',
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -735,6 +744,17 @@ describe('a zero character in text that enters the engine', () => {
             ),
             { _tag: 'RunnerInputError', input: 'file' },
           )
+          for (const file of [
+            { path: zero, fault: 'missing' } as const,
+            { path: 'out/a', digest: zero, size: 1 },
+          ]) {
+            assert.deepInclude(
+              yield* refusalOf(
+                report(of, { state: 'succeeded', files: [file] }),
+              ),
+              { _tag: 'RunnerInputError', input: 'outcome' },
+            )
+          }
           assert.strictEqual(yield* countOf(task), before)
 
           // A runner of that name holds nothing, so nothing ends.

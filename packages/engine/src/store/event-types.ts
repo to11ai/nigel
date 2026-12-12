@@ -143,6 +143,13 @@ const questionNumber = Schema.Int.check(
     'The number of the question within its task, counted from 1 over all its runs.',
 })
 
+const closedQuestions = Schema.Array(questionNumber)
+  .check(Schema.isMinLength(1))
+  .annotate({
+    description:
+      'The numbers of the questions that the change closed, in order. Left out when it closed none.',
+  })
+
 const asOwner = Schema.optionalKey(
   Schema.Literal(true).annotate({
     description:
@@ -234,9 +241,22 @@ export type Usage = typeof Usage.Type
 // Names of secrets, sorted. A secret is named and never given a value.
 const secretNames = Schema.Array(Schema.String)
 
+const specEvents = Schema.Array(
+  Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
+).annotate({
+  description:
+    'The cursors of the events of the prompt and the files, in the order of the thread.',
+})
+
 // What `run.spec` holds for every kind of run. The names and the trust
 // levels of the variables are structure, and their values are content.
 const runSpecCommon = {
+  files: Schema.optionalKey(
+    ContentReference.annotate({
+      description:
+        'The list of task files as salted stored content, omitted when empty.',
+    }),
+  ),
   environment: Schema.Struct({
     name: Schema.String.annotate({ description: 'The environment.' }),
     provider: Schema.String.annotate({
@@ -312,7 +332,15 @@ const streamChain = {
   ),
 }
 
-// The title of an artifact. A link can have one, and a document has one.
+// What the runner can find at a path that a stage declares.
+export const fileFaults = [
+  'missing',
+  'not_regular',
+  'too_large',
+  'secret',
+] as const
+
+// The title of an artifact. A link or file can have one, and a document has one.
 const artifactTitle = Schema.String.annotate({
   description: 'The title of the artifact.',
 })
@@ -792,7 +820,7 @@ export const eventTypes = {
       }),
       runs: Schema.Array(runId).annotate({
         description:
-          'The runs that read the content: each run whose prompt held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted.',
+          'The runs that read the content: each run whose prompt or file list held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted.',
       }),
     }),
     content: ['reason'],
@@ -836,8 +864,9 @@ export const eventTypes = {
     v: 1,
     payload: Schema.Struct({
       number: questionNumber,
-      reason: Schema.Literals(['person']).annotate({
-        description: 'Why the question was skipped: a person skipped it.',
+      reason: Schema.Literals(['person', 'result', 'run_ended']).annotate({
+        description:
+          'A person skipped the question, the agent handed in a valid result, or the run ended.',
       }),
       as_owner: asOwner,
     }),
@@ -863,6 +892,12 @@ export const eventTypes = {
       text: Schema.String.annotate({
         description: 'The new instruction of the owner.',
       }),
+      result_dropped: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'A redirected run dropped the result that it kept. Left out when none kept one.',
+        }),
+      ),
     }),
     content: ['text'],
     endsAttempt: false,
@@ -976,9 +1011,14 @@ export const eventTypes = {
         description:
           'Why the attempt ended: its deadline passed without a heartbeat, or its runner is known to be gone.',
       }),
-      outcome: Schema.Literals(['queued', 'failed', 'succeeded']).annotate({
+      outcome: Schema.Literals([
+        'queued',
+        'failed',
+        'succeeded',
+        'paused',
+      ]).annotate({
         description:
-          'What became of the run: queued again for a next attempt, failed, or succeeded with the result that the agent kept. The run.ended after a run that failed or succeeded says the reason or holds the result.',
+          'What became of the run: queued again for a next attempt, failed, succeeded with the result that the agent kept, or paused because the attempt waited for answers. A paused run whose questions are all closed is queued again at once. The run.ended after a run that failed or succeeded says the reason or holds the result.',
       }),
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description:
@@ -1006,6 +1046,27 @@ export const eventTypes = {
     }),
     content: [],
     endsAttempt: false,
+  }),
+  'run.paused': eventType({
+    class: 'process',
+    v: 1,
+    // The event names the attempt.
+    payload: Schema.Struct({
+      runner: Schema.String.check(Schema.isMinLength(1)).annotate({
+        description: 'The id of the runner that held the attempt.',
+      }),
+      reason: Schema.Literals(['warm_period', 'place', 'released']).annotate({
+        description:
+          'Why the attempt that waited for answers ended: its warm period ended, a claimed run needed its place on the runner, or its runner gave it back.',
+      }),
+      active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: 'The active time of the attempt in milliseconds.',
+      }),
+      usage: Usage,
+      ...streamChain,
+    }),
+    content: [],
+    endsAttempt: true,
   }),
   'run.queued': eventType({
     class: 'process',
@@ -1036,12 +1097,6 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
-      result_dropped: Schema.optionalKey(
-        Schema.Literal(true).annotate({
-          description:
-            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
-        }),
-      ),
       usage: Usage,
       ...streamChain,
     }),
@@ -1068,12 +1123,6 @@ export const eventTypes = {
       active_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
         description: 'The active time of the attempt in milliseconds.',
       }),
-      result_dropped: Schema.optionalKey(
-        Schema.Literal(true).annotate({
-          description:
-            'The run dropped the result that it kept, because a redirect had not reached the agent. Left out otherwise.',
-        }),
-      ),
       usage: Usage,
       ...streamChain,
     }),
@@ -1116,12 +1165,7 @@ export const eventTypes = {
           description:
             'The prompt that the engine built, as a reference to stored content with a salt of its own.',
         }),
-        events: Schema.Array(
-          Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
-        ).annotate({
-          description:
-            'The cursors of the events whose text the prompt holds, in the order of the thread.',
-        }),
+        events: specEvents,
         // The text of the instructions and of the skills stays in the
         // definition snapshot of the task, so the digests are structure.
         instructions: hash.annotate({
@@ -1148,6 +1192,7 @@ export const eventTypes = {
       }),
       Schema.Struct({
         kind: Schema.Literal('action'),
+        events: Schema.optionalKey(specEvents),
         command: Schema.String.annotate({
           description: 'The command of the action, as the stage names it.',
         }),
@@ -1169,6 +1214,7 @@ export const eventTypes = {
       }),
     ]),
     content: ['values'],
+    references: ['files'],
     endsAttempt: false,
   }),
   'run.started': eventType({
@@ -1308,7 +1354,10 @@ export const eventTypes = {
   'task.cancelled': eventType({
     class: 'process',
     v: 1,
-    payload: Schema.Struct({ gates: Schema.optionalKey(closedGates) }),
+    payload: Schema.Struct({
+      gates: Schema.optionalKey(closedGates),
+      questions: Schema.optionalKey(closedQuestions),
+    }),
     content: [],
     endsAttempt: false,
   }),
@@ -1375,6 +1424,7 @@ export const eventTypes = {
         }),
       ),
       gates: Schema.optionalKey(closedGates),
+      questions: Schema.optionalKey(closedQuestions),
     }),
     content: [],
     endsAttempt: false,
@@ -1385,7 +1435,7 @@ export const eventTypes = {
     payload: Schema.Struct({
       reason: Schema.String.check(
         Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+          /^(?:not_passed|stopped|max_visits|expression_error|file_fault|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
         ),
       ).annotate({
         description:
@@ -1395,6 +1445,31 @@ export const eventTypes = {
         stageName.annotate({ description: 'The stage that the reason is at.' }),
       ),
       rounds: Schema.optionalKey(rounds),
+      files: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            fault: Schema.Literals([
+              ...fileFaults,
+              'unreported',
+              'paths',
+              'task_size',
+            ]).annotate({
+              description:
+                'What the runner found, a missing report, or the task limit exceeded.',
+            }),
+            paths: Schema.Array(Schema.String)
+              .check(Schema.isMinLength(1))
+              .annotate({
+                description: 'The paths with this fault, in declaration order.',
+              }),
+          }),
+        )
+          .check(Schema.isMinLength(1))
+          .annotate({
+            description:
+              'The declared files the stage could not keep, grouped by fault, with file_fault.',
+          }),
+      ),
       subject: Schema.optionalKey(
         Schema.Struct({
           ...subjectReference,
@@ -1405,7 +1480,7 @@ export const eventTypes = {
         }),
       ),
     }),
-    content: [],
+    content: ['files'],
     endsAttempt: false,
   }),
   'task.retried': eventType({

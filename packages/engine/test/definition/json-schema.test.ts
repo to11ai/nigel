@@ -138,7 +138,7 @@ describe('the published JSON Schemas', () => {
     )
   })
 
-  test('an artifact of an agent stage is a link or a document, each with its keys', () => {
+  test('an artifact of an agent stage is a link, a document or a file, each with its keys', () => {
     const project = publishedSchemas.project
     const stage = resolved(
       project,
@@ -152,10 +152,15 @@ describe('the published JSON Schemas', () => {
       '/properties/artifacts/items',
     )
     expect(
-      kindsOf(project, resolved(project, artifacts), ['url', 'document']),
+      kindsOf(project, resolved(project, artifacts), [
+        'url',
+        'document',
+        'file',
+      ]),
     ).toEqual({
       url: ['title', 'url'],
       document: ['document', 'title'],
+      file: ['file', 'title'],
     })
   })
 })
