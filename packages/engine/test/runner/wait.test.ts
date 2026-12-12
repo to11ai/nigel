@@ -357,6 +357,119 @@ it.effect.each([false, true])(
     ),
 )
 
+it.effect.each([true, false])(
+  'a redirect reports surviving work and lets it restart the session (list: %s)',
+  (backgroundList) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        const background = backgroundList ? ['build auth-value', 'test'] : []
+        const { sessions, sandboxes } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background, after: 5000 },
+                  { type: 'say', text: 'Built.' },
+                  { type: 'wait', duration: 700 },
+                  submit,
+                ]
+              : [{ type: 'idle', background }],
+          { backgroundList },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change direction.',
+        })
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5700)
+        assert.lengthOf(sessions, 1)
+        assert.strictEqual(sessions[0]?.interrupts, 0)
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        const events = yield* eventsOf(id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'steering.delivered'),
+          1,
+        )
+        assert.deepEqual(
+          events
+            .filter((e) => e.type === 'harness.notice')
+            .map((e) => e.payload),
+          [
+            {
+              text: backgroundList
+                ? 'Still running after the redirect: build ***, test.'
+                : 'The harness cannot list what is still running after the redirect.',
+            },
+          ],
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'a repeated idle snapshot cannot postpone the reminder of a second cycle',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: '2 minutes' },
+                  { type: 'say', text: 'Checking.' },
+                  {
+                    type: 'usage',
+                    tokens: [{ model: 'm', kind: 'in', count: 4 }],
+                  },
+                  { type: 'idle', background: ['build'] },
+                ]
+              : [submit],
+          {
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.flatMap(session.events, (event) =>
+                    event.type === 'turn_end' && event.unprompted
+                      ? Stream.concat(
+                          Stream.succeed(event),
+                          Stream.fromEffect(
+                            Effect.as(Effect.sleep('5 minutes'), event),
+                          ),
+                        )
+                      : Stream.succeed(event),
+                  ),
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('11 minutes')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* TestClock.adjust('1 minute')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        const types = (yield* eventsOf(id)).map((e) => e.type)
+        assert.lengthOf(
+          types.filter((type) => type === 'usage'),
+          1,
+        )
+        assert.lengthOf(
+          types.filter((type) => type === 'harness.notice'),
+          1,
+        )
+        assert.notInclude(types, 'steering.delivered')
+      }),
+    ),
+)
+
 it.effect('a blocked batch cannot hide the end of a redirected turn', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -1852,7 +1965,7 @@ it.effect.each([false, true])(
                   ask,
                   { type: 'idle', background: ['build'], after: 2000 },
                   { type: 'say', text: 'Restarted.' },
-                  { type: 'hang' },
+                  { type: 'hang', background: ['test'] },
                 ]
               : [{ type: 'wait', duration: 5000 }, submit],
           { injectMidTurn: true, ackDelay: 2500 },
@@ -1873,6 +1986,16 @@ it.effect.each([false, true])(
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5000)
         assert.lengthOf(sessions, 1)
         assert.strictEqual(sessions[0]?.interrupts, restart ? 1 : 0)
+        assert.deepEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'harness.notice')
+            .map((e) => e.payload),
+          [
+            {
+              text: `Still running after the redirect: ${restart ? 'test' : 'build'}.`,
+            },
+          ],
+        )
         const redirect = beats
           .flatMap((b) => b.steering)
           .find((m) => m.kind === 'redirect')

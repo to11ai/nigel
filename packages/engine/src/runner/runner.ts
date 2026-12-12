@@ -503,6 +503,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let receiptFault = Deferred.makeUnsafe<'not_delivered', HarnessError>()
       let receivedAt: number | undefined
       let delivered = 0
+      let lastIdle: Extract<HarnessEvent, { type: 'turn_end' }> | undefined
       let stopReminder: Effect.Effect<void> = Effect.void
       let prompted = false
       const working = () => {
@@ -558,6 +559,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                     Effect.interrupt,
                   )
                 const now = time.currentTimeMillisUnsafe()
+                lastIdle = undefined
                 resume(now)
                 clock.sent(now)
                 working()
@@ -861,6 +863,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const last = messages[count - 1]
           if (!last) continue
           if (last.kind === 'redirect') {
+            if (
+              lastIdle &&
+              (lastIdle.background.length ||
+                !adapter.capabilities.backgroundList)
+            ) {
+              MutableList.appendAll(
+                pending,
+                harnessNotice(
+                  masker,
+                  adapter.capabilities.backgroundList
+                    ? `Still running after the redirect: ${lastIdle.background.join(', ')}.`
+                    : 'The harness cannot list what is still running after the redirect.',
+                ),
+              )
+            }
             kept = false
             resultUntil = Infinity
             reminder = undefined
@@ -951,6 +968,24 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
+          if (event.type === 'turn_end') {
+            const previous = lastIdle
+            lastIdle = event
+            // A send can still be waiting for insertion when idle repeats.
+            if (
+              previous?.delivered === event.delivered &&
+              previous.reason === event.reason
+            ) {
+              // An empty list can release the reminder, but ends no new turn.
+              if (
+                idleUntil !== undefined &&
+                adapter.capabilities.backgroundList &&
+                !event.background.length
+              )
+                idleUntil = time.currentTimeMillisUnsafe()
+              return true
+            }
+          } else if (resumesWork(event)) lastIdle = undefined
           if (interrupting() && event.type === 'turn_end') {
             reason = 'budget_time'
             return false
