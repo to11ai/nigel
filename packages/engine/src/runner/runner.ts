@@ -913,7 +913,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             }
           }
           refusedComment = false
-          const receipt = Effect.raceFirst(
+          const initial = Effect.raceFirst(
             Effect.map(sending, (way) => {
               // Record acceptance before the race interrupts its timer.
               if (way === 'not_delivered') {
@@ -939,6 +939,20 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   ),
             ),
           )
+          const receipt = Effect.gen(function* () {
+            const result = yield* initial
+            if (result !== 'withdraw') return result
+            // Withdrawal requests cancellation. The original key still owns
+            // the decision, and retrieval is part of the pending send.
+            const answer = yield* Effect.timeoutOption(
+              sending,
+              defaults.runner.reminderMs,
+            )
+            if (Option.isNone(answer)) return 'missing' as const
+            if (answer.value === 'not_delivered') return 'withdrawn' as const
+            confirm(answer.value)
+            return answer.value
+          })
           let way: Effect.Success<typeof receipt>
           if (last.kind === 'comment' && !first) {
             // Race only the join. Cancelling the send would withdraw a comment
@@ -952,7 +966,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
             if (
               result === 'redirect' ||
-              (result === 'not_delivered' &&
+              ((result === 'not_delivered' || result === 'missing') &&
                 held.steering.at(-1)?.kind === 'redirect')
             ) {
               resolvingComment = true
@@ -976,30 +990,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 return { state: 'giveBack' } as const
               resolvingComment = false
               yield* clock.drained.await
-              way = settled.value
-              if (way === 'not_delivered') {
-                refusedComment = false
-                held.sent = priorId
-                held.steering.unshift(...batch)
-                delivery.startsTurn = false
-              }
+              way =
+                settled.value === 'not_delivered' ? 'withdrawn' : settled.value
             } else way = result
           } else way = yield* receipt
           if (way === 'missing' && !expired) return failed('could_not_run')
-          if (way === 'withdraw') {
-            // The older turn end cannot prove withdrawal. Repeating the same
-            // key retrieves the receipt even if insertion won the race.
-            const receipt = yield* Effect.timeoutOption(
-              sending,
-              defaults.runner.reminderMs,
-            )
-            if (Option.isNone(receipt)) {
-              if (!expired) return failed('could_not_run')
-            } else if (receipt.value === 'not_delivered') {
-              expected = previous
-              held.sent = priorId
-              held.steering.unshift(...batch)
-            } else confirm(receipt.value)
+          if (way === 'withdrawn') {
+            refusedComment = false
+            expected = previous
+            held.sent = priorId
+            held.steering.unshift(...batch)
           }
           if (way === 'not_delivered' && delivery.startsTurn && !expired)
             return failed('could_not_run')

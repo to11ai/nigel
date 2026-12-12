@@ -794,6 +794,58 @@ it.effect(
     ),
 )
 
+it.effect('a redirect bounds retrieval of a withdrawn comment receipt', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const { sessions, beats } = yield* runWithFakes(
+        [{ type: 'wait', duration: 3000 }, ask],
+        {
+          injectMidTurn: true,
+          harness: {
+            delivery: (_, text) =>
+              text.endsWith('Pending.') ? { insert } : {},
+          },
+          adapter: (base) => ({
+            ...base,
+            start: (spec) =>
+              Effect.map(base.start(spec), (session) => ({
+                ...session,
+                send: (text, key) =>
+                  Effect.tap(session.send(text, key), (way) =>
+                    way === 'not_delivered' ? Effect.never : Effect.void,
+                  ),
+              })),
+          }),
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* comment(id, 'Pending.')
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 3)
+      assert.strictEqual(
+        sessions[0]?.attempts[1]?.key,
+        sessions[0]?.attempts[2]?.key,
+      )
+      yield* redirectTask({
+        task: id,
+        actor: alice,
+        writer: 'person',
+        text: 'Change.',
+      })
+      yield* untilTask(id, () =>
+        beats.some((b) => b.steering.some((m) => m.kind === 'redirect')),
+      )
+      yield* TestClock.adjust(15100)
+      assert.isTrue(sessions[0]?.ended)
+      yield* untilTask(id, () => sessions.length === 2)
+      assert.isEmpty(
+        (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
+      )
+    }),
+  ),
+)
+
 it.effect(
   'an accepted comment with a late receipt is not repeated with answers',
   () =>
