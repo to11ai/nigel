@@ -165,6 +165,7 @@ interface Held {
   sent: number
   redirects: Set<number>
   confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
+  confirming?: Deferred.Deferred<void>
 }
 
 const beat = ({ run, attempt, ready, idle, stopped }: Held, now: number) => ({
@@ -630,7 +631,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           return way
         })
       const prompt = spec.prompt + skillsSection(paths)
-      const promptFault = yield* Deferred.make<never, HarnessError>()
+      const promptEnded = yield* Deferred.make<void>()
       let expected = 0
       let reason: FailureReason | undefined
       const warmMs =
@@ -733,15 +734,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (kept && !redirect) continue
           if (first) {
             clock.sent(time.currentTimeMillisUnsafe())
-            // A plain prompt needs no steering receipt. Its turn can end first.
+            // Only a plain prompt can release the next send on a turn end
+            // alone. A steering receipt must also tell us how it arrived.
             if (!messages.length) {
               expected = 1
-              yield* Effect.forkChild(
-                Effect.catchCause(send(prompt), (cause) =>
-                  Deferred.failCause(promptFault, cause),
-                ),
-                { startImmediately: true },
+              const way = yield* Effect.raceFirst(
+                send(prompt),
+                Deferred.await(promptEnded),
               )
+              if (way === 'not_delivered') return failed('could_not_run')
               continue
             }
           }
@@ -938,6 +939,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (event.type === 'turn_end') {
             clock.idle()
             delivered = event.delivered
+            if (delivered > 0) Deferred.doneUnsafe(promptEnded, Effect.void)
             if (typeof reminder === 'number' && event.delivered >= reminder) {
               yield* recordReminder(reminder)
               yield* stopReminder
@@ -1168,9 +1170,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       // A pending receipt says nothing about the end of a turn we interrupted.
       return yield* Effect.raceAllFirst([
-        Effect.flatMap(
-          Effect.raceAllFirst([stop, Deferred.await(promptFault), steer]),
-          (outcome) => (outcome ? Effect.succeed(outcome) : Effect.never),
+        Effect.flatMap(Effect.raceFirst(stop, steer), (outcome) =>
+          outcome ? Effect.succeed(outcome) : Effect.never,
         ),
         runTurn,
         expiry,
@@ -1315,11 +1316,26 @@ export const startRunner = Effect.fn('startRunner')(function* (
     if (!held.size) return
     const now = yield* Clock.currentTimeMillis
     const sent = Array.from(held)
-    const attempts = sent.map((one) => ({
-      ...beat(one, now),
-      confirmed: one.confirmed.slice(),
-    }))
-    const replies = yield* api.heartbeat({ attempts })
+    const done = Deferred.makeUnsafe<void>()
+    const attempts = sent.map((one) => {
+      // A stopped attempt owns its last confirmations but still needs renewals.
+      const confirmed = one.stopped === undefined ? one.confirmed.slice() : []
+      if (confirmed.length) one.confirming = done
+      return { ...beat(one, now), confirmed }
+    })
+    const replies = yield* api.heartbeat({ attempts }).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          for (const [index, one] of sent.entries()) {
+            if (one.confirming !== done) continue
+            if (exit._tag === 'Success')
+              one.confirmed.splice(0, attempts[index]?.confirmed.length ?? 0)
+            delete one.confirming
+          }
+          Deferred.doneUnsafe(done, Effect.void)
+        }),
+      ),
+    )
     for (const reply of replies) {
       const index = sent.findIndex(
         (h) => h.run === reply.run && h.attempt === reply.attempt,
@@ -1328,7 +1344,6 @@ export const startRunner = Effect.fn('startRunner')(function* (
       if (!one) continue
       if (!reply.alive) yield* Deferred.succeed(one.ended, undefined)
       else {
-        one.confirmed.splice(0, attempts[index]?.confirmed.length ?? 0)
         one.steering = []
         for (const message of reply.steering) {
           if (
@@ -1448,6 +1463,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
         }
       }
       // A short turn can end before the next scheduled heartbeat.
+      if (outcome && one.confirming) yield* Deferred.await(one.confirming)
       if (outcome && one.confirmed.length) {
         const [reply] = yield* api.heartbeat({
           attempts: [{ ...report, confirmed: one.confirmed.slice() }],
