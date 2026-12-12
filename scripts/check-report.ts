@@ -67,17 +67,20 @@ function diagnosis(task: Task, log: string) {
       observed: ts[5],
     }
   const failure =
-    detail.match(/^FAIL .+(?:\n\w*Error: .+)?/m)?.[0].replace('\n', ': ') ??
-    lines.find((line) => /^(✖ |× |AssertionError|Error:)/.test(line))
-  const file = detail.match(
-    /^(?:FAIL\s+(?:\|[^|]+\|\s+)?|test at )([\w./-]+\.test\.ts(?::\d+:\d+)?)/m,
-  )?.[1]
+    detail.match(/^FAIL .+(?:\n\w*Error: .+)?/m)?.[0] ??
+    detail.match(/^[✖×] .+(?:\n\w*Error: .+)?/m)?.[0] ??
+    lines.find((line) => /^\w*Error:/.test(line))
+  const file =
+    failure?.match(/^FAIL .*?([\w./-]+\.test\.ts)/)?.[1] ??
+    detail.match(/^(?:test at |❯ ).*?([\w./-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]
   return {
     location: file
       ? [task.directory, file].filter(Boolean).join('/')
       : task.directory || null,
     rule: task.taskId,
-    observed: failure ?? `${task.taskId} exited ${task.execution?.exitCode}`,
+    observed:
+      failure?.replace('\n', ': ') ??
+      `${task.taskId} exited ${task.execution?.exitCode}`,
   }
 }
 
@@ -112,8 +115,8 @@ async function check() {
   )
   let reported = false
   for (const input of [child.stdout, child.stderr]) {
-    input.on('data', (chunk) => writeFileSync(fd, chunk))
     createInterface({ input }).on('line', (line) => {
+      writeFileSync(fd, `${line}\n`)
       if (reported) return
       const message = compact(line)
       if (

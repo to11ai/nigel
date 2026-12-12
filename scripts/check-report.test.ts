@@ -160,6 +160,23 @@ test('an interrupted task cannot pass or count as a rule violation', (t) => {
   assert.equal(JSON.parse(result.stdout).status, 'incomplete', result.stdout)
 })
 
+test('the log keeps partial lines on different streams separate', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `process.stdout.write('partial output')
+process.stderr.write('partial diagnostic')`,
+  )
+  const row = JSON.parse(run('--json').stdout)
+  const log = readFileSync(join(cwd, row.evidence), 'utf8')
+  assert.match(log, /^partial output$/m)
+  assert.match(log, /^partial diagnostic$/m)
+})
+
 test('a broken Turbo configuration reports an infrastructure error', (t) => {
   const { cwd, run } = checkout(t)
   writeFileSync(join(cwd, 'turbo.json'), '{')
@@ -186,4 +203,19 @@ process.exitCode = 1`,
   assert.match(row.observed, /keeps the original result/)
   assert.match(row.observed, /expected 3 to equal 4/)
   assert.match(run().stdout, /expected 3 to equal 4/)
+})
+
+test('minimal Vitest output keeps the failing file, test and assertion without a FAIL heading', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `console.log('❯ |pure| test/sample.test.ts (1 test | 1 failed) 8ms')
+console.log('  × keeps the original result 7ms')
+console.error('AssertionError: expected 3 to deeply equal 4')
+process.exitCode = 1`,
+  )
+  const row = JSON.parse(run('--json').stdout)
+  assert.equal(row.location, 'test/sample.test.ts')
+  assert.match(row.observed, /keeps the original result/)
+  assert.match(row.observed, /expected 3 to deeply equal 4/)
 })
