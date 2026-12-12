@@ -1256,8 +1256,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
-    if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
-    if ('state' in result && result.state === 'redirectFailed') {
+    if (closeBeforeDrain || forced) {
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* finishOutput
+    } else if ('state' in result && result.state === 'redirectFailed') {
       // Send held events first, but do not wait for a receipt to end the turn.
       const sending = yield* Effect.forkChild(finishOutput, {
         startImmediately: true,
@@ -1323,15 +1325,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     yield* notice('The agent worked on after its result and was stopped.')
   const forcedEnd =
     'The turn did not end after the interrupt. The runner ended the harness process.'
+  const budgetExpired = expired === 'limit' && !afterResult
   if (outcome.state === 'redirectFailed') {
     const reason = outcome.interrupted
       ? forcedEnd
       : 'The harness cannot be interrupted.'
-    yield* notice(`${reason} The run starts again with the redirect.`)
+    yield* notice(
+      budgetExpired
+        ? reason
+        : `${reason} The run starts again with the redirect.`,
+    )
   } else if (forced) yield* notice(forcedEnd)
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
-  if (outcome.state === 'redirectFailed') return 'giveBack' as const
+  if (outcome.state === 'redirectFailed')
+    return budgetExpired ? failed('budget_time') : ('giveBack' as const)
   if (kept) return { state: 'succeeded' } as const
   if (expired === 'stop' && forced) return failed('interrupt_timeout')
   if (expired === 'stop' || outcome.state === 'giveBack')

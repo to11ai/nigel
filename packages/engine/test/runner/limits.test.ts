@@ -5,6 +5,7 @@ import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import type { Step } from '../../src/harness/fake.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
@@ -51,6 +52,35 @@ const submit = (plan: string) =>
     name: 'submit_result',
     args: { result: { plan } },
   }) as const
+
+it.effect('a limit during a stuck redirect prevents a give-back', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run, end } = yield* plan()
+      const { sessions } = yield* runWithFakes([
+        submit('old'),
+        { type: 'stuck' },
+      ])
+      yield* untilTask(id, (t) => !!t.runs[run]?.result)
+      yield* redirectTask({
+        task: id,
+        writer: 'person',
+        actor: alice,
+        text: 'Change direction.',
+      })
+      yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+      yield* TestClock.adjust(16_000)
+      const task = yield* end
+      assert.strictEqual(task.reason, 'run_failed:budget_time')
+      assert.strictEqual(task.runs[run]?.giveBacks, 0)
+      const notices = (yield* eventsOf(id)).filter(
+        (e) => e.type === 'harness.notice',
+      )
+      assert.match(JSON.stringify(notices), /did not end after the interrupt/)
+      assert.notMatch(JSON.stringify(notices), /starts again/)
+    }),
+  ),
+)
 
 it.effect(
   'the budget spans both turns but excludes the wait for an answer',
