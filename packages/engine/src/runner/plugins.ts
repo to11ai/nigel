@@ -2,6 +2,7 @@ import {
   Context,
   Deferred,
   Effect,
+  type Exit,
   Fiber,
   Layer,
   Option,
@@ -107,27 +108,54 @@ export class HarnessAdapters extends Context.Service<
 
 type Managed<A> = A & { readonly cleanedUp: Effect.Effect<boolean> }
 
+const closeWithinLimit = Effect.fnUntraced(function* (
+  scope: Scope.Closeable,
+  exit: Exit.Exit<unknown, unknown>,
+) {
+  // Why detach: a scope close cannot be interrupted. Limit only the wait for it.
+  const closing = yield* Effect.forkDetach(Scope.close(scope, exit))
+  return yield* Effect.timeoutOption(
+    Effect.interruptible(Fiber.await(closing)),
+    defaults.plugins.cleanupMs,
+  )
+})
+
 function trackProcesses(
   sandbox: Sandbox,
   processes: Scope.Scope,
   plugin: Scope.Scope,
+  owner: Scope.Scope,
+  done: Deferred.Deferred<boolean>,
 ): Sandbox {
   return {
     ...sandbox,
     spawn: Effect.fnUntraced(function* (command, options) {
-      const child = yield* Scope.fork(processes)
+      const child = yield* Scope.make()
+      // Why share the wait: a second Scope.close returns before the first finishes.
+      const first = yield* Deferred.make<Exit.Exit<unknown, unknown>>()
+      const stop = yield* Effect.cached(
+        Effect.gen(function* () {
+          const result = yield* closeWithinLimit(
+            child,
+            yield* Deferred.await(first),
+          )
+          if (Option.isSome(result)) yield* result.value
+          else yield* Deferred.succeed(done, false)
+        }),
+      )
+      const close = (exit: Exit.Exit<unknown, unknown>) =>
+        Effect.andThen(Deferred.succeed(first, exit), stop)
+      yield* Scope.addFinalizerExit(processes, close)
+      // Only an independent spawn scope can end a process before plug-in cleanup.
+      const caller = yield* Effect.scope
+      if (caller !== plugin && caller !== owner)
+        yield* Scope.addFinalizerExit(caller, close)
       if (child.state._tag === 'Closed')
         return yield* new SandboxError({
           reason: 'ended',
           message: 'Process owner has ended.',
           cause: undefined,
         })
-      // Only an independent spawn scope can end a process before plug-in cleanup.
-      const caller = yield* Effect.scope
-      if (caller !== plugin)
-        yield* Scope.addFinalizerExit(caller, (exit) =>
-          Scope.close(child, exit),
-        )
       return yield* Scope.provide(child)(sandbox.spawn(command, options))
     }),
   }
@@ -138,23 +166,24 @@ const managed = Effect.fnUntraced(function* <A, E>(
     track: (sandbox: Sandbox) => Sandbox,
   ) => Effect.Effect<A, E, Scope.Scope>,
 ) {
+  const owner = yield* Effect.scope
   const plugin = yield* Scope.make()
   const processes = yield* Scope.make('parallel')
   const done = yield* Deferred.make<boolean>()
   yield* Effect.addFinalizer((exit) =>
     Effect.gen(function* () {
-      // Why detach: a scope close cannot be interrupted. Limit only the wait for it.
-      const closing = yield* Effect.forkDetach(Scope.close(plugin, exit))
-      const result = yield* Effect.timeoutOption(
-        Effect.interruptible(Fiber.await(closing)),
-        defaults.plugins.cleanupMs,
+      const cleanup = yield* closeWithinLimit(plugin, exit)
+      const stopped = yield* closeWithinLimit(processes, exit)
+      yield* Deferred.succeed(
+        done,
+        Option.isSome(cleanup) && Option.isSome(stopped),
       )
-      yield* Deferred.succeed(done, Option.isSome(result))
-      if (Option.isSome(result)) yield* result.value
-    }).pipe(Effect.ensuring(Scope.close(processes, exit))),
+      if (Option.isSome(cleanup)) yield* cleanup.value
+      if (Option.isSome(stopped)) yield* stopped.value
+    }),
   )
   const resource = yield* Scope.provide(plugin)(
-    open((sandbox) => trackProcesses(sandbox, processes, plugin)),
+    open((sandbox) => trackProcesses(sandbox, processes, plugin, owner, done)),
   )
   return { ...resource, cleanedUp: Deferred.await(done) }
 })

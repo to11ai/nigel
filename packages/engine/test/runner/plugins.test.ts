@@ -186,3 +186,62 @@ it.effect(
       yield* sandbox.spawn(['later'], { env: {} })
     }),
 )
+
+for (const separate of [false, true]) {
+  it.effect(
+    separate
+      ? 'an owner closing during a stalled spawn close waits for the same stop'
+      : 'bounds the wait for a stalled process after the provider times out',
+    () =>
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>()
+        const stopping = yield* Deferred.make<void>()
+        const fake = yield* fakeSandboxProvider({
+          name: 'slow',
+          cleanup: separate ? Effect.void : Effect.never,
+        })
+        const providers = yield* SandboxProviders.fromList([
+          {
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: Effect.fnUntraced(function* (command, options) {
+                  yield* Effect.addFinalizer(() =>
+                    Effect.andThen(
+                      Deferred.succeed(stopping, undefined),
+                      Deferred.await(release),
+                    ),
+                  )
+                  return yield* sandbox.spawn(command, options)
+                }),
+              })),
+          },
+        ])
+        const scope = yield* Scope.make()
+        const slow = yield* providers.get('slow')
+        const sandbox = yield* Scope.provide(scope)(slow.create({ id: 'one' }))
+        const spawnScope = separate ? yield* Scope.make() : scope
+        yield* Scope.provide(spawnScope)(sandbox.spawn(['slow'], { env: {} }))
+        const closing = yield* Effect.forkChild(
+          Scope.close(spawnScope, Exit.void),
+        )
+        if (!separate) yield* TestClock.adjust(15_000)
+        yield* Deferred.await(stopping)
+        const ownerClosing = separate
+          ? yield* Effect.forkChild(Scope.close(scope, Exit.void))
+          : closing
+        yield* TestClock.adjust(14_999)
+        const early = ownerClosing.pollUnsafe()
+        assert.isUndefined(closing.pollUnsafe())
+        yield* TestClock.adjust(1)
+        const result = closing.pollUnsafe()
+        yield* Deferred.succeed(release, undefined)
+        assert.isUndefined(early)
+        assert.isDefined(result)
+        yield* Fiber.join(closing)
+        yield* Fiber.join(ownerClosing)
+        assert.isFalse(yield* sandbox.cleanedUp)
+      }),
+  )
+}
