@@ -27,6 +27,29 @@
     "capabilities": {
       "type": "object",
       "properties": {
+        "files": {
+          "type": "string",
+          "enum": [
+            "none",
+            "read",
+            "write"
+          ],
+          "description": "File access: none, read (including listing and search) or write (including read)."
+        },
+        "shell": {
+          "type": "boolean",
+          "description": "Whether the agent may use a shell, as a boolean."
+        },
+        "web": {
+          "type": "string",
+          "enum": [
+            "none",
+            "search",
+            "fetch",
+            "both"
+          ],
+          "description": "Web access: none, search, fetch or both."
+        },
         "delegation": {
           "type": "string",
           "enum": [

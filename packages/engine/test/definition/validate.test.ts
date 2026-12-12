@@ -43,6 +43,54 @@ const stages = '/process/stages'
 const plan = `${stages}/planning/loop/stages/plan`
 const check = `${stages}/build/loop/stages/check`
 
+test('reports invalid capabilities and stage overrides at their keys', async () => {
+  const file = 'agents/planner.md'
+  const files = await changed(
+    file,
+    'harness:',
+    `capabilities:
+  files: edit
+  shell: "false"
+  web: read
+  delegation: on
+  profile: reviewer
+harness:`,
+  )
+  const { problems } = await changeOnly(files)
+  for (const [index, key] of [
+    'files',
+    'shell',
+    'web',
+    'delegation',
+    'profile',
+  ].entries()) {
+    expect(problems).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        file,
+        path: `/capabilities/${key}`,
+        line: index + 3,
+        column: 3,
+      }),
+    )
+  }
+  const override = await changed(
+    'project.yaml',
+    'agent: planner',
+    'agent: planner\n            capabilities: {}',
+  )
+  expect((await changeOnly(override)).problems).toEqual([
+    expect.objectContaining({
+      level: 'error',
+      code: 'unknown_key',
+      file: 'project.yaml',
+      path: `${plan}/capabilities`,
+      line: 17,
+      column: 13,
+    }),
+  ])
+})
+
 test('required delegation needs a qualified harness of the agent’s type', async () => {
   const policy = (choice: string) =>
     changed(
