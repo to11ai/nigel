@@ -72,6 +72,102 @@ describe('the example issue-to-pr', () => {
   })
 })
 
+describe('producer selections', () => {
+  test('a read of all results requires every producer, including gates but excluding loops', async () => {
+    const files = await changes(
+      implementKey(
+        'reads: [plan, plan_approval, implement, check, merged]\n            with: { COUNT: string(task.results.size()) }',
+      ),
+    )
+    const { problems, ok } = validateDefinition(files)
+    expect(ok).toBe(false)
+    expect(
+      problems.filter(({ level }) => level === 'error').map(({ code }) => code),
+    ).toEqual(['later_milestone'])
+  })
+
+  test.each([
+    'task.results.plan.plan',
+    'task["results"]["plan"].plan',
+    'task.results.?plan.?plan.orValue("")',
+    'string(has(task.results.plan))',
+    'cel.bind(r, task.results.plan, r.plan)',
+    'task.results[task.labels[0]].plan',
+    'dyn(task).results.plan.plan',
+    'string(task.results.plan.size())',
+    'string(task.results.size())',
+    'string(task.results.exists(k, k == "plan"))',
+  ])(
+    'checks %s in with, even when the stage needs the producer indirectly',
+    async (expression) => {
+      const variable = `with:\n              TEXT: '${expression}'`
+      for (const selection of ['', 'reads: []', 'reads: [plan_approval]']) {
+        const files = await changes(
+          implementKey(`${selection}\n            ${variable}`),
+        )
+        const { problems } = validateDefinition(files)
+        const denied = problems.filter(({ code }) => code === 'undeclared_read')
+        expect(denied).toHaveLength(selection ? 1 : 0)
+        if (selection)
+          expect(denied[0]).toMatchObject({
+            level: 'error',
+            file: 'project.yaml',
+            path: `${stages}/build/loop/stages/implement/with/TEXT`,
+            column: 15,
+          })
+      }
+    },
+  )
+
+  test('selecting a producer does not make a skipped result available', async () => {
+    const files = await changes(
+      planKey(`when: '"draft" in task.labels'`),
+      implementKey(
+        'reads: [plan]\n            with: { TEXT: task.results.plan.plan }',
+      ),
+    )
+    expect(found(files)).toContain(
+      `error skippable_result project.yaml ${stages}/build/loop/stages/implement/with/TEXT`,
+    )
+  })
+
+  test('only agents select producers, and only stages with results produce them', async () => {
+    const files = await changes(
+      implementKey(
+        'reads: [plan, plan_approval, merged, check, absent, planning]',
+      ),
+      checkKey('reads: []'),
+      approvalKey('reads: []'),
+      ['    merged:\n', '    merged:\n      reads: []\n'],
+      ['    planning:\n', '    planning:\n      reads: []\n'],
+    )
+    const { problems, definition } = validateDefinition(files)
+    expect(definition).toBeUndefined()
+    const faults = problems.filter(({ code }) => code === 'invalid_reads')
+    expect(faults.map(({ path }) => path)).toEqual([
+      `${stages}/planning/reads`,
+      `${planApproval}/reads`,
+      `${stages}/build/loop/stages/implement/reads/4`,
+      `${stages}/build/loop/stages/implement/reads/5`,
+      `${check}/reads`,
+      `${merged}/reads`,
+    ])
+    const lines = files['project.yaml']?.split('\n') ?? []
+    expect(
+      faults.map(({ line, column }) =>
+        lines[(line ?? 0) - 1]?.slice((column ?? 0) - 1),
+      ),
+    ).toEqual([
+      'reads: []',
+      'reads: []',
+      'absent, planning]',
+      'planning]',
+      'reads: []',
+      'reads: []',
+    ])
+  })
+})
+
 describe('result_not_needed', () => {
   test('a read of a stage that its stage does not need is a warning at the key', async () => {
     const files = await changes(

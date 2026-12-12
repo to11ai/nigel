@@ -39,6 +39,24 @@ async function validated(
 const shapeCodes = /^(needs_cycle|needs_other_start|parallel_stages)$/u
 
 describe('a process at the limit of its stages', () => {
+  test('each whole-map read gives one fault even with many hidden producers', async () => {
+    const stages = Array.from(
+      { length: limit },
+      (_, i) =>
+        `    s${i}:
+      agent: planner
+      prompt: Review.
+      reads: [s0]
+      with: { COUNT: string(task.results.size()) }
+${i ? `      needs: s${i - 1}\n` : ''}`,
+    ).join('')
+    const { problems, took } = await validated('s0', stages)
+    expect(
+      problems.filter(({ code }) => code === 'undeclared_read'),
+    ).toHaveLength(limit)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('a file declared many times gives one problem per stage', async () => {
     const stages = Array.from({ length: limit }, (_, i) =>
       stage(
