@@ -63,12 +63,12 @@ function turnClock() {
   let waiting = 0
   let warnAt = Infinity
   let failAt = Infinity
-  const sent = Effect.gen(function* () {
+  const sent = (now: number) => {
     // The receipt can follow the first event of the turn.
     if (failAt !== Infinity) return
     warnAt = Infinity
-    failAt = (yield* Clock.currentTimeMillis) + firstEventMs
-  })
+    failAt = now + firstEventMs
+  }
   const reset = (now: number) => {
     warnAt = now + silenceNoticeMs
     failAt = now + silenceFailureMs
@@ -288,10 +288,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         ),
       )
       if (failure) return failed(failure)
+      const time = yield* Clock.Clock
+      let expired = false
       const tools = yield* server.open(
         Effect.fnUntraced(
           function* (tool, args) {
-            resume(yield* Clock.currentTimeMillis)
+            if (expired) return yield* Effect.interrupt
+            resume(time.currentTimeMillisUnsafe())
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -354,7 +357,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let reminder: 'due' | 'sent' | undefined
       const send = (text: string) =>
         session.send(text, `${key}:message:${++sends}`)
-      yield* clock.sent
+      clock.sent(time.currentTimeMillisUnsafe())
       const prompt = send(spec.prompt)
       let reason: FailureReason | undefined
       const warmMs =
@@ -379,7 +382,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const start = yield* Queue.take(waits)
           const left = warmUntil - (yield* Clock.currentTimeMillis)
           if (left > 0) yield* Effect.sleep(left)
-          if (held.idle === start) return { state: 'pause' } as const
+          if (held.idle === start) {
+            expired = true
+            return { state: 'pause' } as const
+          }
         }
       })
       // A send can wait for the session. Keep reading events and renewing leases.
@@ -403,7 +409,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   ),
                 )
               reminder = 'sent'
-              yield* clock.sent
+              clock.sent(time.currentTimeMillisUnsafe())
             }
             continue
           }
@@ -426,24 +432,25 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             ended: yield* Deferred.make<void>(),
             received: yield* Deferred.make<void>(),
           }
+          const question = delivery.question
           const way = yield* Effect.raceFirst(
-            send(answers.map((m) => m.text).join('\n\n')),
+            Effect.map(send(answers.map((m) => m.text).join('\n\n')), (way) => {
+              // Record acceptance before the race interrupts its timer.
+              if (way === 'not_delivered') return
+              for (const { id } of answers) held.confirmed.push({ id, way })
+              if (asked !== question) return
+              const now = time.currentTimeMillisUnsafe()
+              if (held.idle !== undefined) clock.sent(now)
+              resume(now)
+              asked = undefined
+              activeAtWait = undefined
+            }),
             Deferred.await(delivery.ended).pipe(
               Effect.andThen(Effect.sleep(defaults.runner.reminderMs)),
               Effect.as('missing' as const),
             ),
           )
           if (way === 'missing') return failed('could_not_run')
-          if (way !== 'not_delivered') {
-            const now = yield* Clock.currentTimeMillis
-            if (asked === delivery.question) {
-              if (held.idle !== undefined) yield* clock.sent
-              resume(now)
-              asked = undefined
-              activeAtWait = undefined
-            }
-            for (const { id } of answers) held.confirmed.push({ id, way })
-          }
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
         }

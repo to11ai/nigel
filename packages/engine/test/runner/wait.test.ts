@@ -371,6 +371,88 @@ it.effect(
     ),
 )
 
+it.effect(
+  'a result committed before expiry wins even when its reply comes later',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking('3s')
+        const form = yield* inProcess
+        const { sessions } = yield* runWithFakes(
+          [ask, { type: 'idle', background: ['build'], after: 2000 }, submit],
+          {
+            overrides: {
+              callTool: (input) =>
+                Effect.tap(form.callTool(input), () =>
+                  input.tool === 'submit_result'
+                    ? Effect.sleep(4000)
+                    : Effect.void,
+                ),
+            },
+          },
+        )
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepInclude(done.runs[run], { state: 'succeeded', attempt: 1 })
+        assert.lengthOf(sessions, 1)
+        assert.notInclude(
+          (yield* eventsOf(id)).map((e) => e.type),
+          'run.released',
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'an accepted answer survives a delayed clock read across expiry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, waiting, answer } = yield* asking('3s')
+        const clock = yield* Clock.Clock
+        let delay = false
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  send: (text, key) =>
+                    Effect.tap(session.send(text, key), () =>
+                      Effect.sync(() => {
+                        delay = text.includes('8080.')
+                      }),
+                    ),
+                })),
+            }),
+          },
+        ).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            currentTimeMillis: Effect.suspend(() => {
+              if (!delay) return clock.currentTimeMillis
+              delay = false
+              return Effect.delay(clock.currentTimeMillis, 4000)
+            }),
+          }),
+        )
+        yield* waiting
+        yield* answer
+        yield* untilTask(
+          id,
+          (t) => t.state === 'finished' || sessions.length > 1,
+        )
+        assert.lengthOf(sessions, 1)
+        assert.lengthOf(
+          (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
+          1,
+        )
+      }),
+    ),
+)
+
 it.effect.each(['blocked', 'refused'])(
   'a %s answer at expiry goes only to the next attempt',
   (failure) =>
