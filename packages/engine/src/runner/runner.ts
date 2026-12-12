@@ -489,6 +489,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let delivery:
         | {
             question: number | undefined
+            startsTurn: boolean
             ended: Deferred.Deferred<'accepted' | 'withdraw'>
             received: Deferred.Deferred<void>
           }
@@ -591,6 +592,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (first) texts.unshift(prompt)
           delivery = {
             question: asked,
+            startsTurn: first || idle,
             ended: yield* Deferred.make<'accepted' | 'withdraw'>(),
             received: yield* Deferred.make<void>(),
           }
@@ -625,7 +627,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             held.sent = priorId
             held.steering.unshift(...batch)
           }
-          if (way === 'not_delivered' && (first || idle))
+          if (way === 'not_delivered' && delivery.startsTurn)
             return failed('could_not_run')
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
@@ -668,6 +670,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               !asked &&
               delivered < expected
             ) {
+              if (delivery) delivery.startsTurn = true
               reminder = undefined
               clock.sent(now)
               return true

@@ -228,6 +228,36 @@ it.effect.each([0, 5000])(
     ),
 )
 
+it.effect(
+  'a comment refused after the turn ends retries without confirming',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          [{ type: 'wait', duration: 3000 }],
+          {
+            injectMidTurn: true,
+            secondSend: Effect.delay(
+              Effect.succeed('not_delivered' as const),
+              4000,
+            ),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Continue.')
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'queued')
+        const events = yield* eventsOf(id)
+        assert.deepInclude(
+          events.find((e) => e.type === 'run.retried')?.payload,
+          { reason: 'could_not_run' },
+        )
+        assert.isFalse(events.some((e) => e.type === 'steering.delivered'))
+        assert.isTrue(sessions[0]?.ended)
+      }),
+    ),
+)
+
 it.effect('a refused comment gets no confirmation with the next one', () =>
   withStore(() =>
     Effect.gen(function* () {
