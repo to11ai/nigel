@@ -246,8 +246,8 @@ describe('a server that has ended on its own', () => {
   }, 60_000)
 })
 
-// A run of the tests in a child process. It starts the test server the way
-// every run does, prints where the server is, and waits to be interrupted.
+// A run in a child process starts the server as the database project does,
+// prints where the server is, and waits to be interrupted.
 const packageRoot = join(import.meta.dirname, '..', '..')
 const vitest = join(packageRoot, 'node_modules', 'vitest', 'vitest.mjs')
 const runConfig = join(
