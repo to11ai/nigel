@@ -80,7 +80,7 @@ A hosted agent service fits work that has no repository and no toolchain to prep
 | A turn stops with a fault, or as cancelled when the runner did not interrupt it | `harness_error` | no |
 | The process of the harness is gone, or the sandbox ended by itself | `could_not_run`, with a notice that says what broke | yes |
 | The harness sent what its adapter cannot read | `harness_protocol` | no |
-| Two turns end without a result and without a question | `no_result` | no |
+| Two turns in a row end without a result and without a question | `no_result` | no |
 | The time limit of the run passes | `budget_time` | no |
 
 - **Why a process that died is tried again.** It is the most common fault that a second try cures, and the next prompt names the tool calls that were open. The time for the tries and the budget of the task bound the cost. A message that an adapter cannot read would break the next try as well.

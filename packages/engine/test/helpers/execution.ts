@@ -12,13 +12,14 @@ import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { Database } from '../../src/store/database.ts'
 
 export const runWithFakes = Effect.fnUntraced(function* (
-  steps: ReadonlyArray<Step>,
+  steps: ReadonlyArray<Step> | ((turn: number) => ReadonlyArray<Step>),
   places?: number,
+  skillsFolder?: string,
 ) {
-  const adapter = yield* fakeHarnessAdapter({
+  const { skillsFolder: _folder, ...adapter } = yield* fakeHarnessAdapter({
     name: 'claude-code',
     versions: ['1.2.3'],
-    script: () => steps,
+    script: typeof steps === 'function' ? steps : () => steps,
   })
   const provider = yield* fakeSandboxProvider({ name: 'docker' })
   const form = yield* inProcess
@@ -45,7 +46,9 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
     Effect.provideService(
       HarnessAdapters,
-      yield* HarnessAdapters.fromList([adapter]),
+      yield* HarnessAdapters.fromList([
+        { ...adapter, ...(skillsFolder !== undefined && { skillsFolder }) },
+      ]),
     ),
     Effect.provideService(
       SandboxProviders,

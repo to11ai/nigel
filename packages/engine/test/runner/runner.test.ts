@@ -11,8 +11,10 @@ import {
   eventsOf,
   newTask,
   queuedRun,
+  withProcess,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const plan = `process:
@@ -28,6 +30,199 @@ const submit = {
   name: 'submit_result',
   args: { result: {} },
 } as const
+
+for (const folder of ['custom', undefined]) {
+  it.effect(
+    `writes and names skills in ${folder ?? 'the fallback folder'}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const files = yield* fixtureFiles
+          const { project } = yield* applyFiles({
+            ...withProcess(files, `${plan}      skills: [lint]\n`),
+            'agents/planner.md': (files['agents/planner.md'] ?? '').replace(
+              '---',
+              '---\nskills: [review]',
+            ),
+            'skills/review/SKILL.md': 'Read the notes.',
+            'skills/review/docs/notes.md': 'Résumé\n',
+            'skills/lint/SKILL.md': 'Check style.',
+          })
+          const { id } = yield* createTask(newTask(project))
+          const { sessions, sandboxes } = yield* runWithFakes(
+            [submit],
+            1,
+            folder,
+          )
+          yield* untilTask(id, (t) => t.state === 'finished')
+          const root = `${sessions[0]?.config}/${folder ?? 'skills'}`
+          const written = sandboxes[0]?.files
+          assert.isDefined(written)
+          assert.deepStrictEqual(
+            Object.fromEntries(
+              Array.from(written, ([path, bytes]) => [
+                path,
+                new TextDecoder().decode(bytes),
+              ]),
+            ),
+            {
+              [`${root}/review/SKILL.md`]: 'Read the notes.',
+              [`${root}/review/docs/notes.md`]: 'Résumé\n',
+              [`${root}/lint/SKILL.md`]: 'Check style.',
+            },
+          )
+          const spec = (yield* eventsOf(id)).find((e) => e.type === 'run.spec')
+            ?.payload as { prompt: { digest: string } }
+          const prompt = yield* readContent(
+            yield* Database,
+            id,
+            spec.prompt.digest,
+          )
+          assert.deepStrictEqual(sessions[0]?.messages, [
+            `${prompt}
+
+# Skills
+
+Read each of these files before you start, and follow it:
+
+- ${root}/review/SKILL.md
+- ${root}/lint/SKILL.md
+
+Where a skill speaks of "the user", it means the people on this task. You reach them only with the tool ask.
+Where a skill and the section "Stage" disagree, the stage wins.`,
+          ])
+        }),
+      ),
+  )
+}
+
+it.effect('reminds once, then fails two empty turns in a row', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(`${plan}      result:
+        type: object
+        required: [summary]
+`)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes([])
+      const task = yield* untilTask(id, (t) => t.state === 'needs_decision')
+      assert.strictEqual(task.runs[run]?.state, 'failed')
+      assert.strictEqual(task.reason, 'run_failed:no_result')
+      assert.deepStrictEqual(sessions[0]?.keys, [
+        `${run}:1:message:1`,
+        `${run}:1:message:2`,
+      ])
+      assert.strictEqual(
+        sessions[0]?.messages[1],
+        `You ended your turn without handing in a result. Do not repeat the work. Hand in the result now with the tool submit_result, or ask a person with the tool ask.
+
+The result must match this JSON Schema:
+
+{
+  "type": "object",
+  "required": [
+    "summary"
+  ]
+}`,
+      )
+      assert.deepStrictEqual(
+        (yield* eventsOf(id)).filter((e) => e.type === 'harness.notice'),
+        [
+          {
+            type: 'harness.notice',
+            payload: {
+              text: 'The turn ended without a result and without a question. Sent a reminder.',
+            },
+          },
+        ],
+      )
+    }),
+  ),
+)
+
+it.effect('accepts a result on the reminder even with background work', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes((turn) =>
+        turn === 1 ? [] : [submit, { type: 'idle', background: ['build'] }],
+      )
+      const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+      assert.strictEqual(task.state, 'finished')
+      assert.strictEqual(task.runs[run]?.state, 'succeeded')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      const types = (yield* eventsOf(id)).map((event) => event.type)
+      assert.deepStrictEqual(
+        types.filter(
+          (type) => type === 'harness.notice' || type === 'result.submitted',
+        ),
+        ['harness.notice', 'result.submitted'],
+      )
+    }),
+  ),
+)
+
+it.effect('counts ten idle minutes with background work before reminding', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      const { sessions } = yield* runWithFakes((turn) =>
+        turn === 1 ? [{ type: 'idle', background: ['build'] }] : [submit],
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* TestClock.adjust('9 minutes')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      yield* TestClock.adjust('1 minute')
+      const task = yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      assert.isAtLeast(task.runs[run]?.activeMs ?? 0, 600000)
+    }),
+  ),
+)
+
+it.effect('an event resumes background work without a reminder', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const { sessions } = yield* runWithFakes([
+        { type: 'idle', background: ['build'], after: 500 },
+        { type: 'say', text: 'Build finished.' },
+        submit,
+      ])
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      assert.isFalse(
+        (yield* eventsOf(id)).some((e) => e.type === 'harness.notice'),
+      )
+    }),
+  ),
+)
+
+it.effect('an open question takes precedence over a reminder', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(plan)
+      const { id } = yield* createTask(newTask(project))
+      const { sessions } = yield* runWithFakes([
+        {
+          type: 'call',
+          name: 'ask',
+          args: { questions: [{ text: 'Which port?' }] },
+        },
+        { type: 'idle', background: [], after: 500 },
+        submit,
+      ])
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 1)
+    }),
+  ),
+)
 
 it.effect(
   'a heartbeat ends a cancelled hanging attempt and frees its place',

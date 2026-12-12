@@ -181,6 +181,11 @@ test('the runner uses the places and intervals of the table', () => {
   expect(defaultOf('A runner sends the events that it holds')).toBe(
     `after ${batchMs} ms, or at ${batchEvents} events`,
   )
+  expect(
+    defaultOf(
+      'A session that is idle with background work and without a result',
+    ),
+  ).toBe(`${defaults.runner.backgroundIdleMs / 60000} min, then the reminder`)
 })
 
 test('the one step of the runner masks and cuts as the table of default numbers says', () => {

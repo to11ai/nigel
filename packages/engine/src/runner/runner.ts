@@ -2,11 +2,15 @@ import {
   Clock,
   Deferred,
   Effect,
+  Fiber,
+  Option,
+  Pull,
   Result,
   Schedule,
   Semaphore,
   Stream,
 } from 'effect'
+import { resultReminder, skillsSection } from '../engine/prompt.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { ReportedOutcome } from '../runs/end.ts'
 import { defaults } from '../store/defaults.ts'
@@ -60,7 +64,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     ...(image !== undefined && { image }),
   })
   held.ready = yield* Clock.currentTimeMillis
+  const folder = `${sandbox.config}/${adapter.skillsFolder ?? 'skills'}`
+  const paths: string[] = []
+  const encoder = new TextEncoder()
+  for (const skill of spec.skills) {
+    const root = `${folder}/${skill.name}`
+    for (const [path, text] of Object.entries(skill.files))
+      yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
+    paths.push(`${root}/SKILL.md`)
+  }
   let kept = false
+  let asked = false
   let calls = 0
   let pending: SafeEvent[] = []
   // A tool call and the end must wait for an append already in flight.
@@ -91,6 +105,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           arguments: safe.success.arguments,
         })
         if (tool === 'submit_result' && reply.ok) kept = true
+        if (tool === 'ask' && reply.ok) asked = true
         return reply
       },
       lock.withPermit,
@@ -111,30 +126,76 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     tools,
   })
   yield* append([yield* listedTools(masker, tools)])
-  yield* session.send(spec.prompt, `${key}:message:1`)
-  const turn = Stream.runForEachWhile(session.events, (event) =>
-    Effect.gen(function* () {
-      if (event.type === 'turn_end') return false
-      if (event.type === 'permission')
-        yield* session.decidePermission(event.id, 'deny')
-      else
-        yield* lock.withPermit(
-          Effect.gen(function* () {
-            for (const item of sessionEvents(masker, event)) {
-              pending.push(item)
-              if (pending.length === defaults.runner.batchEvents) yield* flush
-            }
-          }),
-        )
-      return true
-    }),
-  )
+  let messages = 0
+  const send = (text: string) =>
+    session.send(text, `${key}:message:${++messages}`)
+  yield* send(spec.prompt + skillsSection(paths))
+  let reminded = false
+  const remind = Effect.gen(function* () {
+    yield* lock.withPermit(flush)
+    if (kept) return false
+    if (asked) return true
+    if (reminded) return false
+    const delivery = yield* send(resultReminder(spec.result))
+    if (delivery === 'not_delivered') return false
+    reminded = true
+    yield* lock.withPermit(
+      append(
+        harnessNotice(
+          masker,
+          'The turn ended without a result and without a question. Sent a reminder.',
+        ),
+      ),
+    )
+    return true
+  })
+  const turns = Effect.gen(function* () {
+    const pull = yield* Stream.toPull(session.events)
+    const waitForBackground = Effect.gen(function* () {
+      // Time out the wait, not the read. The same stream carries the reply.
+      const reading = yield* Effect.forkChild(pull)
+      const events = yield* Effect.timeoutOption(
+        Fiber.join(reading),
+        defaults.runner.backgroundIdleMs,
+      )
+      if (Option.isSome(events)) return events.value
+      if (!(yield* remind)) return
+      return yield* Fiber.join(reading)
+    })
+    let next: typeof waitForBackground = pull
+    while (true) {
+      const events = yield* Pull.catchDone(next, () => Effect.void)
+      if (!events) return
+      for (const event of events) {
+        next = pull
+        if (event.type === 'turn_end') {
+          if (event.reason !== 'end' || kept) return
+          if (asked) {
+            reminded = false
+            continue
+          }
+          if (event.background.length) next = waitForBackground
+          else if (!(yield* remind)) return
+        } else if (event.type === 'permission')
+          yield* session.decidePermission(event.id, 'deny')
+        else
+          yield* lock.withPermit(
+            Effect.gen(function* () {
+              for (const item of sessionEvents(masker, event)) {
+                pending.push(item)
+                if (pending.length === defaults.runner.batchEvents) yield* flush
+              }
+            }),
+          )
+      }
+    }
+  })
   const tick = Effect.andThen(
     Effect.sleep(defaults.runner.batchMs),
     lock.withPermit(flush),
   )
   yield* Effect.raceFirst(
-    Effect.andThen(turn, lock.withPermit(flush)),
+    Effect.andThen(turns, lock.withPermit(flush)),
     Effect.forever(tick),
   )
   const outcome: ReportedOutcome = kept
