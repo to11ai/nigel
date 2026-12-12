@@ -258,6 +258,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (pending.length === defaults.runner.batchEvents) yield* flush
       }
     }, lock.withPermit)
+    let lossReason: FailureReason = 'could_not_run'
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         const environment = env(
@@ -274,7 +275,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             enqueue,
           )
           if (end === 'timeout') return failed('setup_timeout')
-          if (end?.kind !== 'exited' || end.code !== 0)
+          if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
         }
       }
@@ -282,6 +283,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
       yield* sandbox.writeFile(path, new Uint8Array())
+      // A loss can race the spawn reply, even after the command changed something.
+      if (!target.repeatable) lossReason = 'outcome_unknown'
       const end = yield* runCommand(
         sandbox,
         { ...env(runSecrets), NIGEL_RESULT_FILE: path },
@@ -292,6 +295,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         enqueue,
       )
       if (end === 'timeout') return failed('timeout')
+      if (end === 'lost') return failed(lossReason)
       if (end?.kind === 'signaled') return failed('outcome_unknown')
       if (end?.kind !== 'exited') return failed('could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
@@ -625,7 +629,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (result._tag === 'SandboxFileError')
         return yield* fault(`Could not create result file: ${result.message}`)
       if (result._tag === 'SandboxError')
-        return yield* fault(`Sandbox ended: ${result.message}`)
+        return yield* fault(`Sandbox ended: ${result.message}`, lossReason)
       return yield* fault(
         `Harness: ${result.message}`,
         result.reason === 'protocol' ? 'harness_protocol' : 'could_not_run',
@@ -634,6 +638,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     if (result.state === 'lost')
       return yield* fault(
         `Sandbox ended: ${result.end.reason}. ${result.end.detail ?? ''}`,
+        lossReason,
       )
     return result
   })

@@ -72,7 +72,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
       // Once spawned, 'ended' can mean just a closed command pipe.
       Effect.catchTag(['SandboxError', 'SandboxFileError'], () => Effect.void),
     )
-    if (!result) return
+    if (!result) return 'lost' as const
     return Option.isNone(result.end) ? ('timeout' as const) : result.end.value
   },
   Effect.scoped,

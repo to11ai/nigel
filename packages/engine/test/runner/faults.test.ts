@@ -403,6 +403,61 @@ for (const command of ['npm ci', 'git fetch origin'])
       ),
   )
 
+for (const loss of ['sandbox loss', 'command pipe failure'])
+  it.effect(`${loss} during a non-repeatable action needs a decision`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: publish
+  stages:
+    publish:
+      run: publish
+      environment: docker-node
+`)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sandboxes } = yield* runWithFakes([], {
+          answer: (name) => (name === 'publish' ? { takes: '1 minute' } : {}),
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                ended:
+                  loss === 'sandbox loss'
+                    ? Effect.as(Effect.sleep('1 second'), {
+                        reason: 'killed' as const,
+                      })
+                    : sandbox.ended,
+                spawn: (command, options) =>
+                  Effect.map(sandbox.spawn(command, options), (process) =>
+                    loss === 'command pipe failure' && command[2] === 'publish'
+                      ? {
+                          ...process,
+                          stdout: Stream.fail(
+                            new SandboxError({
+                              reason: 'ended',
+                              message: 'pipe closed',
+                              cause: undefined,
+                            }),
+                          ),
+                        }
+                      : process,
+                  ),
+              })),
+          }),
+        })
+        const task = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        assert.strictEqual(sandboxes[0]?.commands.at(-1)?.command[2], 'publish')
+        assert.strictEqual(task.runs[run]?.reason, 'outcome_unknown')
+        assert.strictEqual(task.state, 'needs_decision')
+      }),
+    ),
+  )
+
 it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   withStore(() =>
     Effect.gen(function* () {
