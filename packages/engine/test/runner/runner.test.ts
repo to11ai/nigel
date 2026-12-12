@@ -5,12 +5,15 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import type { AttemptOver } from '../../src/runs/confirm.ts'
 import { SandboxError, SandboxFileError } from '../../src/sandbox/types.ts'
+import { canonical } from '../../src/store/canonical.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
+import { sha256 } from '../../src/store/hash.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
@@ -1458,15 +1461,70 @@ it.effect(
 )
 
 it.effect(
-  'starts the session with the recorded prompt and tools and closes it before reporting success',
+  'calls every discovered tool and records the prompt and definitions the session received',
   () =>
     withStore(() =>
       Effect.gen(function* () {
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { sessions, sandboxes } = yield* runWithFakes([submit])
+        let tools: EngineTools['tools'] = []
+        const accepted: string[] = []
+        const args: Record<string, unknown> = {
+          get_task: {},
+          post_update: { text: 'Planning' },
+          ask: { questions: [{ text: 'Which port?' }] },
+          submit_result: submit.args,
+          add_artifact: { url: 'https://example.org' },
+          add_follow_up: {
+            key: 'docs',
+            title: 'Document port',
+            reason: 'Missing',
+          },
+          remember: { key: 'port', text: '8080' },
+        }
+        const { sessions, sandboxes } = yield* runWithFakes(
+          (turn) =>
+            tools
+              .filter(({ name }) => (name === 'ask') === (turn === 1))
+              .sort(
+                (a, b) =>
+                  Number(a.name === 'submit_result') -
+                  Number(b.name === 'submit_result'),
+              )
+              .map(({ name }) => ({ type: 'call', name, args: args[name] })),
+          {
+            connected: Effect.never,
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) => {
+                tools = spec.tools.tools
+                return fake.start({
+                  ...spec,
+                  tools: {
+                    ...spec.tools,
+                    call: (name, input) =>
+                      Effect.tap(spec.tools.call(name, input), (reply) =>
+                        Effect.sync(() => {
+                          if (reply.ok) accepted.push(name)
+                        }),
+                      ),
+                  },
+                })
+              },
+            }),
+          },
+        )
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting')
+        yield* answerQuestion({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          question: 1,
+          text: '8080',
+        })
         const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(accepted.sort(), Object.keys(args).sort())
         assert.strictEqual(task.runs[run]?.state, 'succeeded')
         assert.deepInclude(sandboxes[0], {
           id: `${run}-1`,
@@ -1481,11 +1539,19 @@ it.effect(
         assert.deepStrictEqual(spec.harness.versions, ['1.2.3'])
         assert.deepInclude(sessions[0], {
           ended: true,
-          keys: [`${run}:1:message:1`],
-          messages: [
-            yield* readContent(yield* Database, id, spec.prompt.digest),
-          ],
+          keys: [`${run}:1:message:1`, `${run}:1:message:2`],
         })
+        assert.strictEqual(
+          sessions[0]?.messages[0],
+          yield* readContent(yield* Database, id, spec.prompt.digest),
+        )
+        const definitions = []
+        for (const tool of tools) {
+          definitions.push({
+            name: tool.name,
+            digest: sha256(yield* canonical(tool)),
+          })
+        }
         assert.deepStrictEqual(
           events.find((e) => e.type === 'run.tools')?.payload,
           {
@@ -1494,18 +1560,7 @@ it.effect(
             servers: [
               {
                 name: 'nigel',
-                tools: [
-                  {
-                    name: 'submit_result',
-                    digest:
-                      '4b3ab45639fcda12980d943bc67c7c262d9d9443af00bb000604d7f595505732',
-                  },
-                  {
-                    name: 'post_update',
-                    digest:
-                      'f4f4bc32e860de12882e13767f76cfc8a206bad756c50c6f9d377c0b144397bf',
-                  },
-                ],
+                tools: definitions,
               },
             ],
           },
