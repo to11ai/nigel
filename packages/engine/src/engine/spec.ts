@@ -3,6 +3,7 @@
 // docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect, Result } from 'effect'
+import { requestedCapabilities } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { pathFault } from '../definition/file-path.ts'
 import type { Project } from '../definition/project.ts'
@@ -67,7 +68,7 @@ export interface BuiltSpec {
  * run gets the prompt that the engine builds, the versions that the runner
  * named for the type of its harness in `harnesses`, and the instructions and
  * the skills whole from the snapshot. It returns nothing when the runner
- * cannot provide the delegation that the agent requires.
+ * cannot provide the capabilities that the agent requires.
  */
 export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -128,10 +129,15 @@ export const buildSpec = Effect.fnUntraced(function* (
         new Error(`the agent of the stage ${run.stage} is not defined`),
       )
     }
+    // Why the written keys: no runner can select working tools yet. Even
+    // `shell: false` needs that support, but an old empty map does not.
+    if (
+      agent.capabilities !== undefined &&
+      Object.keys(agent.capabilities).some((key) => key !== 'delegation')
+    )
+      return undefined
     const policy =
-      agent.capabilities === undefined
-        ? 'auto'
-        : (agent.capabilities.delegation ?? 'off')
+      requestedCapabilities(agent.capabilities)?.delegation ?? 'auto'
     const delegation = policy !== 'off' && subAgents.has(agent.harness.type)
     if (policy === 'required' && !delegation) return undefined
     const skills: Array<Skill> = []

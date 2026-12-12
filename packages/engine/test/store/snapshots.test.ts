@@ -1,5 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Deferred, Effect, Fiber } from 'effect'
+import { requestedCapabilities } from '../../src/definition/agent.ts'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { canonical } from '../../src/store/canonical.ts'
@@ -43,6 +44,47 @@ const untilWaitingForLock = (owner: Database['Service']) =>
   })
 
 describe('applying a definition', () => {
+  it.effect('keeps omission distinct from every explicit agent policy', () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const files = yield* fixtureFiles
+        const first = yield* applyFiles(files)
+        const none = {
+          files: 'none',
+          shell: false,
+          web: 'none',
+          delegation: 'off',
+        }
+        for (const choices of [
+          {},
+          { files: 'read' },
+          { shell: true },
+          { web: 'search' },
+          { delegation: 'auto' },
+          { files: 'write', shell: false, web: 'fetch' },
+          { files: 'none', web: 'both', delegation: 'off' },
+        ] as const) {
+          const source = `---\ncapabilities: ${JSON.stringify(choices)}\nharness: { type: fake }\nenvironment: docker-node\n---\nPlan.`
+          yield* applyFiles({ ...files, 'agents/planner.md': source })
+          const active = yield* activeDefinition(app, first.project)
+          const written = active?.definition.agents.planner?.capabilities
+          assert.deepStrictEqual(written, choices)
+          assert.deepStrictEqual(requestedCapabilities(written), {
+            ...none,
+            ...choices,
+          })
+          assert.strictEqual(active?.files['agents/planner.md'], source)
+        }
+        const old = yield* loadDefinition(app, first.project, first.version)
+        assert.notProperty(old.definition.agents.planner, 'capabilities')
+        assert.isUndefined(
+          requestedCapabilities(old.definition.agents.planner?.capabilities),
+        )
+        assert.deepStrictEqual(old.files, files)
+      }),
+    ),
+  )
+
   it.effect(
     'creates a project with a new id and makes version 1 active, and a second apply is version 2',
     () =>
