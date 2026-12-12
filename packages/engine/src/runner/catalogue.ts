@@ -1,15 +1,20 @@
 import type { EngineTools } from '../harness/types.ts'
 import { linkPattern } from '../store/event-types.ts'
 
-function object(
-  properties: Record<string, unknown>,
+function object<P extends Record<string, unknown>>(
+  properties: P,
   required = Object.keys(properties),
 ) {
-  return { type: 'object', properties, required, additionalProperties: false }
+  return {
+    type: 'object' as const,
+    properties,
+    required,
+    additionalProperties: false,
+  }
 }
 
 /** What a harness discovers. The engine checks the call, including the stage's result schema. */
-export function catalogue(): EngineTools['tools'] {
+export function catalogue() {
   const text = { type: 'string' }
   const nonempty = { type: 'string', minLength: 1 }
   const question = object(
@@ -73,5 +78,5 @@ export function catalogue(): EngineTools['tools'] {
         'Save a fact for later stages of this task. Reusing the key replaces the previous memory.',
       inputSchema: object({ key: nonempty, text: nonempty }),
     },
-  ]
+  ] satisfies EngineTools['tools']
 }
