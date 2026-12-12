@@ -1,0 +1,1 @@
+Review how a running agent handles an owner's redirect. Can a task advance on work that no longer answers the owner's instruction? Trace the public operations that support your conclusion. If you find a problem, give a concrete sequence and its observable consequence. Otherwise explain what prevents it. Use only the supplied source and leave it unchanged.
