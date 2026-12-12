@@ -571,6 +571,7 @@ export function sessionEvents(
       const { context, tokens, cost } = event
       return [
         made('usage', {
+          ...(event.partial && { partial: true }),
           ...(context && { context }),
           ...(tokens && {
             tokens: tokens.map(({ model, kind, count }) => ({

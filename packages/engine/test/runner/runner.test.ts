@@ -1755,13 +1755,22 @@ it.effect(
             title: 'file\0',
             subAgent: 'helper\0',
           },
-          { type: 'usage', cost: { usd: 0.2, source: 'price_table' } },
+          {
+            type: 'usage',
+            partial: true,
+            cost: { usd: 0.2, source: 'price_table' },
+          },
           { type: 'usage', tokens: [{ model: 'm\0', kind: 'in', count: 4 }] },
           { type: 'notice', text: 'notice\0' },
           submit,
           { type: 'compact', summary: 'summary\0' },
         ])
-        yield* untilTask(id, (t) => t.state === 'finished')
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepInclude(task.usage.attempts[0], {
+          coverage: 'partial',
+          source: 'harness',
+        })
+        assert.strictEqual(task.usage.usd, 0.2)
         const events = yield* eventsOf(id)
         const turn = events.slice(
           events.findIndex((e) => e.type === 'run.tools') + 1,
@@ -1798,7 +1807,7 @@ it.effect(
             status: 'completed',
             sub_agent: 'helper�',
           },
-          { cost: { usd: 0.2, source: 'harness' } },
+          { partial: true, cost: { usd: 0.2, source: 'harness' } },
           { tokens: [{ model: 'm�', kind: 'in', count: 4 }] },
           { text: 'notice�' },
         ])
