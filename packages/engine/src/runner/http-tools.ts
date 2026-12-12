@@ -6,6 +6,7 @@ import { createMcpHandler, Server } from '@modelcontextprotocol/server'
 import { Deferred, Effect, FiberSet, Schema } from 'effect'
 import { Hono } from 'hono'
 import type { EngineTools } from '../harness/types.ts'
+import { defaults } from '../store/defaults.ts'
 import { catalogue } from './catalogue.ts'
 
 export class ToolListenerError extends Schema.TaggedError<ToolListenerError>()(
@@ -17,21 +18,8 @@ export class ToolListenerError extends Schema.TaggedError<ToolListenerError>()(
   },
 ) {}
 
-export const listenForTools = Effect.gen(function* () {
-  const attempts = new Map<
-    string,
-    (request: Request, bindings: HttpBindings) => Promise<Response>
-  >()
-  const app = new Hono<{ Bindings: HttpBindings }>()
-  app.all('/mcp', async (c) => {
-    const token = /^Bearer +(.+)$/i.exec(
-      c.req.header('Authorization') ?? '',
-    )?.[1]
-    const serve = token && attempts.get(token)
-    if (!serve) return c.body(null, 401)
-    if (c.req.method !== 'POST') return c.body(null, 405)
-    return serve(c.req.raw, c.env)
-  })
+export const listenForTools = Effect.fnUntraced(function* (limit?: number) {
+  const { app, open } = toolRoutes(limit)
   const listener = createServer(getRequestListener(app.fetch))
   yield* Effect.acquireRelease(
     Effect.tryPromise({
@@ -55,13 +43,42 @@ export const listenForTools = Effect.gen(function* () {
   if (!bound || typeof bound === 'string')
     return yield* Effect.die('Expected a TCP listener')
   const address = `http://127.0.0.1:${bound.port}/mcp`
-  return Effect.fnUntraced(function* (call: EngineTools['call']) {
+  return (call: EngineTools['call']) => open(address, call)
+})
+
+export function toolRoutes(limit: number = defaults.mcp.outstanding) {
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    throw new RangeError('Expected a positive HTTP request limit')
+  const attempts = new Map<
+    string,
+    (request: Request, bindings: HttpBindings) => Promise<Response>
+  >()
+  const app = new Hono<{ Bindings: HttpBindings }>()
+  app.all('/mcp', async (c) => {
+    const token = /^Bearer +(.+)$/i.exec(
+      c.req.header('Authorization') ?? '',
+    )?.[1]
+    const serve = token && attempts.get(token)
+    if (!serve) return c.body(null, 401)
+    if (c.req.method !== 'POST') return c.body(null, 405)
+    return serve(c.req.raw, c.env)
+  })
+  const open = Effect.fnUntraced(function* (
+    address: string,
+    call: EngineTools['call'],
+  ) {
     const run = yield* FiberSet.makeRuntimePromise()
+    const runSync = Effect.runSyncWith(yield* Effect.context<never>())
     const token = randomBytes(32).toString('hex')
     const tools = catalogue()
     const ready = yield* Deferred.make<void>()
-    yield* Effect.addFinalizer(() => Effect.sync(() => attempts.delete(token)))
-    attempts.set(token, async (request, { outgoing }) => {
+    let outstanding = 0
+    const serve = async (request: Request, { outgoing }: HttpBindings) => {
+      if (outstanding >= limit) return new Response('busy', { status: 429 })
+      outstanding++
+      // Why: the reply stream can close while an accepted call still runs.
+      let running = 0
+      let closed = false
       const mcp = createMcpHandler(
         () => {
           const server = new Server(
@@ -77,6 +94,8 @@ export const listenForTools = Effect.gen(function* () {
             return { tools }
           })
           server.setRequestHandler('tools/call', async ({ params }) => {
+            if (closed) throw new Error('Request closed')
+            running++
             try {
               const reply = await run(
                 Effect.catch(
@@ -94,17 +113,29 @@ export const listenForTools = Effect.gen(function* () {
                 isError: !reply.ok,
               }
             } catch (cause) {
+              runSync(Effect.logError('Engine tool call failed', cause))
               // Why: the SDK sends a rejected handler's message, code and data to the client.
-              throw new Error('Internal error', { cause })
+              throw new Error('Internal error')
+            } finally {
+              if (--running === 0 && closed) outstanding--
             }
           })
           return server
         },
-        { maxSubscriptions: 0 },
+        { maxSubscriptions: 0, maxRequestBodySize: defaults.mcp.bodyBytes },
       )
-      outgoing.once('close', () => void mcp.close())
+      outgoing.once('close', () => {
+        closed = true
+        if (running === 0) outstanding--
+        void mcp.close()
+      })
       return mcp.fetch(request)
-    })
+    }
+    yield* Effect.acquireRelease(
+      Effect.sync(() => attempts.set(token, serve)),
+      () => Effect.sync(() => attempts.delete(token)),
+    )
     return { address, token, tools, call, connected: Deferred.await(ready) }
   })
-})
+  return { app, open }
+}
