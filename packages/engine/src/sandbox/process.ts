@@ -94,6 +94,9 @@ export function guardedProcess(
       stop: Effect.void,
     }
   const pid = child.pid
+  // Readline detaches at EOF, before a pending write can emit EPIPE.
+  // The guard's exit still settles the result and the scope.
+  control.on('error', () => {})
   const lines = createInterface({ input: control })
   lines.on('error', () => {})
   lines.once('line', (line) => result.resolve(JSON.parse(line)))

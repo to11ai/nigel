@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
@@ -18,6 +19,24 @@ const temporary = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(realpathSync(tmpdir()), 'nigel-'))),
   (root) => Effect.promise(() => rm(root, { recursive: true, force: true })),
 )
+
+for (const write of ['request', 'stop']) {
+  it.live(`the runner survives a broken control pipe during ${write}`, () =>
+    Effect.gen(function* () {
+      const runner = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, 'closed-control.ts'), write],
+        {
+          cwd: yield* temporary,
+          env: {},
+          encoding: 'utf8',
+          timeout: 3000,
+        },
+      )
+      assert.strictEqual(runner.status, 0, runner.stderr)
+    }),
+  )
+}
 
 it.live(
   'offers empty sibling folders for one lifetime on Linux and macOS only',
