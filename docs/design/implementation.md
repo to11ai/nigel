@@ -349,6 +349,7 @@ The table gives the current file limits. Once the whole [file handoff](runs-and-
 | Unread bytes drained per local pipe at cleanup | 1 MB |
 | Wait for a session or sandbox to clean up, then for the remaining processes to stop together | 15 s per wait |
 | Wait for a turn to end after an interrupt | 15 s (`runner.interruptMs`) |
+| Notice when active work delays a comment | 10 s |
 | A runner that stops waits for the running command of an action | 15 s |
 | Wait for harness startup including its connection to the engine tool server | 5 min |
 | Wait for the first event after the first send | 5 min |

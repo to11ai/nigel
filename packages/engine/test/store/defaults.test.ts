@@ -169,6 +169,9 @@ test('the events that a runner appends are limited as the table of default numbe
 })
 
 test('the runner uses the places and intervals of the table', () => {
+  expect(defaultOf('Notice when active work delays a comment')).toBe(
+    `${defaults.runner.commentNoticeMs / 1000} s`,
+  )
   expect(defaultOf('Wait for a turn to end after an interrupt')).toBe(
     `${defaults.runner.interruptMs / 1000} s (\`runner.interruptMs\`)`,
   )
