@@ -40,6 +40,7 @@ function diagnosis(task: Task, log: string) {
     .split('\n')
     .filter((line) => line.startsWith(prefix))
     .map((line) => line.slice(prefix.length).trim())
+    .filter(Boolean)
   const detail = lines.join('\n')
   const missing = lines.find((line) =>
     /^(?:\/bin\/)?(?:ba)?sh: .*: (?:command )?not found$/.test(line),

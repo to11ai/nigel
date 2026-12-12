@@ -177,6 +177,7 @@ test('a test failure names the failed file even when another file passed first',
     `console.log('✓ test/first.test.ts (2 tests)')
 console.log('× keeps the original result')
 console.error('FAIL  |pure| test/second.test.ts > keeps the original result')
+console.error('')
 console.error('AssertionError: expected 3 to equal 4')
 process.exitCode = 1`,
   )
