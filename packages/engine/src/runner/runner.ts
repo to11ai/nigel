@@ -464,7 +464,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             stopReminder = Fiber.interrupt(sending)
             yield* Fiber.await(sending)
             stopReminder = Effect.void
-            if (!asked && !kept && recorded < number && reminder === number) {
+            if (!asked && !kept && delivered < number && reminder === number) {
               const way = yield* Fiber.join(sending)
               if (way === 'not_delivered')
                 return yield* lock.withPermit(

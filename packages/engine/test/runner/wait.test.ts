@@ -48,6 +48,46 @@ const asking = Effect.fnUntraced(function* (warm?: string) {
   }
 })
 
+it.effect(
+  'a receipt during a blocked reminder notice leaves the turn idle',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const form = yield* inProcess
+        const { batches } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? []
+              : [
+                  { type: 'notice', text: 'Building.' },
+                  { type: 'wait', duration: 800 },
+                  { type: 'idle', background: ['build'], after: '6 minutes' },
+                  submit,
+                ],
+          {
+            ackDelay: 1000,
+            overrides: {
+              append: (batch) =>
+                batch.events.some((e) => e.type === 'harness.notice')
+                  ? Effect.delay(form.append(batch), 2000)
+                  : form.append(batch),
+            },
+          },
+        )
+        yield* untilTask(
+          id,
+          () =>
+            batches.filter((b) =>
+              b.events.some((e) => e.type === 'harness.notice'),
+            ).length === 2,
+        )
+        yield* TestClock.adjust('7 minutes')
+        yield* untilTask(id, (t) => t.state === 'finished')
+      }),
+    ),
+)
+
 const ask = {
   type: 'call',
   name: 'ask',
@@ -909,6 +949,7 @@ it.effect.each([
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting, answer } = yield* asking(warm)
+        const start = yield* Clock.currentTimeMillis
         const { sessions, sandboxes, beats } = yield* runWithFakes(
           (_, prompt) =>
             prompt.includes('8080.')
@@ -918,9 +959,10 @@ it.effect.each([
                   ask,
                   { type: 'idle', background: ['build'] },
                 ],
-          { warmPeriod: provider },
+          { warmPeriod: provider, replyAfter: Effect.sleep(1300) },
         )
         yield* waiting
+        const beforeWarm = (yield* Clock.currentTimeMillis) - start
         yield* TestClock.adjust(ms - 1000)
         assert.isFalse(sessions[0]?.ended)
         assert.isFalse(sandboxes[0]?.ended)
@@ -933,7 +975,7 @@ it.effect.each([
         assert.isTrue(sandboxes[0]?.ended)
         const active = beats.at(-1)?.attempts[0]?.activeMs
         assert.isAtLeast(active ?? 0, 1000)
-        assert.isBelow(active ?? 0, 2000)
+        assert.isAtMost(active ?? 0, beforeWarm)
         assert.deepInclude(
           (yield* eventsOf(id)).find((e) => e.type === 'run.paused')?.payload,
           { reason: 'warm_period', active_ms: active },
