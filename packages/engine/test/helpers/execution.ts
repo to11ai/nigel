@@ -18,17 +18,22 @@ export const runWithFakes = Effect.fnUntraced(function* (
   places?: number,
   overrides?: Partial<RunnerForm>,
   cleanup?: Effect.Effect<void>,
-  warmPeriod?: number,
+  options: {
+    warmPeriod?: number | undefined
+    injectMidTurn?: boolean
+    secondSend?: Effect.Effect<'not_delivered'>
+  } = {},
 ) {
   const adapter = yield* fakeHarnessAdapter({
     name: 'claude-code',
+    injectMidTurn: options.injectMidTurn ?? false,
     ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
     script: typeof steps === 'function' ? steps : () => steps,
   })
   const provider = yield* fakeSandboxProvider({
     name: 'docker',
-    ...(warmPeriod !== undefined && { warmPeriod }),
+    ...(options.warmPeriod !== undefined && { warmPeriod: options.warmPeriod }),
   })
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
@@ -62,7 +67,22 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
     Effect.provideService(
       HarnessAdapters,
-      yield* HarnessAdapters.fromList([adapter]),
+      yield* HarnessAdapters.fromList([
+        {
+          ...adapter,
+          start: (spec) =>
+            Effect.map(adapter.start(spec), (session) => {
+              let sends = 0
+              return {
+                ...session,
+                send: (text, key) =>
+                  ++sends === 2 && options.secondSend
+                    ? options.secondSend
+                    : session.send(text, key),
+              }
+            }),
+        },
+      ]),
     ),
     Effect.provideService(
       SandboxProviders,

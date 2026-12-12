@@ -56,6 +56,162 @@ const submit = {
   args: { result: {} },
 } as const
 
+it.effect.each(['blocked', 'refused'])(
+  'a %s reminder releases the session for a retry',
+  (failure) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        let sent = false
+        const { sessions } = yield* runWithFakes([], 1, undefined, undefined, {
+          secondSend: Effect.suspend(() => {
+            sent = true
+            return failure === 'blocked'
+              ? Effect.never
+              : Effect.succeed('not_delivered' as const)
+          }),
+        })
+        yield* untilTask(id, () => sent)
+        if (failure === 'blocked') yield* TestClock.adjust('5 minutes')
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'queued')
+        assert.isTrue(sessions[0]?.ended)
+        assert.deepInclude(
+          (yield* eventsOf(id)).find((e) => e.type === 'run.retried')?.payload,
+          { reason: 'could_not_run' },
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'a reordered heartbeat delivers answers to the named attempt even during a silent turn',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const a = yield* asking()
+        const b = yield* asking()
+        const form = yield* inProcess
+        const { sessions } = yield* runWithFakes(
+          [
+            ask,
+            { type: 'idle', background: ['build'], after: 100 },
+            { type: 'wait', duration: 7000 },
+            submit,
+          ],
+          2,
+          {
+            heartbeat: (beat) =>
+              Effect.map(form.heartbeat(beat), (replies) =>
+                replies.toReversed(),
+              ),
+          },
+          undefined,
+          { injectMidTurn: true },
+        )
+        yield* a.waiting
+        yield* b.waiting
+        yield* TestClock.adjust(500)
+        yield* a.answer
+        yield* untilTask(a.id, (t) => t.state === 'finished')
+        const session = sessions.find(
+          (s) => s.keys[0] === `${a.run}:1:message:1`,
+        )
+        assert.lengthOf(session?.joined ?? [], 1)
+        assert.include(session?.joined[0], '8080.')
+        assert.isEmpty(sessions.find((s) => s !== session)?.joined)
+        const delivered = (yield* eventsOf(a.id)).find(
+          (e) => e.type === 'steering.delivered',
+        )
+        assert.deepStrictEqual(delivered?.payload, {
+          messages: [{ id: 1, kind: 'answers', way: 'during_turn' }],
+        })
+      }),
+    ),
+)
+
+it.effect.each(['blocked', 'refused'])(
+  'a %s answer at expiry goes only to the next attempt',
+  (failure) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting, answer } = yield* asking('4s')
+        const { sessions, beats } = yield* runWithFakes(
+          (_, prompt) =>
+            prompt.includes('8080.')
+              ? [submit]
+              : [
+                  ask,
+                  { type: 'idle', background: ['build'], after: 100 },
+                  { type: 'hang' },
+                ],
+          1,
+          undefined,
+          undefined,
+          failure === 'refused'
+            ? {
+                secondSend: Effect.delay(
+                  Effect.succeed('not_delivered' as const),
+                  200,
+                ),
+              }
+            : {},
+        )
+        yield* waiting
+        yield* TestClock.adjust(500)
+        yield* answer
+        const done = yield* untilTask(id, (task) => task.state === 'finished')
+        assert.strictEqual(done.runs[run]?.attempt, 2)
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        assert.include(sessions[1]?.messages[0], '8080.')
+        assert.isAtLeast(beats.filter((b) => b.steering.length).length, 2)
+        const events = yield* eventsOf(id)
+        assert.notInclude(
+          events.map((e) => e.type),
+          'steering.delivered',
+        )
+        assert.deepInclude(
+          events.find((e) => e.type === 'run.paused')?.payload,
+          { reason: 'warm_period', active_ms: beats[0]?.attempts[0]?.activeMs },
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'answers queued behind a silent background turn start once without a reminder',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, waiting, answer } = yield* asking()
+        const { sessions, beats } = yield* runWithFakes((turn) =>
+          turn === 1
+            ? [
+                ask,
+                { type: 'idle', background: ['build'], after: 100 },
+                { type: 'wait', duration: 4000 },
+              ]
+            : [{ type: 'say', text: 'Got the answer.' }, submit],
+        )
+        yield* waiting
+        yield* TestClock.adjust(500)
+        yield* answer
+        yield* untilTask(id, (task) => task.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.include(sessions[0]?.messages[1], '8080.')
+        assert.isAtLeast(beats.filter((b) => b.steering.length).length, 2)
+        const events = yield* eventsOf(id)
+        assert.notInclude(
+          events.map((e) => e.type),
+          'harness.notice',
+        )
+        assert.lengthOf(
+          events.filter((e) => e.type === 'steering.delivered'),
+          1,
+        )
+      }),
+    ),
+)
+
 it.effect(
   'cancelling an idle warm wait closes both scopes and confirms without charging idle time',
   () =>
@@ -140,6 +296,7 @@ it.effect(
           messages?.[1],
           'You ended your turn without handing in a result.',
         )
+        assert.include(messages?.[1], '"additionalProperties": false')
         assert.include(messages?.[2], '8080.')
         assert.strictEqual(messages?.[3], messages?.[1])
         const events = yield* eventsOf(id)
@@ -289,7 +446,7 @@ it.effect.each([
           1,
           undefined,
           undefined,
-          provider,
+          { warmPeriod: provider },
         )
         yield* waiting
         yield* TestClock.adjust(ms - 1000)

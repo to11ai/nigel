@@ -35,8 +35,8 @@ interface Held {
   idle?: number
   wake: Queue.Queue<void>
   answers: SteeringMessage | undefined
-  delivered: number
-  confirmed: { id: number; way: 'next_turn' }[]
+  sent: number
+  confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
 }
 
 const beat = ({ run, attempt, ready, idle, stopped }: Held, now: number) => ({
@@ -149,7 +149,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   cleanup.set('session', session.cleanedUp)
   yield* append([yield* listedTools(masker, tools)])
   let messages = 0
-  let reminded = false
+  let reminder: 'due' | 'sent' | undefined
   const send = (text: string) =>
     session.send(text, `${key}:message:${++messages}`)
   yield* send(spec.prompt)
@@ -158,27 +158,29 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     (provider.warmPeriod
       ? Duration.toMillis(provider.warmPeriod)
       : defaults.runner.warmMs)
+  // The deadline runs independently of send, which can be queued behind
+  // a silent turn. Only the current idle interval can end the attempt.
+  const waits = yield* Queue.sliding<number>(1)
+  const expiry = Effect.gen(function* () {
+    while (true) {
+      const start = yield* Queue.take(waits)
+      const left = start + warmMs - (yield* Clock.currentTimeMillis)
+      if (left > 0) yield* Effect.sleep(left)
+      if (held.idle === start) return 'pause' as const
+    }
+  })
   const turns = Stream.runForEachWhile(session.events, (event) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       resume(now)
       if (event.type === 'turn_end') {
         if (kept || event.reason !== 'end') return false
-        if (!asked) {
-          if (reminded) return false
-          reminded = true
-          yield* lock.withPermit(flush)
-          yield* append(
-            harnessNotice(
-              masker,
-              'The turn ended without a result or a question. Sent a reminder.',
-            ),
-          )
-          yield* send(resultReminder(spec.result))
-          return true
-        }
-        reminded = false
-        held.idle = now
+        if (asked) {
+          reminder = undefined
+          held.idle = now
+          yield* Queue.offer(waits, now)
+        } else if (reminder === 'sent') return false
+        else reminder = 'due'
         yield* lock.withPermit(flush)
         yield* Queue.offer(held.wake, undefined)
         return true
@@ -204,31 +206,54 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   // A send can wait for the session. Keep reading events and renewing leases.
   const steer = Effect.gen(function* () {
     while (true) {
-      if (held.idle === undefined) {
-        yield* Queue.take(held.wake)
+      yield* Queue.take(held.wake)
+      if (reminder === 'due') {
+        reminder = 'sent'
+        yield* append(
+          harnessNotice(
+            masker,
+            'The turn ended without a result or a question. Sending a reminder.',
+          ),
+        )
+        const way = yield* send(resultReminder(spec.result)).pipe(
+          Effect.timeoutOrElse({
+            duration: defaults.runner.reminderMs,
+            orElse: () => Effect.succeed('not_delivered' as const),
+          }),
+        )
+        if (way === 'not_delivered') return 'undelivered' as const
         continue
       }
-      const now = yield* Clock.currentTimeMillis
-      const left = held.idle + warmMs - now
-      if (left <= 0) return 'pause' as const
       const answers = held.answers
-      if (!answers || answers.id <= held.delivered) {
-        yield* Queue.take(held.wake).pipe(Effect.timeoutOption(left))
+      if (held.idle === undefined || !answers || answers.id <= held.sent)
         continue
-      }
-      resume(now)
-      asked = false
-      if ((yield* send(answers.text)) === 'next_turn') {
-        held.delivered = answers.id
-        held.confirmed.push({ id: answers.id, way: 'next_turn' })
+      if ((yield* Clock.currentTimeMillis) >= held.idle + warmMs)
+        return 'pause' as const
+      // A silent turn may be ahead of the answers in the session's queue.
+      // Its end still belongs to the wait, not to the answer turn.
+      held.sent = answers.id
+      const way = yield* send(answers.text)
+      if (way !== 'not_delivered') {
+        resume(yield* Clock.currentTimeMillis)
+        asked = false
+        held.confirmed.push({ id: answers.id, way })
       }
     }
   })
   const end = yield* Effect.raceFirst(
-    Effect.tap(Effect.raceFirst(turns, steer), () => lock.withPermit(flush)),
+    Effect.tap(
+      Effect.raceAllFirst([Effect.as(turns, 'end' as const), steer, expiry]),
+      () => lock.withPermit(flush),
+    ),
     Effect.forever(tick),
   )
   if (end === 'pause') return end
+  if (end === 'undelivered' && !kept) {
+    yield* append(
+      harnessNotice(masker, 'The harness did not take the reminder.'),
+    )
+    return { state: 'failed', reason: 'could_not_run' } as const
+  }
   const outcome: ReportedOutcome = kept
     ? { state: 'succeeded' }
     : { state: 'failed', reason: 'no_result' }
@@ -275,14 +300,17 @@ export const startRunner = Effect.fn('startRunner')(function* (
       confirmed: one.confirmed.slice(),
     }))
     const replies = yield* api.heartbeat({ attempts })
-    for (const [index, reply] of replies.entries()) {
+    for (const reply of replies) {
+      const index = sent.findIndex(
+        (h) => h.run === reply.run && h.attempt === reply.attempt,
+      )
       const one = sent[index]
       if (!one) continue
       if (!reply.alive) yield* Deferred.succeed(one.ended, undefined)
       else {
         one.confirmed.splice(0, attempts[index]?.confirmed.length ?? 0)
         one.answers = reply.steering.find(
-          (m) => m.kind === 'answers' && m.id > one.delivered,
+          (m) => m.kind === 'answers' && m.id > one.sent,
         )
         if (one.answers) yield* Queue.offer(one.wake, undefined)
       }
@@ -301,7 +329,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       ended: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
       answers: undefined,
-      delivered: 0,
+      sent: 0,
       confirmed: [],
     }
     held.add(one)

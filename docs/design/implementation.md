@@ -323,6 +323,7 @@ The classes, the cursor, the versions and the hashes are explained in [The event
 | Wait for a turn to end after an interrupt | 15 s |
 | A runner that stops waits for the running command of an action | 15 s |
 | Wait for the first event of a harness, and for its connection to the engine tool server | 5 min |
+| Wait for a harness to take a reminder | 5 min |
 | Silence inside a turn, while no tool call is in flight | the thread says so after 5 min, and the run fails after 30 min |
 | Time limit of an agent run whose agent names no budget | 2 h |
 | A session that is idle with background work and without a result | 10 min, then the reminder |
