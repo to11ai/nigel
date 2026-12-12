@@ -31,7 +31,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
       yield* enqueue(output.end())
     })
     // Descendants can keep the pipes open. Stop them on exit, before waiting for EOF.
-    const { end } = yield* Effect.all(
+    const result = yield* Effect.all(
       {
         stdout: drain('out'),
         stderr: drain('error'),
@@ -42,13 +42,20 @@ export const runCommand = Effect.fn('runner.runCommand')(
         ),
       },
       { concurrency: 'unbounded' },
+    ).pipe(
+      // Once spawned, 'ended' can mean just a closed command pipe.
+      Effect.catchTag(['SandboxError', 'SandboxFileError'], () => Effect.void),
     )
+    if (!result) return 'setup_failed' as const
+    const { end } = result
     if (Option.isNone(end)) return 'setup_timeout' as const
     if (end.value.kind !== 'exited' || end.value.code !== 0)
       return 'setup_failed' as const
   },
   Effect.scoped,
-  Effect.catchTag(['SandboxError', 'SandboxFileError'], () =>
-    Effect.succeed('setup_failed' as const),
+  Effect.catchTag(['SandboxError', 'SandboxFileError'], (error) =>
+    error.reason === 'ended'
+      ? Effect.fail(error)
+      : Effect.succeed('setup_failed' as const),
   ),
 )

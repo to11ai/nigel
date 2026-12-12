@@ -2,6 +2,7 @@ import { Clock, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
+import type { HarnessAdapter } from '../../src/harness/types.ts'
 import { inProcess, RunnerApi, type RunnerForm } from '../../src/runner/api.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
 import { startRunner } from '../../src/runner/runner.ts'
@@ -13,6 +14,7 @@ import {
   type CommandAnswer,
   fakeSandboxProvider,
 } from '../../src/sandbox/fake.ts'
+import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
 
 export const runWithFakes = Effect.fnUntraced(function* (
@@ -29,7 +31,14 @@ export const runWithFakes = Effect.fnUntraced(function* (
       ['GITHUB_TOKEN', 'setup-value'],
       ['ANTHROPIC_API_KEY', 'auth-value'],
     ],
+    ...options
   }: {
+    harness?: Partial<Parameters<typeof fakeHarnessAdapter>[0]>
+    adapter?: (fake: HarnessAdapter) => HarnessAdapter
+    provider?: (fake: SandboxProvider) => SandboxProvider
+    sandboxCleanup?: Effect.Effect<void>
+    connected?: Effect.Effect<void>
+    replyAfter?: Effect.Effect<void>
     places?: number
     overrides?: Partial<RunnerForm>
     cleanup?: Effect.Effect<void>
@@ -46,9 +55,16 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ...(cleanup && { cleanup }),
     versions: ['1.2.3'],
     script: typeof steps === 'function' ? steps : () => steps,
+    ...options.harness,
   })
+  const configured = {
+    ...adapter,
+    capabilities: { ...adapter.capabilities, backgroundList },
+    ...(skillsFolder !== undefined && { skillsFolder }),
+  }
   const provider = yield* fakeSandboxProvider({
     name: 'docker',
+    ...(options.sandboxCleanup && { cleanup: options.sandboxCleanup }),
     answer: ({ command }) => answer?.(command[2] ?? '') ?? {},
   })
   const form = { ...(yield* inProcess), ...overrides }
@@ -64,6 +80,11 @@ export const runWithFakes = Effect.fnUntraced(function* (
       RunnerApi,
       RunnerApi.make({
         ...form,
+        callTool: (input) =>
+          Effect.andThen(
+            options.replyAfter ?? Effect.void,
+            form.callTool(input),
+          ),
         append: (batch) =>
           Effect.gen(function* () {
             const at = yield* Clock.currentTimeMillis
@@ -81,27 +102,36 @@ export const runWithFakes = Effect.fnUntraced(function* (
     Effect.provideService(
       HarnessAdapters,
       yield* HarnessAdapters.fromList([
-        {
-          ...adapter,
-          capabilities: { ...adapter.capabilities, backgroundList },
-          ...(skillsFolder !== undefined && { skillsFolder }),
-        },
+        options.adapter?.(configured) ?? configured,
       ]),
     ),
     Effect.provideService(
       SandboxProviders,
-      yield* SandboxProviders.fromList([provider]),
+      yield* SandboxProviders.fromList([
+        options.provider?.(provider) ?? provider,
+      ]),
     ),
     Effect.provideService(
       ToolServer,
-      ToolServer.inProcess([
-        {
-          name: 'submit_result',
-          description: 'Submit',
-          inputSchema: { type: 'object' },
-        },
-        { name: 'post_update', description: 'Update', inputSchema: {} },
-      ]),
+      options.connected
+        ? {
+            open: (call) =>
+              Effect.succeed({
+                call,
+                connected: options.connected ?? Effect.void,
+                address: '',
+                token: '',
+                tools: [],
+              }),
+          }
+        : ToolServer.inProcess([
+            {
+              name: 'submit_result',
+              description: 'Submit',
+              inputSchema: { type: 'object' },
+            },
+            { name: 'post_update', description: 'Update', inputSchema: {} },
+          ]),
     ),
   )
   return {
