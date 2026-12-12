@@ -41,8 +41,16 @@ const Batch = Schema.Struct({
 
 export type Batch = typeof Batch.Type
 
+const lifecycle = [
+  'sub_agent.started',
+  'sub_agent.finished',
+  'sub_agent.failed',
+  'sub_agent.cancelled',
+] as const
+
 // The types that a runner appends.
 const appendable: ReadonlySet<string> = new Set<EventType>([
+  ...lifecycle,
   'setup.output',
   'action.output',
   'agent.message',
@@ -56,6 +64,7 @@ const appendable: ReadonlySet<string> = new Set<EventType>([
 
 // What a model wrote or did: the agent is the actor, at the level `agent`.
 const byAgent: ReadonlySet<string> = new Set<EventType>([
+  ...lifecycle,
   'agent.message',
   'tool.call',
   'usage',
@@ -319,7 +328,9 @@ const overLimit = (
     return `holds more than ${eventBytes / 1024} KB of output`
   }
   if (
-    (type === 'tool.call' || type === 'permission.decided') &&
+    (type === 'tool.call' ||
+      type === 'permission.decided' ||
+      type === 'sub_agent.started') &&
     formPasses(eventBytes)
   ) {
     return `is larger than ${eventBytes / 1024} KB`

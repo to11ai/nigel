@@ -230,6 +230,7 @@ type ProcessEventType =
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
   | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.paused' | 'run.ended' | 'run.over'
   | 'permission.decided'
+  | 'sub_agent.started' | 'sub_agent.finished' | 'sub_agent.failed' | 'sub_agent.cancelled'
   | 'steering.delivered' | 'session.compacted'
   | 'update.posted' | 'question.asked' | 'question.answered' | 'question.skipped' | 'answer.refused'
   | 'comment.added' | 'redirect.requested' | 'result.submitted' | 'result.rejected' | 'artifact.added' | 'follow_up.added' | 'memory.recorded'
@@ -288,6 +289,10 @@ type DecisionReason =
 `permission.decided` is a process event. The runner is its actor and its level is `agent`, because the harness supplied the text. It holds the `kind`, `subject` and `title` of the call, the `decision` (`allow` or `deny`) and, when a rule matched, its number `rule` counted from 1. The subject and title are content.
 
 `tool.call` holds the `id`, `kind`, `title` and `status` of the call. When a sub-agent made it, `sub_agent` names it separately from the title. Both texts are content.
+
+From 0.1 the thread keeps the tree of sub-agents as process events, so it survives removal of the stream. The actor is the agent of the stage and the level is `agent`. The run, attempt and `execution` together name one helper. `sub_agent.started` gives its `parent` (an execution number, or null for a child of the root), `name` and, when known, `model`. The name and model are content. The runner masks both and cuts the name first, then the model, to fit the same 16 KB as a tool call.
+
+`sub_agent.finished`, `sub_agent.failed` and `sub_agent.cancelled` give the execution number and `duration_ms` between observations at the runner. **Why.** The start and end can reach the store in one batch with one timestamp. The fold gives each helper in launch order. A helper without an observed end is `running` until its attempt ends and `unconfirmed` thereafter. No event claims that it stopped.
 
 `session.compacted` records the attempt even when the harness kept no summary. In that case the event leaves out `summary`. A summary that is present has the limit in [Default numbers](#default-numbers).
 

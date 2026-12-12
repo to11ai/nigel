@@ -389,6 +389,23 @@ const attemptNumber = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(1),
 ).annotate({ description: 'The attempt of the run.' })
 
+const execution = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+  description:
+    'The execution number within the attempt, assigned by the adapter.',
+})
+const subAgentEnd = eventType({
+  class: 'process',
+  v: 1,
+  payload: Schema.Struct({
+    execution,
+    duration_ms: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: 'Milliseconds between the observations of start and end.',
+    }),
+  }),
+  content: [],
+  endsAttempt: false,
+})
+
 export const eventTypes = {
   'action.output': eventType({
     class: 'stream',
@@ -1380,6 +1397,28 @@ export const eventTypes = {
       }),
     }),
     content: [],
+    endsAttempt: false,
+  }),
+  'sub_agent.cancelled': subAgentEnd,
+  'sub_agent.failed': subAgentEnd,
+  'sub_agent.finished': subAgentEnd,
+  'sub_agent.started': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      execution,
+      parent: Schema.NullOr(execution).annotate({
+        description:
+          'The parent execution, or null for a direct child of the root.',
+      }),
+      name: Schema.String.annotate({
+        description: 'The display name of the helper.',
+      }),
+      model: Schema.optionalKey(
+        Schema.String.annotate({ description: 'The model when known.' }),
+      ),
+    }),
+    content: ['name', 'model'],
     endsAttempt: false,
   }),
   'task.blocked': eventType({

@@ -117,6 +117,8 @@ A capability is true only when it works. The engine decides from the capabilitie
 
 `subAgents` stays false for real adapters until the installed combination passes the delegation contract. A protocol declaration alone does not qualify it. A helper works inside its parent's attempt and gets no run or lease of its own.
 
+From 0.1 the adapter prevents launches when `delegation` is false. Otherwise it reports `sub_agent` at launch, even for a helper that uses no tools, and again on a known outcome. It assigns a fresh positive execution number for each launch within the attempt, independent of the protocol id and display name. It reports the parent before the child and repeats the same number for repeated observations. The runner keeps the first launch and first outcome. A helper when delegation is off, a missing parent or an outcome without a launch is a protocol fault. Only the root reports `turn_end`. A helper can fail while the parent continues. See [States and events](implementation.md#states-and-events).
+
 Three capabilities say what a harness can be trusted with (see [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can-reach)):
 
 - `isolatedSettings`: the harness starts with nothing but its spec. `nigel validate` names each agent whose harness cannot.
