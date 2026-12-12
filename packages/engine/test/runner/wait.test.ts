@@ -647,6 +647,7 @@ it.effect.each(['idle', 'receipt'] as const)(
         const { id } = yield* asking()
         const idle = yield* Deferred.make<void>()
         const reply = yield* Deferred.make<void>()
+        const tools = yield* Deferred.make<EngineTools>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
         const inserted = first === 'idle'
         const { sessions, beats } = yield* runWithFakes(
@@ -667,14 +668,20 @@ it.effect.each(['idle', 'receipt'] as const)(
             adapter: (base) => ({
               ...base,
               start: (spec) =>
-                Effect.map(base.start(spec), (session) => ({
-                  ...session,
-                  events: Stream.tap(session.events, (event) =>
-                    event.type === 'turn_end'
-                      ? Deferred.await(idle)
-                      : Effect.void,
+                Effect.map(
+                  Effect.andThen(
+                    Deferred.succeed(tools, spec.tools),
+                    base.start(spec),
                   ),
-                })),
+                  (session) => ({
+                    ...session,
+                    events: Stream.tap(session.events, (event) =>
+                      event.type === 'turn_end'
+                        ? Deferred.await(idle)
+                        : Effect.void,
+                    ),
+                  }),
+                ),
             }),
           },
         )
@@ -692,8 +699,15 @@ it.effect.each(['idle', 'receipt'] as const)(
         else yield* Deferred.succeed(insert, 'cancel')
         yield* TestClock.adjust(2000)
         assert.lengthOf(sessions[0]?.attempts ?? [], 2)
-        if (inserted) yield* Deferred.succeed(reply, undefined)
-        else yield* Deferred.succeed(idle, undefined)
+        if (inserted) {
+          const late = yield* (yield* Deferred.await(tools)).call(
+            submit.name,
+            submit.args,
+          )
+          assert.deepInclude(late, { ok: false, fault: 'redirect_pending' })
+          assert.strictEqual(sessions[0]?.interrupts, 1)
+          yield* Deferred.succeed(reply, undefined)
+        } else yield* Deferred.succeed(idle, undefined)
         yield* untilTask(id, (t) => t.state === 'finished')
         assert.lengthOf(sessions, 1)
         assert.strictEqual(sessions[0]?.interrupts, 2)

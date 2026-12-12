@@ -561,10 +561,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                     Deferred.await(closing),
                     Effect.interrupt,
                   )
+                // An engine call can arrive after its turn ended. During a
+                // redirect only the ordered harness stream can resume work.
+                if (commentState === 'redirect') return call
                 const now = time.currentTimeMillisUnsafe()
                 resume(now)
                 clock.sent(now)
-                foreground.openUnsafe()
                 working()
                 return call
               },
