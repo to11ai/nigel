@@ -13,6 +13,7 @@ const pure = [
 
 export default defineConfig({
   test: {
+    allowOnly: false,
     projects: [
       { extends: true, test: { name: 'pure', include: pure } },
       {
