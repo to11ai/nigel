@@ -291,7 +291,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             enqueue,
           )
           if (end === 'timeout') return failed('setup_timeout')
-          if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
+          if (end === 'lost' || end.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
         }
       }
@@ -324,8 +324,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
-      if (end?.kind === 'signaled') return failed('outcome_unknown')
-      if (end?.kind !== 'exited') return failed('could_not_run')
+      if (end.kind === 'signaled') {
+        yield* enqueue(
+          harnessNotice(masker, `Command ended by ${end.signal}.`).slice(0, 1),
+        )
+        return failed('command_killed')
+      }
+      if (end.kind === 'not_started') {
+        yield* enqueue(
+          harnessNotice(masker, `Command could not start: ${end.detail}`).slice(
+            0,
+            1,
+          ),
+        )
+        return failed('could_not_run')
+      }
+      if (end.code === target.couldNotRun)
+        return failed('reported_could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
       const read = yield* readResult(sandbox, path, masker)
       actionEnd =
