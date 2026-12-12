@@ -124,6 +124,7 @@ export type HarnessEvent =
   | { readonly type: 'compaction'; readonly summary?: string }
   | {
       readonly type: 'turn_end'
+      readonly delivered: number
       /** The session restarted by itself and took no message during the turn. */
       readonly unprompted?: true
       readonly reason: StopReason
