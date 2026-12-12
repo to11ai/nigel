@@ -73,6 +73,20 @@ test('the pinned change is small at 40 lines and not at 41', (t) => {
   assert.equal(measure(base, next).small, false)
 })
 
+test('local diff settings cannot move a 40-line change across the limit', (t) => {
+  const { git, write, commit, measure } = repository(t)
+  write('docs/order', 'a\na\nb\n')
+  const base = commit()
+  write('docs/order', 'b\na\na\n')
+  write('docs/more', 'new\n'.repeat(38))
+  const head = commit()
+  git('config', 'diff.algorithm', 'histogram')
+  const report = measure(base, head)
+  assert.equal(report.additions, 39)
+  assert.equal(report.deletions, 1)
+  assert.equal(report.small, true)
+})
+
 test('a late zero byte on either side prevents a small change', (t) => {
   const { write, commit, measure } = repository(t)
   const base = commit()

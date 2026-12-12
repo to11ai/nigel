@@ -68,6 +68,7 @@ async function measure(base: string, head: string) {
     '--no-abbrev',
     '--numstat',
     '-z',
+    '--diff-algorithm=myers',
     '--no-renames',
     '--no-ext-diff',
     '--no-textconv',
