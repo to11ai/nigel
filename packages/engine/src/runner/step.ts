@@ -256,8 +256,8 @@ const pointAt = (text: string, index: number) => {
   return { bytes: 4, units: 2 }
 }
 
-// The text in pieces of at most `limit` bytes in UTF-8, none cut inside a
-// character. An empty text is one empty piece.
+// Cut at `limit` bytes in UTF-8, keeping a larger character in a piece of
+// its own. An empty text is one empty piece.
 const pieces = (text: string, limit: number): ReadonlyArray<string> => {
   if (bytes(text) <= limit) return [text]
   const result: Array<string> = []
@@ -265,7 +265,7 @@ const pieces = (text: string, limit: number): ReadonlyArray<string> => {
   let size = 0
   for (let index = 0; index < text.length; ) {
     const point = pointAt(text, index)
-    if (size + point.bytes > limit) {
+    if (size > 0 && size + point.bytes > limit) {
       result.push(text.slice(start, index))
       start = index
       size = 0
@@ -454,7 +454,14 @@ function outputTail(capacity: number) {
         const source = sources[index] as Source
         if (start && start === omitted)
           yield made(source.type, { left_out: omitted })
+        // Always take one whole character. The sixfold JSON allowance can
+        // leave fewer than four bytes even when the character itself fits.
         let end = start + 1
+        while (
+          end < written &&
+          (data.readUInt8(end % capacity) & 0xc0) === 0x80
+        )
+          end++
         while (
           end < written &&
           end - start < source.limit &&

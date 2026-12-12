@@ -35,6 +35,21 @@ test('a character straddling the head still fits at the exact attempt limit', ()
   expect([...cap.end()]).toEqual(blocks('😀12345'))
 })
 
+test('a narrow payload still drains a four-byte character in one step', () => {
+  const empty = JSON.stringify({ ...action, command: '', text: '' })
+  const command = 'x'.repeat(
+    defaults.thread.payload - Buffer.byteLength(empty) - 18,
+  )
+  const stream = outputStream(maskerOf([]), { ...action, command })
+  const cap = outputCap(0, 4)
+  const read = stream.read(Buffer.from('😀'))
+  expect(read).toHaveLength(1)
+  cap.write(read)
+  const held = cap.end()
+  expect(held.next().value?.payload).toHaveProperty('text', '😀')
+  expect(held.next().done).toBe(true)
+})
+
 test('one-byte writes share held blocks up to the event limit without joining streams', () => {
   const cap = outputCap(4, 32 * 1024)
   const out = outputStream(maskerOf([]), setup)

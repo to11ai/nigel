@@ -5,6 +5,7 @@ import {
   Effect,
   Exit,
   Fiber,
+  Latch,
   MutableList,
   Option,
   Pull,
@@ -75,8 +76,9 @@ const resumesWork = (event: HarnessEvent) =>
   event.type !== 'usage' &&
   event.type !== 'compaction'
 
-function turnClock() {
+function turnClock(held: Held) {
   const open = new Set<string>()
+  const drained = Latch.makeUnsafe(true)
   let waiting = 0
   let warnAt = Infinity
   let failAt = Infinity
@@ -91,11 +93,14 @@ function turnClock() {
     failAt = now + silenceFailureMs
   }
   const tool = Effect.sync(() => {
+    if (held.busy === 'closing') return false
+    drained.closeUnsafe()
     waiting++
+    return true
   })
   const replied = Effect.gen(function* () {
     reset(yield* Clock.currentTimeMillis)
-    waiting--
+    if (--waiting === 0) drained.openUnsafe()
   })
   const activity = Effect.fnUntraced(function* (event: HarnessEvent) {
     const now = yield* Clock.currentTimeMillis
@@ -127,7 +132,17 @@ function turnClock() {
     failAt = Infinity
   }
   const working = () => failAt !== Infinity || waiting > 0
-  return { sent, idle, tool, replied, activity, wait, check, working }
+  return {
+    sent,
+    idle,
+    tool,
+    replied,
+    drained: drained.await,
+    activity,
+    wait,
+    check,
+    working,
+  }
 }
 
 interface Held {
@@ -141,6 +156,10 @@ interface Held {
   ready?: number
   stopped?: number
   idle?: number
+  busy?: 'claim' | 'send' | 'closing'
+  place: Deferred.Deferred<void>
+  predecessor?: Deferred.Deferred<void>
+  released: Deferred.Deferred<void>
   wake: Queue.Queue<void>
   answers: SteeringMessage[]
   sent: number
@@ -318,7 +337,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
-    const clock = turnClock()
+    const clock = turnClock(held)
     let calls = 0
     let messages = 0
     let submission: ToolCall | undefined
@@ -462,7 +481,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         Effect.fnUntraced(
           function* (tool, args) {
             if (expired) return yield* Effect.interrupt
-            resume(time.currentTimeMillisUnsafe())
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -494,15 +512,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             Effect.tap(call, () =>
               asked || kept ? stopReminder : Effect.void,
             ),
-          // A call already waits for its reply while queued behind a flush.
+          // Admit the call before it queues behind a flush. A later handoff
+          // waits for that queue and must not discard an admitted result.
           (call) =>
             Effect.acquireUseRelease(
               clock.tool,
-              () => {
+              (admitted) => {
+                // Interrupting a late call can end the turn as cancelled.
+                if (!admitted)
+                  return Effect.andThen(
+                    Deferred.await(closing),
+                    Effect.interrupt,
+                  )
+                resume(time.currentTimeMillisUnsafe())
                 working()
                 return call
               },
-              () => clock.replied,
+              (admitted) => (admitted ? clock.replied : Effect.void),
             ),
           Effect.catch((fault) => {
             if (fault._tag !== 'AttemptRefusedError') return Effect.die(fault)
@@ -639,7 +665,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (left > 0) yield* Effect.sleep(left)
           if (held.idle === start) {
             expired = 'warm'
-            return { state: 'pause' } as const
+            held.busy = 'closing'
+            return { state: 'pause', reason: 'warm_period' } as const
           }
         }
       })
@@ -697,9 +724,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             last.lastQuestion !== asked
           )
             continue
-          if ((yield* Clock.currentTimeMillis) >= warmUntil) continue
+          if (held.busy || time.currentTimeMillisUnsafe() >= warmUntil) continue
           // A silent turn may be ahead of the answers in the session's queue.
           // Its end still belongs to the wait, not to the answer turn.
+          held.busy = 'send'
           held.sent = last.id
           delivery = {
             question: asked,
@@ -727,6 +755,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (way === 'missing' && !expired) return failed('could_not_run')
           yield* Deferred.succeed(delivery.received, undefined)
           delivery = undefined
+          // Warm expiry can close the attempt while the receipt is in flight.
+          if (held.busy === 'send') delete held.busy
         }
       })
       const handle = (event: HarnessEvent) =>
@@ -955,6 +985,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         runTurn,
         steer,
         expiry,
+        // A restart may have submitted a result whose reply is still in flight.
+        Effect.andThen(
+          Effect.andThen(Deferred.await(held.place), clock.drained),
+          lock.withPermit(
+            Effect.succeed({ state: 'pause', reason: 'place' } as const),
+          ),
+        ),
         watch,
         limit,
       ])
@@ -973,6 +1010,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         (error) => Effect.succeed(error),
       ),
     )
+    held.busy = 'closing'
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
@@ -1047,7 +1085,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   if (kept) return { state: 'succeeded' } as const
   // A failure while stopping still gets its notice, but cannot buy a retry.
   if (expired === 'limit') return failed('budget_time')
-  return outcome.state === 'pause' ? ('pause' as const) : outcome
+  return outcome.state === 'pause' ? outcome.reason : outcome
 })
 
 // A lost answer can leave the attempt over already. Confirm with the same
@@ -1055,16 +1093,16 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
 export function reportAttempt(
   api: RunnerApi['Service'],
   attempt: AttemptOver,
-  outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'pause',
+  outcome: ReportedOutcome | 'giveBack' | 'confirm' | 'warm_period' | 'place',
   events: ReturnType<typeof attemptEvents>,
 ) {
   if (outcome === 'confirm') return api.confirm(attempt)
   const report =
     outcome === 'giveBack'
       ? api.giveBack(attempt)
-      : outcome === 'pause'
+      : typeof outcome === 'string'
         ? api
-            .pause({ ...attempt, reason: 'warm_period' })
+            .pause({ ...attempt, reason: outcome })
             .pipe(
               Effect.catchTag('PauseRefusedError', () => api.giveBack(attempt)),
             )
@@ -1112,29 +1150,72 @@ export const startRunner = Effect.fn('startRunner')(function* (
     }
   })
   const claim = Effect.gen(function* () {
-    if (held.size >= places) return
+    let chosen: Held | undefined
+    // Both leases need a heartbeat. Count their shared place once, even
+    // if the replacement is cancelled before its predecessor closes.
+    const occupied = Array.from(held).filter(
+      (one) =>
+        !Deferred.isDoneUnsafe(one.released) &&
+        (!one.predecessor || Deferred.isDoneUnsafe(one.predecessor)),
+    )
+    if (occupied.length >= places) {
+      for (const one of occupied) {
+        if (
+          !one.busy &&
+          one.idle !== undefined &&
+          one.idle < (chosen?.idle ?? Infinity)
+        )
+          chosen = one
+      }
+      if (!chosen) return
+      chosen.busy = 'claim'
+    }
     const claimed = yield* api
       .claim({ runner, providers, harnesses, subAgents })
       .pipe(Effect.catchTag('NoAnswerError', () => Effect.void))
-    if (!claimed) return
+    if (!claimed) {
+      if (chosen?.busy === 'claim') {
+        delete chosen.busy
+        yield* Queue.offer(chosen.wake, undefined)
+      }
+      return
+    }
     const { run, attempt, spec } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
       run,
       attempt,
       ended: yield* Deferred.make<void>(),
+      place: yield* Deferred.make<void>(),
+      ...(chosen && { predecessor: chosen.released }),
+      released: yield* Deferred.make<void>(),
       wake: yield* Queue.sliding<void>(1),
       answers: [],
       sent: 0,
       confirmed: [],
     }
+    // Renew the new lease even while the previous sandbox is closing.
     held.add(one)
+    if (chosen) {
+      chosen.busy = 'closing'
+      yield* Deferred.succeed(chosen.place, undefined)
+    }
     yield* Effect.gen(function* () {
+      const start = one.predecessor
+        ? Deferred.await(one.predecessor)
+        : Effect.void
       let outcome = yield* Effect.raceFirst(
-        attemptWork(one, spec, environment, events),
+        Effect.andThen(start, attemptWork(one, spec, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis
+      // Cleanup has finished. Only a success report may overlap the next run.
+      if (
+        outcome &&
+        typeof outcome !== 'string' &&
+        outcome.state === 'succeeded'
+      )
+        yield* Deferred.succeed(one.released, undefined)
       const report = beat(one, one.stopped)
       const remove = transcripts.delete({ run, attempt }).pipe(
         Effect.catch(() =>
@@ -1186,7 +1267,13 @@ export const startRunner = Effect.fn('startRunner')(function* (
           fault: fault._tag,
         }),
       ),
-      Effect.ensuring(Effect.sync(() => held.delete(one))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          // Count the replacement before removing the attempt it replaces.
+          Deferred.doneUnsafe(one.released, Effect.void)
+          held.delete(one)
+        }),
+      ),
       Effect.forkChild,
     )
   })

@@ -230,6 +230,9 @@ it.effect(
         const { id, end } = yield* plan()
         const api = yield* inProcess
         const keys: string[] = []
+        const blocked = yield* Deferred.make<void>()
+        const reported = yield* Deferred.make<void>()
+        let interrupted = false
         const { sessions } = yield* runWithFakes([submit('late')], {
           answer: (command) =>
             command === 'npm ci'
@@ -247,13 +250,32 @@ it.effect(
                 )
                   return Effect.void
                 keys.push(batch.key)
-                return keys.length === 1 ? Effect.never : Effect.void
+                if (keys.length > 1) return Effect.void
+                return Effect.andThen(
+                  Deferred.succeed(blocked, undefined),
+                  Effect.onInterrupt(Effect.never, () =>
+                    Effect.sync(() => {
+                      interrupted = true
+                    }),
+                  ),
+                )
               }),
+            end: (input) =>
+              Effect.tap(api.end(input), () =>
+                Deferred.succeed(reported, undefined),
+              ),
           },
         })
+        // Receipt recovery uses real database time, not the attempt's test clock.
+        yield* Deferred.await(blocked)
+        yield* TestClock.adjust(4999)
+        assert.isFalse(interrupted)
+        yield* TestClock.adjust(1)
+        assert.isTrue(interrupted)
+        yield* Deferred.await(reported)
         const task = yield* end
         assert.strictEqual(task.reason, 'run_failed:budget_time')
-        assert.closeTo(task.activeMs, 5000, 500)
+        assert.strictEqual(task.activeMs, 5000)
         assert.lengthOf(sessions, 0)
         assert.lengthOf(keys, 2)
         assert.strictEqual(keys[0], keys[1])
