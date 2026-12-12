@@ -13,7 +13,7 @@ export const readResult = Effect.fn('runner.readResult')(function* (
     sandbox.readFile(path, defaults.run.resultBytes),
   )
   if (Result.isFailure(read)) {
-    if (read.failure._tag === 'SandboxError') return yield* read.failure
+    if (read.failure.reason === 'ended') return yield* read.failure
     if (read.failure.reason === 'not_found') return {}
     return 'invalid' as const
   }

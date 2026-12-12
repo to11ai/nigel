@@ -458,6 +458,45 @@ for (const loss of ['sandbox loss', 'command pipe failure'])
     ),
   )
 
+it.effect('a result read denied after exit is not a lost sandbox', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(`process:
+  start: check
+  stages:
+    check:
+      run: verify
+      environment: docker-node
+      repeatable: true
+`)
+      const { id } = yield* createTask(newTask(project))
+      const run = yield* queuedRun(id)
+      yield* runWithFakes([], {
+        provider: (fake) => ({
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (sandbox) => ({
+              ...sandbox,
+              readFile: () =>
+                Effect.fail(
+                  new SandboxError({
+                    reason: 'not_supported',
+                    message: 'access denied',
+                    cause: undefined,
+                  }),
+                ),
+            })),
+        }),
+      })
+      const task = yield* untilTask(
+        id,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+      )
+      assert.strictEqual(task.runs[run]?.reason, 'result_invalid')
+    }),
+  ),
+)
+
 it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   withStore(() =>
     Effect.gen(function* () {
