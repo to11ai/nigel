@@ -64,12 +64,12 @@ type Members = Readonly<Record<string, unknown>>
  * Removes the payload of the event at `cursor` of the task, in one change:
  * it deletes the contents that only that event referred to, empties every
  * copy that the state of the task keeps, a steering message among them,
- * deletes each stored prompt whose `run.spec` lists the event, gives up the
+ * deletes each stored prompt and file list that held the event, gives up the
  * raw transcripts of the run that wrote the event, of each run that was
- * handed a message that held it and of the attempt of each such prompt,
+ * handed a message that held it and of each attempt given that content,
  * appends `payload.removed` with the actor and the trust level `person`,
  * and lets the database replace the payload by the mark and take the
- * references to the prompts away. It replies with what it emptied and
+ * references to the prompts and lists away. It replies with what it emptied and
  * deleted, and with every other event of the task that holds the same
  * content. An unknown cursor and a payload that was removed before change
  * nothing. A reason with a zero character, and an actor whose id or name
@@ -141,25 +141,24 @@ function remove(
       )
       const digests = only.map((row) => String(row.digest))
 
-      // The run.spec of each attempt whose prompt held the event, and
-      // whether its prompt is still stored. A prompt is salted, so no other
-      // event refers to it. It is deleted after step 7 as well.
+      // A prior removal may have deleted the prompt or the list. Both
+      // are salted, so no other event refers to either of them.
       const specs = (yield* tx.query(
-        `select s.run, s.attempt, s.payload -> 'prompt' ->> 'digest' as digest,
-                exists (select 1 from event_contents r
-                         where r.task = s.task and r.position = s.position
-                           and r.digest = s.payload -> 'prompt' ->> 'digest')
-                  as stored
+        `select s.run, s.attempt, p.digest as prompt, f.digest as files
            from events s
+           left join event_contents p on p.task = s.task and p.position = s.position
+             and p.digest = s.payload -> 'prompt' ->> 'digest'
+           left join event_contents f on f.task = s.task and f.position = s.position
+             and f.digest = s.payload -> 'files' ->> 'digest' and $3
           where s.task = $1 and s.type = 'run.spec' and not s.removed
             and s.payload -> 'events' ? $2
           order by s.position`,
-        [task, cursor],
+        [task, cursor, type === 'artifact.added' && 'path' in payload],
       )).map((spec) => ({
         run: String(spec.run),
         attempt: Number(spec.attempt),
-        digest: String(spec.digest),
-        stored: spec.stored === true,
+        prompt: spec.prompt,
+        files: spec.files,
       }))
       // The prompt of a run.spec that is removed itself is among the
       // contents that only it refers to.
@@ -169,7 +168,7 @@ function remove(
         digests.includes(String(payload.prompt.digest))
           ? [{ run: String(run), attempt: Number(row.attempt) }]
           : []
-      const prompts = [...own, ...specs.filter(({ stored }) => stored)]
+      const prompts = [...own, ...specs.filter(({ prompt }) => prompt !== null)]
       // The runs of the run.spec events that were removed before and listed
       // the event. Why the removal events are read: the list of a removed
       // run.spec is structure, and its removal event kept it.
@@ -216,10 +215,8 @@ function remove(
 
       // 5. The raw transcripts of the run that wrote the event, of each run
       // that was handed a steering message that held it, and of each attempt
-      // whose prompt held it. The runs that read the content are the run of
-      // a removed run.spec, which was given its content, each run whose
-      // prompt held it, also when its run.spec was removed before, and each
-      // run that was handed such a message.
+      // whose prompt or file list held it. The readers include the run of
+      // a removed run.spec and those whose specs were removed before.
       const handed = messages
         .filter(({ handed }) => handed)
         .map(({ run }) => run)
@@ -260,7 +257,11 @@ function remove(
       )
       const gone = [
         ...digests,
-        ...specs.filter(({ stored }) => stored).map(({ digest }) => digest),
+        ...specs.flatMap(({ prompt, files }) =>
+          [prompt, files].filter(
+            (digest): digest is string => typeof digest === 'string',
+          ),
+        ),
       ]
       const deleted = { contents: gone.length, transcripts }
       yield* append({
@@ -284,7 +285,7 @@ function remove(
       )
 
       // 7. The mark, which the removal event allows, and the contents of
-      // step 3 and the prompts, to which the database lets nothing refer
+      // step 3, the prompts and the lists, to which nothing refers
       // any more.
       yield* tx.query('select remove_payload($1, $2)', [task, position])
       const count = yield* deleteUnreferenced(tx, task, gone)

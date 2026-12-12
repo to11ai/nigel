@@ -241,9 +241,22 @@ export type Usage = typeof Usage.Type
 // Names of secrets, sorted. A secret is named and never given a value.
 const secretNames = Schema.Array(Schema.String)
 
+const specEvents = Schema.Array(
+  Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
+).annotate({
+  description:
+    'The cursors of the events of the prompt and the files, in the order of the thread.',
+})
+
 // What `run.spec` holds for every kind of run. The names and the trust
 // levels of the variables are structure, and their values are content.
 const runSpecCommon = {
+  files: Schema.optionalKey(
+    ContentReference.annotate({
+      description:
+        'The list of task files as salted stored content, omitted when empty.',
+    }),
+  ),
   environment: Schema.Struct({
     name: Schema.String.annotate({ description: 'The environment.' }),
     provider: Schema.String.annotate({
@@ -807,7 +820,7 @@ export const eventTypes = {
       }),
       runs: Schema.Array(runId).annotate({
         description:
-          'The runs that read the content: each run whose prompt held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted.',
+          'The runs that read the content: each run whose prompt or file list held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted.',
       }),
     }),
     content: ['reason'],
@@ -1152,12 +1165,7 @@ export const eventTypes = {
           description:
             'The prompt that the engine built, as a reference to stored content with a salt of its own.',
         }),
-        events: Schema.Array(
-          Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
-        ).annotate({
-          description:
-            'The cursors of the events whose text the prompt holds, in the order of the thread.',
-        }),
+        events: specEvents,
         // The text of the instructions and of the skills stays in the
         // definition snapshot of the task, so the digests are structure.
         instructions: hash.annotate({
@@ -1184,6 +1192,7 @@ export const eventTypes = {
       }),
       Schema.Struct({
         kind: Schema.Literal('action'),
+        events: Schema.optionalKey(specEvents),
         command: Schema.String.annotate({
           description: 'The command of the action, as the stage names it.',
         }),
@@ -1205,6 +1214,7 @@ export const eventTypes = {
       }),
     ]),
     content: ['values'],
+    references: ['files'],
     endsAttempt: false,
   }),
   'run.started': eventType({

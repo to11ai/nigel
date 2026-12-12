@@ -290,7 +290,7 @@
         "type": "string",
         "pattern": "^run_[0-9a-hjkmnp-tv-z]{26}$"
       },
-      "description": "The runs that read the content: each run whose prompt held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted."
+      "description": "The runs that read the content: each run whose prompt or file list held it, also when its run.spec was removed before, the run of a removed run.spec, and each run that was handed a steering message that held it, sorted."
     }
   },
   "required": [

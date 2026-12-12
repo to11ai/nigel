@@ -25,6 +25,7 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   'src/engine/spec.ts': [
     'the prompt of a run, stored with a salt: run.spec holds the digest outside its content, so it stays, and the salt is deleted with the prompt',
+    'the list of task files, stored with a salt: run.spec keeps its digest, and a removal of a file deletes the list and its salt',
     'a long value of a variable, stored with a salt: its reference is content of run.spec, and the salt is deleted with the value',
   ],
   'src/store/content.ts': [

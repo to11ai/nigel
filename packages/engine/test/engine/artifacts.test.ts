@@ -95,6 +95,7 @@ describe('an artifact', () => {
             files: [notes, pdf, { ...notes, path: 'extra' }],
           })
           const action = yield* claimed
+          assert.deepStrictEqual(action.spec.files, [pdf, notes])
           assert.deepStrictEqual(action.spec.declaredFiles, ['out/report.pdf'])
           yield* report(action, {
             state: 'succeeded',

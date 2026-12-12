@@ -6,6 +6,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
@@ -1365,6 +1366,14 @@ describe('a removal of artifact.added with a file', () => {
             })
           yield* attach('first', { digest: 'a'.repeat(64), size: 1 })
           yield* attach('second', { digest, size: 7 })
+          yield* giveBack({
+            run: attempt.run,
+            attempt: attempt.attempt,
+            activeMs: 0,
+          })
+          const reader = yield* claimed
+          assert.deepStrictEqual(reader.spec.files, [{ path, digest, size: 7 }])
+          assert.include(yield* tablesHolding(owner, digest), 'contents')
           const thread = yield* readThread(yield* Database, task)
           const [first, second] = thread.filter(
             ({ type }) => type === 'artifact.added',
