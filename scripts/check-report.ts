@@ -76,10 +76,18 @@ function diagnosis(task: Task, log: string) {
       rule: ts[4],
       observed: ts[5],
     }
-  const failure =
+  let failure =
     detail.match(/^(?:FAIL|[✖×]) .+\n\w*Error(?: \[\w+\])?: .+/m)?.[0] ??
-    lines.find((line) => line.startsWith('FAIL ')) ??
-    lines.find((line) => /^(?:[✖×] |\w*Error(?: \[\w+\])?:)/.test(line))
+    lines.find((line) => line.startsWith('FAIL '))
+  if (!failure) {
+    // Why: stderr can deliver the assertion before stdout delivers the test title.
+    const titles = lines.filter((line) => /^[✖×] /.test(line))
+    const errors = lines.filter((line) => /^\w*Error(?: \[\w+\])?:/.test(line))
+    failure =
+      titles.length === 1 && errors.length === 1
+        ? `${titles[0]}: ${errors[0]}`
+        : (titles[0] ?? errors[0])
+  }
   const file =
     failure?.match(/^FAIL .*?([\w./-]+\.test\.ts)/)?.[1] ??
     detail.match(/^(?:test at |❯ ).*?([\w./-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]

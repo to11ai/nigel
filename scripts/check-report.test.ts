@@ -240,17 +240,19 @@ process.exitCode = 1`,
 
 test('minimal Vitest output keeps the failing file, test and assertion without a FAIL heading', (t) => {
   const { cwd, run } = checkout(t)
-  writeFileSync(
-    join(cwd, 'lint.js'),
-    `console.log('❯ |pure| test/sample.test.ts (1 test | 1 failed) 8ms')
-console.log('  × keeps the original result 7ms')
-console.error('AssertionError: expected 3 to deeply equal 4')
-process.exitCode = 1`,
-  )
-  const row = JSON.parse(run('--json').stdout)
-  assert.equal(row.location, 'test/sample.test.ts')
-  assert.match(row.observed, /keeps the original result/)
-  assert.match(row.observed, /expected 3 to deeply equal 4/)
+  const title = `console.log('❯ |pure| test/sample.test.ts (1 test | 1 failed) 8ms')
+console.log('  × keeps the original result 7ms')`
+  const error = 'AssertionError: expected 3 to deeply equal 4'
+  for (const output of [
+    `${title}\nconsole.error('${error}')`,
+    `console.log('${error}')\n${title}`,
+  ]) {
+    writeFileSync(join(cwd, 'lint.js'), `${output}\nprocess.exitCode = 1`)
+    const row = JSON.parse(run('--json').stdout)
+    assert.equal(row.location, 'test/sample.test.ts')
+    assert.match(row.observed, /keeps the original result/)
+    assert.match(row.observed, /expected 3 to deeply equal 4/)
+  }
 })
 
 test('a Node test pairs its repeated failure title with the coded assertion', (t) => {
