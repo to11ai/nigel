@@ -46,12 +46,19 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
   // Before any receipt, the first send after idle is the candidate turn.
   let latestTurn = 1
   let interrupted: bigint | undefined
+  let forcedAt: bigint | undefined
 
   const finish = (
     outcome: 'success' | 'incomplete' | 'forced' | 'timeout',
     delivered?: number,
   ) => {
-    const end = time.monotonicTimeNanosUnsafe()
+    // Freeze the endpoint at the deadline, but let receipts rule out joins
+    // and refusals until the sender has stopped at attempt exit.
+    if (forcedAt !== undefined) {
+      if (delivered !== undefined) return Effect.void
+      outcome = 'forced'
+    }
+    const end = forcedAt ?? time.monotonicTimeNanosUnsafe()
     // A receipt during the wait can prove an earlier idle was still queued.
     const settles = delivered === undefined || delivered >= accepted
     if (delivered !== undefined) {
@@ -115,6 +122,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
 
   return {
     send(number: number) {
+      if (forcedAt !== undefined) return () => Effect.void
       const sent: Start = {
         start: time.monotonicTimeNanosUnsafe(),
         confirmed: number === 1 || !injectMidTurn,
@@ -146,6 +154,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       }
     },
     output(delivered: number) {
+      if (forcedAt !== undefined) return
       // A skipped turn can precede the oldest start still in the map.
       const turn = starts.get(delivered + 1)
       if (turn) turn.output ??= time.monotonicTimeNanosUnsafe()
@@ -154,7 +163,9 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       interrupted ??= time.monotonicTimeNanosUnsafe()
     },
     interruptDeadline() {
-      return interrupted === undefined ? Effect.void : finish('forced')
+      if (interrupted !== undefined)
+        forcedAt ??= time.monotonicTimeNanosUnsafe()
+      return Effect.void
     },
     finish,
   }

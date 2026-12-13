@@ -207,19 +207,16 @@ const managed = Effect.fnUntraced(function* <A, E>(
       const cleanup = yield* closeWithinLimit(plugin, exit)
       const stopped = yield* closeWithinLimit(processes, exit)
       const elapsed = (yield* Clock.monotonicTimeNanos) - start
-      yield* Deferred.succeed(
-        done,
-        Option.isSome(cleanup) && Option.isSome(stopped),
-      )
+      const withinLimit = Option.isSome(cleanup) && Option.isSome(stopped)
+      yield* Deferred.succeed(done, withinLimit)
       // A failed or interrupted open leaves no handle to read cleanedUp from.
       const complete = yield* Deferred.await(done)
       if (onAbandoned && !complete) yield* onAbandoned
       yield* recordDuration(
         operation,
-        !complete
+        !withinLimit
           ? 'timeout'
-          : (Option.isSome(cleanup) && Exit.isFailure(cleanup.value)) ||
-              (Option.isSome(stopped) && Exit.isFailure(stopped.value))
+          : Exit.isFailure(cleanup.value) || Exit.isFailure(stopped.value)
             ? 'incomplete'
             : 'success',
         elapsed,

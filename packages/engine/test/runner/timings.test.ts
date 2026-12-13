@@ -4,6 +4,29 @@ import { TestClock } from 'effect/testing'
 import { turnTimings } from '../../src/runner/timings.ts'
 import { defaults } from '../../src/store/defaults.ts'
 
+it.effect.each(['during_turn', 'not_delivered'] as const)(
+  'a %s receipt during interrupt cancellation rules out a separate turn',
+  (way) =>
+    Effect.gen(function* () {
+      const timings = turnTimings(yield* Clock.Clock, true)
+      yield* timings.send(1)('next_turn')
+      const receipt = timings.send(2)
+      timings.interrupt()
+      yield* TestClock.adjust(15000)
+      yield* timings.interruptDeadline()
+      yield* TestClock.adjust(1000)
+      yield* receipt(way)
+      yield* timings.finish('forced')
+      for (const operation of ['turn', 'first_output']) {
+        const samples = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === operation,
+        )
+        assert.lengthOf(samples, 1)
+        assert.deepInclude(samples[0]?.state, { count: 1, sum: 15000 })
+      }
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+)
+
 it.effect.each([
   ['idle', 'early'],
   ['deadline', 'early'],
@@ -26,7 +49,10 @@ it.effect.each([
       if (end === 'idle') yield* timings.finish('success', 1)
       yield* TestClock.adjust(500)
       if (end === 'idle') yield* timings.finish('success', 3)
-      else yield* timings.interruptDeadline()
+      else {
+        yield* timings.interruptDeadline()
+        yield* timings.finish('forced')
+      }
       const metrics = yield* Metric.snapshot
       const sample = (operation: string, outcome: string) =>
         metrics.find(
