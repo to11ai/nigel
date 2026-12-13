@@ -5,7 +5,7 @@ import { vi } from 'vitest'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { Database } from '../../src/store/database.ts'
-import { readThread } from '../../src/store/thread.ts'
+import * as thread from '../../src/store/thread.ts'
 import {
   applyProcess,
   claimOf,
@@ -86,6 +86,43 @@ it.effect(
         assert.includeDeepMembers(stalled?.problems ?? [], [
           { kind: 'stall', event: 'run.started' },
         ])
+      }),
+    ),
+)
+
+it.effect(
+  'a completed read counts before the observer checks the deadline',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(process)
+        const live = yield* TestClock.withLive(Clock.Clock)
+        let ms = 0
+        const now = vi
+          .spyOn(live, 'monotonicTimeNanosUnsafe')
+          .mockImplementation(() => BigInt(ms) * 1_000_000n)
+        yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()))
+        const run = yield* startCase(project, { ...example, stages: {} })
+        assert.isUndefined(yield* run.observe())
+        yield* succeed(run.id, { ready: true })
+        ms = 29_000
+        const read = thread.readThread
+        const page = vi
+          .spyOn(thread, 'readThread')
+          .mockImplementationOnce((...args) =>
+            read(...args).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  ms = 30_000
+                }),
+              ),
+            ),
+          )
+        yield* Effect.addFinalizer(() => Effect.sync(() => page.mockRestore()))
+        assert.deepStrictEqual((yield* run.observe())?.actual, {
+          state: 'finished',
+          path: ['review', 'check'],
+        })
       }),
     ),
 )
@@ -231,7 +268,7 @@ it.effect(
         )
         assert.deepStrictEqual((yield* run.observe())?.actual, example.expect)
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
-        const [created] = yield* readThread(yield* Database, run.id)
+        const [created] = yield* thread.readThread(yield* Database, run.id)
         assert.deepInclude(created?.actor, { kind: 'user', id: 'test' })
         assert.deepInclude(created?.payload, {
           title: 'Review the draft',

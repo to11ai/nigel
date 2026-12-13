@@ -80,14 +80,11 @@ const runCase = Effect.fnUntraced(function* (
     TestClock.withLive(Effect.sleep(5)),
     TestClock.adjust(100),
   )
-  const poll = Effect.gen(function* () {
-    for (;;) {
-      const result = yield* run.observe()
-      if (result) return result
-      yield* tick
-    }
-  })
-  const result = yield* Effect.raceFirst(poll, run.inactivity)
+  let result = yield* run.observe()
+  while (!result) {
+    yield* Effect.raceFirst(tick, run.inactivity)
+    result = yield* run.observe()
+  }
   results.push({ name: example.name, ...result })
   const cleanup = Effect.gen(function* () {
     yield* Effect.raceFirst(runner.stop, Effect.forever(tick))

@@ -110,20 +110,25 @@ export const startCase = Effect.fn('startCase')(function* (
       { kind: 'stall', event: last },
     ])
   }
-  // A blocked read or clock adjustment cannot check its own deadline.
+  // Race only waits. Once a page wins, account for its progress before
+  // checking the deadline again, even if the observer had to yield.
   const inactivity = Effect.gen(function* () {
     for (;;) {
       const left = deadline - live.monotonicTimeNanosUnsafe()
-      if (left <= 0n) return stall()
+      if (left <= 0n) return
       yield* live.sleep(Duration.nanos(left))
     }
   })
   const observe = Effect.fnUntraced(function* () {
     while (!actual) {
-      const events = yield* readThread(db, id, { class: 'process', after })
+      if (live.monotonicTimeNanosUnsafe() >= deadline) return stall()
+      const events = yield* Effect.raceFirst(
+        readThread(db, id, { class: 'process', after }),
+        inactivity,
+      )
+      if (!events) return stall()
       const now = live.monotonicTimeNanosUnsafe()
-      if (now >= deadline) return stall()
-      if (!events.length) return undefined
+      if (!events.length) return now >= deadline ? stall() : undefined
       for (const event of events) {
         after = event.cursor
         const previous = state
@@ -161,12 +166,15 @@ export const startCase = Effect.fn('startCase')(function* (
             board: 'api',
             shown: 'none',
           } as const
-          const reply = yield* typeof answer === 'string'
-            ? decideGate({
-                ...input,
-                decision: answer === 'approve' ? 'approved' : 'rejected',
-              })
-            : signalGate({ ...input, payload: answer.payload })
+          const respond =
+            typeof answer === 'string'
+              ? decideGate({
+                  ...input,
+                  decision: answer === 'approve' ? 'approved' : 'rejected',
+                })
+              : signalGate({ ...input, payload: answer.payload })
+          const reply = yield* Effect.raceFirst(respond, inactivity)
+          if (!reply) return stall()
           if ('refused' in reply)
             return yield* new TaskRefusedError({
               input: 'gate',
