@@ -44,7 +44,9 @@ function inline(lines: string[]) {
   let comment = false
   let blockComment = false
   let ticks = ''
-  const openers = spanOpeners(lines.join('\n'))
+  const paragraph = lines.join('\n')
+  const openers = spanOpeners(paragraph)
+  const lastClose = paragraph.lastIndexOf('-->')
   const visible: string[] = []
   let offset = 0
   let continuation = false
@@ -73,6 +75,7 @@ function inline(lines: string[]) {
           start = index + token.length
         }
       } else if (token === '<!--') {
+        if (lastClose < base + index + token.length) continue
         line += raw.slice(start, index)
         comment = true
       } else {
@@ -93,7 +96,7 @@ function closesFence(line: string, fence: string) {
 
 // A complete comment ends the paragraph before backticks are paired. A lone
 // marker can still be literal code, so don't borrow a closer from an example.
-function commentEnd(lines: string[], start: number) {
+function interruptsParagraph(lines: string[], start: number) {
   let fence = ''
   for (let i = start; i < lines.length; i++) {
     const line = lines[i] ?? ''
@@ -103,9 +106,9 @@ function commentEnd(lines: string[], start: number) {
     }
     if (i !== start && commentStart.test(line)) break
     fence = fenceStart.exec(line)?.[1] ?? ''
-    if (!fence && line.includes('-->')) return i
+    if (!fence && line.includes('-->')) return true
   }
-  return -1
+  return false
 }
 
 // Decide block boundaries on the source before reading inline comments and code.
@@ -118,6 +121,10 @@ function sections(body: string | null) {
   let quoted = false
   let quotedBlock = ''
   const paragraph: string[] = []
+  function example(line: string) {
+    if (line.trim() && !result.get(section)?.trim())
+      result.set(section, '[example]\n')
+  }
   function flush() {
     quoted = false
     if (!paragraph.length) return
@@ -127,15 +134,12 @@ function sections(body: string | null) {
     paragraph.length = 0
   }
   const lines = body.split(/\r?\n/)
-  let skipThrough = -1
   for (const [i, raw] of lines.entries()) {
-    if (i <= skipThrough) continue
     if (!quote.test(raw)) quotedBlock = ''
     const marker = fenceStart.exec(raw)?.[1]
     if (fence) {
       if (closesFence(raw, fence)) fence = ''
-      else if (raw.trim() && !result.get(section)?.trim())
-        result.set(section, '[code]\n')
+      else example(raw)
       continue
     }
     // Only a comment outside a matched span can survive a paragraph break.
@@ -143,13 +147,12 @@ function sections(body: string | null) {
     const separator = !raw.trim() || thematicBreak.test(raw)
     if (marker || headingStart.test(raw) || listItem || separator) flush()
     if (quote.test(raw) && paragraph.length) flush()
-    if (!blockComment && commentStart.test(raw)) {
-      skipThrough = commentEnd(lines, i)
-      if (skipThrough >= i) {
-        flush()
-        continue
-      }
-    }
+    if (
+      paragraph.length &&
+      commentStart.test(raw) &&
+      interruptsParagraph(lines, i)
+    )
+      flush()
     if (blockComment || (!paragraph.length && commentStart.test(raw))) {
       flush()
       blockComment = !raw.includes('-->')
@@ -170,10 +173,12 @@ function sections(body: string | null) {
             : closesFence(content, quotedBlock)
         )
           quotedBlock = ''
+        else if (quotedBlock !== '<!--') example(content)
       } else if (commentStart.test(content)) {
         if (!content.includes('-->')) quotedBlock = '<!--'
       } else {
         quotedBlock = fenceStart.exec(content)?.[1] ?? ''
+        if (!quotedBlock) example(content)
         quoted =
           !!content.trim() &&
           (continuation || !indented.test(content)) &&
@@ -181,12 +186,9 @@ function sections(body: string | null) {
           !headingStart.test(content) &&
           !thematicBreak.test(content)
       }
-    } else if (
-      !separator &&
-      !quoted &&
-      (paragraph.length || !indented.test(raw))
-    ) {
-      paragraph.push(raw)
+    } else if (!separator && !quoted) {
+      if (!paragraph.length && indented.test(raw)) example(raw)
+      else paragraph.push(raw)
     }
   }
   flush()

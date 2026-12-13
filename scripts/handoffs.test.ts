@@ -107,6 +107,18 @@ test('only raw headings start sections and inline comments end at block boundari
   ])
   input.pr.body = sample().pr.body.replace('Closes', 'Example <!--\n\nCloses')
   check(input, 0)
+  input.pr.body = sample()
+    .pr.body.replace('Closes', 'Example <!--\nCloses')
+    .replace('lost the change.', 'lost the change. <!--')
+  assert.equal(check(input, 0).semanticReview, 'required')
+  input.pr.body = input.pr.body
+    .replace('Part of #10.', 'Part of #10. -->')
+    .replace('restored the change.', 'restored the change. -->')
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+    '/pr: fill in After',
+  ])
   input.pr.body = sample().pr.body.replace(
     'Closes #12. Part of #10.',
     'Overview\n<!--\n\n## Example\nCloses #12. Part of #10.\n-->',
@@ -288,6 +300,48 @@ test('a fenced summary counts as content when references precede the template', 
   check(input, 0)
 })
 
+test('indented code and quotes populate sections without supplying template syntax', () => {
+  for (const prefix of ['    ', '\t', '> ']) {
+    const input = sample()
+    input.parent.body = input.parent.body.replace(
+      'Lost changes',
+      `${prefix}Lost changes`,
+    )
+    input.pr.body = input.pr.body.replace(
+      '## Summary\nCloses #12. Part of #10.\n```text\nwrite → replay\n```',
+      `Closes #12. Part of #10.\n## Summary\n${prefix}Replay`,
+    )
+    assert.equal(check(input, 0).semanticReview, 'required')
+    input.parent.body = input.parent.body.replace(
+      '## Solution',
+      `${prefix}## Solution`,
+    )
+    input.pr.body = input.pr.body
+      .replace('Closes', `${prefix}Closes`)
+      .replace('- **Before:', `${prefix}**Before:`)
+      .replace('  **After:', '\n  **After:')
+    assert.deepEqual(check(input).findings, [
+      '/to-spec #10: fill in Solution',
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+      '/pr: fill in Before',
+    ])
+  }
+  for (const empty of [
+    '    ',
+    '>',
+    '>   ',
+    '> <!-- note -->',
+    '> <!--\n> hidden\n> -->',
+  ]) {
+    const input = sample()
+    input.parent.body = input.parent.body.replace('Lost changes', empty)
+    assert.deepEqual(check(input).findings, [
+      '/to-spec #10: fill in Problem Statement',
+    ])
+  }
+})
+
 test('Markdown evidence links are content but the untouched Design instruction is not', () => {
   const input = sample()
   input.pr.body = input.pr.body
@@ -388,6 +442,17 @@ test('a complete block comment cannot close a span around real references', () =
   }
 })
 
+test('fence markers inside a comment do not hide its first terminator', () => {
+  const input = sample()
+  for (const end of ['~~~ -->', '~~~\n-->']) {
+    input.pr.body = sample().pr.body.replace(
+      'Closes #12. Part of #10.',
+      `Overview\n<!--\n${end}\nCloses #12. Part of #10.\n~~~\n-->\n~~~`,
+    )
+    assert.equal(check(input, 0).semanticReview, 'required')
+  }
+})
+
 test('a backtick inside a block comment cannot expose its references', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
@@ -408,7 +473,7 @@ test('a backtick inside a block comment cannot expose its references', () => {
   assert.equal(check(input, 0).semanticReview, 'required')
   input.pr.body = sample().pr.body.replace(
     refs,
-    `Overview\n<!--\n~~~\n-->\n~~~\n${refs}\n-->`,
+    `Overview\n<!--\n~~~\n-->\n~~~\n${refs}\n-->\n~~~`,
   )
   assert.deepEqual(check(input).findings, [
     '/pr: declare Closes #12',

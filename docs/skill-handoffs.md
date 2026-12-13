@@ -25,6 +25,10 @@
 - Read the `/to-spec` parent with `gh api 'repos/{owner}/{repo}/issues/10' --jq '{number,repository_url,body}'`. For `subIssues`, use `gh api --paginate 'repos/{owner}/{repo}/issues/10/sub_issues' --jq '.[] | {number,repository_url}'`. For **each** child read `gh api --paginate 'repos/{owner}/{repo}/issues/12/dependencies/blocked_by' --jq '.[] | {number,repository_url}'` with its number. Include closed issues too. Use `[]` only for a known empty list. Stop on incomplete reads. The check rejects links outside the parent's repository. Membership and blocker direction must match exactly, in any order.
 - Read the `/pr` body with `gh pr view 13 --json body` and set `changesDesign` from the diff under `docs/design/`. Use the skills' literal `##` headings and same-line field values. Put `Closes #12` and `Part of #10` at the start of lines or sentences outside comments and examples. A design change needs a nonempty Design section. This checks template structure, not arbitrary Markdown or GitHub's eventual closing action.
 
-## Complete comment blocks interrupt code spans
+## What counts as section content
+
+Nonempty quotations and fenced or indented code blocks can fill a section. They cannot supply template headings, issue declarations or evidence fields. Empty quotations and quotations containing only HTML comments leave a section empty.
+
+An inline `<!--` needs a matching `-->` in the same paragraph to hide text. Once a block comment starts, its first `-->` ends it, even on a line that looks like a code fence.
 
 For the `/pr` template, a complete HTML comment starting a line after zero to three spaces ends the preceding paragraph. Backticks inside or after that block cannot match a backtick before it. The checker ignores comment markers in fenced examples. If a line starts with `<!--` without a closing `-->`, the marker stays literal inside an otherwise matched multiline code span. A structural match still requires human review, including when the Markdown is ambiguous.
