@@ -657,6 +657,33 @@ test('independent fence pairs after the terminator favor the complete comment', 
   }
 })
 
+test('a complete fence includes its info string in the matched-span tie-break', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const start = `Show \`a literal\n<!--\nend\` here.\n${refs}`
+  for (const fence of ['~~~', '```']) {
+    const input = sample()
+    const body = (text: string) =>
+      sample().pr.body.replace(refs, 'Overview') + `\n${text}`
+    const opener = `${fence} a --> b`
+    input.pr.body = body(`${start}\n${opener}\nexample\n${fence}`)
+    assert.equal(check(input, 0).semanticReview, 'required')
+    for (const text of [
+      `${start}\n${opener}`,
+      `${start}\n${opener} --> c\n${fence}`,
+      `${start}\n${opener}\n${fence}\n${fence}`,
+      `<!--\n${refs}\n${opener}\n${fence}`,
+    ]) {
+      input.pr.body = body(text)
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+    }
+    input.pr.body = body(`<!--\n${opener}\n${refs}\n${fence}`)
+    check(input, 0)
+  }
+})
+
 test('a sole comment terminator in a list example stays literal', () => {
   const refs = 'Closes #12. Part of #10.'
   for (const fence of ['~~~', '```']) {

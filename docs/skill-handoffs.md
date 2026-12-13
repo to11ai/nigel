@@ -37,7 +37,7 @@ For the `/pr` template, a complete HTML comment starting a line after zero to th
 
 ### When a fence could belong to a comment
 
-Keep the matched span only when the sole `-->` belongs to a complete fenced example and ending the comment there would leave a fence unmatched. Here `Closes #12` counts. The last `~~~` closes the example around `-->`.
+Keep the matched span only when the sole `-->` belongs to a complete fenced example and ending the comment there would leave a fence unmatched. The example includes the info string on its opening line, for both tilde and backtick fences. Here `Closes #12` counts. The last `~~~` closes the example around `-->`. Moving the arrow onto the opening line (`~~~ a --> b`) gives the same result.
 
 ```text
 Show `a literal

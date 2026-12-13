@@ -174,7 +174,9 @@ function completeComments(lines: string[]) {
         line.indexOf('-->') !== line.lastIndexOf('-->')
       anyCloser = true
       suffix = { paired: suffix.paired, closer: true }
-    } else if (fence) {
+    }
+    // An opening fence can also carry the terminator in its info string.
+    if (fence) {
       const { marker, item } = fence
       const ends = marker.startsWith('`') ? ticks : tildes
       const after = ends[marker.length]
