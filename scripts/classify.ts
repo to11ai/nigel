@@ -44,6 +44,15 @@ function observation(row: CheckReport) {
   if (row.rule !== row.failedTasks[0] || !/^[×✖] /.test(row.observed))
     return row.observed
   if (
+    row.observed.startsWith('× ') &&
+    (!('vitestLocations' in row) ||
+      !Array.isArray(row.vitestLocations) ||
+      !row.vitestLocations.every(text) ||
+      !row.vitestLocations.includes(row.location ?? '') ||
+      !text(row.vitestFile))
+  )
+    return null
+  if (
     'untimedNodeTitle' in row &&
     row.untimedNodeTitle === true &&
     row.observed.startsWith('✖ ')
@@ -96,14 +105,18 @@ function complete(row: CheckReport) {
   )
 }
 
+function locations(row: CheckReport) {
+  return 'vitestLocations' in row && row.vitestLocations
+    ? [row.vitestFile, row.vitestLocations]
+    : row.location
+}
+
 function sameFailure(initial: CheckReport, row: CheckReport) {
   return (
     row.status === 'failed' &&
     row.failedTasks[0] === initial.failedTasks[0] &&
     row.rule === initial.rule &&
-    row.location === initial.location &&
-    ('vitestFile' in row ? row.vitestFile : undefined) ===
-      ('vitestFile' in initial ? initial.vitestFile : undefined) &&
+    isDeepStrictEqual(locations(row), locations(initial)) &&
     observation(row) === observation(initial)
   )
 }

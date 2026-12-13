@@ -214,6 +214,14 @@ function diagnosis(task: Task, log: string) {
     })
   return {
     vitestFile,
+    // The first displayed reference depends on which output stream arrived first.
+    vitestLocations: oneVitestFile
+      ? [
+          ...new Set(
+            files.map((match) => location(task.directory, match[1] ?? '')),
+          ),
+        ].sort()
+      : undefined,
     timedTitleLength:
       oneVitestFile || (nodeSummary && liveName !== paired)
         ? progress?.length

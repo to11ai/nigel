@@ -172,10 +172,12 @@ test('waits 30ms', () => helper())`,
     `const { existsSync } = require('node:fs')
 if (!existsSync('.turbo/pass')) {
   const duration = existsSync('readme') && !existsSync('.turbo/repeat') ? 8 : 7
+  const frame = existsSync('.turbo/moved') ? '❯ test/api.test.ts:12:6' : '❯ test/api.test.ts:12:5'
+  if (duration === 8) console.log(frame)
   console.log('❯ test/api.test.ts (1 test | 1 failed) 10ms')
   console.log('× waits 30ms ' + duration + 'ms')
   console.log('AssertionError: expected 20ms')
-  console.log('❯ test/api.test.ts:12:5')
+  if (duration === 7) console.log(frame)
   if (existsSync('another')) console.log('❯ other/api.test.ts:12:5')
   process.exitCode = 1
 }`,
@@ -235,6 +237,7 @@ if (!existsSync('.turbo/pass')) {
     assert.equal(compare(failure, { ...passing, ...change }), 'inconclusive')
   commit('readme', 'another change')
   const later = report(1)
+  assert.equal(later.location, 'test/api.test.ts:12:5')
   assert.equal(
     failure.observed,
     '× waits 30ms 7ms: AssertionError: expected 20ms',
@@ -249,6 +252,14 @@ if (!existsSync('.turbo/pass')) {
   assert.equal(repeat.observed, failure.observed)
   writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(repeat))
   assert.equal(compare(later, failure, '--rerun=.turbo/retry'), 'pre_existing')
+  writeFileSync(join(cwd, '.turbo/moved'), '')
+  const moved = report(1)
+  assert.equal(compare(moved, failure), 'inconclusive')
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(moved))
+  assert.equal(
+    compare(later, failure, '--rerun=.turbo/retry'),
+    'inconsistent_rerun',
+  )
   commit(
     'api.test.ts',
     `require('node:test').test('waits (30ms)', () => require('node:assert/strict').fail('expected 20ms'))`,
