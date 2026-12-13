@@ -2,7 +2,7 @@ import {
   Context,
   Deferred,
   Effect,
-  type Exit,
+  Exit,
   Fiber,
   Layer,
   Option,
@@ -169,8 +169,10 @@ function trackProcesses(
         Scope.provide(child)(sandbox.spawn(command, options)),
         child,
       )
+      // The provider may need a process finalizer to return from spawn.
+      // Close the scope that owns both, with the same bounded wait as cleanup.
       return yield* Fiber.join(spawning).pipe(
-        Effect.onInterrupt(() => Fiber.interrupt(spawning)),
+        Effect.onInterrupt(() => close(Exit.interrupt())),
       )
     }),
   }

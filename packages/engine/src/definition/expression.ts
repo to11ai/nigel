@@ -187,6 +187,37 @@ export interface ExpressionRead {
   readonly sides: ReadonlyArray<ReadSide>
 }
 
+/** What a read reaches of the texts of a task. */
+export interface TaskReach {
+  readonly labels: boolean
+  /** No result, the result of one stage, or every result. */
+  readonly results: 'none' | 'all' | { readonly stage: string }
+}
+
+/**
+ * What one read of an expression reaches of the texts of a task, or nothing
+ * for a read of no text of a task. A read of `task` as a whole, or of a
+ * member that only the evaluation knows, reaches the labels and every
+ * result. A read of `task.results` without a stage, or of a stage that only
+ * the evaluation knows, such as `task.results[name]`, reaches every result.
+ * A count of `task.visits` is no text.
+ */
+export function reachOf({
+  variable,
+  steps,
+  scoped,
+}: ExpressionRead): TaskReach | undefined {
+  if (scoped || variable !== 'task') return undefined
+  const [first, second] = steps
+  if (first?.kind !== 'field') return { labels: true, results: 'all' }
+  if (first.name === 'labels') return { labels: true, results: 'none' }
+  if (first.name !== 'results') return undefined
+  return {
+    labels: false,
+    results: second?.kind === 'field' ? { stage: second.name } : 'all',
+  }
+}
+
 // A part of an expression below which a read is not checked, because the
 // value that it gives is not followed: `dyn()`, a `map` whose value is no
 // chain of its variable, and a part that stands for more values than the

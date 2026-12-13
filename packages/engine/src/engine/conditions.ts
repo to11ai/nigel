@@ -9,6 +9,7 @@ import {
   evaluateCondition,
   evaluateText,
   parseExpression,
+  reachOf,
   readsOf,
 } from '../definition/expression.ts'
 import type { Variable } from '../definition/run-spec.ts'
@@ -18,7 +19,7 @@ import { isObject } from '../store/structure.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { engine } from './enter.ts'
 import type { ProcessState } from './state.ts'
-import { reachOf, readTrust, type TextTrust } from './trust.ts'
+import { readTrust, type TextTrust } from './trust.ts'
 
 export type ConditionKey = 'when' | 'passes' | 'stops'
 

@@ -107,7 +107,7 @@ const mended = (text: string) =>
  * The masker of the secret values of a run. A value or a form of fewer than
  * `defaults.runner.maskedChars` characters is not masked.
  */
-export const maskerOf = (values: Iterable<string>): Masker => {
+export const maskerOf = (values: Iterable<string>, binary = false): Masker => {
   const least = defaults.runner.maskedChars
   // The code units of the text that each pattern matches.
   const forms = new Map<string, number>()
@@ -116,7 +116,14 @@ export const maskerOf = (values: Iterable<string>): Masker => {
   for (const value of [...values].map(mended)) {
     if (characters(value) < least) continue
     for (const { text, source } of formsOf(value)) {
-      if (characters(text) >= least) forms.set(source, text.length)
+      if (characters(text) < least) continue
+      // In a file each code unit represents one byte, even for invalid UTF-8.
+      if (binary)
+        forms.set(
+          Buffer.from(source).toString('latin1'),
+          Buffer.byteLength(text),
+        )
+      else forms.set(source, text.length)
     }
   }
   // Why the longest first: at each place the pattern takes the first form
@@ -544,9 +551,35 @@ export const agentMessage = textEvents('agent.message')
 /** A notice as `harness.notice` events. */
 export const harnessNotice = textEvents('harness.notice')
 
+export function subAgentEvent(
+  masker: Masker,
+  event: Extract<HarnessEvent, { type: 'sub_agent' }>,
+  duration: number,
+) {
+  const { execution, status } = event
+  if (status !== 'started')
+    return made(`sub_agent.${status}`, { execution, duration_ms: duration })
+  const { parent } = event
+  const known = event.model !== undefined
+  const [name, model] = fitTexts(
+    { execution, parent, name: '', ...(known && { model: '' }) },
+    safe(masker, event.name),
+    safe(masker, event.model ?? ''),
+  )
+  return made('sub_agent.started', {
+    execution,
+    parent,
+    name,
+    ...(known && { model }),
+  })
+}
+
 export function sessionEvents(
   masker: Masker,
-  event: Exclude<HarnessEvent, { type: 'turn_end' | 'permission' }>,
+  event: Exclude<
+    HarnessEvent,
+    { type: 'turn_end' | 'permission' | 'sub_agent' }
+  >,
 ): SafeEvent[] {
   switch (event.type) {
     case 'message':
