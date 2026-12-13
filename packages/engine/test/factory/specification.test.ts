@@ -132,6 +132,43 @@ const next = Effect.fnUntraced(function* (stage: string) {
 })
 
 it.effect(
+  'an oversized interview or document can be corrected before the draft check',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        yield* feature
+        const grill = yield* next('grill')
+        const limit = '🟢'.repeat(8192)
+        assert.deepInclude(
+          yield* submit(grill, { ...decisions, interview: `${limit}x` }),
+          {
+            ok: false,
+            fault: 'result_invalid',
+          },
+        )
+        assert.isTrue(
+          (yield* submit(grill, { ...decisions, interview: limit })).ok,
+        )
+        yield* report(grill, { state: 'succeeded' })
+        const author = yield* next('spec')
+        assert.deepInclude(yield* submit(author, { document: `${limit}x` }), {
+          ok: false,
+          fault: 'result_invalid',
+        })
+        assert.isTrue((yield* submit(author, { document: limit })).ok)
+        yield* report(author, { state: 'succeeded' })
+        const check = yield* next('check_spec')
+        for (const name of ['INTERVIEW', 'SPEC']) {
+          assert.strictEqual(
+            check.spec.variables.find((v) => v.name === name)?.value,
+            limit,
+          )
+        }
+      }),
+    ),
+)
+
+it.effect(
   'settled decisions go straight to a draft and only the reviewed document can be approved',
   () =>
     withStore(() =>

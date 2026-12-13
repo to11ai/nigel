@@ -475,7 +475,9 @@ spec_approval:
 
 In [nigel's own definition](../../.nigel/project.yaml) the feature start in 0.1 is `grill`, by hand only. The interviewer records discoveries with `post_update` before each `ask` and hands in settled decisions without another question. The author and reviewer use the base recorded by the interview. The skills supply the interview and spec formats, without authority to edit or publish.
 
-Each round of `specification` attaches `spec.document`. The `check_spec` action runs the [draft handoff check](../skill-handoffs.md) against that text and the interview, each subject to the `with` size limit. An invalid handoff needs a decision. A match sends the document to an independent read-only reviewer. Critical or high findings and human rejection share the three rounds. `spec_approval` binds the document text itself. Until ticketing is available, approval leaves the task at `tickets` for a decision, with nothing published.
+Each round of `specification` attaches `spec.document`. The `check_spec` action runs the [draft handoff check](../skill-handoffs.md) against that text and the interview. Each result field allows 8,192 Unicode characters. **Why.** Even at four bytes per character each fits the 32 KB `with` limit. The agent can correct an oversized result before the engine accepts it.
+
+An invalid handoff needs a decision. A match sends the document to an independent read-only reviewer. Critical or high findings and human rejection share the three rounds. `spec_approval` binds the document text itself. Until ticketing is available, approval leaves the task at `tickets` for a decision, with nothing published.
 
 | Kind | What it does |
 | --- | --- |

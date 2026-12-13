@@ -12,7 +12,7 @@ process:
         required: [base, interview]
         properties:
           base: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
-          interview: { type: string, minLength: 1 }
+          interview: { type: string, minLength: 1, maxLength: 8192 }
     specification:
       needs: grill
       loop:
@@ -27,7 +27,7 @@ process:
               additionalProperties: false
               required: [document]
               properties:
-                document: { type: string, minLength: 1 }
+                document: { type: string, minLength: 1, maxLength: 8192 }
             artifacts:
               - { document: result.document, title: Feature specification }
           check_spec:
