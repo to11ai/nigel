@@ -946,6 +946,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               if (way === 'not_delivered') {
                 refusedComment = question === undefined
                 expected = previous
+                // A refused prompt has no turn that can acknowledge a stop.
+                if (first) {
+                  foreground.closeUnsafe()
+                  if (redirected) Deferred.doneUnsafe(redirected, Effect.void)
+                }
                 return way
               }
               confirm(way)
@@ -981,7 +986,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return answer.value
           })
           let way: Effect.Success<typeof receipt>
-          if (last.kind === 'comment' && !first) {
+          if (last.kind === 'comment') {
             commentState = 'pending'
             if (idle) foreground.closeUnsafe()
             else foreground.openUnsafe()
@@ -1030,7 +1035,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               )
                 return { state: 'giveBack' } as const
               way =
-                settled.value === 'not_delivered' ? 'withdrawn' : settled.value
+                !first && settled.value === 'not_delivered'
+                  ? 'withdrawn'
+                  : settled.value
             } else {
               commentState = undefined
               way = result

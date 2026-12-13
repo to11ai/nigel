@@ -612,6 +612,63 @@ it.effect('a pending idle comment needs no interrupt before cancellation', () =>
   ),
 )
 
+it.effect.each(['insert', 'reject'])(
+  'a redirect during a first prompt with a pending comment: %s',
+  (outcome) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        const reply = yield* Deferred.make<void>()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        const { sessions, sandboxes, beats } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          {
+            answer: () => ({ takes: 3000 }),
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { insert, reply } : {},
+            },
+          },
+        )
+        yield* untilTask(id, () => sandboxes.length > 0)
+        yield* comment(id, 'Pending.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 1)
+        assert.isTrue(sessions[0]?.attempts[0]?.message.endsWith('Pending.'))
+        if (outcome === 'insert') {
+          yield* Deferred.succeed(insert, 'insert')
+          yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        }
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change.',
+        })
+        yield* untilTask(id, () => beats.some((b) => b.steering.length === 2))
+        yield* TestClock.adjust(1000)
+        assert.lengthOf(sessions[0]?.attempts ?? [], 1)
+        if (outcome === 'reject') {
+          yield* Deferred.succeed(insert, 'reject')
+          yield* untilTask(id, (t) => t.runs[run]?.state === 'queued')
+          assert.deepInclude(
+            (yield* eventsOf(id)).find((e) => e.type === 'run.retried')
+              ?.payload,
+            { reason: 'could_not_run' },
+          )
+          assert.isEmpty(sessions[0]?.messages ?? [])
+          return
+        }
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        yield* Deferred.succeed(reply, undefined)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        assert.strictEqual(
+          sessions[0]?.messages[1],
+          'Redirect from alice:\n\nChange.',
+        )
+      }),
+    ),
+)
+
 it.effect.each(['hang', 'end'])(
   'a redirect interrupts only live work when a comment starts a turn after idle: %s',
   (restart) =>
