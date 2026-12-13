@@ -4,6 +4,7 @@ import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
 import { TaskRefusedError } from '../engine/errors.ts'
 import type { SessionRecord, Step } from '../harness/fake.ts'
+import { inProcess, type RunnerForm } from '../runner/api.ts'
 import type { Command, CommandAnswer } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
 import type { PayloadOf } from '../store/event-types.ts'
@@ -19,6 +20,7 @@ type Problem =
 export function stageScript(stages: DefinitionCase['stages']) {
   const values = new Map(Object.entries(stages))
   const entries = new Map<string, Map<string, number>>()
+  const failures = new Map<string, string>()
   function take(env: SessionRecord['env']) {
     const stage = env.NIGEL_STAGE
     const key = env.NIGEL_IDEMPOTENCY_KEY
@@ -27,7 +29,10 @@ export function stageScript(stages: DefinitionCase['stages']) {
     entries.set(stage, keys)
     const entry = keys.get(key) ?? keys.size + 1
     keys.set(key, entry)
-    return { stage, entry, value: values.get(stage)?.[entry - 1] }
+    const value = values.get(stage)?.[entry - 1]
+    if (typeof value === 'string')
+      failures.set(`${env.NIGEL_RUN_ID}:${env.NIGEL_ATTEMPT}`, value)
+    return { stage, entry, value }
   }
   const script = (
     _turn: number,
@@ -39,13 +44,15 @@ export function stageScript(stages: DefinitionCase['stages']) {
       return [
         { type: 'fail', text: `Missing result for ${stage} entry ${entry}` },
       ]
+    if (typeof result === 'string') return [{ type: 'fail', text: result }]
     return [{ type: 'call', name: 'submit_result', args: { result } }]
   }
   function answer({ env }: Command): CommandAnswer {
     // Setup and start can inherit a result variable from the definition.
     if (env.NIGEL_RESULT_FILE !== `${env.TMPDIR}/result.json`) return {}
     const { value } = take(env)
-    if (!value) return { end: { kind: 'signaled', signal: 'SIGKILL' } }
+    if (value === undefined || typeof value === 'string')
+      return { end: { kind: 'signaled', signal: 'SIGKILL' } }
     if (typeof value.exit_code !== 'number') throw new Error('Unchecked action')
     return {
       end: { kind: 'exited', code: value.exit_code },
@@ -64,7 +71,7 @@ export function stageScript(stages: DefinitionCase['stages']) {
     }
     return issues
   }
-  return { script, answer, problems }
+  return { script, answer, problems, failures }
 }
 
 /** Start a checked case. The caller runs the fakes and polls until the task stops. */
@@ -82,6 +89,20 @@ export const startCase = Effect.fn('startCase')(function* (
     ...person,
   })
   const stages = stageScript(example.stages)
+  // The fakes stop without a result. Report the scripted reason on the same
+  // attempt, so even a repeated end goes through the ordinary fence.
+  const api = yield* inProcess
+  const form: RunnerForm = {
+    ...api,
+    end: (input) => {
+      const reason = stages.failures.get(`${input.run}:${input.attempt}`)
+      return api.end(
+        reason === undefined
+          ? input
+          : { ...input, outcome: { state: 'failed', reason } },
+      )
+    },
+  }
   const gates = new Map(
     Object.entries(example.gates).map(([gate, answers]) => [
       gate,
@@ -160,5 +181,5 @@ export const startCase = Effect.fn('startCase')(function* (
     }
     return { expected, actual, problems: problems.concat(stages.problems()) }
   })
-  return { id, script: stages.script, answer: stages.answer, observe }
+  return { id, script: stages.script, answer: stages.answer, form, observe }
 })
