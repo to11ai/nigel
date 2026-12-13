@@ -12,7 +12,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { Ajv2020 } from 'ajv/dist/2020.js'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { Effect } from 'effect'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import * as suite from '../../src/cases/suite.ts'
 import { runCli } from '../../src/cli/run.ts'
 import { publishedSchemas } from '../../src/definition/json-schema.ts'
 
@@ -44,6 +46,7 @@ process:
   await writeFile(join(dir, 'tests/a.yaml'), JSON.stringify(example))
 })
 afterEach(async () => {
+  vi.restoreAllMocks()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -82,6 +85,73 @@ test('an unanswered gate passes without a deployment', async () => {
     ],
   })
 }, 30000)
+
+test('the command collects the first output and identifies the unused second map', async () => {
+  await mkdir(join(dir, 'environments'))
+  await writeFile(join(dir, 'environments/paper.yaml'), 'sandbox: notebook')
+  await writeFile(
+    join(dir, 'project.yaml'),
+    `schema: v1
+name: editorial
+process:
+  start: write
+  stages:
+    write:
+      run: write
+      environment: paper
+      artifacts: [{ file: draft.md }]
+`,
+  )
+  const script = {
+    task: example.task,
+    stages: { write: [{ exit_code: 0 }, { exit_code: 0 }] },
+    outputs: { write: [{ 'draft.md': 'draft' }, { 'draft.md': 'unused' }] },
+    expect: { path: ['write'], state: 'finished' },
+  }
+  expect(valid(script)).toBe(true)
+  expect(valid({ ...script, outputs: { write: [{ 'draft.md': 1 }] } })).toBe(
+    false,
+  )
+  await writeFile(join(dir, 'tests/a.yaml'), JSON.stringify(script))
+  const { text, json } = await both(1)
+  expect(json.cases[0]).toMatchObject({
+    actual: script.expect,
+    problems: [
+      { kind: 'unused', stage: 'write', entry: 2 },
+      { kind: 'unused_output', stage: 'write', entry: 2 },
+    ],
+  })
+  expect(text).toContain('unused output: stage write entry 2')
+}, 30000)
+
+test('a stall reports the observed state, stage and last progress event', async () => {
+  const actual = { path: ['review'], state: 'open', stage: 'review' } as const
+  vi.spyOn(suite, 'runSuite').mockReturnValue(
+    Effect.succeed({
+      complete: true,
+      cases: [
+        {
+          name: 'a',
+          actual,
+          expected: { ...example.expect, state: 'waiting' },
+          problems: [
+            { kind: 'stall', event: 'stage.entered' },
+            { kind: 'state' },
+          ],
+        },
+      ],
+    }),
+  )
+  const { text, json } = await both(1)
+  expect(json.cases[0].actual).toEqual(actual)
+  expect(json.cases[0].problems[0]).toEqual({
+    kind: 'stall',
+    event: 'stage.entered',
+  })
+  expect(text).toContain(
+    'stall: state open, stage review, last event stage.entered',
+  )
+})
 
 test('the editor accepts terminal failures and refuses retries', () => {
   const failure = (reason: string) => ({

@@ -42,10 +42,15 @@ export function renderCase({
         `  expected: [${expected.path.join(', ')}]`,
         `  actual: [${actual.path.join(', ')}]`,
       )
+    } else if (p.kind === 'stall') {
+      lines.push(
+        `  stall: state ${actual.state}, stage ${actual.stage ?? '(none)'}, last event ${p.event}`,
+      )
     } else if ('gate' in p) {
       lines.push(`  unused: gate ${p.gate} opening ${p.opening}`)
     } else if ('entry' in p) {
-      lines.push(`  ${p.kind}: stage ${p.stage} entry ${p.entry}`)
+      const label = p.kind === 'unused_output' ? 'unused output' : p.kind
+      lines.push(`  ${label}: stage ${p.stage} entry ${p.entry}`)
     } else {
       lines.push(
         `  ${p.kind}: expected ${expected[p.kind]}, actual ${actual[p.kind] ?? '(none)'}`,

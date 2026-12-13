@@ -1750,6 +1750,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       },
     }),
   )
+  // A forced close can still leave files to publish. Only notices remain now.
+  if (
+    forced ||
+    (outcome.state === 'redirectFailed' && outcome.reason === 'timeout')
+  )
+    held.stopped = yield* Clock.currentTimeMillis
   if (afterResult)
     yield* notice('The agent worked on after its result and was stopped.')
   const forcedEnd =
@@ -1944,7 +1950,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
         Effect.andThen(start, attemptWork(one, spec, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
-      one.stopped = yield* Clock.currentTimeMillis
+      one.stopped ??= yield* Clock.currentTimeMillis
       // Cleanup has finished. Only a success report may overlap the next run.
       if (
         outcome &&

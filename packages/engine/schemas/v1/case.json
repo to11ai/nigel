@@ -92,6 +92,19 @@
       },
       "description": "Agent results, action responses or terminal failures in entry order for each stage."
     },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "For each producing stage, one map of workspace paths to inline text per entry."
+    },
     "gates": {
       "type": "object",
       "additionalProperties": {
