@@ -4,6 +4,7 @@
 // emptied (see What the thread proves in docs/design/tasks-and-process.md).
 
 import { DateTime, Effect, Schema } from 'effect'
+import type { Admission } from '../runs/admission.ts'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
@@ -101,7 +102,7 @@ function remove(
 ): Effect.Effect<
   RemovalReply,
   CursorError | NotFoundError | DatabaseError | NoAnswerError,
-  Database | TransactionClock
+  Database | TransactionClock | Admission
 > {
   return withTask(task, ({ tx, at, append }) =>
     Effect.gen(function* () {

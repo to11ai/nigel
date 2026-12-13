@@ -213,7 +213,7 @@ describe('an upgrade to the table of gates', () => {
         })
         yield* test.pipe(
           Effect.provideService(Database, database.app),
-          Effect.provide(testTransactionClock),
+          Effect.provide([testTransactionClock, Admission.layer]),
         )
       }),
   )

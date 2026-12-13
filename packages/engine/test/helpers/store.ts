@@ -6,7 +6,11 @@ import type { Actor } from '../../src/store/event.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from './clock.ts'
-import { type TestDatabaseService, testDatabase } from './database.ts'
+import {
+  TestDatabase,
+  type TestDatabaseService,
+  testDatabase,
+} from './database.ts'
 
 /** The actor of the tests: the one local user. */
 export const alice: Actor = { kind: 'user', id: 'alice', name: 'alice' }
@@ -61,13 +65,19 @@ export const withStore = <A, E>(
   ) => Effect.Effect<
     A,
     E,
-    Database | TransactionClock | AskablePeople | Admission | Scope.Scope
+    | Database
+    | TestDatabase
+    | TransactionClock
+    | AskablePeople
+    | Admission
+    | Scope.Scope
   >,
   clock: Layer.Layer<TransactionClock> = testTransactionClock,
 ) =>
   Effect.gen(function* () {
     const database = yield* testDatabase
     return yield* test(database).pipe(
+      Effect.provideService(TestDatabase, database),
       Effect.provideService(Database, database.app),
       Effect.provide([clock, testPeople, Admission.layer]),
     )

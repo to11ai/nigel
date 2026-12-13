@@ -46,12 +46,7 @@ export const pauseAttempt = runnerInput(AttemptPause, (pause) =>
             message: `the attempt ${pause.attempt} of the run ${run.id} does not wait for answers`,
           })
         }
-        yield* retainExecution(
-          context.tx,
-          pause.run,
-          pause.attempt,
-          pause.pending,
-        )
+        yield* retainExecution(context, pause.run, pause.attempt, pause.pending)
         yield* recordPause(context, {
           run: run.id,
           attempt: pause.attempt,

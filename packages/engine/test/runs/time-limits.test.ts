@@ -17,7 +17,7 @@ import {
   newTask,
   withProcess,
 } from '../helpers/engine.ts'
-import { call, report, submit } from '../helpers/runner.ts'
+import { call, report, submit, verifyStopped } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -390,6 +390,7 @@ describe('a run that is queued again', () => {
             active_ms: String(minutes(10)),
           })
           // 50 min are left, and the run has its whole 45 min.
+          yield* verifyStopped(first)
           const second = yield* claimOf(id)
           assert.strictEqual(second.run, first.run)
           assert.deepInclude(second.spec, {

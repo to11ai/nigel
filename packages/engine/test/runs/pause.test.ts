@@ -17,7 +17,14 @@ import { readThread } from '../../src/store/thread.ts'
 import type { TestDatabaseService } from '../helpers/database.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { call, claim, claimed, passing, report } from '../helpers/runner.ts'
+import {
+  call,
+  claim,
+  claimed,
+  passing,
+  report,
+  verifyStopped,
+} from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const byAlice = { writer: 'person', actor: alice } as const
@@ -284,6 +291,7 @@ describe('the end of an attempt that waits', () => {
           const { task, attempt } = yield* asking('Which port?')
           const from = yield* countOf(task)
           yield* runnerGone('runner-1')
+          yield* verifyStopped(attempt)
           assert.deepInclude((yield* writtenFrom(task, from))[0], {
             type: 'run.lease_expired',
             payload: {
