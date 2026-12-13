@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path'
 import { Deferred, Duration, Effect, Semaphore } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { localFiles } from './local-files.ts'
-import { guardedProcess } from './process.ts'
+import { guardedProcess, workPrefix } from './process.ts'
 import { type Sandbox, SandboxError, type SandboxProvider } from './types.ts'
 
 const mark = '.nigel-sandbox'
@@ -83,6 +83,8 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
             file.uid !== process.geteuid?.() ||
             file.size !== 0
           )
+            continue
+          if ((await readdir(dir)).some((name) => name.startsWith(workPrefix)))
             continue
         } catch (cause) {
           // Without a visible mark we cannot even change the folder's mode.
@@ -189,11 +191,15 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
       active(
         Effect.gen(function* () {
           const folder = yield* directory(cwd ?? paths.workspace)
-          const { handle, stop } = guardedProcess(
-            command,
-            env,
-            folder,
-            options.killDelayMs ?? defaults.local.killDelayMs,
+          const { handle, stop } = yield* Effect.promise(() =>
+            guardedProcess(
+              dir,
+              () => closed,
+              command,
+              env,
+              folder,
+              options.killDelayMs ?? defaults.local.killDelayMs,
+            ),
           )
           const finish = yield* Effect.cached(stop)
           running.add(finish)
