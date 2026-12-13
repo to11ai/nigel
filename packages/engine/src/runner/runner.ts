@@ -411,6 +411,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
     let commentState: 'pending' | 'redirect' | undefined
+    let sendingRedirect = false
+    const unsettledRedirect = {
+      state: 'redirectFailed',
+      reason: 'redirect',
+    } as const
     const unsettledComment = {
       state: 'redirectFailed',
       reason: 'comment',
@@ -896,7 +901,22 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       let redirected: Deferred.Deferred<void> | undefined
-      let redirectDeadline = 0
+      let redirectWait: { id: number; deadline: number } | undefined
+      const redirectTimeLeft = (id: number) => {
+        const now = time.currentTimeMillisUnsafe()
+        if (redirectWait?.id !== id)
+          redirectWait = { id, deadline: now + defaults.runner.interruptMs }
+        return Math.max(0, redirectWait.deadline - now)
+      }
+      // Once the harness is idle, only the engine may still owe a tool reply.
+      const drainCalls = Effect.gen(function* () {
+        if (clock.drained.isOpen()) return
+        const start = time.currentTimeMillisUnsafe()
+        while (!clock.drained.isOpen() && !foreground.isOpen())
+          yield* Effect.raceFirst(clock.drained.await, foreground.await)
+        if (redirectWait)
+          redirectWait.deadline += time.currentTimeMillisUnsafe() - start
+      })
       const failedStop = {
         state: 'redirectFailed',
         reason: adapter.capabilities.interrupt ? 'timeout' : 'unsupported',
@@ -913,6 +933,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         redirected = undefined
         return true
       })
+      const stopBeforeDeadline = Effect.fnUntraced(function* (id: number) {
+        const left = redirectTimeLeft(id)
+        if (!left) return false
+        const ended = yield* Effect.timeoutOption(stopTurn, left)
+        return Option.isSome(ended) && ended.value
+      })
       const waitForRedirect = Effect.gen(function* () {
         // Give a comment in the same offer its dispatch before the interrupt.
         if (held.steering.at(-1)?.kind === 'redirect') yield* Effect.yieldNow
@@ -927,18 +953,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (commentState === 'redirect') {
             // Keep the send reservation while draining so a claim cannot
             // take the place between the comment and its replacement.
-            while (!clock.drained.isOpen()) yield* clock.drained.await
+            yield* drainCalls
             // A restart during drain must not take any of the held comments.
-            if (
-              foreground.isOpen() &&
-              held.steering.at(-1)?.kind === 'redirect'
-            ) {
-              const left = redirectDeadline - time.currentTimeMillisUnsafe()
-              const ended =
-                left > 0
-                  ? yield* Effect.timeoutOption(stopTurn, left)
-                  : Option.none()
-              if (Option.isNone(ended) || !ended.value) return failedStop
+            const next = held.steering.at(-1)
+            if (foreground.isOpen() && next?.kind === 'redirect') {
+              if (!(yield* stopBeforeDeadline(next.id))) return failedStop
               continue
             }
             if (held.busy === 'send') delete held.busy
@@ -947,7 +966,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (expired) return yield* Effect.never
           if (held.busy) continue
           const messages = held.steering
-          const redirect = messages.at(-1)?.kind === 'redirect'
+          const tail = messages.at(-1)
+          const redirect = tail?.kind === 'redirect'
           // Hold comments while a tool may have committed a question or result.
           // Keep listening: a later redirect must interrupt before the reply.
           const hold = kept || !clock.drained.isOpen()
@@ -991,13 +1011,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
               continue
             if (clock.working()) {
-              const ended = yield* Effect.timeoutOption(
-                stopTurn,
-                defaults.runner.interruptMs,
-              )
-              if (Option.isNone(ended) || !ended.value) return failedStop
-              // A slow engine reply cannot undo a timely foreground stop.
-              yield* clock.drained.await
+              if (!(yield* stopBeforeDeadline(tail.id))) return failedStop
+              yield* drainCalls
               // A heartbeat may have replaced the offer during the interrupt.
               yield* Queue.offer(held.wake, undefined)
               continue
@@ -1022,6 +1037,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const last = messages[count - 1]
           if (!last) continue
           if (last.kind === 'redirect') {
+            sendingRedirect = true
             takeRedirect(time.currentTimeMillisUnsafe())
             working()
             clock.sent(time.currentTimeMillisUnsafe())
@@ -1049,6 +1065,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const question = delivery.question
           const sending = send(texts.join('\n\n'))
           const confirm = (way: 'next_turn' | 'during_turn') => {
+            sendingRedirect = false
             for (const { id, kind } of batch) {
               if (kind === 'redirect') held.redirects.add(id)
               held.confirmed.push({ id, way })
@@ -1110,13 +1127,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               Fiber.join(pending),
               waitForRedirect,
             )
-            if (
-              result === 'redirect' ||
-              held.steering.at(-1)?.kind === 'redirect'
-            ) {
+            const next = held.steering.at(-1)
+            if (result === 'redirect' || next?.kind === 'redirect') {
               commentState = 'redirect'
               const now = time.currentTimeMillisUnsafe()
-              redirectDeadline = now + defaults.runner.interruptMs
               takeRedirect(now)
               // A reader waiting on the old result must keep reading ends
               // while the redirect takes responsibility for the receipt.
@@ -1148,7 +1162,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 }
                 if (!foreground.isOpen()) clock.idle()
                 return outcome
-              }).pipe(Effect.timeoutOption(defaults.runner.interruptMs))
+              }).pipe(
+                Effect.timeoutOption(
+                  next?.kind === 'redirect'
+                    ? redirectTimeLeft(next.id)
+                    : defaults.runner.interruptMs,
+                ),
+              )
               if (Option.isNone(settled))
                 return redirected ? failedStop : unsettledComment
               if (settled.value === 'uncertain') return failedStop
@@ -1161,6 +1181,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               commentState = undefined
               way = result
             }
+          } else if (last.kind === 'redirect') {
+            const left = redirectTimeLeft(last.id)
+            if (!left) return unsettledRedirect
+            const answer = yield* Effect.timeoutOption(receipt, left)
+            if (Option.isNone(answer)) return unsettledRedirect
+            way = answer.value
           } else way = yield* receipt
           if (way === 'missing' && !expired) return failed('could_not_run')
           if (way === 'withdrawn') {
@@ -1518,16 +1544,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     ).pipe(
       Effect.catchTag(
         ['HarnessError', 'SandboxError', 'SandboxFileError'],
-        (error) => {
-          // Either the send or the event reader can report a lost session first.
-          const lost =
-            error._tag === 'HarnessError' &&
-            !expired &&
-            (commentState === 'redirect' ||
-              (commentState === 'pending' &&
-                held.steering.at(-1)?.kind === 'redirect'))
-          return Effect.succeed(lost ? unsettledComment : error)
-        },
+        (error) =>
+          Effect.sync(() => {
+            // Either the send or the event reader can report a lost session first.
+            if (error._tag === 'HarnessError' && !expired) {
+              if (
+                commentState === 'redirect' ||
+                (commentState === 'pending' &&
+                  held.steering.at(-1)?.kind === 'redirect')
+              )
+                return unsettledComment
+              if (sendingRedirect || held.steering.at(-1)?.kind === 'redirect')
+                return unsettledRedirect
+            }
+            return error
+          }),
       ),
     )
     held.busy = 'closing'
@@ -1647,9 +1678,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const reason =
       outcome.reason === 'comment'
         ? 'The runner could not settle the pending comment and interrupt.'
-        : outcome.reason === 'timeout'
-          ? forcedEnd
-          : 'The harness cannot be interrupted.'
+        : outcome.reason === 'redirect'
+          ? 'The harness did not confirm the redirect.'
+          : outcome.reason === 'timeout'
+            ? forcedEnd
+            : 'The harness cannot be interrupted.'
     yield* notice(
       budgetExpired
         ? reason
