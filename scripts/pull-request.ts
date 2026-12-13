@@ -59,8 +59,8 @@ export function pullRequest(input: Request, github: GitHub) {
   const branch = `task/${task}`
   const start = `<!-- nigel:${task} -->`
   const end = `<!-- /nigel:${task} -->`
-  if (body.includes(start) || body.includes(end))
-    return decision('Reserved summary marker')
+  if (body.includes('<!--'))
+    return decision('Remove HTML comments from the factory summary')
   const summary = `${start}\n${body}\n${end}`
   let written: Write | undefined
   for (const verify of [false, true]) {

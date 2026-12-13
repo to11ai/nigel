@@ -515,7 +515,7 @@ nigel task remove-payload <id> <cursor> --reason <text>
 
 ### One pull request per task in 0.1-alpha
 
-The software factory's [pull request command](../../scripts/pull-request.ts) takes the repository, task id, reviewed head commit, target branch and the [PR handoff](../skill-handoffs.md) with its parent number. It checks the proposed summary before contacting the destination. A structural match grants no approval. The command starts no harness and has no merge operation.
+The software factory's [pull request command](../../scripts/pull-request.ts) takes the repository, task id, reviewed head commit, target branch and the [PR handoff](../skill-handoffs.md) with its parent number. It checks the proposed summary before contacting the destination. It reserves HTML comment openers for the task markers so an unfinished comment cannot hide human text. Diagram arrows are allowed. A structural match grants no approval. The command starts no harness and has no merge operation.
 
 The fake GitHub destination reads the tip and **all** requests for `task/<task id>` in that repository, including closed requests and other targets. It reports `unknown` for an incomplete read or a write that could still take effect. Only confirmed absence at the reviewed tip permits creation. The destination checks absence and the tip again at creation. A lost reply needs a decision. A later entry reads the same history before acting, even if the reviewed head has changed.
 

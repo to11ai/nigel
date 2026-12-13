@@ -79,6 +79,17 @@ test('reject incomplete evidence and wrong issue references before publishing', 
   assert.deepEqual(destination.calls, [])
 })
 
+test('reserve HTML comment openers for the factory without blocking diagram arrows', () => {
+  const destination = github()
+  const body = `${input.body}\n\n\`\`\`mermaid\nflowchart LR\nA --> B\n\`\`\``
+  assert.equal(
+    pullRequest({ ...input, body: `${body}\n<!--` }, destination).status,
+    'needs_decision',
+  )
+  assert.deepEqual(destination.calls, [])
+  assert.equal(pullRequest({ ...input, body }, destination).status, 'open')
+})
+
 test('invalid handoff numbers need a decision before any destination call', () => {
   const destination = github()
   for (const fields of [
