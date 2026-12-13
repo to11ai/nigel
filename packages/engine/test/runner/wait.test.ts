@@ -916,6 +916,11 @@ it.effect.each([false, true])(
         yield* comment(id, 'Pending.')
         yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
         yield* comment(id, 'Held.')
+        // Only calls accepted before the redirect can hold up the drain.
+        yield* Effect.forkChild(
+          (yield* Deferred.await(tools)).call(submit.name, submit.args),
+          { startImmediately: true },
+        )
         yield* redirectTask({
           task: id,
           actor: alice,
@@ -923,10 +928,6 @@ it.effect.each([false, true])(
           text: 'Change.',
         })
         yield* untilTask(id, () => beats.some((b) => b.steering.length === 3))
-        yield* Effect.forkChild(
-          (yield* Deferred.await(tools)).call(submit.name, submit.args),
-          { startImmediately: true },
-        )
         yield* Deferred.succeed(insert, 'cancel')
         yield* TestClock.adjust(5500)
         assert.lengthOf(sessions[0]?.attempts ?? [], 2)
