@@ -39,18 +39,24 @@ function spanOpeners(paragraph: string) {
   return openers
 }
 
-function inline(raw: string, end = raw.length) {
+function inline(raw: string) {
   let comment = false
+  let blockComment = false
   let ticks = ''
   const openers = spanOpeners(raw)
   let line = ''
   let start = 0
   for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
-    if (index >= end) break
+    if (index < start) continue
     if (comment) {
       if (token === '-->') {
         comment = false
         start = index + token.length
+        if (blockComment) {
+          const newline = raw.indexOf('\n', start)
+          start = newline < 0 ? raw.length : newline
+          blockComment = false
+        }
       }
     } else if (ticks) {
       if (token === ticks) {
@@ -60,23 +66,13 @@ function inline(raw: string, end = raw.length) {
     } else if (token === '<!--') {
       line += raw.slice(start, index)
       comment = true
+      blockComment = index === 0 || raw[index - 1] === '\n'
     } else {
       ticks = openers.get(index) ?? ''
       if (ticks) line += `${raw.slice(start, index)}[code]`
     }
   }
-  return {
-    text: comment || ticks ? line : line + raw.slice(start, end),
-    inCode: !!ticks,
-  }
-}
-
-function startsComment(raw: string, paragraph: string[]) {
-  if (!/^ {0,3}<!--/.test(raw)) return false
-  if (!paragraph.length || !raw.includes('`')) return true
-  // A matching code span can contain a literal comment marker on a new line.
-  const text = `${paragraph.join('\n')}\n${raw}`
-  return !inline(text, text.length - raw.length).inCode
+  return { text: comment ? line : line + raw.slice(start), blockComment }
 }
 
 function closesFence(line: string, fence: string) {
@@ -97,8 +93,9 @@ function sections(body: string | null) {
   function flush() {
     quoted = false
     if (!paragraph.length) return
-    const { text } = inline(paragraph.join('\n'))
-    result.set(section, `${result.get(section) ?? ''}${text}\n`)
+    const content = inline(paragraph.join('\n'))
+    blockComment = content.blockComment
+    result.set(section, `${result.get(section) ?? ''}${content.text}\n`)
     paragraph.length = 0
   }
   for (const raw of body.split(/\r?\n/)) {
@@ -108,14 +105,19 @@ function sections(body: string | null) {
       if (closesFence(raw, fence)) fence = ''
       else if (raw.trim() && !result.get(section)?.trim())
         result.set(section, '[code]\n')
-    } else if (blockComment || startsComment(raw, paragraph)) {
-      flush()
+      continue
+    }
+    // Only a comment outside a matched span can survive a paragraph break.
+    const listItem = /^ {0,3}(?:[-+*]|1[.)])\s+\S/.test(raw)
+    const separator = !raw.trim() || thematicBreak.test(raw)
+    if (marker || headingStart.test(raw) || listItem || separator) flush()
+    if (quote.test(raw) && paragraph.length) flush()
+    if (blockComment || (!paragraph.length && /^ {0,3}<!--/.test(raw))) {
+      quoted = false
       blockComment = !raw.includes('-->')
     } else if (marker) {
-      flush()
       fence = marker
     } else if (headingStart.test(raw)) {
-      flush()
       const heading = raw.trimStart()
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('## ') ? heading.slice(3).trim() : ''
@@ -141,12 +143,12 @@ function sections(body: string | null) {
           !headingStart.test(content) &&
           !thematicBreak.test(content)
       }
-    } else if (!raw.trim() || thematicBreak.test(raw)) {
-      flush()
-    } else {
-      if (/^ {0,3}(?:[-+*]|1[.)])\s+\S/.test(raw)) flush()
-      if (!quoted && (paragraph.length || !indented.test(raw)))
-        paragraph.push(raw.trim())
+    } else if (
+      !separator &&
+      !quoted &&
+      (paragraph.length || !indented.test(raw))
+    ) {
+      paragraph.push(raw.trim())
     }
   }
   flush()

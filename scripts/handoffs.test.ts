@@ -357,6 +357,26 @@ test('escaped backticks are literal but paired backslashes still allow code exam
   }
 })
 
+test('the whole paragraph determines whether a line starts a block comment', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  input.pr.body = sample().pr.body.replace(
+    refs,
+    `Show \`a literal\n<!--\nend\` here.\n${refs}`,
+  )
+  check(input, 0)
+  for (const example of [
+    `Show \`a literal\n<!--\n${refs}\nend\` here.`,
+    `Unmatched \` here\n<!--\n${refs}\n\nend\` here.\n-->`,
+  ]) {
+    input.pr.body = sample().pr.body.replace(refs, example)
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
+})
+
 test('literal comment delimiters cannot hide real sections or expose fenced references', () => {
   const input = sample()
   input.pr.body = input.pr.body.replace('write → replay', '<!--')
