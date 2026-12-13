@@ -1355,7 +1355,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 ...(index >= 0 && { rule: index + 1 }),
               }),
             ])
-            yield* session.decidePermission(event.id, decision)
+            // Keep reading through the cancelled turn even if its reply stalls.
+            if (!interrupting() && !redirecting.isOpen())
+              yield* Effect.raceAllFirst([
+                session.decidePermission(event.id, decision),
+                redirecting.await,
+                Deferred.await(closing),
+              ])
           } else yield* enqueue(sessionEvents(masker, event))
           return true
         })

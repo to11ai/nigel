@@ -201,6 +201,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       let turn = 0
       let broken: Effect.Effect<never, HarnessError> | undefined
       let stuck = false
+      let requestNumber = 0
       let permission:
         | { id: string; reply: Deferred.Deferred<'allow' | 'deny'> }
         | undefined
@@ -248,8 +249,10 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               case 'permission': {
                 const { allow, deny, ...request } = step
                 const reply = yield* Deferred.make<'allow' | 'deny'>()
-                permission = { id: request.id, reply }
-                emit(request)
+                // A script can repeat a tool id after an interrupt.
+                const id = `${++requestNumber}:${request.id}`
+                permission = { id, reply }
+                emit({ ...request, id })
                 const decision = yield* Deferred.await(reply)
                 permission = undefined
                 steps.push(
