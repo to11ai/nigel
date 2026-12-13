@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
@@ -64,7 +64,7 @@ type Check =
       conclusion: string | null
     }
   | { isRequired: boolean; context: string; state: string }
-type Page = {
+export type Page = {
   errors?: unknown
   data: {
     repository: {
@@ -123,7 +123,7 @@ type Page = {
   }
 }
 
-function observe(page: Page, number: number) {
+export function observe(page: Page, number: number) {
   if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
   const repo = page.data.repository
@@ -144,7 +144,10 @@ function observe(page: Page, number: number) {
     merge: merge?.oid ?? '',
     tree: merge?.tree?.oid ?? '',
   }
-  const reasons: Reason[] = []
+  const work: Reason[] = []
+  const verification: Reason[] = []
+  const review: Reason[] = []
+  let reasons = work
   function unknown(reason: string) {
     reasons.push({ status: 'unknown', reason, url })
   }
@@ -198,6 +201,7 @@ function observe(page: Page, number: number) {
     if (issue.parent !== null && issue.parent?.parent !== null)
       unknown('Incomplete issue ancestry')
   }
+  reasons = verification
   let pending = false
   const commit = pr.headRef?.target
   if (!commit || commit.oid !== revision.head)
@@ -258,6 +262,7 @@ function observe(page: Page, number: number) {
     unknown('GitHub reports UNSTABLE without identifying the cause')
   else if (pr.mergeStateStatus !== 'CLEAN')
     unknown('GitHub has not established a clean merge')
+  reasons = review
   if (pr.reviewDecision === 'REVIEW_REQUIRED')
     block('Requested review outstanding')
   if (pr.reviewDecision === 'CHANGES_REQUESTED') block('Changes requested')
@@ -333,6 +338,12 @@ function observe(page: Page, number: number) {
         unknown('Dismissed approval needs renewed review')
       else if (completeHistory)
         block('Reviewer objection needs withdrawal by its author', review.url)
+      else
+        reasons.push({
+          status: 'unknown',
+          reason: 'Incomplete history for reviewer objection',
+          url: review.url || url,
+        })
     } else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
       unknown('Incomplete review')
   }
@@ -349,7 +360,8 @@ function observe(page: Page, number: number) {
     : 'unknown'
   return {
     revision,
-    reasons,
+    reasons: [...work, ...verification, ...review],
+    groups: { work, verification, review },
     authority,
     reviewRequests: pr.reviewRequests?.totalCount,
   }
@@ -382,91 +394,101 @@ function line(text: string) {
   console.log(text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' '))
 }
 
-const json = process.argv.includes('--json')
-let reason =
-  'Usage: pnpm eligibility <PR> [--replay] [--json] [--evidence <file> --trusted-sha256 <digest>]'
-try {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      json: { type: 'boolean' },
-      replay: { type: 'boolean' },
-      evidence: { type: 'string' },
-      'trusted-sha256': { type: 'string' },
+export function github(number: number) {
+  return spawnSync(
+    'gh',
+    [
+      'api',
+      'graphql',
+      '-F',
+      'owner={owner}',
+      '-F',
+      'name={repo}',
+      '-F',
+      `number=${number}`,
+      '-f',
+      `query=${query}`,
+    ],
+    {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
     },
-  })
-  const number = Number(positionals[0])
-  if (positionals.length !== 1 || !Number.isSafeInteger(number) || number < 1)
-    throw Error('Invalid PR number')
-  reason = values.replay
-    ? 'Cannot read replay input'
-    : 'GitHub query failed. Check gh access and the PR number.'
-  const raw = values.replay
-    ? readFileSync(0, 'utf8')
-    : execFileSync(
-        'gh',
-        [
-          'api',
-          'graphql',
-          '-F',
-          'owner={owner}',
-          '-F',
-          'name={repo}',
-          '-F',
-          `number=${number}`,
-          '-f',
-          `query=${query}`,
-        ],
-        {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-          maxBuffer: 16 * 1024 * 1024,
-        },
-      )
-  reason = 'Malformed or incomplete GitHub response for the requested PR'
-  const observation = observe(JSON.parse(raw), number)
-  let evidence: Evidence | undefined
-  if (values.evidence && !values.replay) {
-    try {
-      evidence = supplement(values.evidence, values['trusted-sha256'])
-    } catch {
-      evidence = undefined
-    }
-    if (!evidence)
-      observation.reasons.push({
-        status: 'unknown',
-        reason: 'Cannot verify supplemental evidence or trusted SHA-256',
-        url: observation.revision.url,
-      })
-  }
-  const result = decide(observation, evidence)
-  if (json)
-    console.log(
-      JSON.stringify({ ...result, reviewRequests: observation.reviewRequests }),
-    )
-  else {
-    const { url, branch, base, head, merge, tree } = result.revision
-    line(`${result.status}: ${url}; merge authority: ${result.authority}`)
-    line(`PR updated ${result.revision.updatedAt}`)
-    if (observation.reviewRequests)
-      line(`Open review invitations: ${observation.reviewRequests}`)
-    line(`Base ${branch} ${base}; head ${head}`)
-    line(`Merge ${merge || 'unknown'}; tree ${tree || 'unknown'}`)
-    for (const { status, reason, url } of result.reasons)
-      line(`${status}: ${reason} | ${url}`)
-  }
-  if (result.status !== 'eligible') process.exitCode = 1
-} catch {
-  const url =
-    'https://github.com/to11ai/nigel/blob/main/docs/agents/issue-tracker.md#merge-eligibility'
-  console.log(
-    json
-      ? JSON.stringify({
-          status: 'unknown',
-          authority: 'unknown',
-          reasons: [{ status: 'unknown', reason, url }],
-        })
-      : `unknown: ${reason} | ${url}`,
   )
-  process.exitCode = 1
+}
+
+if (import.meta.main) {
+  const json = process.argv.includes('--json')
+  let reason =
+    'Usage: pnpm eligibility <PR> [--replay] [--json] [--evidence <file> --trusted-sha256 <digest>]'
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        json: { type: 'boolean' },
+        replay: { type: 'boolean' },
+        evidence: { type: 'string' },
+        'trusted-sha256': { type: 'string' },
+      },
+    })
+    const number = Number(positionals[0])
+    if (positionals.length !== 1 || !Number.isSafeInteger(number) || number < 1)
+      throw Error('Invalid PR number')
+    reason = values.replay
+      ? 'Cannot read replay input'
+      : 'GitHub query failed. Check gh access and the PR number.'
+    const response = values.replay ? undefined : github(number)
+    if (response && (response.error || response.status !== 0))
+      throw Error(reason)
+    const raw = response ? response.stdout : readFileSync(0, 'utf8')
+    reason = 'Malformed or incomplete GitHub response for the requested PR'
+    const observation = observe(JSON.parse(raw), number)
+    let evidence: Evidence | undefined
+    if (values.evidence && !values.replay) {
+      try {
+        evidence = supplement(values.evidence, values['trusted-sha256'])
+      } catch {
+        evidence = undefined
+      }
+      if (!evidence)
+        observation.reasons.push({
+          status: 'unknown',
+          reason: 'Cannot verify supplemental evidence or trusted SHA-256',
+          url: observation.revision.url,
+        })
+    }
+    const result = decide(observation, evidence)
+    if (json)
+      console.log(
+        JSON.stringify({
+          ...result,
+          reviewRequests: observation.reviewRequests,
+        }),
+      )
+    else {
+      const { url, branch, base, head, merge, tree } = result.revision
+      line(`${result.status}: ${url}; merge authority: ${result.authority}`)
+      line(`PR updated ${result.revision.updatedAt}`)
+      if (observation.reviewRequests)
+        line(`Open review invitations: ${observation.reviewRequests}`)
+      line(`Base ${branch} ${base}; head ${head}`)
+      line(`Merge ${merge || 'unknown'}; tree ${tree || 'unknown'}`)
+      for (const { status, reason, url } of result.reasons)
+        line(`${status}: ${reason} | ${url}`)
+    }
+    if (result.status !== 'eligible') process.exitCode = 1
+  } catch {
+    const url =
+      'https://github.com/to11ai/nigel/blob/main/docs/agents/issue-tracker.md#merge-eligibility'
+    console.log(
+      json
+        ? JSON.stringify({
+            status: 'unknown',
+            authority: 'unknown',
+            reasons: [{ status: 'unknown', reason, url }],
+          })
+        : `unknown: ${reason} | ${url}`,
+    )
+    process.exitCode = 1
+  }
 }
