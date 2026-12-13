@@ -27,6 +27,25 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 `pnpm ready --replay < pages.json` reads an array of recorded GraphQL responses instead of contacting GitHub. A cycle, repeated page, incomplete response (including more than 100 open PRs in the repository or 100 labels, blockers or closing PRs per issue) or failed query exits 1 with `unknown` and no candidates. Individual unknown tickets remain in a complete report, which exits 0.
 
+## Merge eligibility
+
+`pnpm eligibility 123` reads PR #123 in the current repository with one `gh api graphql` query. Add `--json` for the revision, verdict, linked reasons and separate merge authority. `pnpm eligibility 123 --replay < response.json` reads one recorded query response instead. Neither mode writes to GitHub or calls a model.
+
+The report checks the default branch, the head and base against the proposed merge's parents, the merge commit and tree, required checks on the head, native blockers of closing issues, review requests, change requests and unresolved threads. A known blocker takes precedence over missing evidence. An incomplete query, including a connection truncated at 100 entries, cannot establish eligibility. Both `blocked` and `unknown` exit 1.
+
+A green head does not identify the [integration result that ran](../integration-strategies.md). The query checks native dependencies on closing issues and their parents. Deeper ancestry gives `unknown`. A change request blocks even after a reply, approval or thread resolution. A dismissal alone leaves withdrawal unknown. The command does not interpret prose.
+
+`pnpm eligibility 123 --evidence result.json --trusted-sha256 <digest>` can report `eligible` (exit 0) only against live GitHub state. **The caller must independently verify the source and freshness of the evidence** and supply its lowercase SHA-256 from a trusted channel outside the change. Hashing an untrusted file yourself proves nothing about its origin. The digest checks the exact bytes. Neither a file nor a replay can declare itself trusted. Run the command from a trusted checkout and refresh the evidence before acting.
+
+The caller supplies one compact UTF-8 JSON object (`JSON.stringify` without indentation, to reject duplicate keys). Include exactly the `revision` object from `--json` for the result actually verified: PR URL including repository and number, `updatedAt`, target `branch`, `base`, `head`, proposed `merge` and `tree`. Include four other fields, each `passed`, `failed` or `unknown`:
+
+- `checks`: the required checks passed on the exact integration result and `pnpm check` passed on the head.
+- `dependencies`: the caller verified the full set of prerequisites, including any outside GitHub.
+- `reviews`: all required reviews apply, every finding is settled and each person who objected lifted their own objection.
+- `confirmations`: every applicable human decision is confirmed, or the caller verified none applies.
+
+Only four passes can supplement a clean observation. They cannot remove any GitHub blocker. Eligibility grants no permission. Read and triage access rule out merging. Write access alone leaves the caller's authority `unknown` under the [merge rules](../../AGENTS.md#commits-and-pull-requests).
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
