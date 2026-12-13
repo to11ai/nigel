@@ -1,19 +1,31 @@
+import { constants } from 'node:fs'
 import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
   rm,
   writeFile as writeMark,
 } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { Deferred, Duration, Effect, Semaphore } from 'effect'
+import { Deferred, Duration, Effect, Schema, Semaphore } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { localFiles } from './local-files.ts'
-import { guardedProcess, workPrefix } from './process.ts'
+import { groupExists, guardedProcess, workPrefix } from './process.ts'
 import { type Sandbox, SandboxError, type SandboxProvider } from './types.ts'
 
 const mark = '.nigel-sandbox'
+const sandboxId = /^[a-zA-Z0-9_-]+$/
+const decodeRecord = Schema.decodeUnknownSync(
+  Schema.Struct({
+    sandbox: Schema.String,
+    guard: Schema.Int.check(
+      Schema.isBetween({ minimum: 2, maximum: 0x7fffffff }),
+    ),
+    launch: Schema.String.check(Schema.isUUID(4)),
+  }),
+)
 
 async function ownedFolder(path: string) {
   const info = await lstat(path)
@@ -22,6 +34,66 @@ async function ownedFolder(path: string) {
     info.uid === process.geteuid?.() &&
     (info.mode & 0o022) === 0
   )
+}
+
+async function markedFolder(dir: string) {
+  if (!(await ownedFolder(dir))) return false
+  const file = await lstat(join(dir, mark))
+  return file.isFile() && file.uid === process.geteuid?.() && file.size === 0
+}
+
+async function inspectGroups(
+  root: string,
+  id: string,
+): Promise<'unknown' | 'occupied' | 'absent'> {
+  if (!sandboxId.test(id) || !(await ownedFolder(root))) return 'unknown'
+  const dir = join(root, id)
+  if (!(await markedFolder(dir))) return 'unknown'
+  const names = (await readdir(dir)).filter((name) =>
+    name.startsWith(workPrefix),
+  )
+  if (!names.length) return 'unknown'
+  let occupied = false
+  for (const name of names) {
+    const file = await open(
+      join(dir, name),
+      constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_RDONLY,
+    )
+    try {
+      const info = await file.stat()
+      // The id is ASCII. The rest is fixed JSON, a UUID and at most ten digits.
+      if (
+        !info.isFile() ||
+        info.uid !== process.geteuid?.() ||
+        info.size > id.length + 100
+      )
+        return 'unknown'
+      const bytes = Buffer.alloc(info.size + 1)
+      const { bytesRead } = await file.read(bytes)
+      if (bytesRead !== info.size) return 'unknown'
+      const text = bytes.toString('utf8', 0, bytesRead)
+      const record = decodeRecord(JSON.parse(text))
+      if (
+        record.sandbox !== id ||
+        workPrefix + record.launch !== name ||
+        JSON.stringify(record) !== text
+      )
+        return 'unknown'
+      if (groupExists(record.guard)) occupied = true
+    } finally {
+      await file.close()
+    }
+  }
+  return occupied ? 'occupied' : 'absent'
+}
+
+export function inspectLocalWork(root: string, id: string) {
+  return Effect.promise(async () => ({
+    groups: await inspectGroups(resolve(root), id).catch(
+      () => 'unknown' as const,
+    ),
+    coverage: 'group_only' as const,
+  }))
 }
 
 // A command can leave a read-only tree. Restore access only on directories,
@@ -76,14 +148,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
         if (!entry.isDirectory()) continue
         const dir = join(root, entry.name)
         try {
-          if (!(await ownedFolder(dir))) continue
-          const file = await lstat(join(dir, mark))
-          if (
-            !file.isFile() ||
-            file.uid !== process.geteuid?.() ||
-            file.size !== 0
-          )
-            continue
+          if (!(await markedFolder(dir))) continue
           if ((await readdir(dir)).some((name) => name.startsWith(workPrefix)))
             continue
         } catch (cause) {
@@ -101,8 +166,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
   const create: SandboxProvider['create'] = Effect.fnUntraced(function* ({
     id,
   }) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(id))
-      return yield* notCreated('Invalid sandbox id')
+    if (!sandboxId.test(id)) return yield* notCreated('Invalid sandbox id')
     const dir = join(root, id)
     const ended = yield* Deferred.make<{
       reason: 'destroyed' | 'killed'

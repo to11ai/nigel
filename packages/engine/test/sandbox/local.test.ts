@@ -19,7 +19,10 @@ import { dirname, join } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Duration, Effect, Exit, Fiber, Scope, Stream } from 'effect'
 import { vi } from 'vitest'
-import { localSandboxProvider } from '../../src/sandbox/local.ts'
+import {
+  inspectLocalWork,
+  localSandboxProvider,
+} from '../../src/sandbox/local.ts'
 
 const temporary = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(realpathSync(tmpdir()), 'nigel-'))),
@@ -147,6 +150,131 @@ for (const fault of ['shutdown', 'disk failure']) {
   )
 }
 
+it.live('missing or inconsistent registrations leave recovery unresolved', () =>
+  Effect.gen(function* () {
+    const root = yield* temporary
+    const inspect = inspectLocalWork(root, 'possible')
+    assert.strictEqual((yield* inspect).groups, 'unknown')
+    const provider = yield* localSandboxProvider({ root })
+    const box = yield* provider.create({ id: 'possible' })
+    const folder = dirname(box.workspace)
+    assert.strictEqual((yield* inspect).groups, 'unknown')
+    const launch = crypto.randomUUID()
+    const file = join(folder, `.nigel-work-${launch}`)
+    const record = { sandbox: 'possible', guard: 12345, launch }
+    const spy = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    try {
+      for (const text of [
+        '{',
+        JSON.stringify({ ...record, guard: 1 }),
+        JSON.stringify({ ...record, guard: 2 ** 32 }),
+        JSON.stringify({ ...record, sandbox: 'other' }),
+        JSON.stringify({ ...record, launch: crypto.randomUUID() }),
+      ]) {
+        writeFileSync(file, text)
+        assert.strictEqual((yield* inspect).groups, 'unknown')
+        assert.strictEqual(readFileSync(file, 'utf8'), text)
+      }
+      rmSync(file)
+      const other = join(root, 'other')
+      writeFileSync(other, JSON.stringify(record))
+      symlinkSync(other, file)
+      assert.strictEqual((yield* inspect).groups, 'unknown')
+      assert.isEmpty(spy.mock.calls)
+    } finally {
+      spy.mockRestore()
+    }
+  }),
+)
+
+it.live(
+  'a reused group number prevents absence but never receives a signal',
+  () =>
+    Effect.gen(function* () {
+      const root = yield* temporary
+      const provider = yield* localSandboxProvider({ root })
+      const box = yield* provider.create({ id: 'reuse' })
+      for (const guard of [321, 456]) {
+        const launch = crypto.randomUUID()
+        writeFileSync(
+          join(dirname(box.workspace), `.nigel-work-${launch}`),
+          JSON.stringify({ sandbox: 'reuse', guard, launch }),
+        )
+      }
+      const spy = vi.spyOn(process, 'kill').mockImplementation((target) => {
+        if (target === -456) return true
+        throw Object.assign(new Error('Gone'), { code: 'ESRCH' })
+      })
+      try {
+        assert.strictEqual(
+          (yield* inspectLocalWork(root, 'reuse')).groups,
+          'occupied',
+        )
+        assert.sameDeepMembers(spy.mock.calls, [
+          [-321, 0],
+          [-456, 0],
+        ])
+      } finally {
+        spy.mockRestore()
+      }
+    }),
+)
+
+function crash(root: string, phase: string) {
+  const runner = spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, 'crashing-runner.ts'), phase],
+    { cwd: root, env: {}, encoding: 'utf8', timeout: 3000 },
+  )
+  assert.strictEqual(runner.signal, 'SIGKILL', runner.stderr)
+}
+
+for (const [phase, groups] of [
+  ['managed', 'occupied'],
+  ['detached', 'absent'],
+] as const) {
+  it.live(
+    `guard loss with a ${phase} survivor reports ${groups} and limited coverage`,
+    () =>
+      Effect.gen(function* () {
+        const root = yield* temporary
+        const folder = join(root, 'abandoned')
+        crash(root, phase)
+        const file = join(folder, String(registrations(folder)[0]))
+        const evidence = readFileSync(file, 'utf8')
+        const { guard } = JSON.parse(evidence)
+        const survivor = yield* Effect.promise(() =>
+          vi.waitFor(() => {
+            if (phase === 'detached')
+              assert.throws(() => process.kill(-guard, 0), /ESRCH/)
+            const pid = Number(
+              readFileSync(join(folder, 'workspace/survivor'), 'utf8'),
+            )
+            assert.isAbove(pid, 1)
+            return pid
+          }),
+        )
+        try {
+          assert.throws(() => process.kill(guard, 0), /ESRCH/)
+          assert.deepStrictEqual(yield* inspectLocalWork(root, 'abandoned'), {
+            groups,
+            coverage: 'group_only',
+          })
+          yield* localSandboxProvider({ root })
+          assert.isTrue(process.kill(survivor, 0))
+          assert.strictEqual(readFileSync(file, 'utf8'), evidence)
+        } finally {
+          writeFileSync(join(folder, 'workspace/release'), '')
+          yield* Effect.promise(() =>
+            vi.waitFor(() =>
+              assert.throws(() => process.kill(survivor, 0), /ESRCH/),
+            ),
+          )
+        }
+      }),
+  )
+}
+
 for (const phase of ['registering', 'running']) {
   it.live(
     `runner death while ${phase} preserves ownership and stops the group`,
@@ -155,17 +283,7 @@ for (const phase of ['registering', 'running']) {
         const root = yield* temporary
         const folder = join(root, 'abandoned')
         writeFileSync(join(root, 'other'), 'keep')
-        const runner = spawnSync(
-          process.execPath,
-          [join(import.meta.dirname, 'crashing-runner.ts'), phase],
-          {
-            cwd: root,
-            env: {},
-            encoding: 'utf8',
-            timeout: 3000,
-          },
-        )
-        assert.strictEqual(runner.signal, 'SIGKILL', runner.stderr)
+        crash(root, phase)
         const records = registrations(folder)
         assert.lengthOf(records, 1)
         const file = join(folder, String(records[0]))

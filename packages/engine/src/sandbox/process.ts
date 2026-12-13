@@ -52,7 +52,7 @@ function output(pipe: Readable) {
   return { stream, drain }
 }
 
-function groupExists(pid: number) {
+export function groupExists(pid: number) {
   try {
     return process.kill(-pid, 0)
   } catch (cause) {
