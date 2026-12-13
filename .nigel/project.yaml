@@ -3,6 +3,70 @@ name: nigel
 process:
   start: triage
   stages:
+    grill:
+      agent: interviewer
+      prompt: Settle the feature decisions and test seams with the owner.
+      result:
+        type: object
+        additionalProperties: false
+        required: [base, interview]
+        properties:
+          base: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
+          interview: { type: string, minLength: 1, maxLength: 8192 }
+    specification:
+      needs: grill
+      loop:
+        max: 3
+        stages:
+          spec:
+            agent: author
+            with: { BASE_COMMIT: task.results.grill.base }
+            prompt: Write the complete spec from the decisions. Address any review findings and rejection notes.
+            result:
+              type: object
+              additionalProperties: false
+              required: [document]
+              properties:
+                document: { type: string, minLength: 1, maxLength: 8192 }
+            artifacts:
+              - { document: result.document, title: Feature specification }
+          check_spec:
+            needs: spec
+            environment: local
+            with:
+              BASE_COMMIT: task.results.grill.base
+              INTERVIEW: task.results.grill.interview
+              SPEC: task.results.spec.document
+            run: node scripts/handoffs.ts --draft > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required: [structural, semanticReview, findings]
+              properties:
+                structural: { type: string, enum: [pass, fail] }
+                semanticReview: { type: string, const: required }
+                findings: { type: array, items: { type: string } }
+            stops: '!result.ok || result.structural != "pass" || result.findings.size() != 0'
+          spec_review:
+            needs: check_spec
+            agent: reviewer
+            with: { BASE_COMMIT: task.results.grill.base }
+            prompt: >-
+              Use get_task to read the full latest spec and interview. Compare them with the original request,
+              reserved decisions, answers and code. Report missing decisions, contradictions and untestable
+              requirements with severity and evidence. A structural match grants no approval.
+            result: review
+            passes: 'result.findings.all(f, f.severity != "critical" && f.severity != "high")'
+          spec_approval:
+            needs: spec_review
+            approval: { who: approver, subject: task.results.spec.document }
+    tickets:
+      needs: specification
+      description: Ticketing is unavailable. Leave the approved spec for a person.
+      environment: stop
+      run: 'echo "Ticketing unavailable"'
+      repeatable: true
+      passes: "false"
     triage:
       agent: triager
       prompt: Classify the issue and assess its size and security relevance.

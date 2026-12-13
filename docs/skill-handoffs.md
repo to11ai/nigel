@@ -2,6 +2,8 @@
 
 `pnpm handoffs < handoff.json` compares a recorded split and decision list with one snapshot of a parent, its native sub-issues and one PR. It reads only stdin. The JSON report names missing or unexpected items by skill. Exit 0 means the structures match. Malformed input or a mismatch exits 1.
 
+Before publication, `pnpm handoffs --draft` checks just the decisions and the seven parent sections. Set `INTERVIEW` to JSON text containing `reserved` and `decisions` as in the example, and `SPEC` to the Markdown document. This mode needs no issue numbers, ticket split or PR. It reads no stdin and writes only the report.
+
 **A match never grants approval.** `semanticReview` stays `required`. A person checks the source of the decisions and split, the meaning of the answers, the ticket sizes and the evidence against the actual change. The command cannot establish that the snapshot is current or complete. It does not interpret labels, read conversations, call a model or change GitHub.
 
 ```json

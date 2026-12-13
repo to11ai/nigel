@@ -462,14 +462,11 @@ function field(section: string | undefined, name: string) {
     : ''
 }
 
-function check({
-  reserved,
-  decisions,
-  parent,
-  approved,
-  subIssues,
-  pr,
-}: Handoff) {
+function checkSpec(
+  { reserved, decisions }: Pick<Handoff, 'reserved' | 'decisions'>,
+  body: string | null,
+  reference = '',
+) {
   const findings: string[] = []
   assert(
     Array.isArray(reserved) &&
@@ -491,8 +488,7 @@ function check({
     )
       findings.push(`/grill-with-docs: record the decision for ${name}`)
   }
-  assertIssueNumber(parent.number)
-  const spec = sections(parent.body)
+  const spec = sections(body)
   for (const heading of [
     'Problem Statement',
     'Solution',
@@ -503,8 +499,15 @@ function check({
     'Further Notes',
   ]) {
     if (!spec.get(heading)?.trim())
-      findings.push(`/to-spec #${parent.number}: fill in ${heading}`)
+      findings.push(`/to-spec${reference}: fill in ${heading}`)
   }
+  return findings
+}
+
+function check(input: Handoff) {
+  const { parent, approved, subIssues, pr } = input
+  assertIssueNumber(parent.number)
+  const findings = checkSpec(input, parent.body, ` #${parent.number}`)
   const expected = graph('approved', approved, parent.number)
   assert(
     typeof parent.repository_url === 'string' && parent.repository_url.trim(),
@@ -779,12 +782,19 @@ if (import.meta.main) {
   let findings: string[]
   let summary: ReturnType<typeof proposal>['summary'] | undefined
   try {
-    const input = JSON.parse(readFileSync(0, 'utf8'))
-    if (process.argv[2] === '--proposal') {
-      const report = proposal(input)
-      findings = report.findings
-      if (!findings.length) summary = report.summary
-    } else findings = check(input)
+    if (process.argv[2] === '--draft') {
+      findings = checkSpec(
+        JSON.parse(process.env.INTERVIEW ?? ''),
+        process.env.SPEC ?? null,
+      )
+    } else {
+      const input = JSON.parse(readFileSync(0, 'utf8'))
+      if (process.argv[2] === '--proposal') {
+        const report = proposal(input)
+        findings = report.findings
+        if (!findings.length) summary = report.summary
+      } else findings = check(input)
+    }
   } catch (error) {
     findings = [
       error instanceof assert.AssertionError
