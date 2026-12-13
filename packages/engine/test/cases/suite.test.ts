@@ -173,7 +173,7 @@ it.effect(
       const result = yield* runSuite({
         files: {
           ...files,
-          'project.yaml': `${files['project.yaml']}    publish:
+          'project.yaml': `${files['project.yaml'].replace('agent: author', 'agent: author\n      artifacts: [{ file: draft.md }]')}    publish:
       needs: review
       loop:
         max: 2
@@ -182,6 +182,7 @@ it.effect(
             run: exit 1
             environment: paper
             repeatable: true
+            artifacts: [{ file: report.txt }]
             result:
               type: object
               required: [count]
@@ -194,6 +195,7 @@ it.effect(
             name: 'draft',
             task,
             stages: { write: ['timeout'] },
+            outputs: { write: [[]] },
             gates: {},
             expect: agentFailure,
           },
@@ -201,6 +203,7 @@ it.effect(
             name: 'prepare',
             task,
             stages: { write: [{ ready: true }], check: ['setup_failed'] },
+            outputs: { write: [[['draft.md', 'draft']]], check: [[]] },
             gates: { review: [{ payload: { revision: 2 } }] },
             expect: actionFailure,
           },
@@ -210,6 +213,10 @@ it.effect(
             stages: {
               write: [{ ready: true }],
               check: [{ exit_code: 7 }, { exit_code: 0, result: { count: 3 } }],
+            },
+            outputs: {
+              write: [[['draft.md', 'draft']]],
+              check: [[['report.txt', 'first']], [['report.txt', 'second']]],
             },
             gates: { review: [{ payload: { revision: 2 } }] },
             expect: expected,

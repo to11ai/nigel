@@ -6,6 +6,7 @@ import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
+  eventsOf,
   readOpenGate,
   succeed,
   withProcess,
@@ -68,6 +69,46 @@ it.effect('a scripted timeout ends the agent run without a verdict', () =>
       })
     }),
   ),
+)
+
+it.effect(
+  'an agent writes its file separately from its verdict and leaves the next output unused',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(
+          process.replace(
+            'agent: planner',
+            'agent: planner\n            artifacts: [{ file: draft.md }]',
+          ),
+        )
+        const run = yield* startCase(project, {
+          ...example,
+          stages: { check: [{ ready: true }, { ready: false }] },
+          outputs: {
+            check: [[['draft.md', 'draft']], [['draft.md', 'unused']]],
+          },
+          expect: { state: 'finished', path: ['review', 'check'] },
+        })
+        yield* runWithFakes(run.script)
+        const task = yield* untilTask(
+          run.id,
+          (t) => t.state === 'finished' || t.state === 'needs_decision',
+        )
+        assert.deepStrictEqual(Object.values(task.runs)[0]?.result, {
+          ready: true,
+        })
+        assert.deepInclude(
+          (yield* eventsOf(run.id)).find((e) => e.type === 'artifact.added')
+            ?.payload,
+          { path: 'draft.md', size: 5 },
+        )
+        assert.deepStrictEqual((yield* run.observe())?.problems, [
+          { kind: 'unused', stage: 'check', entry: 2 },
+          { kind: 'unused_output', stage: 'check', entry: 2 },
+        ])
+      }),
+    ),
 )
 
 it.effect(
