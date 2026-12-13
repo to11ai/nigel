@@ -4,6 +4,7 @@ import { Deferred, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { BlobError } from '../../src/runner/blobs.ts'
 import {
@@ -143,6 +144,65 @@ it.effect(
           1,
         )
         assert.isDefined(yield* blobs.read(id, hash('sha256', audio)))
+      }),
+    ),
+)
+
+it.effect(
+  'a failed redirect publishes declared files only from the next attempt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(
+          `${plan}      artifacts: [{file: voice.wav}]\n`,
+        )
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const reads: string[] = []
+        let starts = 0
+        yield* runWithFakes(
+          () => (++starts === 1 ? [submit, { type: 'hang' }] : [submit]),
+          {
+            harness: { interrupt: false },
+            provider: (fake) => ({
+              ...fake,
+              create: (spec) =>
+                Effect.map(provider(fake).create(spec), (sandbox) => ({
+                  ...sandbox,
+                  readTaskFile: (path, max, before) => {
+                    reads.push(spec.id)
+                    return sandbox.readTaskFile(path, max, before)
+                  },
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, (t) => !!t.runs[run]?.result)
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Record it again.',
+        })
+        const done = yield* untilTask(
+          id,
+          (t) => t.state === 'finished' || t.state === 'needs_decision',
+        )
+        assert.deepStrictEqual(reads, [`${run}-2`])
+        assert.strictEqual(done.state, 'finished')
+        assert.strictEqual(done.runs[run]?.giveBacks, 1)
+        const events = yield* eventsOf(id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'artifact.added'),
+          1,
+        )
+        assert.isTrue(
+          events.some(
+            (e) =>
+              e.type === 'harness.notice' &&
+              JSON.stringify(e.payload).includes('cannot be interrupted'),
+          ),
+        )
       }),
     ),
 )
