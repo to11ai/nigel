@@ -26,6 +26,8 @@ const CaseFile = Schema.Struct({
     start: Schema.optionalKey(Text),
   }),
   stages: mapOf(Schema.Array(Schema.Record(Text, Schema.Json))),
+  // The definition selects the schema for each answer.
+  gates: mapOf(Schema.Unknown),
   expect: Schema.Struct({
     path: Schema.Array(Text),
     state: Schema.Literals(['finished', 'waiting', 'needs_decision']),
@@ -42,7 +44,17 @@ const actionEntry = Schema.decodeUnknownResult(
   { errors: 'all', onExcessProperty: 'error' },
 )
 
-export type DefinitionCase = typeof CaseFile.Type & { readonly name: string }
+const answerForms = {
+  approval: Schema.Literals(['approve', 'reject']),
+  signal: Schema.Struct({ payload: Schema.Json }).annotate({
+    place: 'a signal answer',
+  }),
+}
+type Answer = (typeof answerForms)[keyof typeof answerForms]['Type']
+export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates'> & {
+  readonly name: string
+  readonly gates: Readonly<Record<string, readonly Answer[]>>
+}
 
 // Only a complete suite gives the caller cases to run. Keep the files to
 // apply separate from the examples, and check both against the same graph.
@@ -86,11 +98,12 @@ export const checkSuite = Effect.fnUntraced(function* (
       new Map(),
       new Set(yaml.unread.map(pointer)),
     )
-    for (const issue of decoded.issues) {
+    const report = (issue: SchemaIssue.Issue) => {
       for (const problem of problemsOf(file, issue)) {
         problems.push({ ...problem, ...position(file, problem.path) })
       }
     }
+    for (const issue of decoded.issues) report(issue)
     const value = decoded.value as Partly<typeof CaseFile.Type> | undefined
     if (!value) continue
     const fault = (path: string, code: string, message: string) => {
@@ -204,6 +217,43 @@ export const checkSuite = Effect.fnUntraced(function* (
         yield* checkResult(`${at}/result`, result, exit_code)
       }
     }
+    const gates = new Map<string, Answer[]>()
+    for (const [key, script] of Object.entries(value.gates ?? {})) {
+      const path = pointer(['gates', key])
+      const kind = stageAt(key, path)?.kind
+      if (kind === undefined) continue
+      if (kind !== 'approval' && kind !== 'signal') {
+        fault(path, 'case_kind', `${quoted(key)} is not a gate`)
+        continue
+      }
+      const answers: Answer[] = []
+      gates.set(key, answers)
+      const decode = Schema.decodeUnknownResult(answerForms[kind], {
+        errors: 'all',
+        onExcessProperty: 'error',
+        reportInput: true,
+      })
+      const list = Array.isArray(script) ? script : [script]
+      for (const [index, item] of list.entries()) {
+        const at = ['gates', key]
+        if (Array.isArray(script)) at.push(String(index))
+        const result = decode(item)
+        if (result._tag === 'Failure') {
+          report(new SchemaIssue.Pointer(at, result.failure.issue))
+          continue
+        }
+        const answer = result.success
+        answers.push(answer)
+        if (typeof answer === 'string') continue
+        const [form] = yield* formErrors(answer.payload, 'you push')
+        if (form)
+          fault(
+            `${pointer(at)}/payload${form.path === '/' ? '' : form.path}`,
+            'case_answer',
+            form.message,
+          )
+      }
+    }
     const expect = value.expect
     if (expect?.state !== undefined) {
       const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
@@ -241,7 +291,11 @@ export const checkSuite = Effect.fnUntraced(function* (
         )
       }
     }
-    cases.push({ name, ...(decoded.value as typeof CaseFile.Type) })
+    cases.push({
+      name,
+      ...(decoded.value as typeof CaseFile.Type),
+      gates: Object.fromEntries(gates),
+    })
   }
   cases.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   const suite =

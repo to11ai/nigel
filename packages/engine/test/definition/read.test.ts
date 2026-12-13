@@ -108,6 +108,52 @@ expect: { path: [], state: finished }`,
     }),
   )
 
+  it.effect('checks each answer against its gate before running any case', () =>
+    Effect.gen(function* () {
+      const { definition } = yield* example({
+        'tests/good.yaml': `${exampleCase}gates:
+  plan_approval: [reject, approve]
+  merged: { payload: { merged: true } }
+`,
+        'tests/once.yaml': `${exampleCase}gates: { plan_approval: reject }`,
+      })
+      const checked = yield* checkSuite(definition)
+      assert.deepStrictEqual(checked.suite?.cases[1]?.gates, {
+        plan_approval: ['reject'],
+      })
+      assert.deepStrictEqual(checked.suite?.cases[0]?.gates, {
+        plan_approval: ['reject', 'approve'],
+        merged: [{ payload: { merged: true } }],
+      })
+      yield* Effect.promise(() =>
+        writeFile(
+          join(definition, 'tests/bad.yaml'),
+          `${exampleCase}gates:
+  plan: []
+  missing: approve
+  plan_approval: [reject, yes, { payload: true }]
+  merged: [approve, {}, { payload: null, extra: true }, { payload: 9007199254740992 }]
+`,
+        ),
+      )
+      const { suite, problems } = yield* checkSuite(definition)
+      assert.isUndefined(suite)
+      assert.sameMembers(
+        problems.filter((p) => p.level === 'error').map((p) => p.path),
+        [
+          '/gates/plan',
+          '/gates/missing',
+          '/gates/plan_approval/1',
+          '/gates/plan_approval/2',
+          '/gates/merged/0',
+          '/gates/merged/1/payload',
+          '/gates/merged/2/extra',
+          '/gates/merged/3/payload',
+        ],
+      )
+    }),
+  )
+
   it.effect(
     'skips a refused result schema but checks other results and the entry form',
     () =>

@@ -1,6 +1,8 @@
 import { Effect } from 'effect'
 import type { DefinitionCase } from '../definition/cases.ts'
+import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
+import { TaskRefusedError } from '../engine/errors.ts'
 import type { SessionRecord, Step } from '../harness/fake.ts'
 import type { Command, CommandAnswer } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
@@ -9,6 +11,7 @@ import { readThread } from '../store/thread.ts'
 
 type Problem =
   | { kind: 'missing' | 'unused'; stage: string; entry: number }
+  | { kind: 'unused'; gate: string; opening: number }
   | { kind: 'path'; position: number }
   | { kind: 'state' | 'stage' | 'reason' }
 
@@ -69,13 +72,22 @@ export const startCase = Effect.fn('startCase')(function* (
   project: string,
   example: DefinitionCase,
 ) {
+  const person = {
+    writer: 'person',
+    actor: { kind: 'user', id: 'test', name: 'test' },
+  } as const
   const { id } = yield* createTask({
     ...example.task,
     project,
-    writer: 'person',
-    actor: { kind: 'user', id: 'test', name: 'test' },
+    ...person,
   })
   const stages = stageScript(example.stages)
+  const gates = new Map(
+    Object.entries(example.gates).map(([gate, answers]) => [
+      gate,
+      { answers, used: 0 },
+    ]),
+  )
   const expected = example.expect
   const db = yield* Database
   const path: string[] = []
@@ -91,8 +103,33 @@ export const startCase = Effect.fn('startCase')(function* (
           path.push((event.payload as PayloadOf<'stage.entered'>).stage)
         if (event.type === 'task.finished') actual = { state: 'finished', path }
         if (event.type === 'gate.opened') {
-          const { gate } = event.payload as PayloadOf<'gate.opened'>
-          actual = { state: 'waiting', path, stage: gate }
+          const { gate, digest } = event.payload as PayloadOf<'gate.opened'>
+          const script = gates.get(gate)
+          const answer = script?.answers[script.used]
+          if (!script || answer === undefined) {
+            actual = { state: 'waiting', path, stage: gate }
+            break
+          }
+          const input = {
+            ...person,
+            task: id,
+            gate,
+            digest,
+            board: 'api',
+            shown: 'none',
+          } as const
+          const reply = yield* typeof answer === 'string'
+            ? decideGate({
+                ...input,
+                decision: answer === 'approve' ? 'approved' : 'rejected',
+              })
+            : signalGate({ ...input, payload: answer.payload })
+          if ('refused' in reply)
+            return yield* new TaskRefusedError({
+              input: 'gate',
+              message: `${gate} opening ${script.used + 1}: ${reply.refused}`,
+            })
+          script.used++
         }
         if (event.type === 'task.needs_decision') {
           const { stage, reason } =
@@ -116,6 +153,10 @@ export const startCase = Effect.fn('startCase')(function* (
     for (const kind of ['state', 'stage', 'reason'] as const) {
       if (expected[kind] !== undefined && expected[kind] !== actual[kind])
         problems.push({ kind })
+    }
+    for (const [gate, { answers, used }] of gates) {
+      for (let opening = used + 1; opening <= answers.length; opening++)
+        problems.push({ kind: 'unused', gate, opening })
     }
     return { expected, actual, problems: problems.concat(stages.problems()) }
   })

@@ -28,6 +28,7 @@ const process = `process:
 const example = {
   name: 'retry',
   task: { title: 'Check the build', body: '', labels: [] },
+  gates: {},
   stages: { check: [{ exit_code: 7 }, { exit_code: 0, result: { count: 3 } }] },
   expect: { state: 'finished', path: ['build', 'check', 'check'] },
 } as const
