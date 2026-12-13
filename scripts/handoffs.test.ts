@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 function native(number: number, repo = 'acme/api') {
@@ -62,6 +65,37 @@ function check(input: unknown, status = 1) {
   assert.equal(result.status, status, result.stderr || result.stdout)
   return JSON.parse(result.stdout)
 }
+
+test('doubling comment blocks with fence-like text keeps checker work linear', (t) => {
+  function work(size: number) {
+    const dir = mkdtempSync(join(tmpdir(), 'handoffs-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const input = sample()
+    input.parent.body += '\nOverview\n<!--\n~~~text\n-->\n'.repeat(size)
+    const result = spawnSync(process.execPath, ['scripts/handoffs.ts'], {
+      input: JSON.stringify(input),
+      encoding: 'utf8',
+      env: { NODE_V8_COVERAGE: dir },
+    })
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    // Count executed ranges across the command, independent of host speed.
+    let count = 0
+    for (const file of readdirSync(dir)) {
+      const coverage = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+      for (const script of coverage.result) {
+        if (!script.url.endsWith('/scripts/handoffs.ts')) continue
+        for (const fn of script.functions)
+          for (const range of fn.ranges) count += range.count
+      }
+    }
+    assert.ok(count > 0)
+    return count
+  }
+  const small = work(128)
+  const large = work(256)
+  t.diagnostic(`Executed ranges: ${small} → ${large}`)
+  assert.ok(large < 3 * small, `${small} → ${large}`)
+})
 
 test('only reports structure and names each missing reserved decision despite a ready label', () => {
   assert.deepEqual(check(sample(), 0), {
@@ -347,6 +381,26 @@ test('visible text after a block comment fills a section without starting a head
   }
 })
 
+test('an inline comment after a block closer can hide later lines of the paragraph', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  for (const note of ['<!-- note -->', '<!-- note\nend -->']) {
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `${note} Overview <!-- hidden\n${refs}\n-->`,
+    )
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `${note} Overview <!-- hidden\n-->\n${refs}`,
+    )
+    assert.equal(check(input, 0).semanticReview, 'required')
+  }
+})
+
 test('indented code and quotes populate sections without supplying template syntax', () => {
   for (const prefix of ['    ', '\t', '> ']) {
     const input = sample()
@@ -452,6 +506,21 @@ test('a quote interrupts a paragraph even without a blank line', () => {
   ])
 })
 
+test('successive ordered items separate spans but a number in prose does not', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  for (const delimiter of ['.', ')']) {
+    const body = `Show \`one\n2${delimiter} Next\n${refs}\nend\` here.`
+    input.pr.body = sample().pr.body.replace(refs, `1${delimiter} ${body}`)
+    check(input, 0)
+    input.pr.body = sample().pr.body.replace(refs, body)
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
+})
+
 test('escaped backticks are literal but paired backslashes still allow code examples', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
@@ -466,6 +535,8 @@ test('escaped backticks are literal but paired backslashes still allow code exam
   )
   check(input, 0)
   for (const example of [
+    'Show \\``code\nCloses #12. Part of #10.\nend` here.',
+    'Show `code\\``\nCloses #12. Part of #10.\nend` here.',
     'Show `code\nCloses #12. Part of #10.\nend\\` here.',
     'Show \\\\`code\nCloses #12. Part of #10.\nend` here.',
     'Show `code\nCloses #12. Part of #10.\nend` here.\n> A quoted ` example.',
@@ -505,6 +576,16 @@ test('fence markers inside a comment do not hide its first terminator', () => {
 test('a backtick inside a block comment cannot expose its references', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
+  input.pr.body = sample().pr.body.replace(
+    refs,
+    `Show \`a literal\n<!-- note \`\n${refs}\n<!-- another marker\n-->`,
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+  input.pr.body = input.pr.body.replace('-->', `--> ${refs}`)
+  check(input, 0)
   for (const end of ['-->', '> end -->', '~~~ -->', '~~~\n-->']) {
     input.pr.body = sample().pr.body.replace(
       refs,

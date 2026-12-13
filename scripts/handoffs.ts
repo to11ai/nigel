@@ -21,6 +21,7 @@ const commentStart = /^ {0,3}<!--/
 const quote = /^ {0,3}>/
 const indented = /^(?: {4}| {0,3}\t)/
 const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
+const orderedItem = /^ {0,3}(\d{1,9})([.)])\s+\S/
 const thematicBreak =
   /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
 
@@ -94,25 +95,33 @@ function closesFence(line: string, fence: string) {
   return marker?.startsWith(fence) && line.trim() === marker
 }
 
-// A complete comment ends the paragraph before backticks are paired. A lone
-// marker can still be literal code, so don't borrow a closer from an example.
-function interruptsParagraph(lines: string[], start: number) {
-  let fence = ''
-  let pendingClose = false
-  for (let i = start; i < lines.length; i++) {
+// Walk backwards so comment starts share one scan. Each possible closing
+// fence records whether a terminator follows it for every width it can close.
+function completeComments(lines: string[]) {
+  const complete = new Set<number>()
+  const ticks: boolean[] = []
+  const tildes: boolean[] = []
+  let closer = false
+  let anyCloser = false
+  for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i] ?? ''
-    if (fence) {
-      if (closesFence(line, fence)) {
-        fence = ''
-        pendingClose = false
-      } else if (line.includes('-->')) pendingClose = true
-      continue
+    const marker = fenceStart.exec(line)?.[1]
+    if (line.includes('-->')) {
+      anyCloser = true
+      closer = true
+    } else if (marker) {
+      const ends = marker.startsWith('`') ? ticks : tildes
+      const after = ends[marker.length]
+      if (line.trim() === marker) {
+        for (let width = 3; width <= marker.length; width++)
+          ends[width] = closer
+      }
+      // Only a complete example hides its terminators from this lookahead.
+      closer = after ?? anyCloser
     }
-    if (i !== start && commentStart.test(line)) break
-    if (line.includes('-->')) return true
-    fence = fenceStart.exec(line)?.[1] ?? ''
+    if (closer && commentStart.test(line)) complete.add(i)
   }
-  return pendingClose
+  return complete
 }
 
 // Decide block boundaries on the source before reading inline comments and code.
@@ -124,6 +133,7 @@ function sections(body: string | null) {
   let blockComment = false
   let quoted = false
   let quotedBlock = ''
+  let listDelimiter: string | undefined
   const paragraph: string[] = []
   function example(line: string) {
     if (line.trim())
@@ -136,10 +146,11 @@ function sections(body: string | null) {
       if (end === -1) return undefined
       tail = tail.slice(end + 3).trimStart()
     } while (tail.startsWith('<!--'))
-    return inline([tail]).text
+    return tail
   }
   function flush() {
     quoted = false
+    listDelimiter = undefined
     if (!paragraph.length) return
     const content = inline(paragraph)
     blockComment = content.blockComment
@@ -147,6 +158,7 @@ function sections(body: string | null) {
     paragraph.length = 0
   }
   const lines = body.split(/\r?\n/)
+  const comments = completeComments(lines)
   for (const [i, raw] of lines.entries()) {
     if (!quote.test(raw)) quotedBlock = ''
     const marker = fenceStart.exec(raw)?.[1]
@@ -156,21 +168,20 @@ function sections(body: string | null) {
       continue
     }
     // Only a comment outside a matched span can survive a paragraph break.
-    const listItem = /^ {0,3}(?:[-+*]|1[.)])\s+\S/.test(raw)
+    const item = orderedItem.exec(raw)
+    const listItem =
+      /^ {0,3}[-+*]\s+\S/.test(raw) ||
+      item?.[1] === '1' ||
+      (item && listDelimiter === item[2])
     const separator = !raw.trim() || thematicBreak.test(raw)
     if (marker || headingStart.test(raw) || listItem || separator) flush()
     if (quote.test(raw) && paragraph.length) flush()
-    if (
-      paragraph.length &&
-      commentStart.test(raw) &&
-      interruptsParagraph(lines, i)
-    )
-      flush()
+    if (comments.has(i)) flush()
     if (blockComment || (!paragraph.length && commentStart.test(raw))) {
       flush()
       const text = afterComment(raw)
       blockComment = text === undefined
-      if (text) result.set(section, `${result.get(section) ?? ''}${text}\n`)
+      if (text) paragraph.push(text)
     } else if (marker) {
       fence = marker
     } else if (headingStart.test(raw)) {
@@ -200,7 +211,10 @@ function sections(body: string | null) {
       }
     } else if (!separator && !quoted) {
       if (!paragraph.length && indented.test(raw)) example(raw)
-      else paragraph.push(raw)
+      else {
+        if (!paragraph.length) listDelimiter = item?.[2]
+        paragraph.push(raw)
+      }
     }
   }
   flush()
