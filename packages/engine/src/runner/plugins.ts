@@ -104,6 +104,7 @@ export class HarnessAdapters extends Context.Service<
         list.map(
           (adapter): Adapter => ({
             ...adapter,
+            ...(adapter.inspect && { inspect: adapter.inspect.bind(adapter) }),
             start: (dispatch, spec, onAbandoned) =>
               managed(
                 'session_cleanup',

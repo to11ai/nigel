@@ -10,6 +10,7 @@ import { compilePattern } from '../definition/pattern.ts'
 import type { Project } from '../definition/project.ts'
 import {
   agentGiven,
+  type LaunchQualification,
   type RunSpec,
   type RunStageKeys,
   recordOf,
@@ -21,7 +22,6 @@ import {
 } from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
 import {
-  type AttemptPolicy,
   policyFor,
   type QualifiedTools,
   qualificationKey,
@@ -207,7 +207,7 @@ export const buildSpec = Effect.fnUntraced(function* (
     const versions = Object.hasOwn(harnesses, agent.harness.type)
       ? harnesses[agent.harness.type]
       : undefined
-    let policy: AttemptPolicy | undefined
+    let qualification: LaunchQualification | undefined
     if (workingTools) {
       const proofs = workingTools.get(
         qualificationKey({
@@ -232,8 +232,12 @@ export const buildSpec = Effect.fnUntraced(function* (
         versions.some((version, index) => version !== proof.versions[index])
       )
         return undefined
-      policy = policyFor(agent, proof)
+      const policy = policyFor(agent, proof)
       if (!policy) return undefined
+      qualification = {
+        policy,
+        qualifiedServices: structuredClone(proof.services),
+      }
     } else if (
       // Even `shell: false` needs selection support, but an old empty map does not.
       agent.capabilities !== undefined &&
@@ -301,7 +305,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         skills,
         versions,
         delegation,
-        policy,
+        qualification,
       ),
       ...(yield* timeLimitFor(
         context,
