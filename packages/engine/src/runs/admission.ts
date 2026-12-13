@@ -1,5 +1,11 @@
 import { Context, Effect, Layer } from 'effect'
+import type {
+  Database,
+  DatabaseError,
+  NoAnswerError,
+} from '../store/database.ts'
 import { AttemptRefusedError } from './errors.ts'
+import { outstandingExecutions } from './executions.ts'
 
 interface Launch {
   readonly run: string
@@ -12,11 +18,18 @@ export type Dispatch = <A, E, R>(
   start: () => Effect.Effect<A, E, R>,
 ) => Effect.Effect<A, E | AttemptRefusedError, R>
 
-/** One controller. The committed attempt number is the generation of its run. */
+/** One controller. All tasks share the same execution boundary. */
 export class Admission extends Context.Service<
   Admission,
   {
-    open(run: string, attempt: number): void
+    /** Close before commit. The returned function retires this writer only. */
+    hold(): () => void
+    /** Take a generation before reading candidates and check it at claim. */
+    readonly select: Effect.Effect<
+      ((run: string, attempt: number) => boolean) | undefined,
+      DatabaseError | NoAnswerError,
+      Database
+    >
     close(run: string, attempt: number): void
     forAttempt(run: string, attempt: number, onRefused: () => void): Dispatch
     readonly starting: Effect.Effect<readonly Launch[]>
@@ -25,10 +38,37 @@ export class Admission extends Context.Service<
   static readonly layer = Layer.sync(Admission, () => {
     const current = new Map<string, number>()
     const starting = new Set<Launch>()
+    let writers = 0
+    let generation = 0
+    let open = false
     return Admission.of({
-      open(run, attempt) {
-        current.set(run, attempt)
+      hold() {
+        generation++
+        open = false
+        current.clear()
+        writers++
+        return () => {
+          writers--
+        }
       },
+      select: Effect.gen(function* () {
+        const selected = generation
+        if (!open) {
+          if (writers || starting.size) return
+          const executions = yield* outstandingExecutions
+          if (
+            selected !== generation ||
+            executions.some((e) => e.terminationPending)
+          )
+            return
+          open = true
+        }
+        return (run: string, attempt: number) => {
+          if (selected !== generation) return false
+          current.set(run, attempt)
+          return true
+        }
+      }),
       close(run, attempt) {
         if (current.get(run) === attempt) current.delete(run)
       },

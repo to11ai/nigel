@@ -7,6 +7,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
@@ -2443,7 +2444,7 @@ describe('the check of a thread after removals', () => {
                   removed = true
                   yield* remove(task, target.cursor).pipe(
                     Effect.provideService(Database, app),
-                    Effect.provide(testTransactionClock),
+                    Effect.provide([testTransactionClock, Admission.layer]),
                     Effect.orDie,
                   )
                 }

@@ -124,7 +124,7 @@ export const endAttempt = runnerInput(
       }
       return yield* withAttempt(end.run, end.attempt, (context, run) =>
         Effect.gen(function* () {
-          yield* retainExecution(context.tx, end.run, end.attempt, end.pending)
+          yield* retainExecution(context, end.run, end.attempt, end.pending)
           const actor: Actor = { kind: 'runner', id: String(run.holder) }
           // Why check under the lock: submit_result may have committed even
           // when the runner lost its reply. A redirect clears that result.
