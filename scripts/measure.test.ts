@@ -85,6 +85,20 @@ test('local diff settings cannot move a 40-line change across the limit', (t) =>
   assert.equal(report.additions, 39)
   assert.equal(report.deletions, 1)
   assert.equal(report.small, true)
+  git('config', 'core.bigFileThreshold', '1')
+  assert.deepEqual(measure(base, head), report)
+})
+
+test('ambiguous path components require security review before matching allowed roots', (t) => {
+  const { write, commit, measure } = repository(t)
+  const base = commit()
+  for (const part of ['.', '..']) write(`docs/${part}\\note`, 'note\n')
+  write('docs/.gitkeep', '')
+  const report = measure(base, commit())
+  assert.equal(report.security, true)
+  assert.equal(report.small, false)
+  for (const file of report.files)
+    assert.equal(file.security, file.path !== 'docs/.gitkeep', file.path)
 })
 
 test('a late zero byte on either side prevents a small change', (t) => {

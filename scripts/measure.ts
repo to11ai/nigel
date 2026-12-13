@@ -8,6 +8,8 @@ const gitOptions = [
   '--no-replace-objects',
   '-c',
   'core.attributesFile=/dev/null',
+  '-c',
+  'core.bigFileThreshold=512m',
 ]
 const env = { ...process.env, GIT_ATTR_NOSYSTEM: '1' }
 
@@ -151,6 +153,15 @@ async function changes(
     const path = name.toString('utf8')
     const pathHex = isUtf8(name) ? undefined : name.toString('hex')
     const security =
+      path
+        .split(/[\\/]/)
+        .some(
+          (part) =>
+            !part ||
+            part === '.' ||
+            part === '..' ||
+            part.toLowerCase() === '.git',
+        ) ||
       rules.sensitiveNames.includes(basename(path)) ||
       matches(path, rules.sensitivePaths)
     const file = {
