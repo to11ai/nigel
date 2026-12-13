@@ -660,7 +660,12 @@ test('independent fence pairs after the terminator favor the complete comment', 
 test('a sole comment terminator in a list example stays literal', () => {
   const refs = 'Closes #12. Part of #10.'
   for (const fence of ['~~~', '```']) {
-    for (const start of ['- ', '1. Example\n    ']) {
+    for (const start of [
+      '- ',
+      '1. Example\n    ',
+      '> ## Title\n2. ',
+      '\n    code\n2. ',
+    ]) {
       const input = sample()
       input.pr.body = input.pr.body.replace(
         refs,

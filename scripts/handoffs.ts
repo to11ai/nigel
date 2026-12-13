@@ -148,6 +148,8 @@ function completeComments(lines: string[]) {
       !open &&
       !marker &&
       !!raw.trim() &&
+      !quote.test(raw) &&
+      (paragraph || !indented.test(raw)) &&
       !headingStart.test(raw) &&
       !thematicBreak.test(raw)
     if (!paragraph) list = null
