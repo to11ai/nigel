@@ -212,6 +212,36 @@ test('after a blank, indented code starts four columns past the item content', (
   }
 })
 
+test('continuation headings put fields in the right section at list-relative columns', () => {
+  for (const prefix of ['- ', '10. ']) {
+    const indent = ' '.repeat(prefix.length)
+    const input = sample()
+    const body = (heading: string) =>
+      sample().pr.body.replace('## Evidence', `\n${prefix}Overview\n${heading}`)
+    for (const extra of ['', '   ']) {
+      const at = indent + extra
+      input.pr.body = body(`${at}## Evidence`)
+      check(input, 0)
+      input.pr.body = body(
+        `${at}## Evidence\n${indent}**Before:** lost\n${at}## Notes`,
+      )
+      assert.deepEqual(check(input).findings, ['/pr: fill in After'])
+    }
+    for (const example of [
+      `\n${indent}    ## Evidence`,
+      `${indent}> ## Evidence`,
+      `${indent}<!--\n${indent}## Evidence\n${indent}-->`,
+      `${indent}~~~\n${indent}## Evidence\n${indent}~~~`,
+    ]) {
+      input.pr.body = body(example)
+      assert.deepEqual(check(input).findings, [
+        '/pr: fill in Before',
+        '/pr: fill in After',
+      ])
+    }
+  }
+})
+
 test('list block comments stop at their item and keep visible tails', () => {
   const refs = 'Closes #12. Part of #10.'
   const input = sample()

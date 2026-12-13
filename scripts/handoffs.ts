@@ -152,7 +152,7 @@ function completeComments(lines: string[]) {
       !!raw.trim() &&
       !quote.test(line) &&
       (paragraph || !!prefix || !indented.test(line)) &&
-      !headingStart.test(raw) &&
+      (!!prefix || !headingStart.test(line)) &&
       !thematicBreak.test(raw)
     if (!paragraph) list = null
     return {
@@ -282,8 +282,9 @@ function sections(body: string | null) {
     }
     const marker = fenceStart.exec(line)?.[1]
     const isQuote = quote.test(line)
+    const isHeading = !prefix && headingStart.test(line)
     if (!isQuote || prefix) quotedBlock = ''
-    if (marker || headingStart.test(raw) || separator) flush()
+    if (marker || isHeading || separator) flush()
     if (isQuote && paragraph.length) flush()
     if (comments.has(i)) flush()
     if (blockComment || (!paragraph.length && commentStart.test(line))) {
@@ -293,8 +294,8 @@ function sections(body: string | null) {
       if (text) paragraph.push(text)
     } else if (marker) {
       fence = marker
-    } else if (headingStart.test(raw)) {
-      const heading = raw.trimStart()
+    } else if (isHeading) {
+      const heading = line.trimStart()
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('## ') ? heading.slice(3).trim() : ''
     } else if (isQuote) {
