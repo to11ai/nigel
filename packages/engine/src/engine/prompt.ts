@@ -507,11 +507,13 @@ const threadTypes = `'gate.answered', 'comment.added', 'redirect.requested',
  * that has a note, every comment, every redirect, and every update of a run
  * of the stage of the run, in any entry of it. Why that stage alone: other
  * stages get its result and memories. `# Questions and answers` and
- * `# Follow-ups` cover the whole task. A comment, a redirect, a note and an
- * answer have the level of their event, and so has the line that names who
- * wrote them. Memories, updates, questions and follow-ups have the level
- * `agent`. A removed entry stands as a line that says so, with the
- * structure the removal kept. Its event is not listed. It reads the
+ * `# Follow-ups` cover the whole task. A selection limits the work in
+ * these parts to selected stages and the current entry. A comment, a
+ * redirect, a note and an answer have the level of their event, and so has
+ * the line that names who wrote them. Memories, updates, questions and
+ * follow-ups have the level `agent`. A removed entry stands as a line
+ * that says so, with the structure the removal kept. Its event is not
+ * listed. The prompt reads the
  * newest updates whose texts can fit in `limits.chars` characters and
  * counts the older ones. Why: a stage can hold more updates than a prompt,
  * and the claim reads them under the lock of its task.
@@ -523,20 +525,30 @@ const threadParts = Effect.fnUntraced(function* (
   limits: PromptLimits,
   reads: ReadonlySet<string> | undefined,
 ) {
-  const producers = reads === undefined ? null : [...reads]
+  // A retry can start another run of this entry. Neither the agent nor
+  // the stage alone identifies the work that the retry can recover.
+  const producers =
+    reads === undefined
+      ? null
+      : (yield* tx.query(
+          `select r.id from runs r join runs own on own.id = $2
+            where r.task = $1 and (r.stage = any($3::text[])
+              or (r.stage = own.stage and r.entry = own.entry))`,
+          [task, run, [...reads]],
+        )).map((row) => String(row.id))
   // Replies are paired only with visible questions. Read all memories so
   // a hidden replacement cannot bring a superseded memory back.
   const selected = `case
     when e.type in ('gate.answered', 'comment.added', 'redirect.requested')
       then e.trust = 'person'
     when e.type in ('question.asked', 'follow_up.added')
-      then e.run in (select id from runs where task = $1 and stage = any($3))
+      then e.run = any($3)
     else true end`
   // The updates of the runs of the stage of the run, read as `e`.
   const ofStage = `e.type = 'update.posted' and e.run in (
            select r.id from runs r join runs own on own.id = $2
             where r.task = $1 and r.stage = own.stage
-              and ($3::text[] is null or r.stage = any($3)))`
+              and ($3::text[] is null or r.id = any($3)))`
   // The updates whose later updates take fewer characters than a prompt
   // holds. Why one more for each update: an update whose text a removal
   // emptied still stands as a line, so the number of the updates that are
@@ -568,9 +580,9 @@ const threadParts = Effect.fnUntraced(function* (
   const older =
     Number(counted?.updates ?? 0) -
     read.filter(({ event }) => event.type === 'update.posted').length
+  const visible = producers === null ? undefined : new Set(producers)
   const memories = memoriesOf(read).filter(
-    ({ event }) =>
-      reads === undefined || reads.has(String(membersOf(event).stage)),
+    ({ event }) => visible === undefined || visible.has(String(event.run)),
   )
   return retoldParts(threadEntries(read), memories, older)
 })
