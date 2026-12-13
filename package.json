@@ -11,6 +11,7 @@
     "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test",
     "handoffs": "node scripts/handoffs.ts",
     "ready": "node scripts/ready.ts",
+    "attention": "node scripts/attention.ts",
     "eligibility": "node scripts/eligibility.ts",
     "test:affected": "node scripts/affected.ts",
     "test:flake": "node scripts/flake.ts",
