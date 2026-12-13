@@ -45,7 +45,7 @@ For the `/pr` template, a complete HTML comment starting a line after zero to th
 
 ### When a fence could belong to a comment
 
-Fence markers inside a complete comment have no effect on later items. A quoted example needs both fences in the same uninterrupted run of quoted lines in the same item or outside lists. An unquoted line ends that run.
+Fence markers inside a complete comment have no effect on later items. A quoted example needs both fences in the same uninterrupted run of quoted lines in the same item or outside lists. Count the `>` markers on each line: `>>` and `> >` both have depth two. An unquoted line or a change in depth ends the run, even if the original depth resumes.
 
 Keep the matched span only when the sole `-->` belongs to a complete fenced example and ending the comment there would leave a fence unmatched. The example includes the info string on its opening line, for both tilde and backtick fences. Here `Closes #12` counts. The last `~~~` closes the example around `-->`. Moving the arrow onto the opening line (`~~~ a --> b`) gives the same result.
 

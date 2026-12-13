@@ -18,7 +18,6 @@ function assertIssueNumber(n: number) {
 
 const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
 const commentStart = /^ {0,3}<!--/
-const quote = /^ {0,3}>/
 const quotePrefix = /^(?: {0,3}> ?)+/
 const indented = /^(?: {4}| {0,3}\t)/
 const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
@@ -126,6 +125,14 @@ function afterComment(line: string) {
   return tail
 }
 
+function readQuote(line: string) {
+  const prefix = quotePrefix.exec(line)?.[0]
+  if (!prefix) return undefined
+  let depth = 0
+  for (const char of prefix) if (char === '>') depth++
+  return { depth, content: line.slice(prefix.length) }
+}
+
 function quoteLine(content: string, block: string, continuation: boolean) {
   if (block && block !== '<!--') {
     const closed = closesFence(content, block)
@@ -168,6 +175,7 @@ function completeComments(lines: string[]) {
   let quotedBlock = ''
   let open = ''
   let quotation: number | undefined
+  let quoteDepth = 0
   let commentScope: number | null = null
   const markers = lines.map((raw, index) => {
     let line = continuationLine(raw, itemIndent)
@@ -189,10 +197,15 @@ function completeComments(lines: string[]) {
     }
     const item = itemIndent ? itemStart : -1
     const marker = fenceStart.exec(line)?.[1]
-    const isQuote = !open && quote.test(line)
-    if (!isQuote) quotation = undefined
-    else if (quotation === undefined || prefix) quotation = index
-    const candidate = isQuote ? line.replace(quotePrefix, '') : line
+    const quote = open ? undefined : readQuote(line)
+    if (!quote) quotation = undefined
+    else if (quotation === undefined || prefix || quote.depth !== quoteDepth) {
+      quotation = index
+      quotedBlock = ''
+      if (prefix) quoted = false
+    }
+    quoteDepth = quote?.depth ?? 0
+    const candidate = quote?.content ?? line
     if (!open && commentStart.test(line)) commentScope ??= item
     if (!open) open = marker ?? ''
     else if (closesFence(line, open)) open = ''
@@ -204,12 +217,8 @@ function completeComments(lines: string[]) {
       quoted = false
       quotedBlock = ''
       paragraph = !!afterComment(line)
-    } else if (isQuote) {
-      const next = quoteLine(
-        candidate,
-        prefix ? '' : quotedBlock,
-        !prefix && quoted,
-      )
+    } else if (quote) {
+      const next = quoteLine(candidate, quotedBlock, quoted)
       quotedBlock = next.block
       quoted = next.paragraph
       paragraph = quoted
@@ -225,7 +234,7 @@ function completeComments(lines: string[]) {
       if (!paragraph || prefix) quoted = false
     }
     return {
-      marker: isQuote ? fenceStart.exec(candidate)?.[1] : marker,
+      marker: quote ? fenceStart.exec(candidate)?.[1] : marker,
       candidate,
       owner: quotation === undefined ? item : `quote:${quotation}`,
       item,
@@ -306,6 +315,7 @@ function sections(body: string | null) {
   let blockComment = false
   let quoted = false
   let quotedBlock = ''
+  let quoteDepth = 0
   let itemIndent = 0
   const paragraph: string[] = []
   function example(line: string) {
@@ -346,11 +356,12 @@ function sections(body: string | null) {
     }
     const separator = !line.trim() || thematicBreak.test(line)
     const marker = fenceStart.exec(line)?.[1]
-    const isQuote = quote.test(line)
+    const quote = readQuote(line)
     const isHeading = !prefix && headingStart.test(line)
-    if (!isQuote || prefix) quotedBlock = ''
+    if (!quote || prefix || quote.depth !== quoteDepth) quotedBlock = ''
+    quoteDepth = quote?.depth ?? 0
     if (marker || isHeading || separator) flush()
-    if (isQuote && paragraph.length) flush()
+    if (quote && paragraph.length) flush()
     if (comments.has(i)) flush()
     if (blockComment || (!paragraph.length && commentStart.test(line))) {
       flush()
@@ -363,8 +374,8 @@ function sections(body: string | null) {
       const heading = line.trimStart()
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('##') ? heading.slice(3).trim() : ''
-    } else if (isQuote) {
-      const next = quoteLine(line.replace(quotePrefix, ''), quotedBlock, quoted)
+    } else if (quote) {
+      const next = quoteLine(quote.content, quotedBlock, quoted)
       flush()
       example(next.text)
       quotedBlock = next.block

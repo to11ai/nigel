@@ -326,6 +326,14 @@ test('lazy quote continuations cannot supply references or evidence', () => {
   check(input, 0)
   input.pr.body = sample().pr.body.replace(
     'Closes',
+    '> Example\ncontinued\n>     more\nCloses',
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+  input.pr.body = sample().pr.body.replace(
+    'Closes',
     '10. Overview\n\n    > Example\n    Closes',
   )
   assert.deepEqual(check(input).findings, [
@@ -945,6 +953,8 @@ test('only a fence pair in the same quotation protects a sole terminator', () =>
       sample().pr.body.replace(refs, `${start}\n${example}`)
     for (const example of [
       `> ${fence}\n> -->\n> ${fence}`,
+      `> > ${fence}\n> > -->\n> > ${fence}`,
+      `>> ${fence}\n> > -->\n>> ${fence}`,
       `> ${fence} -->\n> ${fence}`,
       `${fence}\n-->\n> ${fence}\n${fence}`,
     ]) {
@@ -953,6 +963,9 @@ test('only a fence pair in the same quotation protects a sole terminator', () =>
     }
     for (const example of [
       `> ${fence}\n> -->\n\n> ${fence}`,
+      `> > ${fence}\n> > -->\n> ${fence}`,
+      `> > ${fence}\n> > -->\n> text\n> > ${fence}`,
+      `> ${fence}\n> > -->\n> ${fence}`,
       `> ${fence}\n> -->\n> ${fence}\n> ${fence}`,
       `> ${fence}\n> -->\n> ${refs}`,
     ]) {
