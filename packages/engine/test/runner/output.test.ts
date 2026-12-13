@@ -341,14 +341,16 @@ it.effect(
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                writeFile: () =>
-                  Effect.fail(
-                    new SandboxFileError({
-                      reason: 'not_a_file',
-                      message: 'Directory',
-                      cause: undefined,
-                    }),
-                  ),
+                writeFile: (path, bytes) =>
+                  !path.endsWith('/result.json')
+                    ? sandbox.writeFile(path, bytes)
+                    : Effect.fail(
+                        new SandboxFileError({
+                          reason: 'not_a_file',
+                          message: 'Directory',
+                          cause: undefined,
+                        }),
+                      ),
               })),
           }),
         })

@@ -104,6 +104,7 @@ for (const transport of ['call', 'http'] as const) {
               task.task.thread.files,
               files.map(({ args, bytes }) => ({
                 path: args.path,
+                available: true,
                 size: bytes.length,
                 stage: 'record',
                 trust: 'agent',

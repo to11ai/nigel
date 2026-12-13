@@ -576,14 +576,16 @@ for (const operation of ['writeFile', 'readFile'] as const)
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                [operation]: () =>
-                  Effect.fail(
-                    new SandboxError({
-                      reason: 'not_supported',
-                      message: 'access denied',
-                      cause: undefined,
-                    }),
-                  ),
+                [operation]: (path: string, bytes: Uint8Array) =>
+                  operation === 'writeFile' && !path.endsWith('/result.json')
+                    ? sandbox.writeFile(path, bytes)
+                    : Effect.fail(
+                        new SandboxError({
+                          reason: 'not_supported',
+                          message: 'access denied',
+                          cause: undefined,
+                        }),
+                      ),
               })),
           }),
         })
