@@ -161,7 +161,7 @@ Clients, boards and later milestones read what 0.1 writes. What an event holds i
 
 For an agent, the claim first resolves file replacements across the task. It then keeps only the selected producers for `# Files` and the [file catalogue and handoff](runs-and-sandboxes.md#runs-runners-and-workspaces). A hidden replacement brings no older version back. A hidden removal leaves no notice. The stage's `files` selectors match only visible paths. A required selector with no visible match stops the stage as missing. An optional one adds nothing.
 
-Only claim tests can supply a selection. It does not yet restrict `with` values or all task tool replies. **Why internal.** Either route can still give an agent a hidden producer's work.
+Only tests can supply a selection at claim. The [checks on `with`](definitions.md#definition-files) run separately when the engine validates a definition. **Why internal.** Task tools can still give an agent a hidden producer's work.
 
 On a resume, `# Earlier attempts` still reports open tool calls of the current entry, even with an empty selection. It takes nothing from another entry. The selection still applies to updates, memories, questions with their answers and follow-ups from the current entry.
 

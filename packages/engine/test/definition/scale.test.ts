@@ -60,6 +60,24 @@ test('one stage accepts 200 file selectors and refuses the next, including optio
 })
 
 describe('a process at the limit of its stages', () => {
+  test('each whole-map read gives one fault even with many hidden producers', async () => {
+    const stages = Array.from(
+      { length: limit },
+      (_, i) =>
+        `    s${i}:
+      agent: planner
+      prompt: Review.
+      reads: [s0]
+      with: { COUNT: string(task.results.size()) }
+${i ? `      needs: s${i - 1}\n` : ''}`,
+    ).join('')
+    const { problems, took } = await validated('s0', stages)
+    expect(
+      problems.filter(({ code }) => code === 'undeclared_read'),
+    ).toHaveLength(limit)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('checks each selector once across a chain of stages', async () => {
     const stages = Array.from({ length: limit }, (_, i) =>
       stage(
