@@ -141,21 +141,20 @@ function selectTools(choices: Agent['capabilities'], proof: ToolEvidence) {
     operations.push('web search')
   if (defaults.web === 'fetch' || defaults.web === 'both')
     operations.push('web fetch')
-  const available = new Set(
-    proof.demonstrated
-      .filter((group) => group.every((op) => operations.includes(op)))
-      .flat(),
-  )
+  const slots: number[] = []
+  const available = new Set<Operation>()
+  for (const [slot, group] of proof.demonstrated.entries()) {
+    if (!group.length || !group.every((op) => operations.includes(op))) continue
+    slots.push(slot)
+    for (const operation of group) available.add(operation)
+  }
   const missing = operations.filter((op) => !available.has(op))
   const report = checkEnforcement(proof, operations, available.has('shell'))
-  return { defaults, operations, missing, report }
+  return { defaults, operations, missing, report, slots }
 }
 
-export function policyFor(
-  agent: Agent,
-  proof: QualifiedTools,
-): AttemptPolicy | undefined {
-  const { defaults, operations, missing, report } = selectTools(
+export function policyFor(agent: Agent, proof: QualifiedTools) {
+  const { defaults, operations, missing, report, slots } = selectTools(
     agent.capabilities,
     proof,
   )
@@ -175,7 +174,8 @@ export function policyFor(
       proof.services.some((service) => serviceAllows(service.operations, op)),
     ),
   }
-  return Schema.is(AttemptPolicy)(policy) ? policy : undefined
+  if (!Schema.is(AttemptPolicy)(policy)) return undefined
+  return { policy, inventory: { qualification: proof.qualification, slots } }
 }
 
 export function resolveWorkingTools(

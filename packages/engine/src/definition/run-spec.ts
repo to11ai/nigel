@@ -50,6 +50,9 @@ export interface HarnessSpec {
 
 export interface LaunchQualification {
   readonly policy: AttemptPolicy
+  readonly inventory:
+    | { readonly qualification: string; readonly slots: readonly number[] }
+    | { readonly qualification: null; readonly slots: readonly [] }
   /** Only for the launch check. The event keeps the routes without names. */
   readonly qualifiedServices: ToolEvidence['services']
 }
@@ -151,7 +154,12 @@ export type RunStageKeys = (
 /** What an agent file declares for a run. */
 export type AgentKeys = Pick<
   Agent,
-  'harness' | 'instructions' | 'permissions' | 'skills' | 'secrets'
+  | 'harness'
+  | 'instructions'
+  | 'permissions'
+  | 'skills'
+  | 'secrets'
+  | 'capabilities'
 >
 
 /** The names of the skills of an agent, then those of its stage, each once. */
@@ -178,6 +186,10 @@ export function agentGiven(
   return {
     agent: name,
     delegation,
+    ...(!qualification &&
+      agent.capabilities && {
+        inventory: { qualification: null, slots: [] } as const,
+      }),
     ...qualification,
     prompt: stage.prompt,
     instructions: agent.instructions,

@@ -60,12 +60,14 @@ interface HarnessAdapter {
 interface SessionSpec {
   sandbox: Sandbox
   delegation: boolean                       // the decision for this attempt
+  inventory?: { qualification: string | null; slots: readonly number[] }
   instructions: string
   model?: string
   env: Readonly<Record<string, string>>     // the whole environment of the harness
   tools: EngineTools                        // address, token, list of tools, call and connected
 }
 interface Session {
+  inventory?: SessionSpec["inventory"]        // confirmed before the first prompt
   events: Stream<HarnessEvent, HarnessError>   // messages, tool calls, usage, permission requests, state
   raw: Stream<Uint8Array>                      // what the harness sent, before the translation
   send(message: string, key: string): Effect<"during_turn" | "next_turn" | "not_delivered", HarnessError>   // returns when the agent has the message
@@ -134,6 +136,10 @@ From 0.1 a qualified attempt needs `inspect` after setup and skill installation,
 After inspection the runner first confirms any local recovery permission. If permission expired, recovery stays blocked even when the installation changed. Otherwise missing inspection or any difference gives a fixed `harness.notice` without the values and ends the attempt with `could_not_run`. A retry needs its own matching claim and inspection.
 
 Each group in `demonstrated` names all operations that one independently selectable tool grants. Only tested tools belong here. The check takes groups wholly within the request and reports every operation still missing, even for the adapter baseline. A combined reader that lists and searches files can satisfy `files: read`. A search tool that also grants a shell cannot. Permission rules and advertisements supply no evidence. The result gives available operations and the same delegation choice as a claim.
+
+From 0.1 the runner sends the qualification and the zero-based positions of the selected nonempty groups to the adapter. Each position identifies one individually reviewed tool, including any discovery helper. The qualification binds their order. **Why.** Two tools can grant the same operations. The adapter alone knows their names. It selects exactly these tools without approving any calls, and confirms the inventory from the session. A missing or different confirmation stops the attempt before the first prompt. Without a qualification, an omitted policy keeps the adapter baseline and an empty or delegation-only map gives an empty list with a null qualification. The root keeps the seven engine tools separately in every case.
+
+On a permission request or a tool call the adapter gives the known source: a position, a server and tool name, or `prohibited` for a known excluded tool. A position outside the selection, a server other than `nigel` or a tool outside its catalogue fails the session with `harness_protocol`, as does `prohibited`. The runner records a reported call even then. It never infers a source from a title or kind. With an inventory, it dismisses an unidentified request with `deny` and no rule, and accepts an incomplete update as a report alone. Identified requests follow the [ordered permission rules](runs-and-sandboxes.md#control-at-the-edges). A decision proves neither a call nor its effect.
 
 The separate `enforcement` result names the provider, environment and placement. For each file, shell or web operation outside the request, it reports either a proven restriction or a gap with the known alternative routes. `prevented` lists what the provider demonstrably blocks across all sandbox paths in this combination, including a selected shell. The [local provider](runs-and-sandboxes.md#where-a-run-executes) supplies no boundary. Neither a hidden editor nor a permission denial proves that writes cannot happen.
 

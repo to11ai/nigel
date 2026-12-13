@@ -936,7 +936,7 @@ export const eventTypes = {
       rule: Schema.optionalKey(
         Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
           description:
-            'The first matching rule, counted from 1. Absent for the default allow.',
+            'The first matching rule, counted from 1. Absent for the default allow or dismissal of an ambiguous request.',
         }),
       ),
     }),

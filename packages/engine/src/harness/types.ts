@@ -1,4 +1,5 @@
 import { type Effect, Schema, type Scope, type Stream } from 'effect'
+import type { LaunchQualification } from '../definition/run-spec.ts'
 import type { QualifiedTools } from '../definition/working-tools.ts'
 import type { AttemptRefusedError } from '../runs/errors.ts'
 import type { ToolReply } from '../runs/tool-call.ts'
@@ -66,6 +67,7 @@ export interface HarnessAdapter {
 }
 
 export interface SessionSpec {
+  readonly inventory?: LaunchQualification['inventory']
   readonly delegation: boolean
   readonly sandbox: Sandbox
   readonly instructions: string
@@ -90,6 +92,8 @@ export interface EngineTools {
 }
 
 export interface Session {
+  /** Confirmed by the adapter before the first prompt. */
+  readonly inventory?: LaunchQualification['inventory']
   readonly events: Stream.Stream<HarnessEvent, HarnessError>
   readonly raw: Stream.Stream<Uint8Array>
   send(
@@ -117,6 +121,12 @@ export type StopReason =
   | 'unsupported'
   | 'error'
 
+/** A slot in the qualified inventory or an identified server tool. */
+type ToolSource =
+  | number
+  | { readonly server: string; readonly tool: string }
+  | 'prohibited'
+
 export type HarnessEvent =
   | ({
       readonly type: 'sub_agent'
@@ -130,11 +140,13 @@ export type HarnessEvent =
   | { readonly type: 'message'; readonly text: string }
   | ({
       readonly type: 'tool_call'
+      readonly source?: ToolSource
       readonly subAgent?: string
     } & Omit<PayloadOf<'tool.call'>, 'sub_agent'>)
   | ({ readonly type: 'usage' } & PayloadOf<'usage'>)
   | {
       readonly type: 'permission'
+      readonly source?: ToolSource | undefined
       readonly id: string
       readonly kind: PayloadOf<'tool.call'>['kind']
       readonly subject: string

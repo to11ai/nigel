@@ -476,6 +476,10 @@ it.effect('off prevents a qualified harness from launching a helper', () =>
       })
       yield* untilTask(id, (t) => t.state === 'finished')
       assert.strictEqual(sessions[0]?.delegation, false)
+      assert.deepStrictEqual(sessions[0]?.inventory, {
+        qualification: null,
+        slots: [],
+      })
       assert.isFalse(
         (yield* eventsOf(id)).some((e) => e.type === 'sub_agent.started'),
       )

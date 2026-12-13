@@ -21,6 +21,7 @@ import type {
 import { HarnessError, HarnessStartError } from './types.ts'
 
 export interface SessionRecord {
+  readonly inventory?: SessionSpec['inventory']
   readonly delegation: boolean
   readonly env: Readonly<Record<string, string>>
   readonly config: string
@@ -49,6 +50,11 @@ export type Step =
   | { readonly type: 'wait'; readonly duration: Duration.Input }
   | { readonly type: 'hang'; readonly background?: ReadonlyArray<string> }
   | { readonly type: 'stuck' }
+  | {
+      readonly type: 'working'
+      readonly slot: number
+      readonly steps: readonly Step[]
+    }
   | (Extract<HarnessEvent, { type: 'permission' }> & {
       readonly allow: ReadonlyArray<Step>
       readonly deny: ReadonlyArray<Step>
@@ -160,9 +166,11 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       const messages: string[] = []
       const joined: string[] = []
       const keys: string[] = []
+      const selected = new Set(spec.inventory?.slots)
       const entry: { -readonly [K in keyof SessionRecord]: SessionRecord[K] } =
         {
           env: spec.env,
+          ...(spec.inventory && { inventory: spec.inventory }),
           delegation: spec.delegation,
           config: spec.sandbox.config,
           attempts,
@@ -262,6 +270,10 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               case 'stuck':
                 stuck = true
                 return yield* Effect.never
+              case 'working':
+                if (selected.has(step.slot))
+                  steps.push(...step.steps.toReversed())
+                break
               case 'permission': {
                 const { allow, deny, ...request } = step
                 const reply = yield* Deferred.make<'allow' | 'deny'>()
@@ -406,6 +418,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         }),
       )
       return {
+        ...(spec.inventory && { inventory: spec.inventory }),
         events: Stream.flatMap(Stream.fromQueue(events), (event) =>
           event.type === 'drain'
             ? Stream.drain(
