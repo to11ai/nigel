@@ -17,7 +17,13 @@ The [CI job](../.github/workflows/check.yml) runs [pnpm check](../package.json).
 | Import a used `/** @private */` constant from the renderer into a sibling | Miss | Biome `noPrivateImports` identified the binding. Untagged exports are public by default. |
 | Import `re2js` outside its adapter and dev-only `vitest` from `src` | Two guard failures out of 341 tests, each naming file, line and package | Turbo accepted both. Neither crosses a workspace package boundary. |
 
-To repeat, start with the [reference checkout](reference-checkout.md). Before removing the caller, add `export const orphan = 1` in the orphan, and `export const neverRead = 2` and a tagged `export const hidden = 1` in the renderer. Under `src/cli`, have `a.ts` and `b.ts` import one another for side effects. In `c.ts` and `d.ts` each import `T as Other` with `import type` from the other and export `type T = { next: Other }`. Side-effect import `probe.ts` from `run.ts`. In the probe import `re2js`, `vitest` and `./a.ts` for side effects, `T` from `./c.ts` as a type and `hidden` from `./render.ts`; export `const probe: T | number = hidden`. Use explicit `.ts` paths. Format the caller after editing. Add `acme-unused` at `^1.0.0` to dependencies as data only. Use installed binaries directly: pnpm's pre-script install attempted a lookup and got a 404. That is a provisioning error, not an unused-dependency finding. No specialist was installed.
+To repeat in a disposable clone, run `git switch --detach a813c3485a7cc98039ddd28f76f48404b1fa2b97` and then `pnpm install --frozen-lockfile`. Measure the clean checkout before making these edits in `packages/engine`:
+
+1. Add `export const orphan = 1` in the orphan, and `export const neverRead = 2` and a tagged `export const hidden = 1` in the renderer.
+2. Under `src/cli`, have `a.ts` and `b.ts` import one another for side effects. In `c.ts` and `d.ts` each import `T as Other` with `import type` from the other and export `type T = { next: Other }`.
+3. Side-effect import `probe.ts` from `run.ts`. In the probe import `re2js`, `vitest` and `./a.ts` for side effects, `T` from `./c.ts` as a type and `hidden` from `./render.ts`; export `const probe: T | number = hidden`. Use explicit `.ts` paths.
+4. Add `acme-unused` at `^1.0.0` to dependencies as data only. Use installed binaries directly: pnpm's pre-script install attempted a lookup and got a 404. That is a provisioning error, not an unused-dependency finding. No specialist was installed.
+5. Compare the seeded checkout before and after removing the `jsonLine` caller. Format the caller after editing.
 
 ## A whole-project warning takes less than a second here
 
