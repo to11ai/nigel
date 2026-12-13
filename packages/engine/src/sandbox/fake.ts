@@ -31,6 +31,7 @@ type Output = string | ReadonlyArray<string | Uint8Array>
 
 export type CommandAnswer = {
   readonly end?: ProcessEnd
+  readonly output?: Readonly<Record<string, string>>
   readonly stdout?: Output
   readonly stderr?: Output
   readonly takes?: Duration.Input
@@ -414,12 +415,15 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
           )
           closed = true
         }
-        const path = request.env.NIGEL_RESULT_FILE
-        if (path !== undefined && answer.end?.kind !== 'not_started') {
-          yield* writeResult(
-            path.startsWith('/') ? path : `${folder}/${path}`,
-            answer,
-          )
+        if (answer.end?.kind !== 'not_started') {
+          for (const [name, text] of Object.entries(answer.output ?? {}))
+            yield* publicFiles.writeFile(name, encoder.encode(text))
+          const path = request.env.NIGEL_RESULT_FILE
+          if (path !== undefined)
+            yield* writeResult(
+              path.startsWith('/') ? path : `${folder}/${path}`,
+              answer,
+            )
         }
         return answer.end ?? { kind: 'exited' as const, code: 0 }
       })

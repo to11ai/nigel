@@ -10,14 +10,22 @@ import type { PayloadOf } from '../store/event-types.ts'
 import { readThread } from '../store/thread.ts'
 
 type Problem =
-  | { kind: 'missing' | 'unused'; stage: string; entry: number }
+  | {
+      kind: 'missing' | 'unused' | 'unused_output'
+      stage: string
+      entry: number
+    }
   | { kind: 'unused'; gate: string; opening: number }
   | { kind: 'path'; position: number }
   | { kind: 'state' | 'stage' | 'reason' }
 
 /** Share one script across harnesses, sandboxes and replacement attempts. */
-export function stageScript(stages: DefinitionCase['stages']) {
+export function stageScript(
+  stages: DefinitionCase['stages'],
+  outputs: DefinitionCase['outputs'] = {},
+) {
   const values = new Map(Object.entries(stages))
+  const files = new Map(Object.entries(outputs))
   const entries = new Map<string, Map<string, number>>()
   function take(env: SessionRecord['env']) {
     const stage = env.NIGEL_STAGE
@@ -27,40 +35,57 @@ export function stageScript(stages: DefinitionCase['stages']) {
     entries.set(stage, keys)
     const entry = keys.get(key) ?? keys.size + 1
     keys.set(key, entry)
-    return { stage, entry, value: values.get(stage)?.[entry - 1] }
+    return {
+      stage,
+      entry,
+      value: values.get(stage)?.[entry - 1],
+      output: files.get(stage)?.[entry - 1],
+    }
   }
   const script = (
     _turn: number,
     _message: string,
     { env }: Pick<SessionRecord, 'env'>,
   ): Step[] => {
-    const { stage, entry, value: result } = take(env)
+    const { stage, entry, value: result, output } = take(env)
     if (result === undefined)
       return [
         { type: 'fail', text: `Missing result for ${stage} entry ${entry}` },
       ]
-    return [{ type: 'call', name: 'submit_result', args: { result } }]
+    const steps: Step[] = []
+    for (const [path, text] of Object.entries(output ?? {}))
+      steps.push({ type: 'write', path, text })
+    steps.push({ type: 'call', name: 'submit_result', args: { result } })
+    return steps
   }
   function answer({ env }: Command): CommandAnswer {
     // Setup and start can inherit a result variable from the definition.
     if (env.NIGEL_RESULT_FILE !== `${env.TMPDIR}/result.json`) return {}
-    const { value } = take(env)
+    const { value, output } = take(env)
     if (!value) return { end: { kind: 'signaled', signal: 'SIGKILL' } }
     if (typeof value.exit_code !== 'number') throw new Error('Unchecked action')
     return {
       end: { kind: 'exited', code: value.exit_code },
+      ...(output && { output }),
       ...(value.result !== undefined && { result: value.result }),
     }
   }
   function problems() {
     const issues: Problem[] = []
-    for (const stage of new Set([...entries.keys(), ...values.keys()])) {
+    for (const stage of new Set([
+      ...entries.keys(),
+      ...values.keys(),
+      ...files.keys(),
+    ])) {
       const supplied = values.get(stage)?.length ?? 0
       const used = entries.get(stage)?.size ?? 0
       for (let entry = supplied + 1; entry <= used; entry++)
         issues.push({ kind: 'missing', stage, entry })
       for (let entry = used + 1; entry <= supplied; entry++)
         issues.push({ kind: 'unused', stage, entry })
+      const outputs = files.get(stage)?.length ?? 0
+      for (let entry = used + 1; entry <= outputs; entry++)
+        issues.push({ kind: 'unused_output', stage, entry })
     }
     return issues
   }
@@ -81,7 +106,7 @@ export const startCase = Effect.fn('startCase')(function* (
     project,
     ...person,
   })
-  const stages = stageScript(example.stages)
+  const stages = stageScript(example.stages, example.outputs)
   const gates = new Map(
     Object.entries(example.gates).map(([gate, answers]) => [
       gate,

@@ -51,6 +51,62 @@ expect: { path: [planning, plan, plan_approval], state: waiting, stage: plan_app
 `
 
 describe('checking all cases before running any', () => {
+  it.effect(
+    'checks every output map against its producer and entry count',
+    () =>
+      Effect.gen(function* () {
+        const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+          'project.yaml'
+        ]
+        assert.isDefined(project)
+        const files = {
+          'project.yaml': project.replace(
+            'agent: planner',
+            'agent: planner\n            artifacts: [{ file: out/plan.md }]',
+          ),
+          'tests/write.yaml': `${exampleCase}outputs:\n  plan: [{ out/plan.md: draft }]`,
+          'tests/missing.yaml': `${exampleCase}outputs:\n  plan: [{}]`,
+        }
+        const valid = yield* example(files)
+        assert.deepStrictEqual(
+          (yield* checkSuite(valid.definition)).suite?.cases[1]?.outputs,
+          { plan: [{ 'out/plan.md': 'draft' }] },
+        )
+        const { definition } = yield* example({
+          ...files,
+          'tests/absent.yaml': exampleCase,
+          'tests/bad.yaml': `${exampleCase}outputs:
+  plan:
+    - ../escape: bad
+      /absolute: bad
+      wrong: unused
+      out/plan.md: 1
+    - {}
+  planning: []
+  check: []
+  unknown: []`,
+        })
+        const { problems, suite } = yield* checkSuite(definition)
+        assert.isUndefined(suite)
+        assert.sameDeepMembers(
+          problems
+            .filter((p) => p.level === 'error')
+            .map((p) => [p.path, p.line]),
+          [
+            ['/stages/plan', 3],
+            ['/outputs/plan', 6],
+            ['/outputs/plan/0/..~1escape', 7],
+            ['/outputs/plan/0/~1absolute', 8],
+            ['/outputs/plan/0/wrong', 9],
+            ['/outputs/plan/0/out~1plan.md', 10],
+            ['/outputs/planning', 12],
+            ['/outputs/check', 13],
+            ['/outputs/unknown', 14],
+          ],
+        )
+      }),
+  )
+
   it.effect('checks action files against the schema only on zero exit', () =>
     Effect.gen(function* () {
       const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
@@ -471,7 +527,6 @@ outputs: {}
             'case_kind:/expect/stage',
             'case_expect:/expect/reason',
             'unknown_key:/expect/extra',
-            'unknown_key:/outputs',
             'case_expect:/expect/stage',
             'case_expect:/expect/reason',
             'case_expect:/expect/stage',

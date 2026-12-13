@@ -7,6 +7,7 @@ import {
   type DeclaredSchema,
 } from './declared-schema.ts'
 import { decodeKeyByKey } from './decode.ts'
+import { pathFault } from './file-path.ts'
 import { fileNameForm } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { type Partly, parseDefinition, unstorableFile } from './parse.ts'
@@ -26,6 +27,9 @@ const CaseFile = Schema.Struct({
     start: Schema.optionalKey(Text),
   }),
   stages: mapOf(Schema.Array(Schema.Record(Text, Schema.Json))),
+  outputs: Schema.optionalKey(
+    Schema.Record(Text, Schema.Array(Schema.Record(Text, Text))),
+  ),
   // The definition selects the schema for each answer.
   gates: mapOf(Schema.Unknown),
   expect: Schema.Struct({
@@ -137,9 +141,53 @@ export const checkSuite = Effect.fnUntraced(function* (
       return stage
     }
     // A script that is not a list still has a name to check.
-    const names = value.stages
-      ? keysIn(source.files, documents)(file, '/stages')
-      : []
+    const keys = keysIn(source.files, documents)
+    const names = value.stages ? keys(file, '/stages') : []
+    const producers = new Set(value.outputs ? keys(file, '/outputs') : [])
+    const outputs = new Map(Object.entries(value.outputs ?? {}))
+    const scripts = new Map(Object.entries(value.stages ?? {}))
+    const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
+    for (const key of new Set([...producers, ...names])) {
+      const path = pointer(['outputs', key])
+      const stage = producers.has(key)
+        ? stageAt(key, path)
+        : graph?.stage(key)?.stage
+      const declared = new Set<string>()
+      if (stage?.kind === 'agent' || stage?.kind === 'run') {
+        for (const item of stage.artifacts ?? [])
+          if (item?.kind === 'file' && item.file !== undefined)
+            declared.add(item.file)
+      }
+      if (producers.has(key) && stage?.kind && !declared.size)
+        fault(path, 'case_kind', `${quoted(key)} declares no file artifacts`)
+      const entries = outputs.get(key)
+      const script = pointer(['stages', key])
+      const count = scripts.get(key)?.length ?? 0
+      if (
+        declared.size &&
+        (entries?.length ?? 0) !== count &&
+        !['/outputs', path, '/stages', script].some((at) => unread.has(at))
+      )
+        fault(
+          entries ? path : script,
+          'case_outputs',
+          `${quoted(key)} needs one output map per entry; expected ${count}, got ${entries?.length ?? 0}`,
+        )
+      entries?.forEach((entry, index) => {
+        if (!entry) return
+        for (const name of keys(file, `${path}/${index}`)) {
+          const at = pointer(['outputs', key, String(index), name])
+          const problem = pathFault(name)
+          if (problem) fault(at, 'file_path', problem.message)
+          else if (declared.size && !declared.has(name))
+            fault(
+              at,
+              'case_outputs',
+              `${quoted(key)} does not declare ${quoted(name)}`,
+            )
+        }
+      })
+    }
     for (const key of names) {
       const path = pointer(['stages', key])
       const stage = stageAt(key, path)
@@ -153,7 +201,7 @@ export const checkSuite = Effect.fnUntraced(function* (
           )
         continue
       }
-      const entries = value.stages?.[key]
+      const entries = scripts.get(key)
       if (!Array.isArray(entries)) continue
       if (stage.result && !schemas.has(key)) {
         // A schema can compile even when it exceeds a limit. The definition
@@ -256,7 +304,6 @@ export const checkSuite = Effect.fnUntraced(function* (
     }
     const expect = value.expect
     if (expect?.state !== undefined) {
-      const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
       for (const key of ['stage', 'reason'] as const) {
         const path = `/expect/${key}`
         if (unread.has(path)) continue
