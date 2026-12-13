@@ -257,6 +257,7 @@ function openBlockers(issue: Issue) {
 
 export function templateReferences(body: string, name: string) {
   let section = ''
+  let noBlockers = false
   const parents = new Set<string>()
   const blockers = new Set<string>()
   for (const line of body.split(/\r?\n/)) {
@@ -269,7 +270,10 @@ export function templateReferences(body: string, name: string) {
     let kind = section
     if (prefix) kind = prefix[1] ? 'parent' : 'blocked by'
     if (kind !== 'parent' && kind !== 'blocked by') continue
-    for (const item of line.slice(prefix?.[0].length ?? 0).split(',')) {
+    const list = line.slice(prefix?.[0].length ?? 0)
+    if (kind === 'blocked by' && /^none\.?$/i.test(list.trim()))
+      noBlockers = true
+    for (const item of list.split(',')) {
       const match =
         /^\[?(?:([\w.-]+\/[\w.-]+)#|#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i.exec(
           item.trim(),
@@ -282,7 +286,7 @@ export function templateReferences(body: string, name: string) {
       if (match[0].length !== item.trim().length) break
     }
   }
-  return { parents, blockers }
+  return { parents, blockers, noBlockers }
 }
 
 function* stackedClaims(body: string, name: string) {

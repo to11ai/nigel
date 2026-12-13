@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
@@ -338,6 +338,12 @@ export function observe(page: Page, number: number) {
         unknown('Dismissed approval needs renewed review')
       else if (completeHistory)
         block('Reviewer objection needs withdrawal by its author', review.url)
+      else
+        reasons.push({
+          status: 'unknown',
+          reason: 'Incomplete history for reviewer objection',
+          url: review.url || url,
+        })
     } else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
       unknown('Incomplete review')
   }
@@ -389,7 +395,7 @@ function line(text: string) {
 }
 
 export function github(number: number) {
-  return execFileSync(
+  return spawnSync(
     'gh',
     [
       'api',
@@ -431,7 +437,10 @@ if (import.meta.main) {
     reason = values.replay
       ? 'Cannot read replay input'
       : 'GitHub query failed. Check gh access and the PR number.'
-    const raw = values.replay ? readFileSync(0, 'utf8') : github(number)
+    const response = values.replay ? undefined : github(number)
+    if (response && (response.error || response.status !== 0))
+      throw Error(reason)
+    const raw = response ? response.stdout : readFileSync(0, 'utf8')
     reason = 'Malformed or incomplete GitHub response for the requested PR'
     const observation = observe(JSON.parse(raw), number)
     let evidence: Evidence | undefined

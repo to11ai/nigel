@@ -45,6 +45,7 @@ function page(
 }
 
 test('attention separates completed children from the parent decision and flags conflicting blockers even on claims', () => {
+  const title = 'Ticket \u202e4\u2069\u0085\u2028\u2029'
   const child = {
     url: 'https://github.com/acme/api/issues/2',
     state: 'CLOSED',
@@ -59,7 +60,7 @@ test('attention separates completed children from the parent decision and flags 
         blockedBy: connection(blocker(5)),
         assignees: { totalCount: 1 },
       },
-      ticket(4),
+      { ...ticket(4), title },
       ticket(5),
       { ...ticket(6), subIssues: { totalCount: 1, nodes: [] } },
       { ...ticket(7), body: 'Decision: choose a base' },
@@ -78,7 +79,9 @@ test('attention separates completed children from the parent decision and flags 
   const result = refresh()
   assert.equal(result.status, 0, result.stderr)
   assert.equal(refresh().stdout, result.stdout)
+  assert.doesNotMatch(result.stdout, /[\u202e\u2069\u0085\u2028\u2029]/u)
   const queue = JSON.parse(result.stdout)
+  assert.ok(queue.ready[0].reason.startsWith(title))
   assert.deepEqual(
     queue.completed.map((r: { url: string }) => r.url),
     [child.url],
@@ -94,6 +97,38 @@ test('attention separates completed children from the parent decision and flags 
   assert.match(JSON.stringify(queue.human), /outstanding decision/)
   assert.match(JSON.stringify(queue.work), /assigned/)
   assert.match(JSON.stringify(queue.unknown), /issues\/6/)
+})
+
+test('attention distinguishes explicit no blockers from missing or matching prose on assigned tickets', () => {
+  const pages = [
+    page([
+      ticket(1),
+      ...[
+        'Blocked by: None',
+        '## Blocked by\n\nNone.',
+        '',
+        'Blocked by: #1',
+      ].map((body, i) => ({
+        ...ticket(i + 2),
+        body,
+        assignees: { totalCount: 1 },
+        blockedBy: connection(blocker(1)),
+      })),
+    ]),
+  ]
+  const result = spawnSync(
+    process.execPath,
+    ['scripts/attention.ts', '--replay', '--json'],
+    { encoding: 'utf8', input: JSON.stringify({ pages, pulls: {} }) },
+  )
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(
+    JSON.parse(result.stdout).human,
+    [2, 3].map((n) => ({
+      url: `https://github.com/acme/api/issues/${n}`,
+      reason: 'Blocker conflict: prose none; GitHub #1',
+    })),
+  )
 })
 
 test('attention counts a recent completion once and rejects contradictory or abandoned children', () => {

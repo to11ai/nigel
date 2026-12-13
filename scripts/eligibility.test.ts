@@ -148,7 +148,7 @@ function replay(input: unknown, ...args: string[]) {
   )
 }
 
-test('attention keeps verification, invitations and objections visible together and never completes a missing PR', () => {
+test('attention keeps verification, invitations and objections visible together and never completes a missing PR', (t) => {
   const pages = [
     {
       data: {
@@ -200,6 +200,50 @@ test('attention keeps verification, invitations and objections visible together 
   assert.ok(queue.review.some((r: { url: string }) => r.url === objection))
   assert.match(JSON.stringify(queue.unknown), /pull\/8/)
   assert.deepEqual(queue.completed, [])
+
+  const partial = { ...pulls[7], errors: [{ message: 'Partial response' }] }
+  const offline = spawnSync(
+    process.execPath,
+    ['scripts/attention.ts', '--replay', '--json'],
+    {
+      encoding: 'utf8',
+      input: JSON.stringify({ pages, pulls: { 7: partial } }),
+      env: { PATH: '' },
+    },
+  )
+  const incomplete = JSON.parse(offline.stdout)
+  assert.match(JSON.stringify(incomplete.unknown), /Partial GitHub response/)
+  assert.deepEqual(incomplete.verification, queue.verification)
+  assert.match(JSON.stringify(incomplete.review), /invitation/)
+  assert.ok(
+    incomplete.review.some(
+      (r: { url: string; status: string }) =>
+        r.url === objection && r.status === 'unknown',
+    ),
+  )
+
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = resolve(mkdtempSync('.amp/in/orb-backup/attention-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(`${dir}/issues`, JSON.stringify(pages[0]))
+  writeFileSync(`${dir}/partial`, JSON.stringify(partial))
+  writeFileSync(
+    `${dir}/gh`,
+    `#!/bin/sh
+case "$*" in
+  *first=true*) exec /bin/cat "$PATH/issues" ;;
+  *number=7*) /bin/cat "$PATH/partial" ;;
+esac
+exit 1
+`,
+    { mode: 0o755 },
+  )
+  const live = spawnSync(process.execPath, ['scripts/attention.ts', '--json'], {
+    encoding: 'utf8',
+    env: { PATH: dir },
+  })
+  assert.equal(live.status, 0, live.stderr)
+  assert.equal(live.stdout, offline.stdout)
 })
 
 test('clean GitHub observations alone cannot establish integration, confirmations or authority', () => {

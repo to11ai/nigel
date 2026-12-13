@@ -86,19 +86,19 @@ function attention(
     queue[group].push({ url, reason: `${row.title}: ${row.reason}` })
     if (openDecision(issue) && group !== 'human')
       queue.human.push({ url, reason: 'Outstanding decision' })
-    const { blockers } = templateReferences(issue.body, name)
+    const { blockers, noBlockers } = templateReferences(issue.body, name)
     const native = issue.blockedBy.nodes.map(
       (b) =>
         `${b.repository.nameWithOwner === name ? '' : b.repository.nameWithOwner}#${b.number}`,
     )
     if (
-      blockers.size &&
+      (blockers.size || noBlockers) &&
       (blockers.size !== native.length ||
         native.some((id) => !blockers.has(id)))
     ) {
       queue.human.push({
         url,
-        reason: `Blocker conflict: prose ${[...blockers].join(', ')}; GitHub ${native.join(', ') || 'none'}`,
+        reason: `Blocker conflict: prose ${[...blockers].join(', ') || 'none'}; GitHub ${native.join(', ') || 'none'}`,
       })
     }
     const { nodes, totalCount } = issue.subIssues
@@ -148,7 +148,6 @@ function attention(
     if (
       !page ||
       !pr ||
-      page.errors ||
       page.data.repository.nameWithOwner !== name ||
       pr.url !== url ||
       pr.number !== number ||
@@ -186,6 +185,15 @@ function attention(
   return queue
 }
 
+function printJson(value: unknown) {
+  console.log(
+    JSON.stringify(value).replace(
+      /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    ),
+  )
+}
+
 const json = process.argv.includes('--json')
 try {
   const { values } = parseArgs({
@@ -202,14 +210,18 @@ try {
   const pulls = replay?.pulls ?? {}
   if (!replay)
     for (const { number } of snapshot.pulls) {
+      const response = pullRequest(number)
+      if (!response.stdout) continue
       try {
-        pulls[number] = JSON.parse(pullRequest(number))
+        const page: PullPage = JSON.parse(response.stdout)
+        if (response.error || response.status !== 0) page.errors = true
+        pulls[number] = page
       } catch {
         // A failed query leaves just this PR unknown.
       }
     }
   const queue = attention(snapshot, pulls)
-  if (json) console.log(JSON.stringify(queue))
+  if (json) printJson(queue)
   else
     for (const [group, actions] of Object.entries(queue))
       for (const { url, reason, status, head } of actions)
@@ -218,7 +230,7 @@ try {
         )
 } catch (error) {
   const reason = error instanceof Error ? error.message : String(error)
-  if (json) console.log(JSON.stringify({ status: 'unknown', reason }))
+  if (json) printJson({ status: 'unknown', reason })
   else printLine(`unknown: ${reason}`)
   process.exitCode = 1
 }
