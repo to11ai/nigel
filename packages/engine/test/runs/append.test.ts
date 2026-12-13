@@ -2,7 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
@@ -860,6 +860,25 @@ describe('a batch of a runner', () => {
             ],
             usd: 1,
           })
+          assert.deepStrictEqual(yield* inspectUsage({ task: plan.task }), {
+            activeMs: 1000,
+            tokens: folded.usage.tokens,
+            usd: 1,
+            attempts: [
+              {
+                outcome: 'lost',
+                activeMs: 0,
+                source: 'harness',
+                coverage: 'partial',
+              },
+              {
+                outcome: 'failed',
+                activeMs: 1000,
+                source: 'harness',
+                coverage: 'complete',
+              },
+            ],
+          })
         }),
       ),
   )
@@ -923,6 +942,20 @@ describe('a batch of a runner', () => {
           coverage: 'complete',
           source: 'harness',
         })
+        assert.deepStrictEqual(after.history.attempts, [
+          {
+            outcome: 'released',
+            activeMs: 0,
+            source: null,
+            coverage: 'unknown',
+          },
+          {
+            outcome: 'retried',
+            activeMs: 1000,
+            source: 'harness',
+            coverage: 'complete',
+          },
+        ])
       }),
     ),
   )
@@ -1053,6 +1086,8 @@ describe('a batch of a runner', () => {
           assert.notProperty(ended?.payload, 'usage')
           const folded = yield* foldTask(yield* Database, plan.task)
           assert.lengthOf(folded.usage.attempts, 1)
+          assert.lengthOf(folded.history.attempts, 1)
+          assert.strictEqual(folded.history.attempts[0]?.outcome, 'lost')
           assert.deepStrictEqual(folded.usage.tokens, usage.tokens)
         }),
       ),

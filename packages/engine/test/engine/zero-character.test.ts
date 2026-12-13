@@ -4,7 +4,7 @@ import { decideGate, signalGate } from '../../src/engine/answer.ts'
 import { armActions, runAction } from '../../src/engine/background.ts'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
@@ -519,6 +519,7 @@ describe('a zero character in text that enters the engine', () => {
             ['move', moveTask({ task: zero, stage: 'plan', ...who })],
             ['cancel', cancelTask({ task: zero, ...who })],
             ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+            ['inspect usage', inspectUsage({ task: zero })],
             ['read steering', readSteering({ task: zero })],
             ['walk', walkTask(zero)],
             [
@@ -660,6 +661,7 @@ describe('a zero character in text that enters the engine', () => {
           ['decide', decideGate({ ...answer, decision: 'approved' })],
           ['signal', signalGate({ ...answer, gate: 'merged', payload: {} })],
           ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+          ['inspect usage', inspectUsage({ task: zero })],
           ['read steering', readSteering({ task: zero })],
           ['walk', walkTask(zero)],
           [
