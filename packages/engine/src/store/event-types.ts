@@ -9,6 +9,17 @@ import { DecisionReason } from '../definition/values.ts'
 import { ContentReference } from './content.ts'
 import { Actor, Trust } from './event.ts'
 
+export const detachedRisk =
+  'Detached work may survive outside managed process groups.'
+
+export const Recovery = Schema.Union([
+  Schema.Struct({ policy: Schema.Literal('verified') }),
+  Schema.Struct({
+    policy: Schema.Literal('trusted_local'),
+    risk: Schema.Literal(detachedRisk),
+  }),
+])
+
 // A member of any of the shapes that a payload can take.
 type MemberOf<T> = T extends unknown ? keyof T & string : never
 
@@ -1290,6 +1301,8 @@ export const eventTypes = {
       runner: Schema.String.check(Schema.isMinLength(1)).annotate({
         description: 'The id of the runner that holds the attempt.',
       }),
+      // Attempts from before the controller recorded the policy lack it.
+      recovery: Schema.optionalKey(Recovery),
       handoff: Schema.optionalKey(
         eventCursors.annotate({
           description:

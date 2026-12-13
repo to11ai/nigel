@@ -149,6 +149,7 @@ Whether Claude Code needs an adapter for its native interface is decided in 0.4,
 ```ts
 interface SandboxProvider {
   name: string
+  recoveryCoverage: 'complete' | 'group_only'
   warmPeriod?: Duration
   capabilities: {
     suspend: boolean      // stop a sandbox and start it again with its files
@@ -189,6 +190,8 @@ type ProcessEnd =
 ```
 
 The [interface of 0.1](../../packages/engine/src/sandbox/types.ts) names all eight capabilities. Every one is false in 0.1. A method comes with the first provider that supports it: listing sandboxes from 0.2, and attaching, suspending, resuming, taking a snapshot, creating from one and forking in later milestones. A provider that names a warm period sets it in place of the runner's default.
+
+`recoveryCoverage` says which work the provider can account for after loss. Only the fake has `complete` coverage in 0.1-alpha: it starts no processes. Local has `group_only` coverage. Neither the provider's name nor its `boundary` flag qualifies it for [verified recovery](runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 - **Lifetime.** The runner chooses a nonempty id of letters `A` to `Z` or `a` to `z`, digits, `_` and `-`. The provider refuses an id it still holds. The end of the scope of `create` ends every process left in the sandbox, removes its folders and frees the id. `ended` waits for the reason, `destroyed` in 0.1.
 - **Folders.** The workspace, the home of the processes, the configuration folder of the harness and the folder for temporary files start empty, next to each other. A relative path starts in the workspace. An absolute path starts in one of the four folders. A path cannot step out of that folder, even to enter another one. A `..` can step back only from an existing folder. If `missing` does not exist, `exists("missing/../file")` is false and a read or write at that path fails with `not_found`.

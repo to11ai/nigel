@@ -7,6 +7,47 @@
       "minLength": 1,
       "description": "The id of the runner that holds the attempt."
     },
+    "recovery": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "policy": {
+              "type": "string",
+              "enum": [
+                "verified"
+              ]
+            }
+          },
+          "required": [
+            "policy"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "policy": {
+              "type": "string",
+              "enum": [
+                "trusted_local"
+              ]
+            },
+            "risk": {
+              "type": "string",
+              "enum": [
+                "Detached work may survive outside managed process groups."
+              ]
+            }
+          },
+          "required": [
+            "policy",
+            "risk"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "handoff": {
       "type": "array",
       "items": {

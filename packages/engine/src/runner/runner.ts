@@ -15,6 +15,7 @@ import {
   Queue,
   Result,
   Schedule,
+  Schema,
   Scope,
   Semaphore,
   Stream,
@@ -1896,6 +1897,11 @@ export function reportAttempt(
   )
 }
 
+export class UnsupportedRecovery extends Schema.TaggedError<UnsupportedRecovery>()(
+  'UnsupportedRecovery',
+  { provider: Schema.String, message: Schema.String },
+) {}
+
 export const startRunner = Effect.fn('startRunner')(function* (
   runner: string,
   environment: BaseEnvironment,
@@ -1904,7 +1910,18 @@ export const startRunner = Effect.fn('startRunner')(function* (
   const api = yield* RunnerApi
   const transcripts = yield* Transcripts
   const admission = yield* Admission
-  const { providers } = yield* SandboxProviders
+  const registry = yield* SandboxProviders
+  const { providers } = registry
+  for (const provider of providers) {
+    if (
+      admission.recovery.policy === 'verified' &&
+      (yield* registry.get(provider)).recoveryCoverage !== 'complete'
+    )
+      return yield* new UnsupportedRecovery({
+        provider,
+        message: `Verified recovery requires complete execution coverage from ${provider}.`,
+      })
+  }
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
   const stopping = yield* Deferred.make<void>()

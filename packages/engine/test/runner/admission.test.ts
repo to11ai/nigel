@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber, Layer, Logger } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { inProcess } from '../../src/runner/api.ts'
@@ -13,6 +13,7 @@ import { Database, NoAnswerError } from '../../src/store/database.ts'
 import {
   claimOf,
   createProjectAndTask,
+  eventsOf,
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
@@ -21,6 +22,61 @@ import { claim, claimed, submit, verifyStopped } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
+
+it.effect('verified recovery refuses group-only coverage before claiming', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      yield* createProjectAndTask
+      const failure = yield* Effect.flip(
+        runWithFakes([], {
+          provider: (fake) => ({ ...fake, recoveryCoverage: 'group_only' }),
+        }),
+      )
+      assert.include(failure, {
+        _tag: 'UnsupportedRecovery',
+        provider: 'docker',
+      })
+      assert.isEmpty(yield* outstandingExecutions)
+    }),
+  ),
+)
+
+it.effect(
+  'trusted-local warns before the first group-only claim and keeps a live hold',
+  () =>
+    withStore(() => {
+      const warnings: string[] = []
+      const listening = Logger.layer([
+        Logger.make(({ logLevel, message }) => {
+          if (logLevel === 'Warn') warnings.push(String(message))
+        }),
+      ])
+      return Effect.gen(function* () {
+        assert.deepStrictEqual(warnings, [
+          'Trusted-local best effort: Detached work may survive outside managed process groups. Uncertain termination requires a person.',
+        ])
+        const { task } = yield* createProjectAndTask
+        const first = yield* claimOf(task)
+        yield* giveBack({ ...first, activeMs: 0, pending: 'termination' })
+        const api = yield* inProcess
+        const attempted = yield* Deferred.make<boolean>()
+        const { stop, sandboxes } = yield* runWithFakes([], {
+          provider: (fake) => ({ ...fake, recoveryCoverage: 'group_only' }),
+          overrides: {
+            claim: (input) =>
+              Effect.tap(api.claim(input), (reply) =>
+                Deferred.succeed(attempted, reply !== undefined),
+              ),
+          },
+        })
+        assert.isFalse(yield* Deferred.await(attempted))
+        yield* stop
+        assert.isEmpty(sandboxes)
+      }).pipe(
+        Effect.provide(Admission.trustedLocal.pipe(Layer.provide(listening))),
+      )
+    }),
+)
 
 it.effect.each(['snapshot', 'candidates'] as const)(
   'a stale %s read cannot admit work even after a fresh claim reopens dispatch',
@@ -129,9 +185,9 @@ it.effect('cleanup alone retires only the reporting attempt', () =>
   ),
 )
 
-it.effect(
-  'a kept result queues its dependent stage but loss holds the claim',
-  () =>
+it.effect.each(['verified', 'trusted_local'] as const)(
+  '%s records the guarantee and holds the dependent stage after loss',
+  (policy) =>
     withStore(() =>
       Effect.gen(function* () {
         const { task } = yield* createProjectAndTask
@@ -140,9 +196,26 @@ it.effect(
         yield* runnerGone('runner-1')
         assert.notStrictEqual(yield* queuedRun(task), first.run)
         assert.isUndefined(yield* claim())
+        assert.isUndefined(yield* claim().pipe(Effect.provide(Admission.layer)))
+        const started = (yield* eventsOf(task)).find(
+          (e) => e.type === 'run.started',
+        )
+        assert.deepInclude(started?.payload, {
+          recovery:
+            policy === 'verified'
+              ? { policy }
+              : {
+                  policy,
+                  risk: 'Detached work may survive outside managed process groups.',
+                },
+        })
         yield* verifyStopped(first)
         assert.strictEqual((yield* claimOf(task)).stage, 'implement')
-      }),
+      }).pipe(
+        Effect.provide(
+          policy === 'verified' ? Admission.layer : Admission.trustedLocal,
+        ),
+      ),
     ),
 )
 
