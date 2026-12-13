@@ -40,6 +40,8 @@ Closes #<ticket>. Part of #<spec>.
 
 After opening or updating a spec PR, run `pnpm handoffs < handoff.json` with the [independent decisions, approved split and fresh GitHub snapshot](../../../docs/skill-handoffs.md#keep-expectations-independent-of-observations). Investigate mismatches against the original records. If inputs are missing, report the check as incomplete and seek the originals. Never fill expectations from observed outputs. For a ticket without a spec, mark the spec check inapplicable and check the closing link directly. In every case a person must judge the evidence against the diff.
 
+At each spec PR check, also repeat the paginated `dependencies/blocked_by` read for the parent. Compare repository and issue numbers with the approved parent blockers separately: `handoffs` checks only child edges. Report missing evidence or differences even if the command passes.
+
 ## Sections
 
 Skip all preambles and keep prose brief. Use the user's domain language from `GLOSSARY.md`.

@@ -22,6 +22,8 @@ Check with the user that these seams match their expectations.
 
 <spec-template>
 
+Parent spec
+
 ## Problem Statement
 
 The problem that the user is facing, from the user's perspective.
