@@ -794,6 +794,54 @@ it.effect('the first event timeout cannot cut short the interrupt wait', () =>
   ),
 )
 
+it.effect(
+  'a forced end awaits its notice receipt without charging for it',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const api = yield* inProcess
+        const committed = yield* Deferred.make<void>()
+        let received = false
+        let reported: number | undefined
+        const { sessions, beats } = yield* runWithFakes([{ type: 'stuck' }], {
+          overrides: {
+            append: (batch) =>
+              Effect.tap(api.append(batch), () =>
+                Effect.gen(function* () {
+                  if (!batch.events.some((e) => e.type === 'harness.notice'))
+                    return
+                  yield* Deferred.succeed(committed, undefined)
+                  yield* Effect.sleep(1200)
+                  received = true
+                }),
+              ),
+            end: (report) => {
+              assert.isTrue(received)
+              reported = report.activeMs
+              return api.end(report)
+            },
+          },
+        })
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* TestClock.adjust(20_000)
+        assert.deepInclude(sessions[0], { ended: true, interrupts: 1 })
+        yield* Deferred.await(committed)
+        // Let the previous renewal finish before advancing the receipt clock.
+        yield* beats.at(-1)?.settled ?? Effect.void
+        const before = beats.length
+        yield* TestClock.adjust(1200)
+        const waiting = beats.slice(before).flatMap((b) => b.attempts)
+        const task = yield* end
+        assert.strictEqual(task.reason, 'run_failed:budget_time')
+        assert.closeTo(task.activeMs, 20_000, 500)
+        assert.strictEqual(reported, task.activeMs)
+        assert.isNotEmpty(waiting)
+        for (const beat of waiting) assert.strictEqual(beat.activeMs, reported)
+      }),
+    ),
+)
+
 for (const mode of ['hang', 'stuck', 'unsupported'] as const)
   it.effect(`the time limit stops a turn: ${mode}`, () =>
     withStore(() =>

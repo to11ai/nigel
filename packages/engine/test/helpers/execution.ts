@@ -1,4 +1,4 @@
-import { Clock, Effect } from 'effect'
+import { Clock, Deferred, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { fileActions } from '../../src/engine/background.ts'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
@@ -97,7 +97,11 @@ export const runWithFakes = Effect.fnUntraced(function* (
   })
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
-  const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
+  const beats: (Heartbeat & {
+    at: number
+    steering: SteeringMessage[]
+    settled: Effect.Effect<void>
+  })[] = []
   const { stop } = yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
@@ -126,12 +130,16 @@ export const runWithFakes = Effect.fnUntraced(function* (
         heartbeat: (beat) =>
           Effect.gen(function* () {
             const steering: SteeringMessage[] = []
+            const settled = Deferred.makeUnsafe<void>()
             beats.push({
               ...beat,
               at: yield* Clock.currentTimeMillis,
               steering,
+              settled: Deferred.await(settled),
             })
-            const replies = yield* form.heartbeat(beat)
+            const replies = yield* form
+              .heartbeat(beat)
+              .pipe(Effect.ensuring(Deferred.succeed(settled, undefined)))
             for (const reply of replies)
               if (reply.alive) steering.push(...reply.steering)
             return replies
