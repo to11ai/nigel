@@ -2,14 +2,16 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
-import { claimed, passing, report, submit } from '../helpers/runner.ts'
+import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // The events of a thread from a position on, with who wrote them.
@@ -724,6 +726,80 @@ describe('a batch of a runner', () => {
         })
       }),
     ),
+  )
+
+  it.effect(
+    'replays a lost helper separately from the same number on retry',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const db = yield* Database
+          const { project } = yield* applyProcess(chain)
+          const { id } = yield* createTask(newTask(project))
+          const qualified = claim({ subAgents: ['claude-code'] })
+          const first = yield* qualified
+          assert.isDefined(first)
+          const { run } = first
+          const start = {
+            type: 'sub_agent.started',
+            payload: {
+              execution: 1,
+              parent: null,
+              name: 'private name',
+              model: 'private model',
+            },
+          }
+          const finish = {
+            type: 'sub_agent.finished',
+            payload: { execution: 1, duration_ms: 734 },
+          }
+          yield* append(first, 'one', [start])
+          const started = (yield* readThread(db, id)).find(
+            (e) => e.type === start.type,
+          )
+          assert.isDefined(started)
+          assert.strictEqual(
+            (yield* foldTask(db, id)).subAgents[0]?.status,
+            'running',
+          )
+          yield* passing('70 seconds')
+          const second = yield* qualified
+          assert.isDefined(second)
+          const stale = yield* Effect.flip(append(first, 'late', [finish]))
+          assert.strictEqual(stale._tag, 'AttemptRefusedError')
+          yield* append(second, 'two', [start, finish])
+          yield* removePayload(id, started.cursor, 'Private.', alice)
+          const events = yield* readThread(db, id)
+          assert.deepStrictEqual(
+            events
+              .filter((e) => e.type.startsWith('sub_agent.'))
+              .map((e) => e.type),
+            [start.type, start.type, finish.type],
+          )
+          const retry = events.find(
+            (e) => e.type === start.type && e.attempt === 2,
+          )
+          assert.isDefined(retry)
+          assert.deepStrictEqual((yield* foldTask(db, id)).subAgents, [
+            {
+              run,
+              attempt: 1,
+              execution: 1,
+              parent: null,
+              startedAt: started.at,
+              status: 'unconfirmed',
+            },
+            {
+              run,
+              attempt: 2,
+              ...start.payload,
+              startedAt: retry.at,
+              status: 'finished',
+              durationMs: 734,
+            },
+          ])
+        }),
+      ),
   )
 
   it.effect(

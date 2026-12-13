@@ -22,6 +22,7 @@ export class SandboxFileError extends Schema.TaggedError<SandboxFileError>()(
     reason: Schema.Literals([
       'not_found',
       'not_a_file',
+      'short_read',
       'too_large',
       'outside',
     ]),
@@ -69,6 +70,15 @@ export interface Sandbox {
     path: string,
     maxBytes: number,
   ): Effect.Effect<Uint8Array, SandboxFileError | SandboxError>
+  readTaskFile(
+    path: string,
+    maxBytes: number,
+  ): Stream.Stream<Uint8Array, SandboxFileError | SandboxError>
+  writeTaskFile<E, R>(
+    path: string,
+    source: Stream.Stream<Uint8Array, E, R>,
+    expectedBytes: number,
+  ): Effect.Effect<void, E | SandboxFileError | SandboxError, R>
   exists(path: string): Effect.Effect<boolean, SandboxFileError | SandboxError>
   readonly ended: Effect.Effect<{
     readonly reason: 'destroyed' | 'out_of_memory' | 'out_of_disk' | 'killed'

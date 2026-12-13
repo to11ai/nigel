@@ -19,7 +19,7 @@ processes/<name>.yaml     optional further processes that a stage can run (from 
 
 The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
 
-From 0.1 an agent file may name `capabilities` in its front matter. A stage cannot override it. Without it the agent keeps the adapter's tested baseline and delegation is `auto`. An explicit map, even `capabilities: {}`, starts with these defaults:
+From 0.1-alpha an agent file may name `capabilities` in its front matter. A stage cannot override it. Without it the agent keeps the adapter's tested baseline and delegation is `auto`. An explicit map, even `capabilities: {}`, starts with these defaults:
 
 | Key | Choices | Default in a map |
 | --- | --- | --- |
@@ -30,7 +30,9 @@ From 0.1 an agent file may name `capabilities` in its front matter. A stage cann
 
 For example, `capabilities: { files: read }` asks for file search without a shell or web search. The snapshot keeps the original files and its parsed `capabilities` contains only the keys the author wrote. `requestedCapabilities` supplies the defaults separately. Neither the declaration nor the request proves which tools a harness grants or which restrictions a sandbox enforces.
 
-`auto` permits native sub-agents if the harness qualifies. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
+What the file can request is not what every installation can run. In 0.1-alpha the one pinned Claude Code configuration runs only the root agent. In 0.1 a single agent can use a selection of `files`, `shell` and `web` only where the [installed versions qualify](plug-ins.md#plug-in-interfaces) for it. Neither release accepts an external MCP server. An unsupported policy never falls back to a wider set of tools.
+
+`auto` permits native sub-agents only if the harness qualifies, from 0.2. Through 0.1 both `auto` and `off` mean the root alone. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
 
 An explicit policy reserves 19 bytes in `run.spec` for the longer decision, `"delegation":false` with its comma. Without a policy the decision shares the allowance for prompt events. **Why.** A v1 definition that filled its allowance must still pass. The claim checks the actual list and gives `prompt_too_large` if it does not fit.
 
@@ -156,7 +158,8 @@ Rules for definitions:
   - `with` hands values of the task to a run. The values of `env` and of `with` both become variables of the run (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)), and a name that one stage has in both is refused.
   - A value of `with` is text, when the definition is checked and at run time. `nigel validate` refuses a value whose type it knows and that is no text (`type_mismatch`), and the engine evaluates a value as a text, so a value that is no text fails like any expression that cannot be evaluated and is never turned into text in silence. The author writes `string(...)` around another value, such as `string(task.visits.plan)`. **Why.** The value becomes a variable of the run, which is text, and `env` already refuses a number.
   - A `subject` is `task.results.<stage>` or `task.results.<stage>.<field>`.
-- **File inputs (from 0.1).** On an agent or action stage, `files` selects the task files to put in the workspace. Omit it for all visible files or write `files: []` for none. A list such as `files: ['clips/*.mp4', 'audio/**', 'brief.txt']` selects paths matching any item. `*` matches within a path component. A whole component `**` matches zero or more directories, so `**/*.wav` includes `voice.wav` at the root. Match task paths without shell expansion, expressions, regular expressions or exclusions. Selection leaves the [file catalogue](runs-and-sandboxes.md#runs-runners-and-workspaces) visible. `artifacts` declares outputs separately.
+- **File inputs (from 0.1-alpha).** On an agent or action stage, `files` selects the task files to put in the workspace. Omit it for all visible files or write `files: []` for none. A list such as `files: ['clips/*.mp4', 'audio/**', 'brief.txt']` selects paths matching any item. `*` matches within a path component. A whole component `**` matches zero or more directories, so `**/*.wav` includes `voice.wav` at the root. Match task paths without shell expansion, expressions, regular expressions or exclusions. Selection leaves the [file catalogue](runs-and-sandboxes.md#runs-runners-and-workspaces) visible. `artifacts` declares outputs separately.
+  - On an agent stage, [`reads`](tasks-and-process.md#the-process) limits which producers the agent sees before `files` selects what to copy. Neither a path nor `approved_by` grants access to a hidden producer.
   - Each selector must match at least one file unless written as `{ path: 'subtitles/**', optional: true }`. If a required selector matches nothing, the task needs a decision before the stage starts. The thread names the stage and selector. A failure to restore a matched file fails the handoff even for an optional selector.
   - Resolve all selectors against one snapshot. Keep each path once in thread order. If two selectors give different versions at one path, refuse the handoff rather than let selector order choose the version.
   - `approval.files` selects one or more files by path or pattern when the gate opens, alone or alongside a result `subject`. A later stage can write `files: [{ approved_by: approve }]` to receive the [versions approved at the gate](tasks-and-process.md#what-an-approval-binds) named `approve`.
@@ -235,22 +238,64 @@ A definition folder can hold cases in `tests/<name>.yaml`. A case runs the proce
 ```yaml
 # tests/merged.yaml
 task: { title: Fix the typo in the README, labels: [agent] }
-stages:                       # what each stage hands in, one value for each entry
+stages:
   plan: [{ plan: Change one word. }]
-  implement: [{ pr_url: "https://example.test/acme/api/pull/7", commit: 4f2a9c1 }]
-  check: [{ ok: true, exit_code: 0 }]
+  implement: [{ pr_url: "https://example.test/acme/api/pull/7" }]
+  check: [{ exit_code: 0 }]
 gates:
   plan_approval: approve
-  merged: { event: pull_request.closed, payload: { merged: true, head: 4f2a9c1 } }
+  merged: { payload: { merged: true } }
 expect:
-  path: [plan, implement, check, end]
+  path: [planning, plan, plan_approval, build, implement, check, merged]
   state: finished
 ```
 
-- `nigel test <dir>` runs every case and names each one that ends in another way than it expects. It needs no runner, no model and no login.
-- A case gives a result for each entry of a stage and a decision for each gate. In the place of a result it can give the reason of a failed run. It expects the path of the stages and the end state, and it can expect the reason of a decision. The task of a case starts at the start of the process, unless `task.start` names another stage, as `nigel task create --start` does.
-- A case is no part of the definition snapshot.
-- **Why.** `nigel validate` shows that the names fit. Only a run shows that a rejected plan goes back to `plan`, and that the last failed check ends at a person. Without such a test a change to a process is tried on a real task.
+`nigel test <dir>` runs the cases without a separate runner process, a model or a login. A case supplies what the runs and the people hand in. The process alone decides what happens next.
+
+The command reads only regular `.yaml` files directly under `tests/`. It refuses links, subfolders and files with another ending. The same YAML rules and [limits](implementation.md#default-numbers) apply to the suite as to a definition, with separate counts for files and bytes. `nigel validate` and `nigel apply` ignore cases. A case is no part of the definition snapshot.
+
+The command checks the definition and all cases before it runs any. It reports each problem it can find with its code, file and position. A case that uses a feature the command does not support is an error, even when the stage that uses it would be skipped. An error prevents the run. When it finds no cases it fails and names the folder it searched.
+
+- The command creates a task as a test person through the usual task creation interface. `task.title` is required. The body defaults to empty text and the labels to an empty list. `task.start` names a [start](tasks-and-process.md#the-process), as `nigel task create --start` does. Without it the task starts at `process.start`.
+- `stages` gives one list per agent or action stage, one value per entry in order. Another attempt of the same entry gets the same value. An agent hands in its result. An action gets an `exit_code` and, optionally, the contents of its result file under `result`. The runner derives `ok`. The same checks of results apply as in a real run.
+- `task.files` maps task paths to the text of initial files. `outputs` gives one list per producing stage, one map of workspace paths to text per entry. Both use inline UTF-8 text within the case file limits. Neither reads a file on the host. The fake sandbox writes the outputs in the workspace. The normal runner collects declared files and the engine selects files and binds approvals as in a real task. Tests of the file handoff check the bytes and the transfer limits.
+- A text in place of either value names a [reason for a failed run](implementation.md#states-and-events). A case cannot give `could_not_run`, `reported_could_not_run` or an exit code that the action declares with `could_not_run`. **Why.** These ask the engine to try again after a pause. A check that exits with 1 can start another round of `build`; a run that fails with `timeout` needs a decision at once.
+- `gates` gives `approve` or `reject` for an approval and `{ payload: ... }` for a signal gate. Each opening takes one answer. A single answer means a list of one: `reject` leaves the second opening unanswered, and `[reject, approve]` answers both.
+- A missing stage value fails the case. A missing gate answer leaves the task waiting at the gate. An unused value or answer fails the case and the report names the stage and entry or the gate and opening.
+- `expect.path` lists every stage the task entered, in order. A second round of `planning` repeats `plan` and `plan_approval`, not `planning`. A skipped stage makes no entry. The path can be empty, for example when the only stage is skipped. `end` names a stage only if the process declares one.
+- `expect.state` is `finished`, `waiting` or `needs_decision`. A case gives `expect.stage` exactly when the task waits or needs a decision, and `expect.reason` exactly when it needs a decision. When `check` uses up the last round of `build`, the path ends in `check`, but the task needs a decision at `build` with the reason `not_passed`.
+
+**Why check the whole path.** A task can finish with the right result even after a change removed an approval. A case that names the approval catches that change.
+
+For example, a writing stage declares `article.md` as an artifact. The editor approves that file and `publish` takes the approved version. The stage result and the file it wrote are separate inputs to the case.
+
+```yaml
+# tests/article.yaml
+task:
+  title: Prepare an article
+  files:
+    brief.txt: Write about renewable energy.
+stages:
+  write: [{ title: Solar energy }]
+  publish: [{ exit_code: 0 }]
+outputs:
+  write:
+    - article.md: |
+        # Solar energy
+
+        Solar panels convert sunlight into electricity.
+gates:
+  editorial_approval: approve
+expect:
+  path: [write, editorial_approval, publish]
+  state: finished
+```
+
+**Running the suite.** The command starts one temporary PostgreSQL instance, applies the definition once and runs one task at a time in order of case name. It ignores `NIGEL_DATABASE_URL` and `NIGEL_TEST_DATABASE_URL`. It uses fake secrets and controlled time. It never advances time to get past an unanswered gate. It cancels any unfinished task before starting the next case and stops the runner and database and removes temporary storage on exit, also after a failure or a handled interruption.
+
+A [limit on inactivity](implementation.md#default-numbers) in real time applies even when the task's clock stands still. Entering a stage, starting or ending a run, opening or answering a gate and changing the task state reset the limit. Heartbeats, unchanged polls and repeated messages do not. A gate without a scripted answer ends the case at once as `waiting`. A stall fails the case and the report names the last state, stage and relevant event. Other cases still run unless cleanup fails or the command can no longer keep them isolated. Then the command reports the infrastructure failure and marks the run incomplete.
+
+**The report.** The command reports each case in order and gives the number passed and the total. A failed case shows the first place the paths differ and each other difference it can observe independently. `--json` gives one document with `ok`, `problems` and `cases`, including the expected and actual paths and any incomplete execution. The command exits with 0 only for a complete, passing suite, 2 for wrong usage and 1 for other failures.
 
 ## Skills
 
