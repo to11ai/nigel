@@ -342,7 +342,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       claim.environment.provider,
     )
     const { image } = claim.environment
-    const launch = (yield* Admission).forAttempt(run, attempt)
+    // A plug-in can translate a refused spawn into a sandbox or harness fault.
+    // Notify the runner directly before the fault reaches the plug-in.
+    const launch = (yield* Admission).forAttempt(run, attempt, () => {
+      Deferred.doneUnsafe(held.ended, Effect.void)
+    })
     const sandbox = yield* Effect.raceFirst(
       stop,
       provider.create(
@@ -1957,6 +1961,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
         Effect.andThen(start, attemptWork(one, spec, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
+      if (Deferred.isDoneUnsafe(one.ended)) outcome = undefined
       one.stopped ??= yield* Clock.currentTimeMillis
       // Only a success report after cleanup may overlap the next run.
       if (

@@ -59,6 +59,8 @@ The change that clears the holder keeps one row per run and attempt only when te
 
 The runner checks the generation and registers a start in one synchronous step before calling the sandbox provider, starting a harness or spawning a process. No provider call holds the task lock. If loss won, the call never happens. If dispatch won, the controller can see the pending start until the call settles, even across loss. The attempt's scopes own cleanup and the claim or unresolved row still identifies the execution after the reply. **Why.** A process can already act before its spawn returns, and the next heartbeat can arrive too late to prevent another start.
 
+On refusal the runner stops and sends only a confirmation, even if a plug-in reports a fault. If loss rolled back, the confirmation leaves the live claim for the lease check. Reporting a fault instead could queue a retry before the engine records the loss.
+
 **Runs and leases**
 
 - Entering a stage queues a run. The run names an environment.

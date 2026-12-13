@@ -18,7 +18,7 @@ export class Admission extends Context.Service<
   {
     open(run: string, attempt: number): void
     close(run: string, attempt: number): void
-    forAttempt(run: string, attempt: number): Dispatch
+    forAttempt(run: string, attempt: number, onRefused: () => void): Dispatch
     readonly starting: Effect.Effect<readonly Launch[]>
   }
 >()('@nigel/engine/runs/Admission') {
@@ -33,14 +33,16 @@ export class Admission extends Context.Service<
         if (current.get(run) === attempt) current.delete(run)
       },
       starting: Effect.sync(() => Array.from(starting)),
-      forAttempt: (run, attempt) => (kind, start) =>
+      forAttempt: (run, attempt, onRefused) => (kind, start) =>
         Effect.acquireUseRelease(
           Effect.gen(function* () {
-            if (current.get(run) !== attempt)
+            if (current.get(run) !== attempt) {
+              onRefused()
               return yield* new AttemptRefusedError({
                 why: 'ended',
                 message: 'Attempt lost before dispatch.',
               })
+            }
             const launch = { run, attempt, kind }
             starting.add(launch)
             return launch
