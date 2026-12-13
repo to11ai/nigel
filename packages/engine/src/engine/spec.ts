@@ -52,6 +52,7 @@ export interface SpecRun {
 /** A spec and the cursors of the events of its files and prompt. */
 export interface BuiltSpec {
   readonly spec: RunSpec
+  readonly omittedFiles?: ReadonlyArray<string>
   /** In the order of the thread. */
   readonly events: ReadonlyArray<string>
   readonly threadLines: ReadonlyArray<number>
