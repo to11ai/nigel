@@ -9,12 +9,10 @@ metadata:
     url: "https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md"
 ---
 
-Use this template for writing the PR body. Omit `Part of` for a standalone ticket.
+Use this template for writing the PR body:
 
 ```markdown
 ## Summary
-
-Closes #<ticket>. Part of #<spec>.
 
 <diagram, diff-sketch, or tree>
 
@@ -37,10 +35,6 @@ Closes #<ticket>. Part of #<spec>.
 
 <optional: potential ramifications of merge>
 ```
-
-After opening or updating a spec PR, run `pnpm handoffs < handoff.json` with the [independent decisions, approved split and fresh GitHub snapshot](../../../docs/skill-handoffs.md#keep-expectations-independent-of-observations). Investigate mismatches against the original records. If inputs are missing, report the check as incomplete and seek the originals. Never fill expectations from observed outputs. For a ticket without a spec, mark the spec check inapplicable and check the closing link directly. In every case a person must judge the evidence against the diff.
-
-At each spec PR check, repeat the paginated `dependencies/blocked_by` read for the parent and each existing issue affected by the split. `handoffs` checks only child edges. Compare the parent blockers with the approved set. Independently map the saved `existing[].blockedBy` references to new tickets and `parent` to repository and issue numbers. Require those links on each existing issue, allowing unrelated blockers. Report missing evidence or differences even if the command passes.
 
 ## Sections
 

@@ -16,13 +16,9 @@ The issue tracker and triage label vocabulary should have been provided to you. 
 
 Check with the user that these seams match their expectations.
 
-3. Write the spec using the template below. Before publishing, run [the draft check](../../../docs/skill-handoffs.md): `INTERVIEW="$(cat interview.json)" SPEC="$(cat spec.md)" pnpm handoffs --draft`. Use the independent interview record, never answers inferred from the draft. If the record or a decision is missing, report the gap and return to `/grill-with-docs` for confirmation. Use empty lists and maps only for known absences.
-
-4. Resolve findings and have a person check that the draft preserves the decisions. Publish the confirmed spec to the project issue tracker with `ready-for-agent`.
+3. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
 
 <spec-template>
-
-Parent spec
 
 ## Problem Statement
 

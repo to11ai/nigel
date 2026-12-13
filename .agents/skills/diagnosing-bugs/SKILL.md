@@ -15,10 +15,6 @@ This skill has you show commands, outputs and captured artifacts. **Redact every
 
 If the redacted output is not enough to diagnose the bug, say so and ask the user.
 
-## Repository check failures
-
-Keep the original output, revision and exit status privately. Use `node scripts/check-report.ts --json` for the first structured run. Save stdout outside the checkout and keep reruns separate. Follow [Testing](../../../docs/design/implementation.md#testing) to compare equivalent clean revisions with `node scripts/classify.ts "$initial" "$base"` using the report paths (add `--other "$secondParent"` for a merge). Report gaps or inconclusive comparisons. A classification or passing retry never clears the failure.
-
 ## Phase 1: Build a feedback loop
 
 **This is the skill.** Everything else is mechanical. If you have a **tight** pass/fail signal for the bug (one that goes red on _this_ bug), you will find the cause; bisection, hypothesis-testing, and instrumentation all just consume it. If you don't have one, no amount of staring at code will save you.
@@ -52,7 +48,7 @@ A 30-second flaky loop is barely better than no loop; a 2-second deterministic o
 
 ### Non-deterministic bugs
 
-For suspected order or concurrency flakes in leases or steering, start with [pnpm test:flake 731](../../../docs/design/implementation.md#testing). Keep the seed, attempts file and original status. For other cases, vary order and worker count separately against a fixed baseline before adding stress.
+The goal is not a clean repro but a **higher reproduction rate**. Loop the trigger 100×, parallelise, add stress, narrow timing windows, inject sleeps. A 50%-flake bug is debuggable; 1% is not, so keep raising the rate until it's debuggable.
 
 ### When you genuinely cannot build a loop
 

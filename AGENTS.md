@@ -97,6 +97,8 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 
 ## Agent skills
 
+Before using `/grill-with-docs`, `/to-spec`, `/to-tickets`, `/implement`, `/implement-spec`, `/diagnosing-bugs`, `/code-review` or `/pr`, follow [Development checks](docs/agents/development.md). These repository rules override conflicting steps in both the copied skills and the Claude Code plugin. Pass them to anyone doing a step on your behalf.
+
 ### Issue tracker
 
 Issues and specs are GitHub issues of this repository. See `docs/agents/issue-tracker.md`.
