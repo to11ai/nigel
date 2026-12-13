@@ -1,7 +1,7 @@
 import { Effect } from 'effect'
 import { Admission } from '../runs/admission.ts'
 import { outstandingExecutions } from '../runs/executions.ts'
-import { inspectExecution } from '../runs/recovery.ts'
+import { inspectExecution, inspectionDelay } from '../runs/recovery.ts'
 import { defaults } from '../store/defaults.ts'
 
 /** Read-only provider checks run outside the task lock. Only complete coverage
@@ -39,6 +39,10 @@ export const reinspectExecution = Effect.fnUntraced(function* (
   })
   const first = yield* check
   if (!('retryAfterMs' in first) || !first.retryAfterMs) return first
-  yield* Effect.sleep(first.retryAfterMs)
+  let delay = first.retryAfterMs
+  while (delay > 0) {
+    yield* Effect.sleep(delay)
+    delay = yield* inspectionDelay(execution)
+  }
   return yield* check
 })

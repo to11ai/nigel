@@ -22,6 +22,7 @@ import { pauseAttempt } from '../../src/runs/pause.ts'
 import {
   acceptExecutionRisk,
   inspectExecution,
+  inspectionDelay,
 } from '../../src/runs/recovery.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
@@ -537,6 +538,7 @@ describe('a zero character in text that enters the engine', () => {
             )
           }
           const noRun = [
+            ['inspection delay', inspectionDelay(of)],
             ['inspect', inspectExecution({ ...of, evidence: 'unknown' })],
             [
               'accept risk',

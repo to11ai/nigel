@@ -82,6 +82,26 @@ const release = (
     [run, attempt],
   )
 
+const remaining = (firstAt: number, at: DateTime.Utc) =>
+  firstAt + defaults.local.killDelayMs - DateTime.toEpochMillis(at)
+
+/** A process timer can wake before the database reaches the retry time. */
+export const inspectionDelay = runnerInput(
+  Schema.Struct(execution),
+  ({ run, attempt }) =>
+    Effect.gen(function* () {
+      const task = yield* taskOfRun(run)
+      return yield* withTask(task, (context) =>
+        Effect.gen(function* () {
+          const last = (yield* pending(context, run, attempt))?.last
+          return last?.payload.outcome === 'retry'
+            ? remaining(last.firstAt, context.at)
+            : 0
+        }),
+      )
+    }),
+)
+
 /** The controller supplies provider evidence, never a report of the old attempt. */
 export const inspectExecution = runnerInput(
   Schema.Struct({ ...execution, evidence: ExecutionEvidence }),
@@ -119,11 +139,10 @@ export const inspectExecution = runnerInput(
             last.payload.evidence === observation
           )
             return { cursor: last.cursor }
-          const delay = defaults.local.killDelayMs
           const retryAfterMs = !last
-            ? delay
+            ? defaults.local.killDelayMs
             : last.payload.outcome === 'retry'
-              ? last.firstAt + delay - DateTime.toEpochMillis(context.at)
+              ? remaining(last.firstAt, context.at)
               : 0
           // Keep a newly occupied group without restarting the grace period.
           if (

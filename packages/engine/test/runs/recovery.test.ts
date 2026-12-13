@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { DateTime, Deferred, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import { cancelTask } from '../../src/engine/move.ts'
 import { reinspectExecution } from '../../src/runner/recovery.ts'
@@ -13,6 +13,7 @@ import {
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { claimOf, createProjectAndTask, eventsOf } from '../helpers/engine.ts'
 import { claim } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -227,6 +228,44 @@ it.effect.each(['proof', 'person'] as const)(
           (yield* Effect.flip(giveBack({ ...first, activeMs: 1 })))._tag,
           'AttemptRefusedError',
         )
+      }),
+    ),
+)
+
+it.effect(
+  'an early wake waits for the database deadline before the one retry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const first = yield* lost
+        let reads = 0
+        const probes: number[] = []
+        let databaseMs = 0
+        const worker = yield* Effect.forkChild(
+          reinspectExecution(
+            first,
+            Effect.sync(() => {
+              probes.push(databaseMs)
+              return { groups: 'unknown', coverage: 'group_only' } as const
+            }),
+          ).pipe(
+            Effect.provideService(TransactionClock, {
+              time: () =>
+                Effect.sync(() => {
+                  reads++
+                  databaseMs = reads === 1 ? 0 : reads === 2 ? 4999 : 5000
+                  return DateTime.makeUnsafe(databaseMs)
+                }),
+            }),
+          ),
+        )
+        for (let step = 0; step < 200 && !worker.pollUnsafe(); step++) {
+          yield* TestClock.withLive(Effect.sleep(5))
+          yield* TestClock.adjust(5000)
+        }
+        assert.isDefined((yield* Fiber.join(worker)).cursor)
+        assert.deepStrictEqual(probes, [0, 5000])
+        assert.isUndefined(yield* claim())
       }),
     ),
 )
