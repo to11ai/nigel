@@ -254,6 +254,13 @@ test('list block comments stop at their item and keep visible tails', () => {
       '/pr: declare Part of #10',
     ])
     input.pr.body = body(
+      `\n${prefix}Show \`literal\n${indent}<!-- note \`\n${indent}${refs}\n${indent}- sample\n${indent}-->`,
+    )
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+    input.pr.body = body(
       `\n${prefix}Show \`a literal\n${indent}<!--\n${indent}end\` here.\n${indent}${refs}\n${indent}~~~\n${indent}-->\n${indent}~~~`,
     )
     check(input, 0)

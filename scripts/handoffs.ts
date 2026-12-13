@@ -106,10 +106,11 @@ function continuationLine(raw: string, itemIndent: number) {
 
 function listPrefix(
   raw: string,
+  itemIndent: number,
   paragraph: boolean,
   list: RegExpExecArray | null,
 ) {
-  if (thematicBreak.test(raw)) return null
+  if (itemIndent || thematicBreak.test(raw)) return null
   const item = orderedItem.exec(raw)
   if (!item) return bulletItem.exec(raw)
   if (!paragraph || item[1] === '1') return item
@@ -135,7 +136,7 @@ function completeComments(lines: string[]) {
       open = ''
       line = raw
     }
-    const prefix = open ? null : listPrefix(raw, paragraph, list)
+    const prefix = open ? null : listPrefix(raw, itemIndent, paragraph, list)
     if (prefix) {
       list = prefix
       itemStart = index
@@ -273,7 +274,7 @@ function sections(body: string | null) {
     }
     // Only a comment outside a matched span can survive a paragraph break.
     const separator = !raw.trim() || thematicBreak.test(raw)
-    const prefix = listPrefix(raw, !!paragraph.length, list)
+    const prefix = listPrefix(raw, itemIndent, !!paragraph.length, list)
     if (prefix) flush()
     if (prefix && !blockComment) {
       itemIndent = columns(prefix[0])
