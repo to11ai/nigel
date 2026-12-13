@@ -17,6 +17,7 @@ function assertIssueNumber(n: number) {
 }
 
 const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
+const commentStart = /^ {0,3}<!--/
 const quote = /^ {0,3}>/
 const indented = /^(?: {4}| {0,3}\t)/
 const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
@@ -50,7 +51,7 @@ function inline(lines: string[]) {
   for (const raw of lines) {
     const base = offset
     offset += raw.length + 1
-    if (blockComment || (!ticks && /^ {0,3}<!--/.test(raw))) {
+    if (blockComment || (!ticks && commentStart.test(raw))) {
       blockComment = !raw.includes('-->')
       continuation = false
       comment = false
@@ -90,6 +91,23 @@ function closesFence(line: string, fence: string) {
   return marker?.startsWith(fence) && line.trim() === marker
 }
 
+// A complete comment ends the paragraph before backticks are paired. A lone
+// marker can still be literal code, so don't borrow a closer from an example.
+function commentEnd(lines: string[], start: number) {
+  let fence = ''
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i] ?? ''
+    if (fence) {
+      if (closesFence(line, fence)) fence = ''
+      continue
+    }
+    if (i !== start && commentStart.test(line)) break
+    fence = fenceStart.exec(line)?.[1] ?? ''
+    if (!fence && !quote.test(line) && line.includes('-->')) return i
+  }
+  return -1
+}
+
 // Decide block boundaries on the source before reading inline comments and code.
 function sections(body: string | null) {
   const result = new Map<string, string>()
@@ -108,7 +126,10 @@ function sections(body: string | null) {
     result.set(section, `${result.get(section) ?? ''}${content.text}\n`)
     paragraph.length = 0
   }
-  for (const raw of body.split(/\r?\n/)) {
+  const lines = body.split(/\r?\n/)
+  let skipThrough = -1
+  for (const [i, raw] of lines.entries()) {
+    if (i <= skipThrough) continue
     if (!quote.test(raw)) quotedBlock = ''
     const marker = fenceStart.exec(raw)?.[1]
     if (fence) {
@@ -122,8 +143,15 @@ function sections(body: string | null) {
     const separator = !raw.trim() || thematicBreak.test(raw)
     if (marker || headingStart.test(raw) || listItem || separator) flush()
     if (quote.test(raw) && paragraph.length) flush()
-    if (blockComment || (!paragraph.length && /^ {0,3}<!--/.test(raw))) {
-      quoted = false
+    if (!blockComment && commentStart.test(raw)) {
+      skipThrough = commentEnd(lines, i)
+      if (skipThrough >= i) {
+        flush()
+        continue
+      }
+    }
+    if (blockComment || (!paragraph.length && commentStart.test(raw))) {
+      flush()
       blockComment = !raw.includes('-->')
     } else if (marker) {
       fence = marker
@@ -142,7 +170,7 @@ function sections(body: string | null) {
             : closesFence(content, quotedBlock)
         )
           quotedBlock = ''
-      } else if (/^ {0,3}<!--/.test(content)) {
+      } else if (commentStart.test(content)) {
         if (!content.includes('-->')) quotedBlock = '<!--'
       } else {
         quotedBlock = fenceStart.exec(content)?.[1] ?? ''

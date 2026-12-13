@@ -376,6 +376,44 @@ test('escaped backticks are literal but paired backslashes still allow code exam
   }
 })
 
+test('a complete block comment cannot close a span around real references', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  for (const note of ['<!-- note ` -->', '   <!-- note -->\nMore ` text']) {
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `Show \`a literal\n${refs}\n${note}`,
+    )
+    assert.equal(check(input, 0).semanticReview, 'required')
+  }
+})
+
+test('a backtick inside a block comment cannot expose its references', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  input.pr.body = input.pr.body.replace(
+    refs,
+    `Show \`a literal\n<!-- note \`\n${refs}\n-->`,
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+  input.pr.body = sample().pr.body.replace(
+    refs,
+    `Show \`a literal\n<!--\nend\` here.\n${refs}\n~~~\n-->\n~~~`,
+  )
+  assert.equal(check(input, 0).semanticReview, 'required')
+  input.pr.body = sample().pr.body.replace(
+    refs,
+    `Overview\n<!--\n~~~\n-->\n~~~\n${refs}\n-->`,
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+})
+
 test('the whole paragraph determines whether a line starts a block comment', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
