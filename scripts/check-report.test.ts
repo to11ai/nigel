@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -141,6 +142,49 @@ test('a passing subset cannot silently drop a required task', (t) => {
 })
 
 const failure = `console.log('start' + '.'.repeat(5000)); console.log('api.ts(1,3): error TS2322: wrong type'); process.exitCode=1`
+
+test('an unavailable classifier is an infrastructure fault after checks', (t) => {
+  const { cwd, env, commit, revision } = checkout(t)
+  const head = commit('lint.js', failure)
+  for (const name of ['check-integration.ts', 'check-report.ts'])
+    copyFileSync(join('scripts', name), join(cwd, name))
+  const result = spawnSync(
+    process.execPath,
+    ['check-integration.ts', revision, head, '--json'],
+    { cwd, env, encoding: 'utf8' },
+  )
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'infrastructure_error')
+  assert.match(row.detail, /classify\.ts/)
+  assert.equal(row.retryable, false)
+  assert.equal(row.reports.head.status, 'failed')
+  assert.equal(row.reports.base.status, 'passed')
+})
+
+test('integration keeps locale overrides but drops unrelated environment variables', (t) => {
+  const { cwd, env, commit, check } = proposal(t)
+  env.LANG = 'en_US.UTF-8'
+  env.LC_ALL = 'fr_FR.UTF-8'
+  env.LC_TIME = 'de_DE.UTF-8'
+  env.LC_UNRELATED = 'unrelated'
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.check = `node locale.js && ${manifest.scripts.check}`
+  commit('package.json', JSON.stringify(manifest))
+  const base = commit(
+    'locale.js',
+    `console.log('locale', process.env.LC_ALL, process.env.LC_TIME, process.env.LC_UNRELATED)`,
+  )
+  const head = commit('other', 'change')
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 0, result.stdout)
+  const row = JSON.parse(result.stdout)
+  for (const report of [row.reports.head, row.reports.base])
+    assert.match(
+      readFileSync(join(cwd, report.evidence), 'utf8'),
+      /locale fr_FR\.UTF-8 de_DE\.UTF-8 undefined/,
+    )
+})
 
 test('a regression keeps the failed output and the same failure on base still blocks', (t) => {
   const { cwd, revision, commit, check } = proposal(t)

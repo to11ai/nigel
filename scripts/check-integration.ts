@@ -61,6 +61,20 @@ for (const key of [
   'TMPDIR',
   'PNPM_HOME',
   'LANG',
+  'LANGUAGE',
+  'LC_ALL',
+  'LC_ADDRESS',
+  'LC_COLLATE',
+  'LC_CTYPE',
+  'LC_IDENTIFICATION',
+  'LC_MEASUREMENT',
+  'LC_MESSAGES',
+  'LC_MONETARY',
+  'LC_NAME',
+  'LC_NUMERIC',
+  'LC_PAPER',
+  'LC_TELEPHONE',
+  'LC_TIME',
   'TZ',
 ])
   env[key] = process.env[key]
@@ -192,7 +206,10 @@ function compare(initial: string, other?: string) {
     ],
     { cwd: root, env, encoding: 'utf8' },
   )
-  if (run.status !== 1 || !run.stdout) return 'inconclusive'
+  if (run.error) throw run.error
+  if (run.signal) return 'inconclusive'
+  if (run.status !== 1 || !run.stdout.trim())
+    throw Error(run.stderr || 'Missing classifier result')
   return JSON.parse(run.stdout).classification as string
 }
 
