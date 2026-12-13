@@ -903,9 +903,8 @@ export const promptParts = Effect.fnUntraced(function* (
   }>,
   selected: ReadonlySet<string>,
   limits: PromptLimits = promptLimits,
-  producers?: ReadonlyArray<string>,
+  reads?: ReadonlySet<string>,
 ) {
-  const reads = producers === undefined ? undefined : new Set(producers)
   const readsStage = (name: string) => reads === undefined || reads.has(name)
   const removed = state.emptied
     .filter(isDecidable)

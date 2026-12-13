@@ -139,13 +139,11 @@ export const buildSpec = Effect.fnUntraced(function* (
   const { definition } = snapshot
   const state = yield* readState(tx, task.id)
   const texts = yield* textTrust(tx, task.id)
-  const entries = yield* filesOf(tx, task.id)
-  const files = entries.flatMap(({ file, event, stage, trust }) =>
-    file === undefined ? [] : [{ file, event, stage, trust }],
-  )
+  const current = yield* filesOf(tx, task.id)
   // Why check at claim: an event already in the thread may have bypassed
   // the tool that checks paths. Neither the prompt nor the runner can use it.
-  for (const { file, event } of files) {
+  for (const { file, event } of current) {
+    if (file === undefined) continue
     const fault = pathFault(file.path)
     if (fault !== undefined) {
       return yield* Effect.die(
@@ -153,6 +151,15 @@ export const buildSpec = Effect.fnUntraced(function* (
       )
     }
   }
+  const producers =
+    stage.kind === 'agent' && reads !== undefined ? new Set(reads) : undefined
+  const entries =
+    producers === undefined
+      ? current
+      : current.filter((entry) => producers.has(entry.stage))
+  const files = entries.flatMap(({ file, event, stage, trust }) =>
+    file === undefined ? [] : [{ file, event, stage, trust }],
+  )
   const inputs = selectInputs(
     run.stage,
     stage.files,
@@ -222,7 +229,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         entries,
         selected,
         limits,
-        reads,
+        producers,
       ),
       limits,
     )

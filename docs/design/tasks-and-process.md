@@ -159,7 +159,9 @@ Clients, boards and later milestones read what 0.1 writes. What an event holds i
 
 **Selecting producers at claim (internal in 0.1).** Definitions still refuse `reads`. Without a selection the prompt follows the ordinary rules in this section. With one, the engine considers only the named stages for earlier results, failed command output and the work they recorded in the thread. An empty selection names none. A draft can reach an editor without the research that the writer read. The engine applies the selection before it counts updates, checks for removed results or shortens the prompt. A skipped or missing result adds nothing. A selected removal follows the ordinary rules. A replaced memory stays replaced even if its replacement is hidden.
 
-Only claim tests can supply a selection. It does not restrict the file list in `# Files`, workspace files, `with` values or task tools. **Why internal.** A restricted prompt alone cannot keep a producer's work from an agent.
+For an agent, the claim first resolves file replacements across the task. It then keeps only the selected producers for `# Files` and the [file catalogue and handoff](runs-and-sandboxes.md#runs-runners-and-workspaces). A hidden replacement brings no older version back. A hidden removal leaves no notice. The stage's `files` selectors match only visible paths. A required selector with no visible match stops the stage as missing. An optional one adds nothing.
+
+Only claim tests can supply a selection. It does not yet restrict `with` values or all task tool replies. **Why internal.** Either route can still give an agent a hidden producer's work.
 
 On a resume, `# Earlier attempts` still reports open tool calls of the current entry, even with an empty selection. It takes nothing from another entry. The selection still applies to updates, memories, questions with their answers and follow-ups from the current entry.
 
