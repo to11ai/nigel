@@ -44,6 +44,7 @@ export type Step =
       readonly type: 'idle'
       readonly background: ReadonlyArray<string>
       readonly after?: Duration.Input
+      readonly repeat?: boolean
     }
   | { readonly type: 'wait'; readonly duration: Duration.Input }
   | { readonly type: 'hang'; readonly background?: ReadonlyArray<string> }
@@ -191,12 +192,17 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
 
       let emitted = false
       let unprompted = false
+      let idle = true
       function emit(event: HarnessEvent) {
         if (event.type === 'turn_end' && unprompted)
           event = { ...event, unprompted: true }
+        Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
+        if (event.type === 'turn_end') {
+          if (idle) return
+          idle = true
+        }
         emitted = true
         Queue.offerUnsafe(events, event)
-        Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
       }
 
       const wait = (duration: Duration.Input) =>
@@ -211,6 +217,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         | undefined
       const play = Effect.fn('fake.play')(
         function* (next: Work): Effect.fn.Return<TurnEnd, HarnessError> {
+          idle = false
           let steps: Step[]
           if ('steps' in next) steps = next.steps
           else {
@@ -231,7 +238,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               case 'wait':
                 yield* wait(step.duration)
                 break
-              case 'idle':
+              case 'idle': {
                 if (step.after !== undefined) {
                   yield* Effect.forkIn(
                     Effect.andThen(
@@ -241,11 +248,14 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                     scope,
                   )
                 }
-                return {
+                const end: TurnEnd = {
                   type: 'turn_end',
                   reason: 'end',
                   background: step.background,
                 }
+                if (step.repeat) emit({ ...end, delivered: keys.length })
+                return end
+              }
               case 'hang':
                 survivors = step.background ?? []
                 return yield* Effect.never
