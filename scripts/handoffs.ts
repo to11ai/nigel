@@ -22,6 +22,7 @@ const quote = /^ {0,3}>/
 const indented = /^(?: {4}| {0,3}\t)/
 const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
 const orderedItem = /^ {0,3}(\d{1,9})([.)])\s+(?=\S)/
+const bulletItem = /^ {0,3}[-+*]\s+(?=\S)/
 const thematicBreak =
   /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
 
@@ -95,19 +96,44 @@ function closesFence(line: string, fence: string) {
   return marker?.startsWith(fence) && line.trim() === marker
 }
 
+function continuationLine(raw: string, itemIndent: number) {
+  const indent = raw.search(/\S/)
+  if (!itemIndent || indent < 0) return raw
+  const relative = columns(raw.slice(0, indent)) - itemIndent
+  if (relative < 0) return undefined
+  return relative <= 3 ? raw.slice(indent) : raw
+}
+
 // Each closing fence saves the state of the lines after it for every width
 // it can close. Reading backwards lets all comment starts share one scan.
 function completeComments(lines: string[]) {
   const complete = new Set<number>()
+  let itemIndent = 0
+  let itemStart = -1
+  const markers = lines.map((raw, index) => {
+    let line = continuationLine(raw, itemIndent)
+    if (line === undefined) itemIndent = 0
+    if (!itemIndent && !thematicBreak.test(raw)) {
+      const prefix = bulletItem.exec(raw) ?? orderedItem.exec(raw)
+      if (prefix) {
+        itemStart = index
+        itemIndent = columns(prefix[0])
+        line = raw.slice(prefix[0].length)
+      }
+    }
+    const marker = fenceStart.exec(line ?? raw)?.[1]
+    return marker && { marker, item: itemIndent ? itemStart : -1 }
+  })
   type Suffix = { paired: boolean; closer: boolean }
-  const ticks: Suffix[] = []
-  const tildes: Suffix[] = []
+  type End = { item: number; suffix: Suffix }
+  const ticks: End[] = []
+  const tildes: End[] = []
   let suffix: Suffix = { paired: true, closer: false }
   let anyCloser = false
   let preferBlock = false
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i] ?? ''
-    const marker = fenceStart.exec(line)?.[1]
+    const fence = markers[i]
     if (line.includes('-->')) {
       // A sole terminator in an example stays literal only if treating it
       // as a comment end would leave a fence unmatched.
@@ -117,14 +143,18 @@ function completeComments(lines: string[]) {
         line.indexOf('-->') !== line.lastIndexOf('-->')
       anyCloser = true
       suffix = { paired: suffix.paired, closer: true }
-    } else if (marker) {
+    } else if (fence) {
+      const { marker, item } = fence
       const ends = marker.startsWith('`') ? ticks : tildes
       const after = ends[marker.length]
       if (line.trim() === marker) {
         for (let width = 3; width <= marker.length; width++)
-          ends[width] = suffix
+          ends[width] = { item, suffix }
       }
-      suffix = after ?? { paired: false, closer: anyCloser }
+      suffix =
+        after?.item === item
+          ? after.suffix
+          : { paired: false, closer: anyCloser }
     }
     if ((preferBlock || suffix.closer) && commentStart.test(line))
       complete.add(i)
@@ -177,13 +207,11 @@ function sections(body: string | null) {
   for (const [i, raw] of lines.entries()) {
     if (!quote.test(raw)) quotedBlock = ''
     const indent = raw.search(/\S/)
-    let fenceLine = raw
-    if (itemIndent && indent >= 0) {
-      const relative = columns(raw.slice(0, indent)) - itemIndent
-      if (relative < 0) {
-        itemIndent = 0
-        fence = ''
-      } else if (relative <= 3) fenceLine = raw.slice(indent)
+    let fenceLine = continuationLine(raw, itemIndent)
+    if (fenceLine === undefined) {
+      itemIndent = 0
+      fence = ''
+      fenceLine = raw
     }
     if (fence) {
       if (closesFence(fenceLine, fence)) fence = ''
@@ -192,7 +220,8 @@ function sections(body: string | null) {
     }
     // Only a comment outside a matched span can survive a paragraph break.
     const item = orderedItem.exec(raw)
-    const bullet = /^ {0,3}[-+*]\s+(?=\S)/.exec(raw)
+    const separator = !raw.trim() || thematicBreak.test(raw)
+    const bullet = separator ? null : bulletItem.exec(raw)
     const listItem =
       bullet ||
       item?.[1] === '1' ||
@@ -203,7 +232,6 @@ function sections(body: string | null) {
       fenceLine = raw.slice(prefix[0].length)
     }
     const marker = fenceStart.exec(fenceLine)?.[1]
-    const separator = !raw.trim() || thematicBreak.test(raw)
     if (marker || headingStart.test(raw) || listItem || separator) flush()
     if (quote.test(raw) && paragraph.length) flush()
     if (comments.has(i)) flush()

@@ -269,6 +269,19 @@ test('list fences hide declarations and evidence until the fence or item ends', 
   check(input, 0)
 })
 
+test('a thematic break cannot start a list before an ordinary fence', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  input.pr.body = input.pr.body.replace(
+    refs,
+    `Overview\n- - -\n  ~~~\n${refs}\n  ~~~`,
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+})
+
 test('a quoted fence ends at the quote boundary or its matching delimiter', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
@@ -641,6 +654,20 @@ test('independent fence pairs after the terminator favor the complete comment', 
       `${start}\n${fence}\n-->\n${refs}\n${example}`,
     )
     assert.equal(check(input, 0).semanticReview, 'required')
+  }
+})
+
+test('a sole comment terminator in a list example stays literal', () => {
+  const refs = 'Closes #12. Part of #10.'
+  for (const fence of ['~~~', '```']) {
+    for (const start of ['- ', '1. Example\n    ']) {
+      const input = sample()
+      input.pr.body = input.pr.body.replace(
+        refs,
+        `Show \`a literal\n<!--\nend\` here.\n${refs}\n${start}${fence}\n    -->\n    ${fence}`,
+      )
+      assert.equal(check(input, 0).semanticReview, 'required')
+    }
   }
 })
 
