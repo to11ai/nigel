@@ -23,14 +23,14 @@ const revision = {
   tree: 'd'.repeat(40),
 }
 
+const evidence = {
+  revision,
+  dependencies: 'passed',
+  checks: 'passed',
+  confirmations: 'passed',
+  reviews: 'passed',
+} as const
 test('a complete decision never transfers merge authority to the caller', () => {
-  const evidence = {
-    revision,
-    dependencies: 'passed',
-    checks: 'passed',
-    confirmations: 'passed',
-    reviews: 'passed',
-  } as const
   const current = { revision, reasons: [], authority: 'denied' } as const
   assert.equal(decide(current, evidence).status, 'eligible')
   assert.equal(decide(current, evidence).authority, 'denied')
@@ -149,13 +149,7 @@ test('clean GitHub observations alone cannot establish integration, confirmation
     {
       ...page(),
       authority: 'allowed',
-      evidence: {
-        checks: 'passed',
-        dependencies: 'passed',
-        confirmations: 'passed',
-        reviews: 'passed',
-        revision,
-      },
+      evidence,
     },
     '--json',
   )
@@ -170,6 +164,7 @@ test('clean GitHub observations alone cannot establish integration, confirmation
   for (const value of Object.values(revision)) assert.ok(human.includes(value))
   const rejected = JSON.parse(replay({ errors: [{}] }, '--json').stdout)
   assert.equal(rejected.reasons[0].status, 'unknown')
+  assert.match(rejected.reasons[0].url, /merge-eligibility/)
   for (const key of ['baseRefOid', 'headRefOid']) {
     assert.match(
       replay(page({ [key]: 'e'.repeat(40) })).stdout,
@@ -221,7 +216,7 @@ test('a resolved conversation and another reviewer cannot lift a change request'
     /blocked: .*unresolved.*discussion_r1/i,
   )
   assert.match(
-    replay(page({ reviewRequests: connection({}) })).stdout,
+    replay(page({ reviewDecision: 'REVIEW_REQUIRED' })).stdout,
     /blocked: .*requested review/i,
   )
 })
@@ -281,13 +276,6 @@ printf '%s' "$PAGE"
   assert.doesNotMatch(calls, /mutation|\napi\n/i)
 
   const file = `${dir}/evidence.json`
-  const evidence = {
-    revision,
-    checks: 'passed',
-    dependencies: 'passed',
-    reviews: 'passed',
-    confirmations: 'passed',
-  }
   function supply(value: unknown) {
     const bytes = JSON.stringify(value)
     writeFileSync(file, bytes)
@@ -310,6 +298,42 @@ printf '%s' "$PAGE"
   assert.equal(live(clean).authority, 'unknown')
   assert.equal(live(clean, '').status, 'unknown')
   assert.equal(live(clean, '0'.repeat(64)).status, 'unknown')
+  assert.equal(
+    live(page({ isDraft: true, reviews: connection(null) })).status,
+    'blocked',
+  )
+  assert.equal(
+    live(page({ reviewRequests: connection({}) })).status,
+    'eligible',
+  )
+  const objection = {
+    state: 'CHANGES_REQUESTED',
+    url,
+    author: { id: 'alice' },
+    submittedAt: '2026-12-12T10:00:00Z',
+  }
+  const approval = {
+    ...objection,
+    state: 'APPROVED',
+    commit: { oid: revision.head },
+    submittedAt: '2026-12-12T11:00:00Z',
+    url: `${url}#approval`,
+  }
+  assert.equal(
+    live(page({ reviews: connection(objection, approval) })).status,
+    'eligible',
+  )
+  for (const change of [
+    { author: { id: 'agent' } },
+    { submittedAt: objection.submittedAt },
+    { commit: { oid: revision.base } },
+  ]) {
+    assert.equal(
+      live(page({ reviews: connection(objection, { ...approval, ...change }) }))
+        .status,
+      'blocked',
+    )
+  }
   for (const overrides of [
     { updatedAt: '2026-12-14T00:00:00Z' },
     { isDraft: undefined },

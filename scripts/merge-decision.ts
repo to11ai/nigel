@@ -1,12 +1,19 @@
-export type Revision = {
-  url: string
-  updatedAt: string
-  branch: string
-  base: string
-  head: string
-  merge: string
-  tree: string
-}
+export const revisionFields = [
+  'url',
+  'updatedAt',
+  'branch',
+  'head',
+  'base',
+  'merge',
+  'tree',
+] as const
+export const requirements = [
+  'checks',
+  'dependencies',
+  'confirmations',
+  'reviews',
+] as const
+type Revision = Record<(typeof revisionFields)[number], string>
 
 export type Reason = {
   status: 'blocked' | 'unknown'
@@ -16,17 +23,14 @@ export type Reason = {
 type Observation = {
   revision: Revision
   reasons: readonly Reason[]
-  authority: 'denied' | 'unknown' | 'allowed'
+  authority: 'denied' | 'unknown'
 }
 
 type Outcome = 'passed' | 'failed' | 'unknown'
-export type Evidence = {
-  revision: Revision
-  dependencies: Outcome
-  checks: Outcome
-  confirmations: Outcome
-  reviews: Outcome
-}
+export type Evidence = { revision: Revision } & Record<
+  (typeof requirements)[number],
+  Outcome
+>
 
 export function decide(
   { revision, reasons: observed, authority }: Observation,
@@ -35,15 +39,7 @@ export function decide(
   const reasons = [...observed]
   const { url } = revision
   let current = true
-  for (const key of [
-    'url',
-    'updatedAt',
-    'branch',
-    'head',
-    'base',
-    'merge',
-    'tree',
-  ] as const) {
+  for (const key of revisionFields) {
     const valid =
       key === 'updatedAt'
         ? /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(revision[key])
@@ -59,12 +55,7 @@ export function decide(
       })
     }
   }
-  for (const key of [
-    'checks',
-    'dependencies',
-    'confirmations',
-    'reviews',
-  ] as const) {
+  for (const key of requirements) {
     const outcome = current ? evidence?.[key] : undefined
     if (outcome !== 'passed')
       reasons.push({

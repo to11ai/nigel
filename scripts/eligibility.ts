@@ -2,7 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { decide, type Evidence, type Reason } from './merge-decision.ts'
+import {
+  decide,
+  type Evidence,
+  type Reason,
+  requirements,
+  revisionFields,
+} from './merge-decision.ts'
 
 const query = `query($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
@@ -21,7 +27,7 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
         } }
       } } } }
       reviewDecision reviewRequests(first:1) { totalCount }
-      reviews(first:100) { totalCount nodes { state url } }
+      reviews(first:100) { totalCount nodes { state url submittedAt author { ... on User { id } } commit { oid } } }
       reviewThreads(first:100) { totalCount nodes { isResolved comments(first:1) { nodes { url } } } }
     }
   }
@@ -76,7 +82,13 @@ type Page = {
             }
           }[]
         }
-        reviews: Connection<{ state: string; url: string }>
+        reviews: Connection<{
+          state: string
+          url: string
+          submittedAt: string
+          author: { id?: string } | null
+          commit: Commit | null
+        }>
         reviewThreads: Connection<{
           isResolved: boolean
           comments: { nodes: { url: string }[] }
@@ -89,7 +101,7 @@ type Page = {
 }
 
 function observe(page: Page, number: number) {
-  if (page.errors || !page.data?.repository?.pullRequest)
+  if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
   const repo = page.data.repository
   const pr = repo.pullRequest
@@ -117,13 +129,20 @@ function observe(page: Page, number: number) {
     reasons.push({ status: 'blocked', reason, url: link })
   }
   function read<T>(name: string, connection: Connection<T> | undefined) {
+    const nodes = Array.isArray(connection?.nodes)
+      ? connection.nodes.filter(
+          (node) => node !== null && typeof node === 'object',
+        )
+      : []
     if (
       !Array.isArray(connection?.nodes) ||
-      connection.nodes.length !== connection.totalCount
+      nodes.length !== connection.nodes.length ||
+      nodes.length !== connection.totalCount
     )
       unknown(`Incomplete ${name}`)
-    return connection?.nodes ?? []
+    return nodes
   }
+  if (page.errors) unknown('Partial GitHub response')
   const parents = read('merge parents', merge?.parents)
   if (
     parents.length !== 2 ||
@@ -182,15 +201,12 @@ function observe(page: Page, number: number) {
         block(`Required check ${name}: ${state ?? 'pending'}`, `${url}/checks`)
     }
   }
-  if (
-    pr.reviewRequests?.totalCount > 0 ||
-    pr.reviewDecision === 'REVIEW_REQUIRED'
-  )
+  if (pr.reviewDecision === 'REVIEW_REQUIRED')
     block('Requested review outstanding')
   if (pr.reviewDecision === 'CHANGES_REQUESTED') block('Changes requested')
   if (
-    pr.reviewRequests?.totalCount !== 0 &&
-    !(pr.reviewRequests?.totalCount > 0)
+    !Number.isSafeInteger(pr.reviewRequests?.totalCount) ||
+    pr.reviewRequests.totalCount < 0
   )
     unknown('Missing review request count')
   if (
@@ -200,10 +216,21 @@ function observe(page: Page, number: number) {
     )
   )
     unknown('Missing review decision')
-  for (const review of read('reviews', pr.reviews)) {
-    if (review.state === 'CHANGES_REQUESTED')
-      block('Reviewer objection needs withdrawal by its author', review.url)
-    else if (review.state === 'DISMISSED')
+  const reviews = read('reviews', pr.reviews)
+  for (const review of reviews) {
+    if (review.state === 'CHANGES_REQUESTED') {
+      const withdrawn =
+        review.author?.id &&
+        reviews.some(
+          (later) =>
+            later.state === 'APPROVED' &&
+            later.author?.id === review.author?.id &&
+            later.commit?.oid === revision.head &&
+            Date.parse(later.submittedAt) > Date.parse(review.submittedAt),
+        )
+      if (!withdrawn)
+        block('Reviewer objection needs withdrawal by its author', review.url)
+    } else if (review.state === 'DISMISSED')
       unknown('Dismissal does not establish withdrawal')
     else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
       unknown('Incomplete review')
@@ -219,7 +246,12 @@ function observe(page: Page, number: number) {
   )
     ? 'denied'
     : 'unknown'
-  return { revision, reasons, authority }
+  return {
+    revision,
+    reasons,
+    authority,
+    reviewRequests: pr.reviewRequests?.totalCount,
+  }
 }
 
 function supplement(
@@ -234,10 +266,12 @@ function supplement(
   // Why: JSON.parse silently keeps only the last of two contradictory fields.
   if (JSON.stringify(data) !== text) return
   if (
-    Object.keys(data).sort().join(' ') !==
-      'checks confirmations dependencies reviews revision' ||
-    Object.keys(data.revision).sort().join(' ') !==
-      'base branch head merge tree updatedAt url'
+    Object.keys(data).length !== requirements.length + 1 ||
+    !requirements.every((key) =>
+      ['passed', 'failed', 'unknown'].includes(data[key]),
+    ) ||
+    Object.keys(data.revision).length !== revisionFields.length ||
+    !revisionFields.every((key) => typeof data.revision[key] === 'string')
   )
     return
   return data
@@ -248,6 +282,8 @@ function line(text: string) {
 }
 
 const json = process.argv.includes('--json')
+let reason =
+  'Usage: pnpm eligibility <PR> [--replay] [--json] [--evidence <file> --trusted-sha256 <digest>]'
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -261,6 +297,9 @@ try {
   const number = Number(positionals[0])
   if (positionals.length !== 1 || !Number.isSafeInteger(number) || number < 1)
     throw Error('Invalid PR number')
+  reason = values.replay
+    ? 'Cannot read replay input'
+    : 'GitHub query failed. Check gh access and the PR number.'
   const raw = values.replay
     ? readFileSync(0, 'utf8')
     : execFileSync(
@@ -279,6 +318,7 @@ try {
         ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
       )
+  reason = 'Malformed or incomplete GitHub response for the requested PR'
   const observation = observe(JSON.parse(raw), number)
   let evidence: Evidence | undefined
   if (values.evidence && !values.replay) {
@@ -295,11 +335,16 @@ try {
       })
   }
   const result = decide(observation, evidence)
-  if (json) console.log(JSON.stringify(result))
+  if (json)
+    console.log(
+      JSON.stringify({ ...result, reviewRequests: observation.reviewRequests }),
+    )
   else {
     const { url, branch, base, head, merge, tree } = result.revision
     line(`${result.status}: ${url}; merge authority: ${result.authority}`)
     line(`PR updated ${result.revision.updatedAt}`)
+    if (observation.reviewRequests)
+      line(`Open review invitations: ${observation.reviewRequests}`)
     line(`Base ${branch} ${base}; head ${head}`)
     line(`Merge ${merge || 'unknown'}; tree ${tree || 'unknown'}`)
     for (const { status, reason, url } of result.reasons)
@@ -307,16 +352,16 @@ try {
   }
   if (result.status !== 'eligible') process.exitCode = 1
 } catch {
-  const reason =
-    'Incomplete GitHub observation. Check access and usage: pnpm eligibility <PR> [--replay] [--json]'
+  const url =
+    'https://github.com/to11ai/nigel/blob/main/docs/agents/issue-tracker.md#merge-eligibility'
   console.log(
     json
       ? JSON.stringify({
           status: 'unknown',
           authority: 'unknown',
-          reasons: [{ status: 'unknown', reason }],
+          reasons: [{ status: 'unknown', reason, url }],
         })
-      : `unknown: ${reason}`,
+      : `unknown: ${reason} | ${url}`,
   )
   process.exitCode = 1
 }
