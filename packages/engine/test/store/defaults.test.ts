@@ -181,6 +181,9 @@ test('the events that a runner appends are limited as the table of default numbe
 })
 
 test('the runner uses the places and intervals of the table', () => {
+  expect(defaultOf('Notice when active work delays a comment')).toBe(
+    `${defaults.runner.commentNoticeMs / 1000} s`,
+  )
   expect(
     defaultOf('A runner that stops waits for the running command of an action'),
   ).toBe(`${defaults.runner.actionStopMs / 1000} s`)
@@ -228,6 +231,9 @@ test('the runner uses the places and intervals of the table', () => {
       'Wait for harness startup including its connection to the engine tool server',
     ),
   ).toBe(`${startMs / 60000} min`)
+  expect(
+    defaultOf('Turn starts the runner holds per session until it sees idle'),
+  ).toContain(`${defaults.runner.timedTurns}.`)
   expect(defaultOf('Wait for the first event after the first send')).toBe(
     `${firstEventMs / 60000} min`,
   )

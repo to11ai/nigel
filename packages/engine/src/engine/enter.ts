@@ -138,6 +138,7 @@ export const endLiveRuns = Effect.fnUntraced(function* (
   )
   for (const run of runs) {
     const claimed = run.state !== 'queued' && run.state !== 'paused'
+    if (claimed) context.endExecution()
     const spent = claimed ? Number(run.reported_ms) : 0
     yield* tx.query(
       `update runs set state = 'cancelled', reason = $2, over = $3, result = null,

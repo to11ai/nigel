@@ -83,6 +83,7 @@ describe('applying a definition', () => {
           files: 'none',
           shell: false,
           web: 'none',
+          enforcement: 'report',
           delegation: 'off',
         }
         for (const choices of [
@@ -90,6 +91,7 @@ describe('applying a definition', () => {
           { files: 'read' },
           { shell: true },
           { web: 'search' },
+          { enforcement: 'report' },
           { delegation: 'auto' },
           { files: 'write', shell: false, web: 'fetch' },
           { files: 'none', web: 'both', delegation: 'off' },

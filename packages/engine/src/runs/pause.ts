@@ -7,17 +7,14 @@ import { endAtTaskLimit, taskTimeUsedUp } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
 import { readState } from '../engine/state.ts'
 import type { Usage } from '../store/event-types.ts'
-import { Name } from '../store/input.ts'
 import type { TaskContext } from '../store/with-task.ts'
 import { PauseRefusedError, RunnerInputError } from './errors.ts'
+import { AttemptReport, retainExecution } from './executions.ts'
 import { type LockedRun, withAttempt } from './fence.ts'
 import { runnerInput } from './input.ts'
 
 const AttemptPause = Schema.Struct({
-  run: Name.run,
-  attempt: Schema.Number,
-  /** The active time of the attempt in milliseconds. */
-  activeMs: Schema.Number,
+  ...AttemptReport.fields,
   /**
    * Why the runner ends the attempt: its warm period ended, or a claimed
    * run needs its place.
@@ -49,6 +46,7 @@ export const pauseAttempt = runnerInput(AttemptPause, (pause) =>
             message: `the attempt ${pause.attempt} of the run ${run.id} does not wait for answers`,
           })
         }
+        yield* retainExecution(context, pause.run, pause.attempt, pause.pending)
         yield* recordPause(context, {
           run: run.id,
           attempt: pause.attempt,

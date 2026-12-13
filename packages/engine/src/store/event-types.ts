@@ -6,8 +6,27 @@
 
 import { Schema } from 'effect'
 import { DecisionReason } from '../definition/values.ts'
+import { AttemptPolicy } from '../definition/working-tools.ts'
 import { ContentReference } from './content.ts'
 import { Actor, Trust } from './event.ts'
+
+export const detachedRisk =
+  'Detached work may survive outside managed process groups.'
+
+export const ExecutionEvidence = Schema.Literals([
+  'unknown',
+  'occupied',
+  'groups_absent',
+  'verified_stop',
+])
+
+export const Recovery = Schema.Union([
+  Schema.Struct({ policy: Schema.Literal('verified') }),
+  Schema.Struct({
+    policy: Schema.Literal('trusted_local'),
+    risk: Schema.Literal(detachedRisk),
+  }),
+])
 
 // A member of any of the shapes that a payload can take.
 type MemberOf<T> = T extends unknown ? keyof T & string : never
@@ -237,6 +256,11 @@ const sessionCost = Schema.Struct({
  * harness that reports less leaves the rest out.
  */
 export const Usage = Schema.Struct({
+  partial: Schema.optionalKey(
+    Schema.Literal(true).annotate({
+      description: 'The harness reported a gap during this attempt.',
+    }),
+  ),
   context: Schema.optionalKey(
     contextUsage.annotate({ description: 'The newest size of the context.' }),
   ),
@@ -592,6 +616,30 @@ export const eventTypes = {
       }),
     }),
     content: ['reads', 'fault'],
+    endsAttempt: false,
+  }),
+  'execution.inspected': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      scope: Schema.Literal('machine'),
+      evidence: ExecutionEvidence,
+      risk: Schema.Literals(['may_still_act', 'detached_work', 'none']),
+      outcome: Schema.Literals(['retry', 'needs_person', 'verified']),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'execution.risk_accepted': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      scope: Schema.Literal('machine'),
+      inspection: Schema.String,
+      risk: Schema.Literals(['may_still_act', 'detached_work']),
+      note: Schema.String,
+    }),
+    content: ['note'],
     endsAttempt: false,
   }),
   'follow_up.added': eventType({
@@ -1199,6 +1247,7 @@ export const eventTypes = {
               'Whether the harness may delegate in this attempt. Absent on earlier attempts.',
           }),
         ),
+        policy: Schema.optionalKey(AttemptPolicy),
         harness: Schema.Struct({
           type: Schema.String.annotate({
             description: 'The type of the harness.',
@@ -1285,6 +1334,8 @@ export const eventTypes = {
       runner: Schema.String.check(Schema.isMinLength(1)).annotate({
         description: 'The id of the runner that holds the attempt.',
       }),
+      // Attempts from before the controller recorded the policy lack it.
+      recovery: Schema.optionalKey(Recovery),
       handoff: Schema.optionalKey(
         eventCursors.annotate({
           description:
@@ -1637,6 +1688,11 @@ export const eventTypes = {
     // What was used since the usage event before it. A harness that
     // reports less leaves the rest out.
     payload: Schema.Struct({
+      partial: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description: 'The harness knows that part of the usage is missing.',
+        }),
+      ),
       context: Schema.optionalKey(
         contextUsage.annotate({ description: 'The size of the context now.' }),
       ),

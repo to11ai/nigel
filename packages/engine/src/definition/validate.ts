@@ -6,8 +6,17 @@ import {
   parseDefinition,
 } from './parse.ts'
 import { once, type Problem } from './problem.ts'
+import {
+  type Enforcement,
+  resolveWorkingTools,
+  type ToolEvidence,
+  type WorkingTools,
+} from './working-tools.ts'
 
 export interface ValidatedDefinition {
+  // Offline selections only. The current runner does not apply this menu.
+  readonly workingTools?: ReadonlyMap<string, WorkingTools>
+  readonly enforcement?: ReadonlyMap<string, Enforcement>
   // True when no problem is an error. A warning and a part that was not
   // checked are no fault.
   readonly ok: boolean
@@ -22,6 +31,7 @@ export interface Deployment {
   readonly storedSecrets?: ReadonlyArray<string>
   /** Harness types qualified for native delegation in this deployment. */
   readonly subAgents?: ReadonlyArray<string> | undefined
+  readonly workingTools?: ReadonlyMap<string, ToolEvidence>
 }
 
 // Validates the files of a definition as a whole: the parser reads every
@@ -36,15 +46,24 @@ export function validateDefinition(
 }
 
 export function validateParsedDefinition(
-  { definition, problems, read }: ParsedDefinition,
+  parsed: ParsedDefinition,
   deployment: Deployment = {},
 ): ValidatedDefinition {
+  const { definition, problems, read } = parsed
   const { storedSecrets } = deployment
   const subAgents = new Set(deployment.subAgents)
+  const resolution =
+    deployment.workingTools ||
+    Object.values(read.agents).some(
+      (agent) => agent.capabilities?.enforcement === 'required',
+    )
+      ? resolveWorkingTools(parsed, deployment.workingTools, subAgents)
+      : undefined
   // A problem of a cross-check gets the position of its key, or of the
   // nearest key above it that the file holds.
   const crossProblems = crossChecks
     .flatMap((check) => check({ read, storedSecrets, subAgents }))
+    .concat(resolution?.problems ?? [])
     .map((problem) => {
       if (problem.file === undefined || problem.line !== undefined) {
         return problem
@@ -54,5 +73,13 @@ export function validateParsedDefinition(
     })
   const all = once([...problems, ...crossProblems])
   const ok = !all.some(({ level }) => level === 'error')
-  return { ok, problems: all, definition: ok ? definition : undefined }
+  return {
+    ok,
+    problems: all,
+    definition: ok ? definition : undefined,
+    ...(resolution && {
+      workingTools: resolution.workingTools,
+      enforcement: resolution.enforcement,
+    }),
+  }
 }

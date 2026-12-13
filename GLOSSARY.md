@@ -185,11 +185,11 @@ _Avoid_: run time, duration
 What a run is given when it is claimed: its prompt or its command, its environment, its variables and the names of its secrets.
 
 **Ended**:
-Said of an attempt: it no longer holds its run, and the engine refuses what it writes for the run. Its runner can still confirm that it is over, and from 0.2 a late report of its end or of its usage is kept and changes no state (see [Runs, runners and workspaces](docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces)).
+Said of an attempt: the engine refuses what it writes for the run. Its runner can still confirm that it is over, and from 0.2 a late report of its end or of its usage is kept and changes no state (see [Runs, runners and workspaces](docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces)).
 _Avoid_: closed, stopped
 
 **Over**:
-Said of an attempt: the engine knows that nothing of it still executes, because its runner reported or confirmed its end, its lease ran out, or its runner is gone. An attempt that a move or a cancel ended is not over yet.
+Said of an attempt: its runner no longer holds the run. An attempt that a move or a cancel ended is not over yet. Even when it is over, work it started may still execute or need cleanup.
 _Avoid_: done, finished
 
 **Succeeded**:

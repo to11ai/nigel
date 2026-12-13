@@ -2,6 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "partial": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "The harness knows that part of the usage is missing."
+    },
     "context": {
       "type": "object",
       "properties": {

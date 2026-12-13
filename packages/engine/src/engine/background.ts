@@ -3,6 +3,7 @@
 // its row by deleting it. An outside action keeps it until the act succeeds.
 
 import { Cause, DateTime, Effect, Exit, RcMap, Schema, Semaphore } from 'effect'
+import type { Admission } from '../runs/admission.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { InputActor, Name, notThere, Text } from '../store/input.ts'
@@ -147,7 +148,9 @@ export const fileActions = Effect.gen(function* () {
   const permits = yield* RcMap.make({
     lookup: (_task: string) => Semaphore.make(1),
   })
-  const context = yield* Effect.context<Database | TransactionClock>()
+  const context = yield* Effect.context<
+    Database | TransactionClock | Admission
+  >()
   const discard = Effect.fnUntraced(
     function* (task: string, candidates: Set<string>, remove: DeleteFile) {
       if (!candidates.size) return

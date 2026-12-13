@@ -14,7 +14,7 @@ import type {
 } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
-import { eventTypeOf } from './event-types.ts'
+import { eventTypeOf, type PayloadOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { Name, storeInput, Text } from './input.ts'
 import { NotFoundError } from './not-found.ts'
@@ -99,6 +99,49 @@ export const readThread = storeInput(
     return rows.map(eventOf)
   }),
 )
+
+type FilePayload = Extract<PayloadOf<'artifact.added'>, { path: string }>
+
+/** Only the named attachments, including replaced versions and removal marks. */
+export const readFileVersions = storeInput(
+  Schema.Struct({ task: Name.task, cursor: Schema.Array(Text) }),
+  (_on: Statements, task: string, cursor: ReadonlyArray<string>) => ({
+    task,
+    cursor,
+  }),
+  Effect.fnUntraced(function* (
+    { task, cursor }: { task: string; cursor: ReadonlyArray<string> },
+    on: Statements,
+  ) {
+    yield* taskExists(on, task)
+    const rows = yield* on.query(
+      `select ${eventColumns}, removed from events
+        where task = $1 and type = 'artifact.added' and cursor = any($2::text[])
+          and (removed or payload ? 'path')`,
+      [task, cursor],
+    )
+    const files = new Map<string, FilePayload | 'removed'>()
+    let removals: ReadonlyMap<string, Event> | undefined
+    for (const row of rows) {
+      if (!row.removed) {
+        files.set(String(row.cursor), row.payload as FilePayload)
+        continue
+      }
+      // Only a file keeps a size in the structure of its removal.
+      removals ??= removalsByCursor((yield* removalRows(on, task)).map(eventOf))
+      if (allowingRemoval(eventOf(row), removals)?.kept.size !== undefined)
+        files.set(String(row.cursor), 'removed')
+    }
+    return files
+  }),
+)
+
+const removalRows = (on: Statements, task: string) =>
+  on.query(
+    `select ${eventColumns} from events
+      where task = $1 and type = 'payload.removed' order by position`,
+    [task],
+  )
 
 // The rows of one page of a thread, after a position, with their positions.
 const rowsAfter = (
@@ -326,11 +369,7 @@ const verifyOnce = Effect.fnUntraced(function* (
   // The removal events, by their own cursor, with their places. Why they are
   // read first: the removal event that a mark names comes later in the
   // thread.
-  const removals = yield* on.query(
-    `select ${eventColumns} from events
-      where task = $1 and type = 'payload.removed' order by position`,
-    [task],
-  )
+  const removals = yield* removalRows(on, task)
   const allowed = removalsByCursor(removals.map(eventOf))
   const places = new Map(
     removals.map((row) => [String(row.cursor), Number(row.position)]),

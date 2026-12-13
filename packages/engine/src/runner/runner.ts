@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import {
   Cause,
   Clock,
@@ -14,6 +15,7 @@ import {
   Queue,
   Result,
   Schedule,
+  Schema,
   Scope,
   Semaphore,
   Stream,
@@ -25,6 +27,7 @@ import {
   type HarnessEvent,
   type StopReason,
 } from '../harness/types.ts'
+import { Admission } from '../runs/admission.ts'
 import { counted } from '../runs/append.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { AttemptOver } from '../runs/confirm.ts'
@@ -51,7 +54,9 @@ import {
   sessionEvents,
   subAgentEvent,
   toolArguments,
+  toolCall,
 } from './step.ts'
+import { recordDuration, turnTimings } from './timings.ts'
 import { listedTools, markedTask, ToolServer } from './tools.ts'
 import { Transcripts } from './transcripts.ts'
 
@@ -74,6 +79,11 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
   reason,
 })
 
+class RecoveryBlocked extends Schema.TaggedError<RecoveryBlocked>()(
+  'RecoveryBlocked',
+  {},
+) {}
+
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
@@ -84,7 +94,7 @@ const resumesWork = (event: HarnessEvent) =>
   event.type !== 'compaction'
 
 function turnClock(held: Held) {
-  const open = new Set<string>()
+  const open = new Map<string, string>()
   const drained = Latch.makeUnsafe(true)
   let waiting = 0
   let warnAt = Infinity
@@ -118,16 +128,13 @@ function turnClock(held: Held) {
     const now = yield* Clock.currentTimeMillis
     // A batch receipt can still hold the permit when a late event arrives.
     if (!waiting && !open.size && now >= failAt) return false
-    if (event.type === 'tool_call') {
-      if (event.status === 'started') open.add(event.id)
-      else open.delete(event.id)
-    }
     if (failAt !== Infinity || resumesWork(event)) reset(now)
     return true
   })
   const wait = Effect.gen(function* () {
     const next = waiting || open.size ? Infinity : Math.min(warnAt, failAt)
-    const delay = Math.min(batchMs, next - (yield* Clock.currentTimeMillis))
+    const deadline = Math.min(next, held.commentAt ?? Infinity)
+    const delay = Math.min(batchMs, deadline - (yield* Clock.currentTimeMillis))
     if (delay > 0) yield* Effect.sleep(delay)
   })
   const check = Effect.gen(function* () {
@@ -138,13 +145,24 @@ function turnClock(held: Held) {
     warnAt = Infinity
     return 'warn' as const
   })
-  const idle = () => {
+  const idle = (reminderAt?: number) => {
     open.clear()
     warnAt = Infinity
     failAt = Infinity
+    // An older end cannot restart the wait behind an accepted reminder.
+    if (reminderAt === undefined) delete held.commentAt
+    else sent(reminderAt)
   }
-  const working = () => failAt !== Infinity || waiting > 0
+  const active = () => failAt !== Infinity
+  const working = () => active() || waiting > 0
   return {
+    active,
+    call(id: string, event: ReturnType<typeof toolCall>) {
+      if (event.payload.status === 'started') open.set(id, event.payload.title)
+      else open.delete(id)
+    },
+    blocker: () =>
+      !waiting && open.size === 1 ? open.values().next().value : undefined,
     sent,
     idle,
     tool,
@@ -171,6 +189,7 @@ interface Held {
   ready?: number
   restoredMs: number
   stopped?: number
+  cleanupTimedOut?: boolean
   idle?: number
   busy?: 'claim' | 'send' | 'closing'
   place: Deferred.Deferred<void>
@@ -178,6 +197,8 @@ interface Held {
   released: Deferred.Deferred<void>
   wake: Queue.Queue<void>
   steering: SteeringMessage[]
+  commentAt?: number
+  offered?: (messages: readonly SteeringMessage[]) => void
   sent: number
   redirects: Set<number>
   confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
@@ -274,7 +295,7 @@ export function attemptEvents(
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
-  claim: Claimed['spec'],
+  { spec: claim, recheck }: Claimed,
   { PATH, LANG, TERM }: BaseEnvironment,
   events: ReturnType<typeof attemptEvents>,
 ) {
@@ -314,6 +335,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const cleanup: string[] = []
   const abandoned = (resource: string) =>
     Effect.gen(function* () {
+      held.cleanupTimedOut = true
       cleanup.push(resource)
       yield* Effect.logError('Attempt cleanup timed out', {
         run,
@@ -339,9 +361,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       claim.environment.provider,
     )
     const { image } = claim.environment
+    // A plug-in can translate a refused spawn into a sandbox or harness fault.
+    // Notify the runner directly before the fault reaches the plug-in.
+    const launch = (yield* Admission).forAttempt(run, attempt, () => {
+      Deferred.doneUnsafe(held.ended, Effect.void)
+    })
     const sandbox = yield* Effect.raceFirst(
       stop,
       provider.create(
+        launch,
         {
           id: `${run}-${attempt}`,
           ...(image !== undefined && { image }),
@@ -462,6 +490,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
           }
           fileVariables = restored.success
+          if (recheck && !recheck())
+            return yield* fault(
+              'Recovery could not be confirmed after file restoration.',
+              'setup_failed',
+            )
         }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),
@@ -717,13 +750,30 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       const { model } = spec.harness
       const abandonedSession = yield* Deferred.make<void>()
+      let began: bigint | undefined
+      let started: bigint | undefined
+      let connected: bigint | undefined
       // A timeout or engine end can interrupt startup and connection, but
       // must not lose the reader once the adapter has returned a session.
       const start = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const tools = yield* restore(open)
+          began = time.monotonicTimeNanosUnsafe()
+          // Discovery can finish while the adapter is still starting.
+          const discovery =
+            adapter.engineTools === 'http'
+              ? yield* Effect.forkChild(
+                  restore(
+                    Effect.map(tools.connected, () => {
+                      connected = time.monotonicTimeNanosUnsafe()
+                    }),
+                  ),
+                  { startImmediately: true },
+                )
+              : undefined
           const session = yield* restore(
             adapter.start(
+              launch,
               {
                 sandbox,
                 instructions: spec.instructions,
@@ -738,6 +788,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             ),
           )
+          started = time.monotonicTimeNanosUnsafe()
           const raw = Stream.interruptWhen(
             session.raw,
             Deferred.await(abandonedSession),
@@ -752,7 +803,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               notice('Could not store the raw transcript of this attempt.'),
             ),
           }
-          if (adapter.engineTools === 'http') yield* restore(tools.connected)
+          if (discovery) yield* restore(Fiber.join(discovery))
           return { session, tools }
         }),
       )
@@ -779,9 +830,58 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
-        const { session, tools } = yield* Effect.timeout(
+        const actual =
+          spec.policy && adapter.inspect
+            ? yield* adapter.inspect(sandbox, model)
+            : undefined
+        if (recheck && !recheck()) return new RecoveryBlocked()
+        if (spec.policy) {
+          if (
+            !actual ||
+            actual.harness !== adapter.name ||
+            !isDeepStrictEqual(actual.versions, spec.harness.versions) ||
+            actual.model !== model ||
+            actual.provider !== provider.name ||
+            actual.placement !== spec.policy.placement ||
+            !isDeepStrictEqual(actual.services, spec.qualifiedServices)
+          )
+            return 'The installed combination does not match the working tool qualification.'
+        }
+        // Time the wait, not the cleanup. Discovery can still finish while
+        // the interrupted adapter is releasing its resources.
+        const starting = yield* Effect.forkChild(
           Scope.provide(sessionScope)(start),
+          { startImmediately: true },
+        )
+        const { session, tools } = yield* Effect.timeout(
+          Fiber.join(starting),
           startMs,
+        ).pipe(
+          Effect.onExit((exit) => {
+            if (began === undefined) return Effect.void
+            // Capture both endpoints before either metric update can yield.
+            const end = time.monotonicTimeNanosUnsafe()
+            const missing =
+              Option.getOrUndefined(Exit.findErrorOption(exit))?._tag ===
+              'TimeoutError'
+                ? 'timeout'
+                : 'incomplete'
+            const startup = recordDuration(
+              'startup',
+              started === undefined ? missing : 'success',
+              (started ?? end) - began,
+            )
+            if (adapter.engineTools !== 'http') return startup
+            return Effect.andThen(
+              startup,
+              recordDuration(
+                'readiness',
+                connected === undefined ? missing : 'success',
+                (connected ?? end) - began,
+              ),
+            )
+          }),
+          Effect.ensuring(Fiber.interrupt(starting)),
         )
         yield* append([yield* listedTools(masker, tools)])
         return session
@@ -796,6 +896,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         return { state: 'giveBack' } as const
       if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
         return failed('budget_time')
+      if (session instanceof RecoveryBlocked)
+        return yield* fault(
+          'Recovery could not be confirmed before session startup.',
+          'setup_failed',
+        )
       if (typeof session === 'string') return yield* fault(session)
       let sends = 0
       let recorded = 0
@@ -815,11 +920,43 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             if (pending.length >= defaults.runner.batchEvents) yield* flush
           }),
         )
-      const send = (text: string) =>
-        Effect.map(session.send(text, `${key}:message:${++sends}`), (way) => {
-          if (way !== 'not_delivered') prompted = true
-          return way
-        })
+      const timings = turnTimings(time, adapter.capabilities.injectMidTurn)
+      const interruptSession = Effect.suspend(() => {
+        timings.interrupt()
+        return Effect.andThen(session.interrupt(), Effect.never)
+      })
+      // The reader can still see idle while the losing fiber finalizes.
+      // End the samples in the timer, before cancellation starts.
+      const interruptWithin =
+        (ms: number) =>
+        <A, E, R>(work: Effect.Effect<A, E, R>) =>
+          Effect.raceFirst(
+            Effect.asSome(work),
+            Effect.as(
+              Effect.andThen(Effect.sleep(ms), timings.interruptDeadline),
+              Option.none(),
+            ),
+          )
+      const send = (text: string) => {
+        const number = ++sends
+        const deliver = () => {
+          const receipt = timings.send(expected)
+          return Effect.tap(
+            session.send(text, `${key}:message:${number}`),
+            (way) => {
+              if (way !== 'not_delivered') prompted = true
+              return receipt(way)
+            },
+          )
+        }
+        // Check at dispatch, including a first prompt bundled with steering.
+        return number === 1 && recheck
+          ? Effect.gen(function* () {
+              if (!recheck()) return yield* new RecoveryBlocked()
+              return yield* deliver()
+            })
+          : deliver()
+      }
       const prompt = spec.prompt + skillsSection(paths)
       const promptEnded = yield* Deferred.make<void>()
       let expected = 0
@@ -864,8 +1001,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       const remind = Effect.fnUntraced(function* (number: number) {
+        const received = timings.send(number)
         const message = resultReminder(spec.result)
         const id = `${key}:message:${++sends}`
+        // At idle or forced close, retrieve the original decision without
+        // holding the reader or the interrupt timer for a missing receipt.
+        const recover = Effect.suspend(() => session.send(message, id)).pipe(
+          Effect.flatMap(received),
+          Effect.ignoreCause,
+          Effect.interruptible,
+          Effect.forkIn(sessionScope, { startImmediately: true }),
+          Effect.asVoid,
+        )
         // A comment must not overtake a queued reminder. Interrupt the
         // send and retrieve its original decision before counting a turn.
         const sending = yield* Effect.forkChild(
@@ -881,6 +1028,19 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             Effect.timeoutOrElse({
               duration: defaults.runner.reminderMs,
               orElse: () => Effect.succeed('timeout' as const),
+            }),
+            // A question or result can cancel the send before the steering
+            // loop checks the receipt. Settle its timing in the sender.
+            Effect.onExit((exit) => {
+              if (Exit.isFailure(exit))
+                return Exit.hasInterrupts(exit)
+                  ? received({ recover })
+                  : Effect.void
+              return received(
+                exit.value === 'wake' || exit.value === 'timeout'
+                  ? { recover }
+                  : exit.value,
+              )
             }),
           ),
           { startImmediately: true },
@@ -917,6 +1077,25 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       let redirected: Deferred.Deferred<void> | undefined
+      let pendingComment: number | undefined
+      held.offered = (messages) => {
+        // The queue omits a send awaiting its receipt. A removal also drops
+        // it from the heartbeat, even if the send has not settled yet.
+        const sending =
+          pendingComment !== undefined &&
+          messages.some((m) => m.id === pendingComment)
+        if (
+          !clock.active() ||
+          asked ||
+          kept ||
+          held.steering.at(-1)?.kind === 'redirect' ||
+          (!sending && held.steering[0]?.kind !== 'comment')
+        )
+          delete held.commentAt
+        else
+          held.commentAt ??=
+            time.currentTimeMillisUnsafe() + defaults.runner.commentNoticeMs
+      }
       let redirectWait: { id: number; deadline: number } | undefined
       const redirectTimeLeft = (id: number) => {
         const now = time.currentTimeMillisUnsafe()
@@ -946,10 +1125,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         redirecting.openUnsafe()
         if (idle) yield* Deferred.await(redirected)
         else
-          yield* Effect.raceFirst(
-            Deferred.await(redirected),
-            Effect.andThen(session.interrupt(), Effect.never),
-          )
+          yield* Effect.raceFirst(Deferred.await(redirected), interruptSession)
         redirecting.closeUnsafe()
         redirected = undefined
         return true
@@ -957,7 +1133,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const stopBeforeDeadline = Effect.fnUntraced(function* (id: number) {
         const left = redirectTimeLeft(id)
         if (!left) return false
-        const ended = yield* Effect.timeoutOption(stopTurn, left)
+        const ended = yield* stopTurn.pipe(interruptWithin(left))
         return Option.isSome(ended) && ended.value
       })
       const waitForRedirect = Effect.gen(function* () {
@@ -1100,6 +1276,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             received: Deferred.makeUnsafe<'settled' | 'redirect'>(),
           }
           const question = delivery.question
+          if (!delivery.startsTurn && last.kind === 'comment')
+            pendingComment = last.id
           const sending = send(texts.join('\n\n'))
           const confirm = (way: 'next_turn' | 'during_turn') => {
             sendingRedirect = false
@@ -1112,6 +1290,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const initial = Effect.raceFirst(
             Effect.map(sending, (way) => {
               // Record acceptance before the race interrupts its timer.
+              pendingComment = undefined
+              if (held.steering[0]?.kind !== 'comment') delete held.commentAt
               if (way === 'not_delivered') {
                 refusedComment = question === undefined
                 expected = previous
@@ -1201,7 +1381,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 if (!foreground.isOpen()) clock.idle()
                 return outcome
               }).pipe(
-                Effect.timeoutOption(
+                interruptWithin(
                   next?.kind === 'redirect'
                     ? redirectTimeLeft(next.id)
                     : defaults.runner.interruptMs,
@@ -1245,7 +1425,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (held.steering.length || reminder === 'due')
             yield* Queue.offer(held.wake, undefined)
         }
-      })
+      }).pipe(
+        Effect.catchTag('RecoveryBlocked', () =>
+          fault(
+            'Recovery could not be confirmed before the first prompt.',
+            'setup_failed',
+          ),
+        ),
+      )
       // Keep closed executions too: a repeated start cannot reopen one.
       const children = new Map<number, number | null>()
       const handle = (event: HarnessEvent) =>
@@ -1262,6 +1449,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             // An idle harness may have stopped listening for a tool reply.
             // Keep the end available to a concurrent interrupt or redirect.
             idleDuringDrain = stoppedForRedirect && delivered >= expected
+            yield* timings.finish('success', delivered)
             while (
               !clock.drained.isOpen() &&
               !interrupting() &&
@@ -1308,6 +1496,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           } else if (resumesWork(event)) {
             lastIdle = undefined
             foreground.openUnsafe()
+            if (event.type === 'message' && event.text.length)
+              timings.output(delivered)
           }
           if (
             event.type === 'turn_end' &&
@@ -1317,8 +1507,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             typeof reminder === 'number' &&
             event.delivered < reminder
           ) {
-            clock.idle()
-            if (receivedAt !== undefined) clock.sent(receivedAt)
+            clock.idle(receivedAt)
             return true
           }
           if (!(yield* clock.activity(event))) {
@@ -1356,6 +1545,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             resume(now)
           }
           if (event.type === 'turn_end') {
+            pendingComment = undefined
             clock.idle()
             if (delivered > 0) Deferred.doneUnsafe(promptEnded, Effect.void)
             if (typeof reminder === 'number' && event.delivered >= reminder) {
@@ -1466,6 +1656,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 redirecting.await,
                 Deferred.await(closing),
               ])
+          } else if (event.type === 'tool_call') {
+            const { id, kind, title, status, subAgent } = event
+            const call = toolCall(masker, {
+              id,
+              kind,
+              title,
+              status,
+              ...(subAgent !== undefined && { sub_agent: subAgent }),
+            })
+            clock.call(id, call)
+            yield* enqueue([call])
           } else yield* enqueue(sessionEvents(masker, event))
           return true
         })
@@ -1473,6 +1674,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         Effect.gen(function* () {
           const state = yield* clock.check
           if (state === 'failed') return true
+          if (
+            held.commentAt !== undefined &&
+            time.currentTimeMillisUnsafe() >= held.commentAt
+          ) {
+            held.commentAt = Infinity
+            if (!expired && !asked && !kept && clock.active()) {
+              const title = clock.blocker()
+              const work =
+                title && title !== '…'
+                  ? ` while the agent works on “${title}”`
+                  : ''
+              MutableList.appendAll(
+                pending,
+                harnessNotice(
+                  masker,
+                  `Comment delivery is pending${work}. An owner can redirect to interrupt the current work.`,
+                ),
+              )
+            }
+          }
           if (state === 'warn') {
             MutableList.appendAll(
               pending,
@@ -1592,8 +1813,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (working && adapter.capabilities.interrupt) {
           // Keep the event reader running. Its turn end wins the race even
           // when the adapter has not acknowledged the interrupt yet.
-          yield* Effect.andThen(session.interrupt(), Effect.never).pipe(
-            Effect.timeoutOption(defaults.runner.interruptMs),
+          yield* interruptSession.pipe(
+            interruptWithin(defaults.runner.interruptMs),
           )
           forced = true
         }
@@ -1615,7 +1836,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         ),
         watch,
         interrupt,
-      ])
+      ]).pipe(
+        Effect.onExit((exit) => {
+          if (
+            Exit.isSuccess(exit) &&
+            exit.value.state === 'failed' &&
+            exit.value.reason === 'harness_silent'
+          )
+            return timings.finish('timeout')
+          const forcedClose =
+            forced ||
+            (interrupting() && !adapter.capabilities.interrupt) ||
+            (Exit.isSuccess(exit) && exit.value.state === 'redirectFailed')
+          return timings.finish(forcedClose ? 'forced' : 'incomplete')
+        }),
+      )
     })
     // Subscribe before spawning. Give an already signalled loss priority over
     // the command exit or harness fault it caused.
@@ -1821,6 +2056,11 @@ export function reportAttempt(
   )
 }
 
+export class UnsupportedRecovery extends Schema.TaggedError<UnsupportedRecovery>()(
+  'UnsupportedRecovery',
+  { provider: Schema.String, message: Schema.String },
+) {}
+
 export const startRunner = Effect.fn('startRunner')(function* (
   runner: string,
   environment: BaseEnvironment,
@@ -1828,7 +2068,19 @@ export const startRunner = Effect.fn('startRunner')(function* (
 ) {
   const api = yield* RunnerApi
   const transcripts = yield* Transcripts
-  const { providers } = yield* SandboxProviders
+  const admission = yield* Admission
+  const registry = yield* SandboxProviders
+  const { providers } = registry
+  for (const provider of providers) {
+    if (
+      admission.recovery.policy === 'verified' &&
+      (yield* registry.get(provider)).recoveryCoverage !== 'complete'
+    )
+      return yield* new UnsupportedRecovery({
+        provider,
+        message: `Verified recovery requires complete execution coverage from ${provider}.`,
+      })
+  }
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
   const stopping = yield* Deferred.make<void>()
@@ -1876,6 +2128,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
           one.steering.push(message)
           if (message.kind === 'redirect') break
         }
+        one.offered?.(reply.steering)
         if (one.steering.length) yield* Queue.offer(one.wake, undefined)
       }
     }
@@ -1914,7 +2167,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       return
     }
-    const { run, attempt, spec } = claimed
+    const { run, attempt } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
       task: claimed.task,
@@ -1947,12 +2200,14 @@ export const startRunner = Effect.fn('startRunner')(function* (
           )
         : Effect.void
       let outcome = yield* Effect.raceFirst(
-        Effect.andThen(start, attemptWork(one, spec, environment, events)),
+        Effect.andThen(start, attemptWork(one, claimed, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
+      if (Deferred.isDoneUnsafe(one.ended)) outcome = undefined
       one.stopped ??= yield* Clock.currentTimeMillis
-      // Cleanup has finished. Only a success report may overlap the next run.
+      // Only a success report after cleanup may overlap the next run.
       if (
+        !one.cleanupTimedOut &&
         outcome &&
         typeof outcome !== 'string' &&
         outcome.state === 'succeeded'
@@ -1996,7 +2251,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       const reply = yield* reportAttempt(
         api,
-        report,
+        one.cleanupTimedOut ? { ...report, pending: 'both' } : report,
         outcome ?? 'confirm',
         events,
       )
@@ -2012,6 +2267,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       ),
       Effect.ensuring(
         Effect.sync(() => {
+          admission.close(run, attempt)
           // Count the replacement before removing the attempt it replaces.
           Deferred.doneUnsafe(one.released, Effect.void)
           held.delete(one)

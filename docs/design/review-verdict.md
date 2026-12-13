@@ -26,3 +26,17 @@ All text fields must be nonblank and contain no zero character. Missing, stale, 
 ## Only blockers choose the next step
 
 With complete evidence the result gives `counts` for all four severities and a `verdict`. Only critical and high findings block. Among blockers, `ask` takes precedence over `replan`. Both require a person. Only when every blocker calls for `correct` can the builder try again within the approved approach. Without blockers the verdict is `pass`. Medium and low findings still need answers, without forcing a build.
+
+## Each finding keeps its own answer
+
+Run `node scripts/review-answers.ts < evidence.json` from the same trusted base. It uses the same reports, `current` and output channels as the verdict. The caller supplies `answerHead`, the full commit id the builder answers on. It can equal `current.head` when no code changes. A new head still needs checks and fresh reviews. `status: complete` accounts for answers only. It cannot clear a blocker or lift a person's objection.
+
+The builder's `answers` file has `version: 1`, the original `entry`, `round`, `head`, `base` and `approval`, the matching `answerHead` and an `items` array. Keep each round's files. Each item names a `source` and `id` from the reports. Keep that pair across rounds and repeat it once per finding even when several answers cite the same correction. The report owns the severity and original evidence. The item's `disposition` determines what else it needs:
+
+- `fixed` gives the `correction` and `verification`. The command checks that both are present. The reviewer checks the fix.
+- `follow_up` gives a `reference` for a medium or low finding. The caller supplies `followUps` independently from allowed, recorded follow-ups for this review, each with `source`, `id` and `reference`.
+- `not_applicable` gives `evidence`. The result is `status: review` with the distinct `sources` that must judge disputes. The caller supplies `replies` from the originating reviewers separately. Each names `source`, `id`, the five original build fields, `answerHead`, the exact disputed `evidence` and a `decision` of `accepted` or `unresolved`. An unresolved dispute needs a person (`status: ask`).
+
+The two caller lists default to empty and allow one record per pair each. Missing, duplicate, extra or mismatched answers, unmatched replies and invalid input give `status: ask` without partial evidence.
+
+For [each preparation stage](../roadmap.md#01-nigel-builds-nigel), run the same command separately with one argument: `standards_review`, `requirements_review` or `security` when required. The version 1 output names that source, the original build and `answerHead`. It pairs each of that source's `findings` in report order with its `answer`. It includes no other reports, counts, routing summary or extra fields.

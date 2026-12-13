@@ -11,7 +11,7 @@ export const Text = Schema.String
 // A case names the reason exactly as the task records it.
 export const DecisionReason = Text.check(
   Schema.isPattern(
-    /^(?:not_passed|stopped|max_visits|expression_error|file_fault|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
+    /^(?:not_passed|stopped|max_visits|expression_error|file_fault|recovery_blocked|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
   ),
 )
 

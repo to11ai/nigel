@@ -3,13 +3,14 @@
 // docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect, Result } from 'effect'
-import { requestedCapabilities } from '../definition/agent.ts'
+import { delegationFor } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { pathFault } from '../definition/file-path.ts'
 import { compilePattern } from '../definition/pattern.ts'
 import type { Project } from '../definition/project.ts'
 import {
   agentGiven,
+  type LaunchQualification,
   type RunSpec,
   type RunStageKeys,
   recordOf,
@@ -20,6 +21,11 @@ import {
   type Variable,
 } from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
+import {
+  policyFor,
+  type QualifiedTools,
+  qualificationKey,
+} from '../definition/working-tools.ts'
 import type { ContentReference } from '../store/content.ts'
 import { defaults } from '../store/defaults.ts'
 import { loadDefinition } from '../store/snapshots.ts'
@@ -115,10 +121,22 @@ export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   run: SpecRun,
   attempt: number,
-  harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
-  subAgents: ReadonlySet<string>,
+  {
+    runner,
+    harnesses,
+    subAgents,
+    workingTools,
+  }: {
+    readonly runner: string
+    readonly harnesses: Readonly<Record<string, ReadonlyArray<string>>>
+    readonly subAgents: ReadonlySet<string>
+    readonly workingTools:
+      | ReadonlyMap<string, readonly QualifiedTools[]>
+      | undefined
+  },
   limits: PromptLimits = promptLimits,
   reads?: ReadonlyArray<string>,
+  pinned?: ReadonlySet<string>,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -139,7 +157,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   const { definition } = snapshot
   const state = yield* readState(tx, task.id)
   const texts = yield* textTrust(tx, task.id)
-  const current = yield* filesOf(tx, task.id)
+  const current = yield* filesOf(tx, task.id, pinned)
   // Why check at claim: an event already in the thread may have bypassed
   // the tool that checks paths. Neither the prompt nor the runner can use it.
   for (const { file, event } of current) {
@@ -186,17 +204,51 @@ export const buildSpec = Effect.fnUntraced(function* (
         new Error(`the agent of the stage ${run.stage} is not defined`),
       )
     }
-    // Why the written keys: no runner can select working tools yet. Even
-    // `shell: false` needs that support, but an old empty map does not.
-    if (
+    const versions = Object.hasOwn(harnesses, agent.harness.type)
+      ? harnesses[agent.harness.type]
+      : undefined
+    let qualification: LaunchQualification | undefined
+    if (workingTools) {
+      const proofs = workingTools.get(
+        qualificationKey({
+          project: task.project,
+          version: task.definitionVersion,
+          agent: stage.agent,
+          runner,
+        }),
+      )
+      // Conflicting qualifications cannot be settled by the order of the list.
+      if (proofs?.length !== 1) return undefined
+      const [proof] = proofs
+      if (
+        !proof ||
+        proof.harness !== agent.harness.type ||
+        proof.model !== agent.harness.model ||
+        proof.environment !== agent.environment ||
+        proof.provider !==
+          definition.environments[agent.environment]?.sandbox ||
+        !versions?.length ||
+        versions.length !== proof.versions.length ||
+        versions.some((version, index) => version !== proof.versions[index])
+      )
+        return undefined
+      const policy = policyFor(agent, proof)
+      if (!policy) return undefined
+      qualification = {
+        policy,
+        qualifiedServices: structuredClone(proof.services),
+      }
+    } else if (
+      // Even `shell: false` needs selection support, but an old empty map does not.
       agent.capabilities !== undefined &&
       Object.keys(agent.capabilities).some((key) => key !== 'delegation')
     )
       return undefined
-    const policy =
-      requestedCapabilities(agent.capabilities)?.delegation ?? 'auto'
-    const delegation = policy !== 'off' && subAgents.has(agent.harness.type)
-    if (policy === 'required' && !delegation) return undefined
+    const delegation = delegationFor(
+      agent.capabilities,
+      subAgents.has(agent.harness.type),
+    )
+    if (delegation === undefined) return undefined
     selected = yield* inputs
     const skills: Array<Skill> = []
     for (const name of skillNames(agent.skills, stage.skills)) {
@@ -210,9 +262,6 @@ export const buildSpec = Effect.fnUntraced(function* (
       }
       skills.push({ name, files })
     }
-    const versions = Object.hasOwn(harnesses, agent.harness.type)
-      ? harnesses[agent.harness.type]
-      : undefined
     const prompt = yield* promptOf(
       yield* promptParts(
         tx,
@@ -256,6 +305,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         skills,
         versions,
         delegation,
+        qualification,
       ),
       ...(yield* timeLimitFor(
         context,

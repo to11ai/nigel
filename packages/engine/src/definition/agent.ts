@@ -54,6 +54,12 @@ export const AgentFile = Schema.Struct({
           description: 'Web access: none, search, fetch or both.',
         }),
       ),
+      enforcement: Schema.optionalKey(
+        Schema.Literals(['report', 'required']).annotate({
+          description:
+            'Report gaps in sandbox enforcement or require evidence for every restriction.',
+        }),
+      ),
       delegation: Schema.optionalKey(
         Schema.Literals(['auto', 'off', 'required']).annotate({
           description:
@@ -118,9 +124,20 @@ export function requestedCapabilities(choices: Agent['capabilities']) {
     files: 'none',
     shell: false,
     web: 'none',
+    enforcement: 'report',
     delegation: 'off',
     ...choices,
   } as const
+}
+
+// An unavailable required delegation leaves no valid choice.
+export function delegationFor(
+  choices: Agent['capabilities'],
+  qualified: boolean,
+) {
+  const policy = requestedCapabilities(choices)?.delegation ?? 'auto'
+  const enabled = policy !== 'off' && qualified
+  return policy === 'required' && !enabled ? undefined : enabled
 }
 
 // Splits an agent file at its first two lines `---`. The front matter keeps

@@ -4,6 +4,7 @@
 import { Effect, Exit, Schema } from 'effect'
 import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import { graphOf } from '../engine/graph.ts'
+import { tokenTotals } from '../engine/usage.ts'
 import {
   canonical,
   canonicalExceeds,
@@ -362,30 +363,14 @@ const agentOf = Effect.fnUntraced(function* (
   return { kind: 'agent', id: declared.agent } satisfies Actor
 })
 
-// The model and the kind of a count of tokens, as one text.
-const pairOf = (count: { readonly model: string; readonly kind: string }) =>
-  JSON.stringify([count.model, count.kind])
-
 // The usage of the attempt with a usage event added: the newest size of the
 // context, the tokens added for each model and kind, and the newest cost.
-// Why a map: a search of the list for each count would take the square of
-// their number.
 const added = (usage: Usage, report: PayloadOf<'usage'>): Usage => {
-  const counts = new Map(usage.tokens.map((count) => [pairOf(count), count]))
-  for (const count of report.tokens ?? []) {
-    const pair = pairOf(count)
-    const before = counts.get(pair)
-    counts.set(
-      pair,
-      before === undefined
-        ? count
-        : { ...before, count: before.count + count.count },
-    )
-  }
   return {
     ...usage,
+    ...(report.partial && { partial: true }),
     ...(report.context === undefined ? {} : { context: report.context }),
-    tokens: [...counts.values()],
+    tokens: tokenTotals([...usage.tokens, ...(report.tokens ?? [])], Number),
     ...(report.cost === undefined ? {} : { cost: report.cost }),
   }
 }

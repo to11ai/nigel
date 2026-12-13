@@ -19,6 +19,7 @@ import { startRunner } from '../runner/runner.ts'
 import { Secrets } from '../runner/secrets.ts'
 import { ToolServer } from '../runner/tools.ts'
 import { memoryTranscripts, Transcripts } from '../runner/transcripts.ts'
+import { Admission } from '../runs/admission.ts'
 import { fakeSandboxProvider } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
@@ -175,6 +176,7 @@ const isolated = Effect.fnUntraced(function* (
     Effect.provideService(TransactionClock, { time: () => DateTime.now }),
     Effect.provide([
       Database.layer(pg.appUrl),
+      Admission.layer,
       AskablePeople.layer([person.name]),
       TestClock.layer(),
     ]),
