@@ -63,6 +63,7 @@ const ReportedOutcome = Schema.Union([
     files: Schema.optionalKey(Schema.Array(ReportedFile)),
   }),
   Schema.Struct({ state: Schema.Literal('failed'), reason: Schema.String }),
+  Schema.Struct({ state: Schema.Literal('prohibited') }),
 ])
 
 /** How the runner says that an attempt ended. */
@@ -79,7 +80,8 @@ export type AttemptEnd = typeof AttemptEnd.Type
  * Ends a running attempt through the fence. The reply says whether the run
  * was queued again. When the runner reports success for an agent run, the
  * run ends with its kept result. A kept result also wins over a failure
- * report. Without one, the success report counts as a
+ * report unless the runner identified a prohibited tool or server.
+ * Without a result, the success report counts as a
  * give-back if it crossed a redirect, and otherwise fails the run with
  * `no_result`. A result of an action that fails a check appends
  * `result.rejected`. A successful command then fails the run with
@@ -257,6 +259,14 @@ const outcomeOf = Effect.fnUntraced(function* (
   actor: Actor,
 ) {
   if (reported.state === 'failed') return reported satisfies RunOutcome
+  if (reported.state === 'prohibited') {
+    if (run.kind !== 'agent')
+      return yield* new RunnerInputError({
+        input: 'outcome',
+        message: 'only an agent session can report a prohibited tool',
+      })
+    return { state: 'failed', reason: 'harness_protocol' } satisfies RunOutcome
+  }
   const handed = reported.result
   if (run.kind === 'agent') {
     if (handed !== undefined) {

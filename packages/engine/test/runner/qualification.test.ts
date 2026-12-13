@@ -1,13 +1,14 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import type { QualifiedTools } from '../../src/definition/working-tools.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { claimRun } from '../../src/runs/claim.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
-import { withStore } from '../helpers/store.ts'
+import { alice, withStore } from '../helpers/store.ts'
 
 const installed = {
   harness: 'claude-code',
@@ -18,7 +19,10 @@ const installed = {
   services: [{ name: 'index', operations: ['file search'] }],
 } as const
 
-const setup = Effect.fnUntraced(function* (capabilities: string) {
+const setup = Effect.fnUntraced(function* (
+  capabilities: string,
+  artifacts = '',
+) {
   const evidence = {
     ...installed,
     environment: 'docker-node',
@@ -37,7 +41,7 @@ const setup = Effect.fnUntraced(function* (capabilities: string) {
   stages:
     plan:
       agent: planner
-      prompt: Private prompt.
+      prompt: Private prompt.${artifacts}
 `,
   )
   const definition = {
@@ -357,6 +361,109 @@ for (const [label, source] of [
     ),
   )
 }
+
+for (const prohibited of [true, false]) {
+  it.effect(
+    `only a prohibited source invalidates a submitted result (prohibited: ${prohibited})`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, overrides, run } = yield* setup(
+            '{ files: read }',
+            '\n      artifacts: [{ file: report }]',
+          )
+          yield* runWithFakes(
+            [
+              { type: 'write', path: 'report', text: 'draft' },
+              submit,
+              prohibited
+                ? {
+                    type: 'tool_call',
+                    source: 1,
+                    id: 'late',
+                    kind: 'edit',
+                    title: '',
+                  }
+                : { type: 'break', reason: 'protocol' },
+            ],
+            {
+              overrides,
+              harness: { versions: installed.versions },
+              adapter: (fake) => Object.assign(new Inspection(), fake),
+            },
+          )
+          const task = yield* untilTask(
+            id,
+            (t) => t.state === 'needs_decision' || t.state === 'finished',
+          )
+          const events = yield* eventsOf(id)
+          assert.deepStrictEqual(
+            {
+              reason: task.reason,
+              state: task.state,
+              result: task.runs[run]?.result,
+              submitted: events.some((e) => e.type === 'result.submitted'),
+              published: events.some((e) => e.type === 'artifact.added'),
+            },
+            {
+              reason: prohibited ? 'run_failed:harness_protocol' : null,
+              state: prohibited ? 'needs_decision' : 'finished',
+              result: prohibited ? null : {},
+              submitted: true,
+              published: !prohibited,
+            },
+          )
+        }),
+      ),
+  )
+}
+
+it.effect(
+  'a prohibited source during a redirect fails without a give-back',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, overrides, run } = yield* prepare
+        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+          overrides,
+          harness: { versions: installed.versions },
+          adapter: (fake) => ({
+            ...fake,
+            inspect: () => Effect.succeed(installed),
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                events: Stream.map(session.events, (event) =>
+                  event.type === 'turn_end' && event.reason === 'cancelled'
+                    ? ({
+                        type: 'permission',
+                        id: 'late',
+                        kind: 'edit',
+                        source: 1,
+                        title: '',
+                        subject: 'allowed',
+                      } as const)
+                    : event,
+                ),
+              })),
+          }),
+        })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Change direction.',
+        })
+        const task = yield* untilTask(
+          id,
+          (t) => t.state === 'needs_decision' || t.runs[run]?.giveBacks === 1,
+        )
+        assert.strictEqual(task.runs[run]?.giveBacks, 0)
+        assert.strictEqual(task.reason, 'run_failed:harness_protocol')
+      }),
+    ),
+)
 
 it.effect('sends no prompt when the adapter exposes an extra tool', () =>
   withStore(() =>

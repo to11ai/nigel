@@ -329,6 +329,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const conflict = handoffConflict(claim.files)
   if (conflict) return yield* fault(conflict, 'setup_failed')
   let kept = false
+  let prohibited = false
   let expired: 'warm' | 'limit' | 'stop' | undefined
   const interrupting = () => expired === 'limit' || expired === 'stop'
   let afterResult = false
@@ -1446,6 +1447,19 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const engineTools = new Set(catalogue().map((tool) => tool.name))
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
+          // Remember the violation before recording the call can yield to a
+          // redirect or a deadline. Neither can make the session valid again.
+          if (event.type === 'permission' || event.type === 'tool_call') {
+            const { source } = event
+            if (
+              source !== undefined &&
+              (source === 'prohibited' ||
+                (typeof source === 'number'
+                  ? !selected.has(source)
+                  : source.server !== 'nigel' || !engineTools.has(source.tool)))
+            )
+              prohibited = true
+          }
           const stoppedForRedirect =
             event.type === 'turn_end' &&
             (event.reason === 'cancelled' || event.reason === 'end')
@@ -1650,21 +1664,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             clock.call(id, call)
             yield* enqueue([call])
           }
-          if (event.type === 'permission' || event.type === 'tool_call') {
-            const { source } = event
-            if (
-              source !== undefined &&
-              (source === 'prohibited' ||
-                (typeof source === 'number'
-                  ? !selected.has(source)
-                  : source.server !== 'nigel' || !engineTools.has(source.tool)))
-            )
-              return yield* new HarnessError({
-                reason: 'protocol',
-                message: 'The harness reported a prohibited tool or server.',
-                cause: undefined,
-              })
-            if (event.type === 'tool_call') return true
+          if (prohibited) {
+            reason = 'harness_protocol'
+            return false
+          }
+          if (event.type === 'tool_call') return true
+          if (event.type === 'permission') {
             const { kind, subject, title } = event
             const ambiguous =
               spec.inventory !== undefined && event.source === undefined
@@ -1926,7 +1931,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     } else yield* finishOutput
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
-    if (interrupting() && submission && (yield* api.callTool(submission)).ok)
+    if (
+      !prohibited &&
+      interrupting() &&
+      submission &&
+      (yield* api.callTool(submission)).ok
+    )
       kept = true
     const omitted = messages - defaults.runs.messages
     if (omitted > 0)
@@ -1934,6 +1944,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if (resultNotice !== undefined) yield* notice(resultNotice)
+    if (prohibited) {
+      yield* notice('The harness reported a prohibited tool or server.')
+      return { state: 'prohibited' } as const
+    }
     // The redirect dropped the kept result, so its files cannot be published.
     if ('state' in result && result.state === 'redirectFailed') return result
     const paths = claim.declaredFiles
@@ -2045,6 +2059,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   } else if (forced) yield* notice(forcedEnd)
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
+  if (outcome.state === 'prohibited') return outcome
   if (outcome.state === 'redirectFailed')
     return budgetExpired ? failed('budget_time') : ('giveBack' as const)
   if (kept)
