@@ -177,7 +177,18 @@ export const claimRun = runnerInput(
                       actor: engine,
                     })
                   }
-                  yield* needDecision(context, refused.reason, refused.stage)
+                  yield* needDecision(
+                    context,
+                    refused.reason,
+                    refused.stage,
+                    refused.missing === undefined
+                      ? {}
+                      : {
+                          files: [
+                            { fault: 'missing', paths: [refused.missing] },
+                          ],
+                        },
+                  )
                   return undefined
                 }),
               ),

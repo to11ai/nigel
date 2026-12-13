@@ -43,6 +43,54 @@ const stages = '/process/stages'
 const plan = `${stages}/planning/loop/stages/plan`
 const check = `${stages}/build/loop/stages/check`
 
+test('reports invalid capabilities and stage overrides at their keys', async () => {
+  const file = 'agents/planner.md'
+  const files = await changed(
+    file,
+    'harness:',
+    `capabilities:
+  files: edit
+  shell: "false"
+  web: read
+  delegation: on
+  profile: reviewer
+harness:`,
+  )
+  const { problems } = await changeOnly(files)
+  for (const [index, key] of [
+    'files',
+    'shell',
+    'web',
+    'delegation',
+    'profile',
+  ].entries()) {
+    expect(problems).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        file,
+        path: `/capabilities/${key}`,
+        line: index + 3,
+        column: 3,
+      }),
+    )
+  }
+  const override = await changed(
+    'project.yaml',
+    'agent: planner',
+    'agent: planner\n            capabilities: {}',
+  )
+  expect((await changeOnly(override)).problems).toEqual([
+    expect.objectContaining({
+      level: 'error',
+      code: 'unknown_key',
+      file: 'project.yaml',
+      path: `${plan}/capabilities`,
+      line: 17,
+      column: 13,
+    }),
+  ])
+})
+
 test('required delegation needs a qualified harness of the agent’s type', async () => {
   const policy = (choice: string) =>
     changed(
@@ -61,6 +109,23 @@ test('required delegation needs a qualified harness of the agent’s type', asyn
 })
 
 describe('the files that a stage declares', () => {
+  test('checks selectors at the path, allowing only component and recursive stars', async () => {
+    const { problems } = await changeOnly(
+      await changed(
+        'project.yaml',
+        'agent: planner',
+        `agent: planner
+            files: ['**/*.wav', 'a*b*c', { path: 'out/**', optional: true }, '../a', 'a**', '***', { path: '/x', optional: true }, 'a?', '[ab]', '!no', '\${HOME}']`,
+      ),
+    )
+    expect(problems.map(({ code, path }) => [code, path])).toEqual(
+      ['3', '4', '5', '6/path', '7', '8', '9', '10'].map((index) => [
+        'file_selector',
+        `${plan}/files/${index}`,
+      ]),
+    )
+  })
+
   test('checks each path at its key and names every declaration of a repeated path once', async () => {
     const full = 'é'.repeat(250)
     const paths = [
