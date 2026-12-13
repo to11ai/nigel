@@ -2806,7 +2806,7 @@ it.effect('warm expiry waits for the final batch of the asking turn', () =>
   ),
 )
 
-it.effect.each(['answer', 'reminder'])(
+it.effect.each(['answer', 'reminder', 'injectable reminder'])(
   'an empty %s turn can end before its receipt',
   (kind) =>
     withStore(() =>
@@ -2814,14 +2814,14 @@ it.effect.each(['answer', 'reminder'])(
         const { id, run, waiting, answer } = yield* asking('3s')
         const { sessions } = yield* runWithFakes(
           (turn) =>
-            kind === 'reminder'
+            kind !== 'answer'
               ? []
               : turn === 1
                 ? [ask]
                 : turn === 2
                   ? []
                   : [submit],
-          { ackDelay: 4000 },
+          { ackDelay: 4000, injectMidTurn: kind === 'injectable reminder' },
         )
         if (kind === 'answer') {
           yield* waiting
@@ -2832,14 +2832,25 @@ it.effect.each(['answer', 'reminder'])(
             ? t.state === 'finished'
             : t.runs[run]?.state === 'failed',
         )
-        assert.lengthOf(sessions[0]?.messages ?? [], kind === 'answer' ? 3 : 2)
-        const turns = (yield* Metric.snapshot).filter(
-          (m) => m.attributes?.operation === 'turn',
-        )
-        assert.lengthOf(turns, 1)
-        assert.deepInclude(turns[0]?.state, {
-          count: kind === 'answer' ? 3 : 2,
-        })
+        const count = kind === 'answer' ? 3 : 2
+        assert.lengthOf(sessions[0]?.messages ?? [], count)
+        if (kind === 'injectable reminder') {
+          const attempts = sessions[0]?.attempts ?? []
+          assert.lengthOf(attempts, 3)
+          assert.strictEqual(attempts[2]?.key, attempts[1]?.key)
+        }
+        const metrics = yield* Metric.snapshot
+        for (const operation of ['turn', 'first_output']) {
+          const samples = metrics.filter(
+            (m) => m.attributes?.operation === operation,
+          )
+          assert.lengthOf(samples, 1)
+          assert.strictEqual(
+            samples[0]?.attributes?.outcome,
+            operation === 'turn' ? 'success' : 'incomplete',
+          )
+          assert.deepInclude(samples[0]?.state, { count })
+        }
       }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )

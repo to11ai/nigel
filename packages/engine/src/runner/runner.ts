@@ -929,6 +929,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         const received = timings.send(number)
         const message = resultReminder(spec.result)
         const id = `${key}:message:${++sends}`
+        // Only an idle that counts the reminder can trigger this lookup.
+        // Reuse its key and never hold the reader for a missing decision.
+        const recover = Effect.suspend(() => session.send(message, id)).pipe(
+          Effect.flatMap(received),
+          Effect.ignoreCause,
+          Effect.interruptible,
+          Effect.forkIn(sessionScope, { startImmediately: true }),
+          Effect.asVoid,
+        )
         // A comment must not overtake a queued reminder. Interrupt the
         // send and retrieve its original decision before counting a turn.
         const sending = yield* Effect.forkChild(
@@ -950,12 +959,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             Effect.onExit((exit) => {
               if (Exit.isFailure(exit))
                 return Exit.hasInterrupts(exit)
-                  ? received('not_delivered')
+                  ? received({ recover })
                   : Effect.void
               if (exit.value === 'timeout') return Effect.void
-              return received(
-                exit.value === 'wake' ? 'not_delivered' : exit.value,
-              )
+              return received(exit.value === 'wake' ? { recover } : exit.value)
             }),
           ),
           { startImmediately: true },

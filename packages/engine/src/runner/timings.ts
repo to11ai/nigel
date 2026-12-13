@@ -39,6 +39,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     output?: bigint
     confirmed: boolean
     idle?: Effect.Effect<void>
+    recover?: Effect.Effect<void>
   }
   const starts = new Map<number, Start>()
   let interrupted: bigint | undefined
@@ -62,6 +63,10 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     const missing = outcome === 'timeout' ? 'timeout' : 'incomplete'
     let counted = false
     for (const [number, sent] of starts) {
+      if (sent.recover && (delivered === undefined || number > delivered)) {
+        starts.delete(number)
+        continue
+      }
       if (delivered !== undefined && number > delivered) break
       starts.delete(number)
       // One idle covers the turn and its joins. At exit every outstanding
@@ -85,8 +90,10 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       )
       // Idle proves insertion, but a late receipt can still say the message
       // joined a restart. Keep the observed end without waiting in the reader.
-      if (delivered !== undefined && !sent.confirmed) sent.idle = sample
-      else samples.push(sample)
+      if (delivered !== undefined && !sent.confirmed) {
+        sent.idle = sample
+        if (sent.recover) samples.push(sent.recover)
+      } else samples.push(sample)
     }
     return Effect.all(samples, { discard: true })
   }
@@ -100,7 +107,17 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       }
       starts.set(number, sent)
       // A later send can reuse the number of a refused message.
-      return (way: 'next_turn' | 'during_turn' | 'not_delivered') => {
+      return (
+        way:
+          | 'next_turn'
+          | 'during_turn'
+          | 'not_delivered'
+          | { recover: Effect.Effect<void> },
+      ) => {
+        if (typeof way !== 'string') {
+          sent.recover = way.recover
+          return sent.idle ? way.recover : Effect.void
+        }
         if (way === 'next_turn') {
           sent.confirmed = true
           const sample = sent.idle
