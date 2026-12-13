@@ -25,6 +25,7 @@ import {
   type HarnessEvent,
   type StopReason,
 } from '../harness/types.ts'
+import { Admission } from '../runs/admission.ts'
 import { counted } from '../runs/append.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { AttemptOver } from '../runs/confirm.ts'
@@ -341,9 +342,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       claim.environment.provider,
     )
     const { image } = claim.environment
+    const launch = (yield* Admission).forAttempt(run, attempt)
     const sandbox = yield* Effect.raceFirst(
       stop,
       provider.create(
+        launch,
         {
           id: `${run}-${attempt}`,
           ...(image !== undefined && { image }),
@@ -726,6 +729,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const tools = yield* restore(open)
           const session = yield* restore(
             adapter.start(
+              launch,
               {
                 sandbox,
                 instructions: spec.instructions,
@@ -1830,6 +1834,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
 ) {
   const api = yield* RunnerApi
   const transcripts = yield* Transcripts
+  const admission = yield* Admission
   const { providers } = yield* SandboxProviders
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
@@ -2015,6 +2020,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       ),
       Effect.ensuring(
         Effect.sync(() => {
+          admission.close(run, attempt)
           // Count the replacement before removing the attempt it replaces.
           Deferred.doneUnsafe(one.released, Effect.void)
           held.delete(one)

@@ -1,5 +1,6 @@
 import { Cause, Effect, Exit, type Layer, type Scope } from 'effect'
 import { AskablePeople } from '../../src/engine/people.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
@@ -60,7 +61,7 @@ export const withStore = <A, E>(
   ) => Effect.Effect<
     A,
     E,
-    Database | TransactionClock | AskablePeople | Scope.Scope
+    Database | TransactionClock | AskablePeople | Admission | Scope.Scope
   >,
   clock: Layer.Layer<TransactionClock> = testTransactionClock,
 ) =>
@@ -68,7 +69,7 @@ export const withStore = <A, E>(
     const database = yield* testDatabase
     return yield* test(database).pipe(
       Effect.provideService(Database, database.app),
-      Effect.provide([clock, testPeople]),
+      Effect.provide([clock, testPeople, Admission.layer]),
     )
   })
 

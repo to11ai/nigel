@@ -4,6 +4,7 @@ import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
+import type { Admission } from '../../src/runs/admission.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
@@ -413,7 +414,11 @@ describe('a comment whose attempt ended before the runner carried it out', () =>
     end: (attempt: {
       readonly run: string
       readonly attempt: number
-    }) => Effect.Effect<unknown, unknown, Database | TransactionClock>,
+    }) => Effect.Effect<
+      unknown,
+      unknown,
+      Database | TransactionClock | Admission
+    >,
   ) =>
     withStore(({ owner }) =>
       Effect.gen(function* () {

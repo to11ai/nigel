@@ -55,6 +55,10 @@ On restart the engine reads held runs and unresolved executions in one database 
 
 The change that clears the holder keeps one row per run and attempt only when termination, cleanup or both remain pending. A runner reports what remains with its end, give-back, pause or confirmation. A timeout closing either scope leaves both pending, as does loss of the lease or runner. A normal close needs no extra row. **Why in the same change.** A crash leaves either the claim or the outstanding work. A later attempt, a repeated confirmation and the end of the task cannot erase it.
 
+**Dispatch and loss (0.1-alpha).** The controller starts with no runs admitted. A claim opens its run under the task lock, with the attempt number as its generation. Only a committed reply reaches the runner. A change that finds the lease or runner lost closes that generation before commit. A renewal or grace leaves it open. A delayed reply cannot reopen it, and retiring an old attempt cannot close a new one. If the loss rolls back or its answer never arrives, the old generation stays closed.
+
+The runner checks the generation and registers a start in one synchronous step before calling the sandbox provider, starting a harness or spawning a process. No provider call holds the task lock. If loss won, the call never happens. If dispatch won, the controller can see the pending start until the call settles, even across loss. The attempt's scopes own cleanup and the claim or unresolved row still identifies the execution after the reply. **Why.** A process can already act before its spawn returns, and the next heartbeat can arrive too late to prevent another start.
+
 **Runs and leases**
 
 - Entering a stage queues a run. The run names an environment.
