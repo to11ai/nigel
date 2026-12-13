@@ -21,6 +21,7 @@ import { ToolServer } from '../runner/tools.ts'
 import { memoryTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { fakeSandboxProvider } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import { migrate, readMigrations } from '../store/migrate.ts'
 import { activeDefinition, applyDefinition } from '../store/snapshots.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
@@ -79,17 +80,30 @@ const runCase = Effect.fnUntraced(function* (
     TestClock.withLive(Effect.sleep(5)),
     TestClock.adjust(100),
   )
-  for (;;) {
-    const result = yield* run.observe()
-    if (result) {
-      results.push({ name: example.name, ...result })
-      yield* Effect.raceFirst(runner.stop, Effect.forever(tick))
-      if (result.actual.state !== 'finished')
-        yield* cancelTask({ task: run.id, actor: person, writer: 'person' })
-      return
-    }
-    yield* tick
+  let result = yield* run.observe()
+  while (!result) {
+    yield* Effect.raceFirst(tick, run.inactivity)
+    result = yield* run.observe()
   }
+  results.push({ name: example.name, ...result })
+  const cleanup = Effect.gen(function* () {
+    yield* Effect.raceFirst(runner.stop, Effect.forever(tick))
+    // The final report can finish a stalled task while the runner stops.
+    const [task] = yield* (yield* Database).query(
+      'select state from tasks where id = $1',
+      [run.id],
+    )
+    if (task?.state !== 'finished' && task?.state !== 'cancelled')
+      yield* cancelTask({ task: run.id, actor: person, writer: 'person' })
+  })
+  yield* Effect.raceFirst(
+    cleanup,
+    TestClock.withLive(Effect.sleep(defaults.cases.inactivityMs)).pipe(
+      Effect.andThen(
+        Effect.die(new Error(`Case ${example.name} cleanup timed out`)),
+      ),
+    ),
+  )
 }, Effect.scoped)
 
 interface Suite {
