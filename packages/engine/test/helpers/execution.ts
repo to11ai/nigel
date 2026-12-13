@@ -15,6 +15,7 @@ import { memoryTranscripts, Transcripts } from '../../src/runner/transcripts.ts'
 import type { Batch } from '../../src/runs/append.ts'
 import type { Heartbeat, SteeringMessage } from '../../src/runs/heartbeat.ts'
 import {
+  type Command,
   type CommandAnswer,
   fakeSandboxProvider,
 } from '../../src/sandbox/fake.ts'
@@ -77,7 +78,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     blobs?: BlobStore
     transcripts?: Transcripts['Service']
     cleanup?: Effect.Effect<void>
-    answer?: (command: string) => CommandAnswer
+    answer?: (command: string, request: Command) => CommandAnswer
     secrets?: ReadonlyArray<readonly [string, string]>
   } = {},
 ) {
@@ -93,7 +94,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     name: 'docker',
     ...(warmPeriod !== undefined && { warmPeriod }),
     ...(options.sandboxCleanup && { cleanup: options.sandboxCleanup }),
-    answer: ({ command }) => answer?.(command[2] ?? '') ?? {},
+    answer: (request) => answer?.(request.command[2] ?? '', request) ?? {},
   })
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []

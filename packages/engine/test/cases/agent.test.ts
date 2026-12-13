@@ -1,7 +1,7 @@
 import { assert, it } from '@effect/vitest'
 import { Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
-import { agentScript, startCase } from '../../src/cases/agent.ts'
+import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, withProcess } from '../helpers/engine.ts'
@@ -39,7 +39,7 @@ const example = {
 } as const
 
 it('sessions share an entry only within the same stage', () => {
-  const { script, problems } = agentScript({
+  const { script, problems } = stageScript({
     edit: [{ text: 'one' }, { text: 'two' }],
   })
   const session = (stage: string, key: string) =>
