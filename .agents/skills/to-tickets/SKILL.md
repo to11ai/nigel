@@ -37,7 +37,7 @@ Break the work into **tracer bullet** tickets.
 
 Give each ticket its **blocking edges**: the other tickets that must complete before it can start.
 
-**Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change (rename a column, retype a shared symbol) whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify ticket; green is promised only there.
+**Wide refactors are the exception to vertical slicing.** Use **expand–contract**: add the new form alongside the old, migrate callers in batches blocked by that expansion, then remove the old form in a ticket blocked by every batch. If a batch cannot pass `pnpm check` independently, regroup interdependent edits into one verifiable ticket or revise the split with the user before publication.
 
 ### 4. Quiz the user
 
@@ -62,9 +62,9 @@ Keep the exact breakdown the user approves, including sizes and dependencies. A 
 Publish the approved tickets. **How** depends on the tracker `/setup-matt-pocock-skills` configured; the tickets are the same either way, only the shape of the blocking edges changes:
 
 - **Local files** → write one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). Each file's "Blocked by" lists the numbers/titles it depends on. Use the per-ticket file template below: one ticket per file, never a single combined file.
-- **GitHub** → publish one issue per ticket in dependency order using native blocking links. With a source issue, make each ticket its sub-issue and put only the approved parent edges on the parent. Without one, keep all blockers on the tickets. Apply `ready-for-agent` unless instructed otherwise.
+- **GitHub** → publish one issue per ticket in dependency order using native blocking links. With a source issue, make each ticket its sub-issue. Put `parent.blockedBy` on the parent and each ticket's `blockedBy` minus `parent.blockedBy` on that child. Without a parent, keep all blockers on the tickets. Apply `ready-for-agent` unless instructed otherwise.
 
-Map approved IDs to the issued numbers for `/pr`. Derive `approved` from that saved split using only direct child edges. Verify parent edges separately. Never reconstruct approval from GitHub.
+For `/pr`, map the saved split's IDs to issued numbers. Build `approved` with the same subtraction for each child, including children with no remaining blockers. Verify parent edges separately. Never reconstruct approval from GitHub.
 
 Leave the parent open and its text unchanged.
 
