@@ -253,9 +253,10 @@ export type Usage = typeof Usage.Type
 // Names of secrets, sorted. A secret is named and never given a value.
 const secretNames = Schema.Array(Schema.String)
 
-const specEvents = Schema.Array(
+const eventCursors = Schema.Array(
   Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
-).annotate({
+)
+const specEvents = eventCursors.annotate({
   description:
     'The cursors of the events of the prompt and the files, in the order of the thread.',
 })
@@ -1283,6 +1284,18 @@ export const eventTypes = {
       runner: Schema.String.check(Schema.isMinLength(1)).annotate({
         description: 'The id of the runner that holds the attempt.',
       }),
+      handoff: Schema.optionalKey(
+        eventCursors.annotate({
+          description:
+            'The attachment cursors selected for the workspace in catalogue order, empty for metadata alone. This does not prove the process opened a file.',
+        }),
+      ),
+      omittedFiles: Schema.optionalKey(
+        eventCursors.annotate({
+          description:
+            'The catalogue cursors whose file lines the agent prompt omitted.',
+        }),
+      ),
     }),
     content: [],
     endsAttempt: false,
