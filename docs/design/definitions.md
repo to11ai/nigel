@@ -256,6 +256,8 @@ expect:
 
 `nigel test <dir>` runs the cases without a separate runner process, a model or a login. A case supplies what the runs and the people hand in. The process alone decides what happens next.
 
+From 0.1-alpha the command runs from a checkout as `node packages/engine/bin/nigel.mjs test <dir>`. The nearest folder with a `.git` entry, starting at the definition folder itself, sets the root for links. Without one the definition folder is the root. The [v1 case schema](../../packages/engine/schemas/v1/case.json) shows the forms an editor can check without the process. Only the command knows which stage takes which form and what its result must hold.
+
 The command reads only regular `.yaml` files directly under `tests/`. It refuses links, subfolders and files with another ending. The same YAML rules and [limits](implementation.md#default-numbers) apply to the suite as to a definition, with separate counts for files and bytes. `nigel validate` and `nigel apply` ignore cases. A case is no part of the definition snapshot.
 
 The file name without `.yaml` names the case and follows the same rule as an agent file name. The folder `tests/` itself cannot be a link. Every entry counts against the file limit, even one the reader refuses. **Why.** A folder of wrong entries must not make the reader keep an unbounded list of names and problems.
@@ -309,6 +311,8 @@ A [limit on inactivity](implementation.md#default-numbers) in real time applies 
 The observer measures elapsed time on the live monotonic clock from task creation, then from each observation of progress. If a read finishes before the timer fires, the observer counts its events before checking the limit again. At the limit it records the last observed state, stage and path. A `stall` problem names the type of the last event that showed progress. Stopping the runner and cancelling an unfinished task together get a fresh interval of the same length. If cleanup fails, runs out of time or cannot keep the next case isolated, the command reports the infrastructure failure and marks the suite incomplete. Otherwise it runs the next case.
 
 **The report.** The command reports each case in order and gives the number passed and the total. A failed case shows the first place the paths differ and each other difference it can observe independently. `--json` gives one document with `ok`, `problems` and `cases`, including the expected and actual paths and any incomplete execution. The command exits with 0 only for a complete, passing suite, 2 for wrong usage and 1 for other failures.
+
+`complete` says whether execution and cleanup finished. A validation error leaves `cases` empty. Once the suite starts, `total` counts all checked cases and `passed` counts the observed passes. A handled interruption or infrastructure failure sets `complete` and `ok` to false, keeps the results already observed and gives the cause in `error` and on standard error. Wrong usage gives `error.code` equal to `usage` and prints usage on standard error.
 
 ## Skills
 

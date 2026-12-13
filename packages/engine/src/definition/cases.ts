@@ -29,18 +29,31 @@ const terminalFailure = Schema.Literals(
 
 const CaseFile = Schema.Struct({
   task: Schema.Struct({
-    title: Text,
-    body: Text.pipe(Schema.withDecodingDefaultKey(Effect.succeed(''))),
-    labels: listOf(Text),
-    start: Schema.optionalKey(Text),
-  }),
+    title: Text.annotate({ description: 'The title of the example task.' }),
+    body: Text.annotate({
+      description: 'The task body. Defaults to empty text.',
+    }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(''))),
+    labels: listOf(Text).pipe(
+      Schema.annotateEncoded({
+        description: 'Task labels. Defaults to an empty list.',
+      }),
+    ),
+    start: Schema.optionalKey(
+      Text.annotate({
+        description: 'A legal start instead of the process default.',
+      }),
+    ),
+  }).annotate({ description: 'The task the test person creates.' }),
   stages: mapOf(
     Schema.Array(
       Schema.Union([Schema.Record(Text, Schema.Json), terminalFailure]),
     ),
   ),
   outputs: Schema.optionalKey(
-    Schema.Record(Text, Schema.Array(Schema.Record(Text, Text))),
+    Schema.Record(Text, Schema.Array(Schema.Record(Text, Text))).annotate({
+      description:
+        'For each producing stage, one map of workspace paths to inline text per entry.',
+    }),
   ),
   // The definition selects the schema for each answer.
   gates: mapOf(Schema.Unknown),
@@ -52,17 +65,28 @@ const CaseFile = Schema.Struct({
   }),
 }).annotate({ place: 'a case' })
 
-const actionEntry = Schema.decodeUnknownResult(
-  Schema.Struct({
-    exit_code: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
-    result: Schema.optionalKey(Schema.Record(Text, Schema.Json)),
-  }).annotate({ place: 'an action entry' }),
-  { errors: 'all', onExcessProperty: 'error' },
-)
+const ActionEntry = Schema.Struct({
+  exit_code: Schema.Int.check(
+    Schema.isBetween({ minimum: 0, maximum: 255 }),
+  ).annotate({ description: 'The exit code of the action.' }),
+  result: Schema.optionalKey(
+    Schema.Record(Text, Schema.Json).annotate({
+      description: 'The result file without ok or exit_code.',
+    }),
+  ),
+}).annotate({ place: 'an action entry' })
+const actionEntry = Schema.decodeUnknownResult(ActionEntry, {
+  errors: 'all',
+  onExcessProperty: 'error',
+})
 
 const answerForms = {
   approval: Schema.Literals(['approve', 'reject']),
-  signal: Schema.Struct({ payload: Schema.Json }).annotate({
+  signal: Schema.Struct({
+    payload: Schema.Json.annotate({
+      description: 'The value sent to the signal gate.',
+    }),
+  }).annotate({
     place: 'a signal answer',
   }),
 }
@@ -73,6 +97,68 @@ export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates' | 'outputs'> & {
   readonly outputs?: Readonly<Record<string, readonly Output[]>>
   readonly gates: Readonly<Record<string, readonly Answer[]>>
 }
+
+// An editor has no process graph to select the script for a stage or gate.
+// Show the alternatives together. The reader checks each against its stage.
+const path = CaseFile.fields.expect.fields.path.annotate({
+  description: 'The stages entered in order, including loops and gates.',
+})
+const stage = Text.annotate({
+  description: 'The stage responsible for the stop.',
+})
+const state = (name: typeof CaseFile.Type.expect.state) =>
+  Schema.Literal(name).annotate({
+    description: 'The state at which the task stops.',
+  })
+export const WrittenCaseFile = Schema.Struct({
+  ...CaseFile.fields,
+  stages: mapOf(
+    Schema.Array(
+      Schema.Union([
+        ActionEntry,
+        Schema.Record(Text, Schema.Json),
+        terminalFailure,
+      ]),
+    ),
+  ).pipe(
+    Schema.annotateEncoded({
+      description:
+        'Agent results, action responses or terminal failures in entry order for each stage.',
+    }),
+  ),
+  gates: mapOf(
+    Schema.Union([
+      answerForms.approval,
+      Schema.Array(answerForms.approval),
+      answerForms.signal,
+      Schema.Array(answerForms.signal),
+    ]),
+  ).pipe(
+    Schema.annotateEncoded({
+      description:
+        'One answer or a list of answers in opening order for each gate.',
+    }),
+  ),
+  expect: Schema.Union([
+    Schema.Struct({ path, state: state('finished') }),
+    Schema.Struct({ path, state: state('waiting'), stage }),
+    Schema.Struct({
+      path,
+      state: state('needs_decision'),
+      stage,
+      reason: DecisionReason.annotate({
+        description: 'Why the task needs a decision.',
+      }).check(
+        Schema.isPattern(
+          new RegExp(
+            `^(?:[^:]+|run_failed:(?:${terminalFailure.literals.join('|')}))$`,
+            'u',
+          ),
+        ),
+      ),
+    }),
+  ]).annotate({ description: 'The expected path and stop.' }),
+})
 
 // Only a complete suite gives the caller cases to run. Keep the files to
 // apply separate from the examples, and check both against the same graph.
