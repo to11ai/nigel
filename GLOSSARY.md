@@ -19,6 +19,9 @@ A folder of YAML and Markdown files that describes a project.
 **Definition snapshot**:
 A definition as it was applied, stored whole together with the skills that it names. A task keeps the snapshot that it started with for as long as it lives.
 
+**Case**:
+One example of how a task should move through a process, given the results or failures of its runs and the answers to its gates.
+
 **Problem**:
 One error, warning or unchecked part that the check of a definition reports. It has a code that keeps its meaning for good, and it names the file and the place it is about.
 _Avoid_: finding, issue, diagnostic
@@ -110,6 +113,10 @@ One unit of work. It keeps its identity from intake to the end, and its id is un
 **Course**:
 The stage at which a task was last put, by its creation or by a move, and every stage that follows from it. A loop that holds that stage belongs to the course as well, with every stage that follows from the loop. A task is finished when every stage of its course has passed or was skipped.
 _Avoid_: path
+
+**Path**:
+The stages a task entered, in order, including loops and gates. Each entry counts, so a stage can appear more than once and a skipped stage does not appear.
+_Avoid_: course
 
 **Background action**:
 Something that the engine does after the change that asked for it, such as unblocking a task that waited. It can happen twice without harm.
@@ -320,3 +327,11 @@ A place where people see tasks, read along, answer, approve and steer. nigel has
 
 **Operator**:
 The person who runs a deployment. The role stands above the projects (see [People: watching and steering](docs/design/people-and-boards.md#people-watching-and-steering)).
+
+### Reviews when nigel builds nigel
+
+**Finding**:
+A reviewer's claim about a defect in the work under review. It keeps its identity across rounds, even when one correction answers several findings.
+
+**Discovery**:
+A defect the reviewer can show but that lies outside the task. A defect the change introduces, worsens or makes reachable, or that the task requires the change to fix, is a finding.

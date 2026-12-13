@@ -35,6 +35,7 @@ const noText: Listed = {
   'src/engine/prompt.ts': {
     resultReminder: 'formats the result schema without reaching the database',
     skillsSection: 'lists sandbox paths without reaching the database',
+    textRenderer: 'marks text for display without reaching the database',
   },
   'src/engine/trust.ts': {
     lowest: 'compares trust levels',

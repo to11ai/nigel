@@ -47,6 +47,15 @@ export function segmentsOf(path: string): ReadonlyArray<string> {
     : path.slice(1).split('/').map(JsonPointer.unescapeToken)
 }
 
+// A file within the byte limit can give more problems than a single
+// function call can take as arguments.
+export function appendProblems(
+  to: Problem[],
+  from: ReadonlyArray<Problem>,
+): void {
+  for (const problem of from) to.push(problem)
+}
+
 // The same file, path, code and message is reported once.
 export function once(problems: ReadonlyArray<Problem>): ReadonlyArray<Problem> {
   const seen = new Set<string>()

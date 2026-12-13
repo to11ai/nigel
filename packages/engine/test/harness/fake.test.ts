@@ -283,14 +283,15 @@ it.effect(
       const session = yield* fake.start(yield* spec)
       assert.strictEqual(yield* session.send('go', 'a'), 'next_turn')
       const take = () => Stream.runCollect(Stream.take(session.events, 1))
-      assert.strictEqual((yield* take())[0]?.type, 'permission')
+      const request = (yield* take())[0]
+      assert(request?.type === 'permission')
       const note = yield* Effect.forkScoped(session.send('note', 'b'), {
         startImmediately: true,
       })
       yield* TestClock.adjust('1 second')
       assert.deepStrictEqual(fake.record[0]?.joined, ['note'])
       assert.isUndefined(note.pollUnsafe())
-      yield* session.decidePermission('p', 'allow')
+      yield* session.decidePermission(request.id, 'allow')
       assert.deepStrictEqual(yield* take(), [
         {
           type: 'turn_end',
@@ -544,15 +545,14 @@ it.effect(
       const session = yield* fake.start(yield* spec)
       for (const decision of ['deny', 'allow'] as const) {
         yield* session.send('go', decision)
-        assert.deepStrictEqual(
-          yield* Stream.runCollect(Stream.take(session.events, 1)),
-          [request],
-        )
+        const [event] = yield* Stream.runCollect(Stream.take(session.events, 1))
+        assert(event?.type === 'permission')
+        assert.deepStrictEqual(event, { ...request, id: event.id })
         yield* session.decidePermission(
           'other',
           decision === 'deny' ? 'allow' : 'deny',
         )
-        yield* session.decidePermission('a', decision)
+        yield* session.decidePermission(event.id, decision)
         const expected: HarnessEvent[] =
           decision === 'deny'
             ? [

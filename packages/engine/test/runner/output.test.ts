@@ -1,11 +1,13 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import { expect, test } from 'vitest'
 import { createTask } from '../../src/engine/create.ts'
-import { cancelTask } from '../../src/engine/move.ts'
+import { foldTask } from '../../src/engine/fold.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { maskerOf, outputCap, outputStream } from '../../src/runner/step.ts'
 import { SandboxFileError } from '../../src/sandbox/types.ts'
+import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
@@ -117,6 +119,208 @@ start: [fetch]`,
   return { id, run: yield* queuedRun(id) }
 })
 
+const longCheck = (command: string) =>
+  command === 'check'
+    ? { takes: '1 minute' as const, stderr: '12345678discardfinish' }
+    : {}
+
+for (const change of ['move', 'cancel']) {
+  it.effect(
+    `${change} ends the action without waiting for stop or sending its tail`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, run } = yield* prepare(`process:
+  start: check
+  stages:
+    check:
+      run: check
+      environment: docker-node
+`)
+          const { stop, sandboxes, batches } = yield* runWithFakes([], {
+            answer: longCheck,
+          })
+          yield* untilTask(id, () => batches.length > 0)
+          yield* TestClock.adjust(2000)
+          const stopping = yield* Effect.forkChild(stop, {
+            startImmediately: true,
+          })
+          const input = { task: id, writer: 'person', actor: alice } as const
+          if (change === 'move') yield* moveTask({ ...input, stage: 'check' })
+          else yield* cancelTask(input)
+          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          yield* Fiber.join(stopping)
+          assert.isTrue(sandboxes[0]?.ended)
+          assert.strictEqual(
+            task.state,
+            change === 'move' ? 'open' : 'cancelled',
+          )
+          const ended = task.runs[run]
+          assert.deepInclude(ended, { state: 'cancelled', holder: null })
+          assert.isAtLeast(ended?.activeMs ?? 0, 2000)
+          assert.isBelow(ended?.activeMs ?? 0, 5000)
+          const thread = yield* eventsOf(id)
+          assert.deepInclude(
+            thread.find((e) => e.type === 'run.over')?.payload,
+            { way: 'confirmed' },
+          )
+          assert.deepStrictEqual(
+            thread
+              .filter(
+                (e) =>
+                  e.type === 'action.output' || e.type === 'harness.notice',
+              )
+              .map((e) => e.payload),
+            [{ ...action, text: '12345678' }],
+          )
+          assert.lengthOf(batches, 1)
+        }),
+      ),
+  )
+}
+
+for (const repeatable of [true, false]) {
+  it.effect(
+    `stop ends a running action after 15 seconds (repeatable: ${repeatable})`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, run } = yield* prepare(`process:
+  start: check
+  stages:
+    check:
+      run: check
+      environment: docker-node
+      repeatable: ${repeatable}
+`)
+          const reads: string[] = []
+          let closed = false
+          const { stop, sandboxes } = yield* runWithFakes([], {
+            answer: longCheck,
+            provider: (fake) => ({
+              ...fake,
+              create: (spec) =>
+                Effect.map(fake.create(spec), (sandbox) => ({
+                  ...sandbox,
+                  spawn: (args, options) =>
+                    Effect.tap(sandbox.spawn(args, options), () =>
+                      args[2] === 'check'
+                        ? Effect.addFinalizer(() =>
+                            Effect.sync(() => {
+                              closed = true
+                            }),
+                          )
+                        : Effect.void,
+                    ),
+                  readFile: (path, limit) => {
+                    reads.push(path)
+                    return sandbox.readFile(path, limit)
+                  },
+                })),
+            }),
+          })
+          yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
+          const stopping = yield* Effect.forkChild(stop, {
+            startImmediately: true,
+          })
+          yield* TestClock.adjust(14_999)
+          assert.isFalse(closed)
+          yield* TestClock.adjust(1)
+          assert.isTrue(closed)
+          yield* Fiber.join(stopping)
+          assert.isTrue(sandboxes[0]?.ended)
+          assert.isEmpty(reads)
+          const task = yield* foldTask(yield* Database, id)
+          assert.strictEqual(task.state, repeatable ? 'open' : 'needs_decision')
+          assert.deepInclude(
+            task.runs[run],
+            repeatable
+              ? { state: 'queued', lostAttempts: 0 }
+              : { state: 'failed', reason: 'outcome_unknown' },
+          )
+          const thread = yield* eventsOf(id)
+          assert.deepStrictEqual(
+            thread
+              .filter(
+                (e) =>
+                  e.type === 'action.output' || e.type === 'harness.notice',
+              )
+              .map((e) => e.payload),
+            [
+              { ...action, text: '12345678' },
+              { left_out: 7 },
+              { ...action, text: 'finish' },
+              {
+                text: repeatable
+                  ? 'The runner stopped and ended the command. It gave the run back.'
+                  : 'The runner stopped and ended the command. It did not give the run back.',
+              },
+            ],
+          )
+          assert.isBelow(
+            thread.findIndex((e) => e.type === 'harness.notice'),
+            thread.findIndex(
+              (e) => e.type === (repeatable ? 'run.released' : 'run.ended'),
+            ),
+          )
+        }),
+      ),
+  )
+}
+
+for (const end of [
+  { kind: 'signaled', signal: 'SIGTERM' },
+  { kind: 'not_started', detail: 'No shell' },
+] as const) {
+  it.effect(`the held output precedes the command notice: ${end.kind}`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* prepare(`process:
+  start: check
+  stages:
+    check:
+      run: check
+      environment: docker-node
+`)
+        const started = end.kind === 'signaled'
+        yield* runWithFakes([], {
+          answer: (command) =>
+            command === 'check'
+              ? { end, stderr: started ? 'discardfinish' : '' }
+              : command === 'prepare'
+                ? { stdout: started ? '12345678' : '12345678discardfinish' }
+                : {},
+        })
+        yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(
+          events
+            .filter(
+              (e) =>
+                e.type === 'setup.output' ||
+                e.type === 'action.output' ||
+                e.type === 'harness.notice',
+            )
+            .map((e) => e.payload),
+          [
+            { ...setup, text: '12345678' },
+            { left_out: 7 },
+            { ...(started ? action : setup), text: 'finish' },
+            {
+              text: started
+                ? 'Command ended by SIGTERM.'
+                : 'Command could not start: No shell',
+            },
+          ],
+        )
+      }),
+    ),
+  )
+}
+
 it.effect(
   'the held setup output precedes a notice that the result file could not be created',
   () =>
@@ -137,14 +341,16 @@ it.effect(
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                writeFile: () =>
-                  Effect.fail(
-                    new SandboxFileError({
-                      reason: 'not_a_file',
-                      message: 'Directory',
-                      cause: undefined,
-                    }),
-                  ),
+                writeFile: (path, bytes) =>
+                  !path.endsWith('/result.json')
+                    ? sandbox.writeFile(path, bytes)
+                    : Effect.fail(
+                        new SandboxFileError({
+                          reason: 'not_a_file',
+                          message: 'Directory',
+                          cause: undefined,
+                        }),
+                      ),
               })),
           }),
         })
