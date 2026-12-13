@@ -5,6 +5,7 @@
 // issue that first writes it, in the order of the names.
 
 import { Schema } from 'effect'
+import { DecisionReason } from '../definition/values.ts'
 import { ContentReference } from './content.ts'
 import { Actor, Trust } from './event.ts'
 
@@ -1528,11 +1529,7 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      reason: Schema.String.check(
-        Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|file_fault|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
-        ),
-      ).annotate({
+      reason: DecisionReason.annotate({
         description:
           'Why the task needs a decision; run_failed names the reason of the run after a colon.',
       }),

@@ -258,6 +258,8 @@ expect:
 
 The command reads only regular `.yaml` files directly under `tests/`. It refuses links, subfolders and files with another ending. The same YAML rules and [limits](implementation.md#default-numbers) apply to the suite as to a definition, with separate counts for files and bytes. `nigel validate` and `nigel apply` ignore cases. A case is no part of the definition snapshot.
 
+The file name without `.yaml` names the case and follows the same rule as an agent file name. The folder `tests/` itself cannot be a link. Every entry counts against the file limit, even one the reader refuses. **Why.** A folder of wrong entries must not make the reader keep an unbounded list of names and problems.
+
 The command checks the definition and all cases before it runs any. It reports each problem it can find with its code, file and position. A case that uses a feature the command does not support is an error, even when the stage that uses it would be skipped. An error prevents the run. When it finds no cases it fails and names the folder it searched.
 
 - The command creates a task as a test person through the usual task creation interface. `task.title` is required. The body defaults to empty text and the labels to an empty list. `task.start` names a [start](tasks-and-process.md#the-process), as `nigel task create --start` does. Without it the task starts at `process.start`.
