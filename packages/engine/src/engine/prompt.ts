@@ -1108,19 +1108,15 @@ export const promptParts = Effect.fnUntraced(function* (
   ] satisfies ReadonlyArray<PromptPart>
 })
 
-// A text as a prompt or a steering message shows it: a text below the level
-// `person` stands between two marks that name its level and carry the
-// token of 16 random bytes that was made for that prompt or message. Why a
-// token: a text cannot close marks whose token it does not know, and the
-// token is made after every text was written.
-const shownWith =
-  (token: string) =>
-  ({ text, trust }: PromptText) =>
+// Make one token per prompt, steering message or tool reply. Why after
+// gathering the texts: none can close marks whose token it did not know.
+export const textRenderer = () => {
+  const token = randomBytes(16).toString('hex')
+  return ({ text, trust }: PromptText) =>
     trust === 'person'
       ? text
       : `<data level="${trust}" token="${token}">\n${text}\n</data token="${token}">`
-
-const newToken = () => randomBytes(16).toString('hex')
+}
 
 // A prompt and a steering message use the same words for a question and
 // its answer or skip. The agent chose whom to ask, even when a removal
@@ -1187,7 +1183,7 @@ export const retoldRedirect = (
  * is.
  */
 export const messageOf = (texts: ReadonlyArray<PromptText>) =>
-  Effect.sync(() => texts.map(shownWith(newToken())).join('\n\n'))
+  Effect.sync(() => texts.map(textRenderer()).join('\n\n'))
 
 // The characters of a text, counted as code points.
 const charsOf = (text: string) => {
@@ -1341,7 +1337,7 @@ export const promptOf = (
   limits: PromptLimits = promptLimits,
 ) =>
   Effect.sync((): Prompt => {
-    const shown = shownWith(newToken())
+    const shown = textRenderer()
     const omitted: PromptEvent[] = []
     const bounded = parts.map((part) => {
       if (!part.fileSummary) return part
