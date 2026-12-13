@@ -261,22 +261,36 @@ it.effect(
           first.spec.skills.map((skill) => skill.name),
           ['implement', 'tdd'],
         )
-        const commands = first.spec.permissions.filter(
-          (rule) => rule.kind === 'execute' || rule.kind === '*',
-        )
-        assert.deepStrictEqual(commands.at(-1), {
-          kind: 'execute',
+        const permissions = first.spec.permissions
+        assert.deepStrictEqual(permissions.at(-1), {
+          kind: '*',
           match: '*',
           decision: 'deny',
         })
+        const edits = permissions.filter(
+          (rule) => rule.kind === 'edit' || rule.kind === '*',
+        )
+        assert.deepStrictEqual(edits.slice(0, 3), [
+          { kind: '*', match: '*.git/*', decision: 'deny' },
+          { kind: '*', match: '*../*', decision: 'deny' },
+          { kind: 'edit', match: '/*', decision: 'deny' },
+        ])
+        const commands = first.spec.permissions.filter(
+          (rule) => rule.kind === 'execute' || rule.kind === '*',
+        )
         const allowed = commands
           .filter((rule) => rule.decision === 'allow')
           .map((rule) => rule.match)
         assert.isFalse(allowed.some((command) => command.includes('*')))
+        const clean = 'env -u FACTORY_PUSH_TOKEN -u ANTHROPIC_API_KEY'
+        for (const command of allowed) {
+          if (command.includes('pnpm'))
+            assert.isTrue(command.startsWith(`${clean} pnpm `))
+        }
         assert.includeMembers(allowed, [
-          'env -u FACTORY_PUSH_TOKEN pnpm check',
-          'env -u FACTORY_PUSH_TOKEN pnpm check && git commit -F .git/nigel-message',
-          'git push origin HEAD:refs/heads/task/$NIGEL_TASK_ID',
+          `${clean} pnpm check`,
+          `${clean} pnpm check && ${clean} git commit -F .amp/in/nigel-message`,
+          'env -u ANTHROPIC_API_KEY git push origin HEAD:refs/heads/task/$NIGEL_TASK_ID',
         ])
         assert.isFalse((yield* submit(first, { head: 'main' })).ok)
         const broken = commit('README.md', 'broken')
