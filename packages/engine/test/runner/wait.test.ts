@@ -2784,6 +2784,51 @@ it.effect(
     ),
 )
 
+it.effect('queued restart output does not belong to the following answer', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, waiting, answer } = yield* asking()
+      const release = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        (turn) =>
+          turn === 1
+            ? [
+                ask,
+                { type: 'idle', background: ['build'], after: 100 },
+                { type: 'say', text: 'Built.' },
+              ]
+            : [submit],
+        {
+          adapter: (base) => ({
+            ...base,
+            start: (spec) =>
+              Effect.map(base.start(spec), (session) => ({
+                ...session,
+                events: Stream.tap(session.events, (event) =>
+                  event.type === 'message'
+                    ? Deferred.await(release)
+                    : Effect.void,
+                ),
+              })),
+          }),
+        },
+      )
+      yield* waiting
+      yield* TestClock.adjust(500)
+      yield* answer
+      yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+      yield* Deferred.succeed(release, undefined)
+      yield* untilTask(id, (t) => t.state === 'finished')
+      const output = (yield* Metric.snapshot).filter(
+        (m) => m.attributes?.operation === 'first_output',
+      )
+      assert.lengthOf(output, 1)
+      assert.strictEqual(output[0]?.attributes?.outcome, 'incomplete')
+      assert.deepInclude(output[0]?.state, { count: 2 })
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  ),
+)
+
 it.effect('warm expiry waits for the final batch of the asking turn', () =>
   withStore(() =>
     Effect.gen(function* () {

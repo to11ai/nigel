@@ -54,8 +54,12 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     const end = time.monotonicTimeNanosUnsafe()
     // A receipt during the wait can prove an earlier idle was still queued.
     const settles = delivered === undefined || delivered >= accepted
-    if (delivered !== undefined)
+    if (delivered !== undefined) {
+      // An idle that excludes the next send proves any output seen so far
+      // belonged to a restart, even if the reader saw it after dispatch.
+      delete starts.get(delivered + 1)?.output
       latestTurn = Math.max(latestTurn, delivered + 1)
+    }
     const since = settles ? interrupted : undefined
     if (settles) interrupted = undefined
     const wait =
