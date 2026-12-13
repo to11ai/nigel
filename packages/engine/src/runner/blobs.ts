@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { Cause, Context, Effect, Schema, type Scope, Stream } from 'effect'
+import type { fileActions } from '../engine/background.ts'
 import { isId } from '../store/ids.ts'
 
 export class BlobError extends Schema.TaggedError<BlobError>()('BlobError', {
@@ -13,6 +14,9 @@ export class BlobError extends Schema.TaggedError<BlobError>()('BlobError', {
 export const Blobs = Context.Service<BlobStore>('@nigel/engine/runner/Blobs')
 
 export interface BlobStore {
+  readonly recover: (
+    actions: Pick<Effect.Success<typeof fileActions>, 'recover'>,
+  ) => Effect.Effect<void>
   readonly checkSpace: (size: number) => Effect.Effect<void, BlobError>
   readonly put: <E, R>(
     task: string,
@@ -44,6 +48,10 @@ const io = <A>(run: () => Promise<A>) =>
       }),
   })
 
+const address = /^[a-f0-9]{64}$/u
+const temporary =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
+
 /** The root is a private directory of the control plane, outside the sandbox. */
 export function localBlobs(root: string): BlobStore {
   const directory = (task: string) => {
@@ -51,12 +59,49 @@ export function localBlobs(root: string): BlobStore {
     return join(root, task)
   }
   const path = (task: string, digest: string) => {
-    if (!/^[a-f0-9]{64}$/u.test(digest)) {
+    if (!address.test(digest)) {
       throw new TypeError('invalid file address')
     }
     return join(directory(task), digest)
   }
+  // A pending unlink must finish before a later publication can start.
+  const unlink = (file: string) =>
+    Effect.uninterruptible(io(() => fs.rm(file, { force: true })))
+  const remove = (task: string, digest: string) => unlink(path(task, digest))
+  const scan = Effect.fnUntraced(function* (task: string) {
+    const dir = directory(task)
+    const files = yield* io(() => fs.readdir(dir, { withFileTypes: true }))
+    const digests = new Set<string>()
+    for (const file of files) {
+      if (!file.isFile()) continue
+      if (address.test(file.name)) digests.add(file.name)
+      else if (temporary.test(file.name))
+        yield* unlink(join(dir, file.name)).pipe(
+          Effect.catch(() =>
+            Effect.logError('Could not remove partial file', { task }),
+          ),
+        )
+    }
+    return digests
+  })
   return {
+    recover: (actions) =>
+      Effect.gen(function* () {
+        const entries = yield* io(() =>
+          fs.readdir(root, { withFileTypes: true }),
+        )
+        for (const entry of entries) {
+          const task = entry.name
+          if (!entry.isDirectory() || !isId('tsk', task)) continue
+          yield* actions
+            .recover(task, scan(task), remove)
+            .pipe(
+              Effect.catch(() =>
+                Effect.logError('Could not scan task files', { task }),
+              ),
+            )
+        }
+      }).pipe(Effect.catch(() => Effect.logError('Could not scan file store'))),
     checkSpace: (size) =>
       io(async () => {
         const { bavail, bsize } = await fs.statfs(root)
@@ -121,10 +166,6 @@ export function localBlobs(root: string): BlobStore {
           () => Effect.undefined,
         ),
       ),
-    // A pending unlink must finish before a later publication can start.
-    delete: (task, digest) =>
-      Effect.uninterruptible(
-        io(() => fs.rm(path(task, digest), { force: true })),
-      ),
+    delete: remove,
   }
 }

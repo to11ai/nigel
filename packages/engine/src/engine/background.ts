@@ -148,6 +148,32 @@ export const fileActions = Effect.gen(function* () {
     lookup: (_task: string) => Semaphore.make(1),
   })
   const context = yield* Effect.context<Database | TransactionClock>()
+  const discard = Effect.fnUntraced(
+    function* (task: string, candidates: Set<string>, remove: DeleteFile) {
+      if (!candidates.size) return
+      const kept = yield* withTask(task, ({ tx }) =>
+        tx.query(
+          `select payload ->> 'digest' as digest from events
+          where task = $1 and type = 'artifact.added' and not removed
+            and payload ->> 'digest' = any($2::text[])
+          union all select file_digest from background
+          where task = $1 and kind = 'delete_file' and file_digest = any($2::text[])`,
+          [task, [...candidates]],
+        ),
+      ).pipe(Effect.provideContext(context))
+      for (const row of kept) candidates.delete(String(row.digest))
+      for (const digest of candidates)
+        yield* remove(task, digest).pipe(
+          Effect.catch(() =>
+            Effect.logError('Could not remove unreferenced file', { task }),
+          ),
+        )
+    },
+    (effect, task) =>
+      Effect.catch(effect, () =>
+        Effect.logError('Could not check file references', { task }),
+      ),
+  )
   // The sandbox closes before the report. Keep the permit in the scope
   // that owns both, including retries after an uncertain commit.
   const publish = Effect.fnUntraced(function* (
@@ -159,30 +185,7 @@ export const fileActions = Effect.gen(function* () {
       interruptible: true,
     })
     const written = new Set<string>()
-    yield* Effect.addFinalizer(() =>
-      Effect.gen(function* () {
-        if (!written.size) return
-        const kept = yield* withTask(task, ({ tx }) =>
-          tx.query(
-            `select payload ->> 'digest' as digest from events
-          where task = $1 and type = 'artifact.added' and not removed
-            and payload ->> 'digest' = any($2::text[])`,
-            [task, [...written]],
-          ),
-        ).pipe(Effect.provideContext(context))
-        for (const row of kept) written.delete(String(row.digest))
-        for (const digest of written)
-          yield* remove(task, digest).pipe(
-            Effect.catch(() =>
-              Effect.logError('Could not remove unreferenced file', { task }),
-            ),
-          )
-      }).pipe(
-        Effect.catch(() =>
-          Effect.logError('Could not check file references', { task }),
-        ),
-      ),
-    )
+    yield* Effect.addFinalizer(() => discard(task, written, remove))
     return (digest: string) => {
       written.add(digest)
     }
@@ -202,7 +205,17 @@ export const fileActions = Effect.gen(function* () {
       deleteFile(task, String(row.key), Number(row.attempts), remove),
     )
   })
-  return { publish, deleteFileStep }
+  const recover = Effect.fnUntraced(function* (
+    task: string,
+    scan: Effect.Effect<Set<string>, unknown>,
+    remove: DeleteFile,
+  ) {
+    const permit = yield* RcMap.get(permits, task)
+    yield* permit.withPermitsIfAvailable(1)(
+      Effect.flatMap(scan, (files) => discard(task, files, remove)),
+    )
+  }, Effect.scoped)
+  return { publish, deleteFileStep, recover }
 })
 
 // A crash between the delete and its record leaves the row due again.
