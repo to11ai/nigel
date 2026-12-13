@@ -430,6 +430,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
               return yield* fault(
                 `Could not restore task files: ${restored.failure.message}`,
+                restored.failure._tag === 'SandboxFileError' &&
+                  restored.failure.reason === 'already_exists'
+                  ? 'setup_failed'
+                  : 'could_not_run',
               )
             return yield* fault(
               'Task file restoration reached the time limit.',

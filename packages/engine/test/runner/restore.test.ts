@@ -101,6 +101,37 @@ for (const [first, second] of [
   )
 }
 
+it.effect('two paths that the provider resolves to one file cannot start', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, blobs } = yield* retained
+      const { sandboxes } = yield* runWithFakes([], {
+        blobs,
+        provider: (fake) => ({
+          ...fake,
+          create: (spec) =>
+            Effect.map(fake.create(spec), (box) => ({
+              ...box,
+              prepareTaskFiles: Effect.map(box.prepareTaskFiles, (folder) => ({
+                ...folder,
+                writeTaskFile: (_, source, size) =>
+                  folder.writeTaskFile(path, source, size),
+              })),
+            })),
+        }),
+      })
+      const task = yield* untilTask(
+        id,
+        (t) =>
+          t.state === 'needs_decision' ||
+          (sandboxes[0]?.commands.length ?? 0) > 2,
+      )
+      assert.strictEqual(task.reason, 'run_failed:setup_failed')
+      assert.lengthOf(sandboxes[0]?.commands ?? [], 2)
+    }),
+  ),
+)
+
 it.effect('start, the action and the next agent see the retained binary', () =>
   withStore(() =>
     Effect.gen(function* () {

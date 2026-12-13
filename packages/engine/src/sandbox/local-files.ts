@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -30,6 +31,7 @@ function fileOperation<A>(path: string, run: () => Promise<A>) {
       if (cause instanceof SandboxFileError) return cause
       const code = (cause as NodeJS.ErrnoException).code
       if (code === 'ENOENT') return fault(path, 'not_found', cause)
+      if (code === 'EEXIST') return fault(path, 'already_exists', cause)
       if (code === 'ELOOP' || code === 'ENOTDIR' || code === 'EISDIR')
         return fault(path, 'not_a_file', cause)
       return new SandboxError({
@@ -178,8 +180,13 @@ export function localFiles(
               return taskDestination(path)
             }),
           )
-          // Honor interruption during close or revalidation before committing.
-          yield* active(fileOperation(path, () => rename(temp, name)))
+          // Only the filesystem knows which spellings name the same file.
+          // A handoff must never replace a file already restored under an alias.
+          yield* active(
+            fileOperation(relative, () =>
+              folder ? link(temp, name) : rename(temp, name),
+            ),
+          )
         }),
       )
   return {

@@ -47,6 +47,10 @@ for (const [name, provider] of Object.entries({
         Stream.succeed(recording),
         recording.length,
       )
+      const collision = yield* Effect.flip(
+        folder.writeTaskFile(path, Stream.empty, 0),
+      )
+      assert.strictEqual(collision.reason, 'already_exists')
       assert.deepStrictEqual(
         yield* box.readFile(`${folder.path}/${path}`, recording.length),
         recording,

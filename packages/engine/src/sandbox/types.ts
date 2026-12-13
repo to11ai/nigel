@@ -22,6 +22,7 @@ export class SandboxFileError extends Schema.TaggedError<SandboxFileError>()(
     reason: Schema.Literals([
       'not_found',
       'not_a_file',
+      'already_exists',
       'short_read',
       'too_large',
       'outside',

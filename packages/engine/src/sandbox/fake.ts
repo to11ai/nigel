@@ -73,6 +73,7 @@ function fileError(reason: SandboxFileError['reason'], path: string) {
   const detail = {
     outside: 'Path outside the sandbox',
     not_found: 'File not found',
+    already_exists: 'Handoff destination already exists',
     short_read: 'File ended early',
     not_a_file: 'Not a regular file or a parent is not a folder',
     too_large: 'File exceeds the byte limit',
@@ -275,6 +276,8 @@ function fakeFiles(
           }),
         )
         const name = yield* destination(path)
+        if (folder && files.has(name))
+          return yield* fileError('already_exists', relative)
         files.set(name, { size: expectedBytes, chunks })
       })
   const writeResult = Effect.fnUntraced(function* (
