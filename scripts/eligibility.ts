@@ -182,8 +182,8 @@ function observe(page: Page, number: number) {
     if (issue.parent !== null && issue.parent?.parent !== null)
       unknown('Incomplete issue ancestry')
   }
-  const commit = pr.commits?.nodes[0]?.commit
-  if (commit?.oid !== revision.head)
+  const commit = pr.commits?.nodes?.[0]?.commit
+  if (!commit || commit.oid !== revision.head)
     unknown('Checks do not identify the current head')
   else {
     const checks = read('checks', commit.statusCheckRollup?.contexts)
@@ -236,9 +236,9 @@ function observe(page: Page, number: number) {
       unknown('Incomplete review')
   }
   for (const thread of read('review threads', pr.reviewThreads)) {
-    if (thread.isResolved === false)
-      block('Unresolved review thread', thread.comments?.nodes[0]?.url)
-    else if (thread.isResolved !== true || !thread.comments?.nodes[0]?.url)
+    const link = thread.comments?.nodes?.[0]?.url
+    if (thread.isResolved === false) block('Unresolved review thread', link)
+    else if (thread.isResolved !== true || !link)
       unknown('Incomplete review thread')
   }
   const authority: 'denied' | 'unknown' = ['READ', 'TRIAGE'].includes(

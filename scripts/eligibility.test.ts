@@ -298,10 +298,18 @@ printf '%s' "$PAGE"
   assert.equal(live(clean).authority, 'unknown')
   assert.equal(live(clean, '').status, 'unknown')
   assert.equal(live(clean, '0'.repeat(64)).status, 'unknown')
-  assert.equal(
-    live(page({ isDraft: true, reviews: connection(null) })).status,
-    'blocked',
-  )
+  for (const partial of [
+    { reviews: connection(null) },
+    { commits: { nodes: null } },
+    {
+      reviewThreads: connection({
+        isResolved: false,
+        comments: { nodes: null },
+      }),
+    },
+  ]) {
+    assert.equal(live(page({ isDraft: true, ...partial })).status, 'blocked')
+  }
   assert.equal(
     live(page({ reviewRequests: connection({}) })).status,
     'eligible',
