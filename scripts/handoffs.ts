@@ -598,7 +598,7 @@ export function checkPullRequest(parent: number, pr: Handoff['pr']) {
 }
 
 type Requirement = { id: string; kind: string; blockedBy: string[] }
-type Proposal = {
+export type Proposal = {
   version: number
   parent: { blockedBy: string[] }
   existing: Requirement[]
@@ -665,7 +665,7 @@ function prerequisites(text: Map<string, string>) {
   return { needs, none }
 }
 
-function proposal({ version, parent, existing, tickets }: Proposal) {
+export function proposal({ version, parent, existing, tickets }: Proposal) {
   assert(version === 1, '/to-tickets: supply version 1')
   assert(Array.isArray(existing), '/to-tickets: supply existing issues')
   assert(
