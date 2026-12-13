@@ -6,8 +6,8 @@ import type { CheckReport } from './check-report.ts'
 const { values, positionals } = parseArgs({
   options: {
     json: { type: 'boolean' },
-    rerun: { type: 'string' },
-    other: { type: 'string' },
+    rerun: { type: 'string', multiple: true },
+    other: { type: 'string', multiple: true },
   },
   allowPositionals: true,
 })
@@ -27,8 +27,12 @@ function read(path: string): CheckReport | null {
 
 const initial = read(first)
 const base = read(against)
-const rerun = values.rerun === undefined ? undefined : read(values.rerun)
-const other = values.other === undefined ? undefined : read(values.other)
+function optional(paths: string[] | undefined) {
+  if (!paths) return undefined
+  return paths.length === 1 && paths[0] ? read(paths[0]) : null
+}
+const rerun = optional(values.rerun)
+const other = optional(values.other)
 const reports = { initial, base, other, rerun }
 const runs = Object.values(reports).filter((row) => row != null)
 
@@ -55,8 +59,7 @@ function complete(row: CheckReport) {
         row.failedTasks.length === 1 &&
         row.tasks.includes(row.failedTasks[0] ?? '') &&
         text(row.location) &&
-        row.observed.length < 400 &&
-        !row.observed.startsWith(`${row.failedTasks[0]} exited `)) &&
+        row.comparable === true) &&
     text(row.conditions?.node) &&
     text(row.conditions.platform) &&
     text(row.conditions.arch) &&
@@ -146,9 +149,25 @@ function classify() {
 }
 
 const classification = classify()
-if (values.json) console.log(JSON.stringify({ classification, ...reports }))
+const inconsistentRerun =
+  classification === 'inconsistent_rerun' ||
+  (classification === 'environment_difference' &&
+    initial &&
+    rerun &&
+    isDeepStrictEqual(initial.conditions, rerun.conditions) &&
+    !sameFailure(initial, rerun))
+if (values.json)
+  console.log(
+    JSON.stringify({
+      classification,
+      ...reports,
+      ...(inconsistentRerun && { inconsistentRerun: true }),
+    }),
+  )
 else {
   console.log(classification)
+  if (classification === 'environment_difference' && inconsistentRerun)
+    console.log('inconsistent_rerun')
   for (const [role, row] of Object.entries(reports)) {
     if (row === null) console.log(`${role}: report unavailable`)
     if (!row) continue

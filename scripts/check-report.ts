@@ -87,10 +87,17 @@ function diagnosis(task: Task, log: string) {
   const biome = detail.match(
     /^(.+?) (lint\/\S+|assist\/\S+|format|parse) .*━.*\n\s*× (.+)/m,
   )
-  if (biome) return { location: biome[1], rule: biome[2], observed: biome[3] }
+  if (biome)
+    return {
+      specific: true,
+      location: biome[1],
+      rule: biome[2],
+      observed: biome[3],
+    }
   const ts = detail.match(/^(.+)\((\d+),(\d+)\): error (TS\d+): (.+)/m)
   if (ts)
     return {
+      specific: true,
       location: `${location(task.directory, ts[1] ?? '')}:${ts[2]}:${ts[3]}`,
       rule: ts[4],
       observed: ts[5],
@@ -113,10 +120,19 @@ function diagnosis(task: Task, log: string) {
       rule: task.taskId,
       observed: missing,
     }
-  const file =
-    failure?.match(/^FAIL .*?([\w.\\/-]+\.test\.ts)/)?.[1] ??
-    detail.match(/^(?:test at |❯ ).*?([\w.\\/-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]
+  const named = failure?.match(/^FAIL .*?([\w.\\/-]+\.test\.ts)/)?.[1]
+  const files = [
+    ...detail.matchAll(
+      /^(?:test at |❯ ).*?([\w.\\/-]+\.test\.ts(?::\d+:\d+)?)/gm,
+    ),
+  ]
+  const file = named ?? files[0]?.[1]
   return {
+    specific:
+      (named !== undefined || files.length === 1) &&
+      titles.length === 1 &&
+      errors.length === 1 &&
+      /:\s*\S/.test(errors[0] ?? ''),
     location: file ? location(task.directory, file) : task.directory || null,
     rule: task.taskId,
     observed: failure ?? `${task.taskId} exited ${task.execution?.exitCode}`,
@@ -259,7 +275,7 @@ const result = await check().catch((error: Error) => ({
   status: 'infrastructure_error',
   observed: error.message,
 }))
-result.observed = compact(result.observed ?? 'No diagnostic')
+const observed = compact(result.observed ?? 'No diagnostic')
 const row = {
   check: 'check',
   rule: 'pnpm check',
@@ -272,6 +288,11 @@ const row = {
   tasks: selected,
   failedTasks,
   ...result,
+  observed,
+  comparable:
+    'specific' in result &&
+    result.specific === true &&
+    observed === result.observed,
 }
 export type CheckReport = typeof row
 if (args.includes('--json')) console.log(JSON.stringify(row))

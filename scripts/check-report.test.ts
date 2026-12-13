@@ -40,17 +40,11 @@ function checkout(t: TestContext) {
   const git = (...args: string[]) =>
     execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   git('init', '-q')
+  git('config', 'user.name', 'alice')
+  git('config', 'user.email', 'alice@example.org')
+  git('config', 'commit.gpgSign', 'false')
   git('add', '.')
-  git(
-    '-c',
-    'user.name=alice',
-    '-c',
-    'user.email=alice@example.org',
-    'commit',
-    '--no-gpg-sign',
-    '-qm',
-    'fixture',
-  )
+  git('commit', '-qm', 'fixture')
   env.PATH = `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [resolve('scripts/check-report.ts'), ...args], {
@@ -66,23 +60,14 @@ test('compare the first failure with checks of clean revisions', (t) => {
   const commit = (file: string, text: string) => {
     writeFileSync(join(cwd, file), text)
     git('add', file)
-    git(
-      '-c',
-      'user.name=alice',
-      '-c',
-      'user.email=alice@example.org',
-      'commit',
-      '--no-gpg-sign',
-      '-qm',
-      file,
-    )
+    git('commit', '-qm', file)
   }
   const report = (status: number) => {
     const result = run('--json')
     assert.equal(result.status, status, result.stdout + result.stderr)
     return JSON.parse(result.stdout)
   }
-  const compare = (initial: unknown, base: unknown, ...options: string[]) => {
+  const classify = (initial: unknown, base: unknown, ...options: string[]) => {
     writeFileSync(join(cwd, '.turbo/initial'), JSON.stringify(initial))
     writeFileSync(join(cwd, '.turbo/base'), JSON.stringify(base))
     const result = spawnSync(
@@ -101,8 +86,10 @@ test('compare the first failure with checks of clean revisions', (t) => {
     const row = JSON.parse(result.stdout)
     assert.deepEqual(row.initial, initial)
     assert.deepEqual(row.base, JSON.parse(JSON.stringify(base)))
-    return row.classification
+    return row
   }
+  const compare = (...args: Parameters<typeof classify>) =>
+    classify(...args).classification
   const passing = report(0)
   commit(
     'lint.js',
@@ -110,6 +97,12 @@ test('compare the first failure with checks of clean revisions', (t) => {
   )
   const failure = report(1)
   assert.equal(compare(failure, passing), 'regression')
+  commit(
+    'lint.js',
+    `console.log('❯ test/api.test.ts\\n× saves changes\\nprogress\\nError: first\\nError: second'); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  git('reset', '--hard', failure.revision)
   assert.deepEqual(passing.tasks, ['//#lint'])
   assert.equal(passing.conditions.node, process.version)
   assert.equal(
@@ -154,6 +147,17 @@ test('compare the first failure with checks of clean revisions', (t) => {
   const retry = report(0)
   writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(retry))
   assert.equal(
+    compare(later, passing, '--rerun=.turbo/retry', '--rerun=.turbo/initial'),
+    'inconclusive',
+  )
+  const both = classify(
+    later,
+    { ...passing, conditions: { ...passing.conditions, locale: 'other' } },
+    '--rerun=.turbo/retry',
+  )
+  assert.equal(both.classification, 'environment_difference')
+  assert.equal(both.inconsistentRerun, true)
+  assert.equal(
     compare(later, passing, '--rerun=.turbo/retry'),
     'inconsistent_rerun',
   )
@@ -171,17 +175,7 @@ test('compare the first failure with checks of clean revisions', (t) => {
   git('checkout', '-qb', 'right', passing.revision)
   commit('right', 'enabled')
   const right = report(0)
-  git(
-    '-c',
-    'user.name=alice',
-    '-c',
-    'user.email=alice@example.org',
-    'merge',
-    '--no-gpg-sign',
-    '-qm',
-    'combine',
-    'left',
-  )
+  git('merge', '-qm', 'combine', 'left')
   const merged = report(1)
   assert.equal(compare(merged, right), 'inconclusive')
   const other = '--other=.turbo/left'
