@@ -1056,20 +1056,22 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
-          if (event.type === 'turn_end') foreground.closeUnsafe()
-          else if (resumesWork(event)) foreground.openUnsafe()
+          if (event.type === 'turn_end') {
+            // Publish the end and its insertion count together before yielding.
+            delivered = event.delivered
+            foreground.closeUnsafe()
+          } else if (resumesWork(event)) foreground.openUnsafe()
           if (interrupting() && event.type === 'turn_end') {
             reason = 'budget_time'
             return false
           }
           if (
-            redirected &&
+            (redirected || commentState === 'redirect') &&
             event.type === 'turn_end' &&
             (event.reason === 'cancelled' || event.reason === 'end')
           ) {
             clock.idle()
-            delivered = event.delivered
-            yield* Deferred.succeed(redirected, undefined)
+            if (redirected) Deferred.doneUnsafe(redirected, Effect.void)
             return true
           }
           if (
@@ -1095,7 +1097,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           if (event.type === 'turn_end') {
             clock.idle()
-            delivered = event.delivered
             if (delivered > 0) Deferred.doneUnsafe(promptEnded, Effect.void)
             if (typeof reminder === 'number' && event.delivered >= reminder) {
               yield* recordReminder(reminder)

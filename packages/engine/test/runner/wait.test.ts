@@ -612,20 +612,24 @@ it.effect('a pending idle comment needs no interrupt before cancellation', () =>
   ),
 )
 
-it.effect(
-  'a comment inserted after idle starts work the redirect must stop',
-  () =>
+it.effect.each(['hang', 'end'])(
+  'a redirect interrupts only live work when a comment starts a turn after idle: %s',
+  (restart) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id } = yield* asking()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
-        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
-          injectMidTurn: true,
-          harness: {
-            delivery: (_, text) =>
-              text.endsWith('Pending.') ? { insert } : {},
+        const reply = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          (turn) => (turn === 2 && restart === 'end' ? [] : [{ type: 'hang' }]),
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { insert, reply } : {},
+            },
           },
-        })
+        )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment(id, 'Pending.')
         yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
@@ -638,8 +642,10 @@ it.effect(
         yield* untilTask(id, () => sessions[0]?.interrupts === 1)
         yield* TestClock.adjust(1000)
         yield* Deferred.succeed(insert, 'insert')
+        if (restart === 'end') yield* TestClock.adjust(500)
+        yield* Deferred.succeed(reply, undefined)
         yield* TestClock.adjust(2000)
-        assert.strictEqual(sessions[0]?.interrupts, 2)
+        assert.strictEqual(sessions[0]?.interrupts, restart === 'end' ? 1 : 2)
         assert.lengthOf(sessions[0]?.messages ?? [], 3)
         assert.isEmpty(sessions[0]?.joined ?? [])
       }),
