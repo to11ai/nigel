@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaIssue } from 'effect'
+import { failureReasons } from '../runs/reasons.ts'
 import { formErrors } from '../runs/result-form.ts'
 import { isStart, processGraph } from './checks/graph.ts'
 import {
@@ -18,6 +19,13 @@ import { DecisionReason, listOf, mapOf, Text } from './values.ts'
 import { quoted } from './words.ts'
 import { readYaml } from './yaml.ts'
 
+const terminalFailure = Schema.Literals(
+  failureReasons.filter(
+    (reason) =>
+      reason !== 'could_not_run' && reason !== 'reported_could_not_run',
+  ),
+)
+
 const CaseFile = Schema.Struct({
   task: Schema.Struct({
     title: Text.annotate({ description: 'The title of the example task.' }),
@@ -35,7 +43,11 @@ const CaseFile = Schema.Struct({
       }),
     ),
   }).annotate({ description: 'The task the test person creates.' }),
-  stages: mapOf(Schema.Array(Schema.Record(Text, Schema.Json))),
+  stages: mapOf(
+    Schema.Array(
+      Schema.Union([Schema.Record(Text, Schema.Json), terminalFailure]),
+    ),
+  ),
   // The definition selects the schema for each answer.
   gates: mapOf(Schema.Unknown),
   expect: Schema.Struct({
@@ -92,11 +104,17 @@ const state = (name: typeof CaseFile.Type.expect.state) =>
 export const WrittenCaseFile = Schema.Struct({
   ...CaseFile.fields,
   stages: mapOf(
-    Schema.Array(Schema.Union([ActionEntry, Schema.Record(Text, Schema.Json)])),
+    Schema.Array(
+      Schema.Union([
+        ActionEntry,
+        Schema.Record(Text, Schema.Json),
+        terminalFailure,
+      ]),
+    ),
   ).pipe(
     Schema.annotateEncoded({
       description:
-        'Agent results or action responses in entry order for each stage.',
+        'Agent results, action responses or terminal failures in entry order for each stage.',
     }),
   ),
   gates: mapOf(
@@ -121,7 +139,14 @@ export const WrittenCaseFile = Schema.Struct({
       stage,
       reason: DecisionReason.annotate({
         description: 'Why the task needs a decision.',
-      }),
+      }).check(
+        Schema.isPattern(
+          new RegExp(
+            `^(?:[^:]+|run_failed:(?:${terminalFailure.literals.join('|')}))$`,
+            'u',
+          ),
+        ),
+      ),
     }),
   ]).annotate({ description: 'The expected path and stop.' }),
 })
@@ -253,7 +278,7 @@ export const checkSuite = Effect.fnUntraced(function* (
           )
       })
       for (const [index, entry] of entries.entries()) {
-        if (entry === undefined) continue
+        if (entry === undefined || typeof entry === 'string') continue
         const at = `${path}/${index}`
         if (stage.kind !== 'run') {
           yield* checkResult(at, entry)
@@ -325,6 +350,15 @@ export const checkSuite = Effect.fnUntraced(function* (
       }
     }
     const expect = value.expect
+    if (
+      expect?.reason?.startsWith('run_failed:') &&
+      !Schema.is(terminalFailure)(expect.reason.slice('run_failed:'.length))
+    )
+      fault(
+        '/expect/reason',
+        'case_expect',
+        `${quoted(expect.reason)} does not name a terminal run failure`,
+      )
     if (expect?.state !== undefined) {
       const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
       for (const key of ['stage', 'reason'] as const) {

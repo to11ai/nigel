@@ -150,10 +150,22 @@ it.effect(
 )
 
 it.effect(
-  'a scripted gate releases the action and its negative verdict repeats the check',
+  'failed runs stop at the agent or action, while a negative verdict repeats the check',
   () =>
     Effect.gen(function* () {
       const dir = yield* temporary
+      const agentFailure = {
+        state: 'needs_decision',
+        path: ['write'],
+        stage: 'write',
+        reason: 'run_failed:timeout',
+      } as const
+      const actionFailure = {
+        state: 'needs_decision',
+        path: ['write', 'review', 'publish', 'check'],
+        stage: 'check',
+        reason: 'run_failed:setup_failed',
+      } as const
       const expected = {
         state: 'finished',
         path: ['write', 'review', 'publish', 'check', 'check'],
@@ -179,6 +191,20 @@ it.effect(
         },
         cases: [
           {
+            name: 'draft',
+            task,
+            stages: { write: ['timeout'] },
+            gates: {},
+            expect: agentFailure,
+          },
+          {
+            name: 'prepare',
+            task,
+            stages: { write: [{ ready: true }], check: ['setup_failed'] },
+            gates: { review: [{ payload: { revision: 2 } }] },
+            expect: actionFailure,
+          },
+          {
             name: 'publish',
             task,
             stages: {
@@ -192,7 +218,21 @@ it.effect(
       })
       assert.deepStrictEqual(result, {
         complete: true,
-        cases: [{ name: 'publish', expected, actual: expected, problems: [] }],
+        cases: [
+          {
+            name: 'draft',
+            expected: agentFailure,
+            actual: agentFailure,
+            problems: [],
+          },
+          {
+            name: 'prepare',
+            expected: actionFailure,
+            actual: actionFailure,
+            problems: [],
+          },
+          { name: 'publish', expected, actual: expected, problems: [] },
+        ],
       })
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),

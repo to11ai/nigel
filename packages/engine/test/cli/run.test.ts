@@ -83,6 +83,24 @@ test('an unanswered gate passes without a deployment', async () => {
   })
 }, 30000)
 
+test('the editor accepts terminal failures and refuses retries', () => {
+  const failure = (reason: string) => ({
+    task: example.task,
+    stages: { write: [reason] },
+    expect: {
+      path: ['write'],
+      state: 'needs_decision',
+      stage: 'write',
+      reason: `run_failed:${reason}`,
+    },
+  })
+  expect(valid(failure('timeout'))).toBe(true)
+  expect(valid(failure('could_not_run'))).toBe(false)
+  expect(
+    valid({ ...example, expect: failure('reported_could_not_run').expect }),
+  ).toBe(false)
+})
+
 test('a late invalid case prevents execution and preserves safe diagnostics', async () => {
   expect(valid({ ...example, outputs: {} })).toBe(false)
   expect(

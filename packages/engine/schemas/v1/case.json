@@ -58,11 +58,39 @@
             },
             {
               "type": "object"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "no_result",
+                "result_invalid",
+                "secret_missing",
+                "command_killed",
+                "setup_failed",
+                "setup_timeout",
+                "harness_silent",
+                "interrupt_timeout",
+                "harness_version",
+                "tool_server",
+                "quota",
+                "owner_limit",
+                "login",
+                "provider_refused",
+                "model_refused",
+                "harness_limit",
+                "harness_error",
+                "harness_protocol",
+                "runner_lost",
+                "outcome_unknown",
+                "release_limit",
+                "budget_time",
+                "timeout"
+              ]
             }
           ]
         }
       },
-      "description": "Agent results or action responses in entry order for each stage."
+      "description": "Agent results, action responses or terminal failures in entry order for each stage."
     },
     "gates": {
       "type": "object",
@@ -195,7 +223,12 @@
             "reason": {
               "type": "string",
               "pattern": "^(?:not_passed|stopped|max_visits|expression_error|file_fault|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$",
-              "description": "Why the task needs a decision."
+              "description": "Why the task needs a decision.",
+              "allOf": [
+                {
+                  "pattern": "^(?:[^:]+|run_failed:(?:no_result|result_invalid|secret_missing|command_killed|setup_failed|setup_timeout|harness_silent|interrupt_timeout|harness_version|tool_server|quota|owner_limit|login|provider_refused|model_refused|harness_limit|harness_error|harness_protocol|runner_lost|outcome_unknown|release_limit|budget_time|timeout))$"
+                }
+              ]
             }
           },
           "required": [
