@@ -18,6 +18,190 @@
           "type": "boolean",
           "description": "Whether the harness may delegate in this attempt. Absent on earlier attempts."
         },
+        "policy": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "baseline"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "read",
+                        "write"
+                      ],
+                      "description": "File access: none, read (including listing and search) or write (including read)."
+                    },
+                    "shell": {
+                      "type": "boolean",
+                      "description": "Whether the agent may use a shell, as a boolean."
+                    },
+                    "web": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "search",
+                        "fetch",
+                        "both"
+                      ],
+                      "description": "Web access: none, search, fetch or both."
+                    },
+                    "enforcement": {
+                      "type": "string",
+                      "enum": [
+                        "report",
+                        "required"
+                      ],
+                      "description": "Report gaps in sandbox enforcement or require evidence for every restriction."
+                    },
+                    "delegation": {
+                      "type": "string",
+                      "enum": [
+                        "auto",
+                        "off",
+                        "required"
+                      ],
+                      "description": "Native delegation to sub-agents: auto, off or required."
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "The capabilities of the agent, as a map."
+                }
+              ]
+            },
+            "defaults": {
+              "type": "object",
+              "properties": {
+                "files": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "read",
+                    "write"
+                  ],
+                  "description": "File access: none, read (including listing and search) or write (including read)."
+                },
+                "shell": {
+                  "type": "boolean",
+                  "description": "Whether the agent may use a shell, as a boolean."
+                },
+                "web": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "search",
+                    "fetch",
+                    "both"
+                  ],
+                  "description": "Web access: none, search, fetch or both."
+                },
+                "enforcement": {
+                  "type": "string",
+                  "enum": [
+                    "report",
+                    "required"
+                  ],
+                  "description": "Report gaps in sandbox enforcement or require evidence for every restriction."
+                },
+                "delegation": {
+                  "type": "string",
+                  "enum": [
+                    "auto",
+                    "off",
+                    "required"
+                  ],
+                  "description": "Native delegation to sub-agents: auto, off or required."
+                }
+              },
+              "required": [
+                "files",
+                "shell",
+                "web",
+                "enforcement",
+                "delegation"
+              ],
+              "additionalProperties": false
+            },
+            "qualification": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "placement": {
+              "type": "string",
+              "enum": [
+                "inside",
+                "split"
+              ]
+            },
+            "operations": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "file read",
+                  "file listing",
+                  "file search",
+                  "file write",
+                  "shell",
+                  "web search",
+                  "web fetch"
+                ]
+              },
+              "maxItems": 7
+            },
+            "enforced": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "file read",
+                  "file listing",
+                  "file search",
+                  "file write",
+                  "shell",
+                  "web search",
+                  "web fetch"
+                ]
+              },
+              "maxItems": 7
+            },
+            "serviceRoutes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "file read",
+                  "file listing",
+                  "file search",
+                  "file write",
+                  "shell",
+                  "web search",
+                  "web fetch"
+                ]
+              },
+              "maxItems": 7
+            }
+          },
+          "required": [
+            "request",
+            "defaults",
+            "qualification",
+            "placement",
+            "operations",
+            "enforced",
+            "serviceRoutes"
+          ],
+          "additionalProperties": false
+        },
         "harness": {
           "type": "object",
           "properties": {

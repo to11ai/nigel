@@ -20,6 +20,11 @@ import {
   type Variable,
 } from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
+import {
+  type AttemptPolicy,
+  policyFor,
+  type QualifiedTools,
+} from '../definition/working-tools.ts'
 import type { ContentReference } from '../store/content.ts'
 import { defaults } from '../store/defaults.ts'
 import { loadDefinition } from '../store/snapshots.ts'
@@ -115,8 +120,17 @@ export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   run: SpecRun,
   attempt: number,
-  harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
-  subAgents: ReadonlySet<string>,
+  {
+    runner,
+    harnesses,
+    subAgents,
+    workingTools,
+  }: {
+    readonly runner: string
+    readonly harnesses: Readonly<Record<string, ReadonlyArray<string>>>
+    readonly subAgents: ReadonlySet<string>
+    readonly workingTools: ReadonlyMap<string, QualifiedTools> | undefined
+  },
   limits: PromptLimits = promptLimits,
   reads?: ReadonlyArray<string>,
   pinned?: ReadonlySet<string>,
@@ -187,9 +201,31 @@ export const buildSpec = Effect.fnUntraced(function* (
         new Error(`the agent of the stage ${run.stage} is not defined`),
       )
     }
-    // Why the written keys: no runner can select working tools yet. Even
-    // `shell: false` needs that support, but an old empty map does not.
-    if (
+    const versions = Object.hasOwn(harnesses, agent.harness.type)
+      ? harnesses[agent.harness.type]
+      : undefined
+    let policy: AttemptPolicy | undefined
+    if (workingTools) {
+      const proof = workingTools.get(stage.agent)
+      if (
+        !proof ||
+        proof.project !== task.project ||
+        proof.version !== task.definitionVersion ||
+        proof.runner !== runner ||
+        proof.harness !== agent.harness.type ||
+        proof.model !== agent.harness.model ||
+        proof.environment !== agent.environment ||
+        proof.provider !==
+          definition.environments[agent.environment]?.sandbox ||
+        !versions?.length ||
+        versions.length !== proof.versions.length ||
+        versions.some((version, index) => version !== proof.versions[index])
+      )
+        return undefined
+      policy = policyFor(agent, proof)
+      if (!policy) return undefined
+    } else if (
+      // Even `shell: false` needs selection support, but an old empty map does not.
       agent.capabilities !== undefined &&
       Object.keys(agent.capabilities).some((key) => key !== 'delegation')
     )
@@ -212,9 +248,6 @@ export const buildSpec = Effect.fnUntraced(function* (
       }
       skills.push({ name, files })
     }
-    const versions = Object.hasOwn(harnesses, agent.harness.type)
-      ? harnesses[agent.harness.type]
-      : undefined
     const prompt = yield* promptOf(
       yield* promptParts(
         tx,
@@ -258,6 +291,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         skills,
         versions,
         delegation,
+        policy,
       ),
       ...(yield* timeLimitFor(
         context,

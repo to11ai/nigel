@@ -8,6 +8,7 @@ import { sha256 } from '../store/hash.ts'
 import type { Agent } from './agent.ts'
 import type { Environment } from './environment.ts'
 import type { AgentStage, RunStage } from './stage.ts'
+import type { AttemptPolicy } from './working-tools.ts'
 
 /** A variable of a run with the trust level of its value. */
 export interface Variable {
@@ -51,6 +52,7 @@ export interface HarnessSpec {
 export interface AgentGiven {
   readonly agent: string
   readonly delegation: boolean
+  readonly policy?: AttemptPolicy
   /** The prompt that the engine built for the run. */
   readonly prompt: string
   /** The body of the agent file. */
@@ -165,11 +167,13 @@ export function agentGiven(
   skills: ReadonlyArray<Skill>,
   versions: ReadonlyArray<string> | undefined,
   delegation: boolean,
+  policy?: AttemptPolicy,
 ): AgentGiven {
   const { type, model, auth } = agent.harness
   return {
     agent: name,
     delegation,
+    ...(policy && { policy }),
     prompt: stage.prompt,
     instructions: agent.instructions,
     harness: {
@@ -338,6 +342,7 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
       kind: 'agent' as const,
       agent: spec.agent,
       delegation: spec.delegation,
+      ...(spec.policy && { policy: spec.policy }),
       harness: spec.harness,
       prompt: prompt.reference,
       ...files,

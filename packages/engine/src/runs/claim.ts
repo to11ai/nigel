@@ -4,6 +4,7 @@
 
 import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect'
 import type { RunSpec } from '../definition/run-spec.ts'
+import type { QualifiedTools } from '../definition/working-tools.ts'
 import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
@@ -56,6 +57,8 @@ interface Recovery {
 
 /** Controller settings, never part of a runner's request. */
 export interface ClaimOptions {
+  /** Qualification by agent for this runner and definition. */
+  readonly workingTools?: ReadonlyMap<string, QualifiedTools>
   readonly recover?: (
     assignment: Assignment,
   ) => Effect.Effect<
@@ -200,8 +203,12 @@ export const claimRun = runnerInput(
                 context,
                 run,
                 attempt,
-                claim.harnesses,
-                subAgents,
+                {
+                  runner: claim.runner,
+                  harnesses: claim.harnesses,
+                  subAgents,
+                  workingTools: options.workingTools,
+                },
                 options.prompt,
                 reads,
                 recovery?.pinned,

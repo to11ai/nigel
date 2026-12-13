@@ -37,7 +37,7 @@ What the file can request is not what every installation can run. In 0.1-alpha t
 
 `auto` permits native sub-agents only if the harness qualifies, from 0.2. Through 0.1 both `auto` and `off` mean the root alone. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
 
-An explicit policy reserves 19 bytes in `run.spec` for the longer decision, `"delegation":false` with its comma. Without a policy the decision shares the allowance for prompt events. **Why.** A v1 definition that filled its allowance must still pass. The claim checks the actual list and gives `prompt_too_large` if it does not fit.
+An explicit policy reserves 19 bytes in `run.spec` for the longer decision, `"delegation":false` with its comma. Without a policy the decision shares the allowance for prompt events. The bounded [qualification record](runs-and-sandboxes.md#runs-runners-and-workspaces) also shares that allowance. **Why.** A v1 definition that filled its allowance must still pass. The claim checks the actual list and gives `prompt_too_large` if it does not fit.
 
 ```yaml
 # project.yaml
