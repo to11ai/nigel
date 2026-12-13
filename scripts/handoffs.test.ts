@@ -685,15 +685,80 @@ test('successive ordered items separate spans but a number in prose does not', (
     const body = `Show \`one\n2${delimiter} Next\n${refs}\nend\` here.`
     input.pr.body = sample().pr.body.replace(refs, `1${delimiter} ${body}`)
     check(input, 0)
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `1${delimiter} ${body.replace('\n2', '\n   2')}`,
+    )
+    check(input, 0)
     for (const prose of [
       body,
-      `1${delimiter} ${body.replace('\n2', '\n   2')}`,
+      `1${delimiter} ${body.replaceAll('\n', '\n   ')}`,
     ]) {
       input.pr.body = sample().pr.body.replace(refs, prose)
       assert.deepEqual(check(input).findings, [
         '/pr: declare Closes #12',
         '/pr: declare Part of #10',
       ])
+    }
+  }
+})
+
+test('only actual ordered item starts introduce declarations', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const input = sample()
+  for (const mark of ['.', ')']) {
+    const items = `1${mark} Closes #12\n2${mark} Part of #10`
+    input.pr.body = sample().pr.body.replace(refs, items)
+    check(input, 0)
+    for (const example of [
+      `Prose\n2${mark} Closes #12\n3${mark} Part of #10`,
+      `1${mark} Example\n   2${mark} Closes #12\n   3${mark} Part of #10`,
+      `~~~\n${items}\n~~~`,
+      `<!--\n${items}\n-->`,
+    ]) {
+      input.pr.body = sample().pr.body.replace(refs, example)
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+    }
+  }
+})
+
+test('dedenting ends item-local quotes, spans and inline comments', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const input = sample()
+  for (const prefix of ['- ', '10. ']) {
+    for (const [start, end] of [
+      ['> Example', ''],
+      ['Show `one', 'end`'],
+      ['Note <!--', '-->'],
+    ] as const) {
+      input.pr.body = sample().pr.body.replace(
+        refs,
+        `${prefix}${start}\n${refs}\n${end}`,
+      )
+      check(input, 0)
+    }
+  }
+})
+
+test('list thematic breaks interrupt code spans at item-relative indentation', () => {
+  const refs = 'Closes #12. Part of #10.'
+  for (const prefix of ['- ', '10. ']) {
+    const indent = ' '.repeat(prefix.length)
+    for (const extra of [0, 3, 4]) {
+      const input = sample()
+      input.pr.body = input.pr.body.replace(
+        refs,
+        `${prefix}Show \`one\n${indent}${' '.repeat(extra)}---\n${indent}${refs}\n${indent}end\``,
+      )
+      if (extra < 4) check(input, 0)
+      else
+        assert.deepEqual(check(input).findings, [
+          '/pr: declare Closes #12',
+          '/pr: declare Part of #10',
+        ])
     }
   }
 })

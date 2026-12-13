@@ -104,19 +104,11 @@ function continuationLine(raw: string, itemIndent: number) {
   return relative <= 3 ? raw.slice(indent) : raw
 }
 
-function listPrefix(
-  raw: string,
-  itemIndent: number,
-  paragraph: boolean,
-  list: RegExpExecArray | null,
-) {
+function listPrefix(raw: string, itemIndent: number, paragraph: boolean) {
   if (itemIndent || thematicBreak.test(raw)) return null
   const item = orderedItem.exec(raw)
   if (!item) return bulletItem.exec(raw)
-  if (!paragraph || item[1] === '1') return item
-  return list && list[2] === item[2] && raw.search(/\S/) < list[0].length
-    ? item
-    : null
+  return !paragraph || item[1] === '1' ? item : null
 }
 
 // Each closing fence saves the state of the lines after it for every width
@@ -127,18 +119,17 @@ function completeComments(lines: string[]) {
   let itemIndent = 0
   let itemStart = -1
   let paragraph = false
-  let list: RegExpExecArray | null = null
   let open = ''
   const markers = lines.map((raw, index) => {
     let line = continuationLine(raw, itemIndent)
     if (line === undefined) {
+      paragraph = false
       itemIndent = 0
       open = ''
       line = raw
     }
-    const prefix = open ? null : listPrefix(raw, itemIndent, paragraph, list)
+    const prefix = open ? null : listPrefix(raw, itemIndent, paragraph)
     if (prefix) {
-      list = prefix
       itemStart = index
       itemIndent = columns(prefix[0])
       line = raw.slice(prefix[0].length)
@@ -153,8 +144,7 @@ function completeComments(lines: string[]) {
       !quote.test(line) &&
       (paragraph || !!prefix || !indented.test(line)) &&
       (!!prefix || !headingStart.test(line)) &&
-      !thematicBreak.test(raw)
-    if (!paragraph) list = null
+      !thematicBreak.test(line)
     return {
       marker,
       item: itemIndent ? itemStart : -1,
@@ -231,7 +221,6 @@ function sections(body: string | null) {
   let blockComment = false
   let quoted = false
   let quotedBlock = ''
-  let list: RegExpExecArray | null = null
   let itemIndent = 0
   const paragraph: string[] = []
   function example(line: string) {
@@ -249,7 +238,6 @@ function sections(body: string | null) {
   }
   function flush() {
     quoted = false
-    list = null
     if (!paragraph.length) return
     const content = inline(paragraph)
     blockComment = content.blockComment
@@ -261,7 +249,8 @@ function sections(body: string | null) {
   for (const [i, raw] of lines.entries()) {
     let line = continuationLine(raw, itemIndent)
     if (line === undefined) {
-      if (paragraph.some((text) => commentStart.test(text))) flush()
+      flush()
+      quotedBlock = ''
       blockComment = false
       itemIndent = 0
       fence = ''
@@ -273,13 +262,13 @@ function sections(body: string | null) {
       continue
     }
     // Only a comment outside a matched span can survive a paragraph break.
-    const separator = !raw.trim() || thematicBreak.test(raw)
-    const prefix = listPrefix(raw, itemIndent, !!paragraph.length, list)
+    const prefix = listPrefix(raw, itemIndent, !!paragraph.length)
     if (prefix) flush()
     if (prefix && !blockComment) {
       itemIndent = columns(prefix[0])
       line = raw.slice(prefix[0].length)
     }
+    const separator = !line.trim() || thematicBreak.test(line)
     const marker = fenceStart.exec(line)?.[1]
     const isQuote = quote.test(line)
     const isHeading = !prefix && headingStart.test(line)
@@ -320,12 +309,8 @@ function sections(body: string | null) {
           !thematicBreak.test(content)
       }
     } else if (!separator && !quoted) {
-      const content = prefix ? raw : line
-      if (!paragraph.length && indented.test(content)) example(raw)
-      else {
-        if (!paragraph.length) list = prefix
-        paragraph.push(content)
-      }
+      if (!paragraph.length && indented.test(line)) example(raw)
+      else paragraph.push(line)
     }
   }
   flush()
@@ -469,10 +454,11 @@ function check({
   const summary = pull.get('Summary')?.trim().replace(/\s+/g, ' ')
   if (!summary || summary === '<diagram, diff-sketch, or tree>')
     findings.push('/pr: fill in Summary')
+  // Actual item markers are already stripped. A leading number left in
+  // prose must not introduce a declaration through sentence splitting.
   const declarations = [...pull.values()]
     .join('\n')
-    .split(/\n|[.!?] +/)
-    .map((line) => line.replace(/^[-*+] +/, ''))
+    .split(/\n|\.(?<!^\d+\.) +|[!?] +/m)
   const closes = new RegExp(
     `^(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):? +#${pr.ticket}(?:[.,;\\s]|$)`,
     'i',
