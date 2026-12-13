@@ -148,6 +148,60 @@ function replay(input: unknown, ...args: string[]) {
   )
 }
 
+test('attention keeps verification, invitations and objections visible together and never completes a missing PR', () => {
+  const pages = [
+    {
+      data: {
+        repository: {
+          nameWithOwner: 'acme/api',
+          defaultBranchRef: { name: 'main' },
+          issues: {
+            ...connection(),
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+          pullRequests: connection(
+            ...[7, 8].map((number) => ({
+              number,
+              repository: { nameWithOwner: 'acme/api' },
+              baseRefName: 'main',
+              headRef: { name: 'feature' },
+              isCrossRepository: false,
+              state: 'OPEN',
+              body: '',
+            })),
+          ),
+        },
+      },
+    },
+  ]
+  const objection = `${url}#pullrequestreview-1`
+  const pulls = {
+    7: page(
+      {
+        reviewRequests: { totalCount: 1 },
+        reviews: connection({ state: 'CHANGES_REQUESTED', url: objection }),
+      },
+      connection({ ...check, conclusion: null, status: 'IN_PROGRESS' }),
+    ),
+  }
+  const result = spawnSync(
+    process.execPath,
+    ['scripts/attention.ts', '--replay', '--json'],
+    {
+      encoding: 'utf8',
+      input: JSON.stringify({ pages, pulls }),
+      env: { PATH: '' },
+    },
+  )
+  assert.equal(result.status, 0, result.stderr)
+  const queue = JSON.parse(result.stdout)
+  assert.match(JSON.stringify(queue.verification), /Incomplete check check/)
+  assert.match(JSON.stringify(queue.review), /invitation/)
+  assert.ok(queue.review.some((r: { url: string }) => r.url === objection))
+  assert.match(JSON.stringify(queue.unknown), /pull\/8/)
+  assert.deepEqual(queue.completed, [])
+})
+
 test('clean GitHub observations alone cannot establish integration, confirmations or authority', () => {
   const result = replay(
     {

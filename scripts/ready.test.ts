@@ -44,6 +44,101 @@ function page(
   }
 }
 
+test('attention separates completed children from the parent decision and flags conflicting blockers even on claims', () => {
+  const child = {
+    url: 'https://github.com/acme/api/issues/2',
+    state: 'CLOSED',
+    stateReason: 'COMPLETED',
+  }
+  const pages = [
+    page([
+      { ...ticket(1), subIssues: connection(child) },
+      {
+        ...ticket(3),
+        body: 'Blocked by: #4',
+        blockedBy: connection(blocker(5)),
+        assignees: { totalCount: 1 },
+      },
+      ticket(4),
+      ticket(5),
+      { ...ticket(6), subIssues: { totalCount: 1, nodes: [] } },
+      { ...ticket(7), body: 'Decision: choose a base' },
+    ]),
+  ]
+  const refresh = () =>
+    spawnSync(
+      process.execPath,
+      ['scripts/attention.ts', '--replay', '--json'],
+      {
+        encoding: 'utf8',
+        input: JSON.stringify({ pages, pulls: {} }),
+        env: {},
+      },
+    )
+  const result = refresh()
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(refresh().stdout, result.stdout)
+  const queue = JSON.parse(result.stdout)
+  assert.deepEqual(
+    queue.completed.map((r: { url: string }) => r.url),
+    [child.url],
+  )
+  assert.match(
+    queue.human.find((r: { url: string }) => r.url.endsWith('/1')).reason,
+    /all children completed/i,
+  )
+  assert.match(
+    queue.human.find((r: { url: string }) => r.url.endsWith('/3')).reason,
+    /#4.*#5/,
+  )
+  assert.match(JSON.stringify(queue.human), /outstanding decision/)
+  assert.match(JSON.stringify(queue.work), /assigned/)
+  assert.match(JSON.stringify(queue.unknown), /issues\/6/)
+})
+
+test('attention counts a recent completion once and rejects contradictory or abandoned children', () => {
+  const closed = (n: number, stateReason = 'COMPLETED') => ({
+    url: `https://github.com/acme/api/issues/${n}`,
+    state: 'CLOSED',
+    stateReason,
+  })
+  const first = page([
+    { ...ticket(1), subIssues: connection(closed(2)) },
+    ticket(2),
+    {
+      ...ticket(3),
+      subIssues: connection(closed(4), closed(5, 'NOT_PLANNED')),
+    },
+    { ...ticket(8), subIssues: connection(closed(7)) },
+  ])
+  const repo = first.data.repository
+  const pages = [
+    {
+      data: {
+        repository: {
+          ...repo,
+          recent: connection(closed(4), closed(6), closed(7, 'NOT_PLANNED')),
+        },
+      },
+    },
+  ]
+  const result = spawnSync(
+    process.execPath,
+    ['scripts/attention.ts', '--replay'],
+    { encoding: 'utf8', input: JSON.stringify({ pages, pulls: {} }) },
+  )
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(result.stdout, /All children completed/)
+  assert.match(result.stdout, /unknown: .*issues\/1/)
+  assert.deepEqual(
+    result.stdout
+      .split('\n')
+      .filter((line) => line.startsWith('completed:'))
+      .map((line) => line.split('/').at(-1)),
+    ['4', '6'],
+  )
+})
+
 function run(pages: unknown[], ...args: string[]) {
   return spawnSync(
     process.execPath,

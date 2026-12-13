@@ -27,6 +27,16 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 `pnpm ready --replay < pages.json` reads an array of recorded GraphQL responses instead of contacting GitHub. A cycle, repeated page, incomplete response (including more than 100 open PRs in the repository or 100 labels, blockers or closing PRs per issue) or failed query exits 1 with `unknown` and no candidates. Individual unknown tickets remain in a complete report, which exits 0.
 
+## Who needs to act
+
+`pnpm attention` groups linked actions by who needs to act. Add `--json` for one array per group. It reads the [readiness](#ticket-readiness) pages and makes one [eligibility](#merge-eligibility) query per open PR. It writes nothing to GitHub, calls no model and gives no permission to start, close or merge anything. Refresh before acting.
+
+- `work` shows claims and PR work such as drafts. `ready` and `blocked` retain the other known readiness outcomes. `human` calls for decisions, including checking an open parent's own criteria when all its native children completed. It also flags differences between an explicit blocker list in the ticket and GitHub's native relationships, even on claimed tickets. Native relationships govern.
+- `verification` shows check and merge problems or the need to verify integration. `review` shows open invitations, outstanding reviews, objections and threads. A PR can need both. A reason marked `unknown` lacks evidence. A missing PR response or incomplete child list goes in `unknown`. A failed readiness scan exits 1 with `unknown`; individual unknowns leave the report usable and exit 0.
+- `completed` shows issues GitHub closed as completed among the 50 most recently updated closed issues and the children of open parents (up to 100 per parent). It counts each URL once. Closing as not planned does not count.
+
+`pnpm attention --replay < snapshot.json` takes an object with `pages` (readiness responses, including `subIssues.nodes` and the first page's `recent` connection, each with `url`, `state` and `stateReason` per issue) and `pulls` (eligibility responses keyed by PR number). Replay never contacts GitHub.
+
 ## Merge eligibility
 
 `pnpm eligibility 123` reads PR #123 in the current repository with one `gh api graphql` query. Add `--json` for the revision, verdict, linked reasons and separate merge authority. `pnpm eligibility 123 --replay < response.json` reads one recorded query response instead. Neither mode writes to GitHub or calls a model.
