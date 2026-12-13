@@ -39,6 +39,7 @@ import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { Blobs } from './blobs.ts'
 import { captureTranscript } from './capture.ts'
+import { catalogue } from './catalogue.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
 import { FileActions, publication } from './publication.ts'
@@ -777,6 +778,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               {
                 sandbox,
                 instructions: spec.instructions,
+                ...(spec.inventory && {
+                  inventory: structuredClone(spec.inventory),
+                }),
                 delegation: spec.delegation,
                 ...(model !== undefined && { model }),
                 env: env(runSecrets),
@@ -838,6 +842,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (spec.policy) {
           if (
             !actual ||
+            spec.inventory?.qualification !== spec.policy.qualification ||
             actual.harness !== adapter.name ||
             !isDeepStrictEqual(actual.versions, spec.harness.versions) ||
             actual.model !== model ||
@@ -883,6 +888,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }),
           Effect.ensuring(Fiber.interrupt(starting)),
         )
+        if (!isDeepStrictEqual(session.inventory, spec.inventory))
+          return 'The session did not confirm the selected working tools.'
         yield* append([yield* listedTools(masker, tools)])
         return session
       }).pipe(
@@ -1435,6 +1442,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       // Keep closed executions too: a repeated start cannot reopen one.
       const children = new Map<number, number | null>()
+      const selected = new Set(spec.inventory?.slots)
+      const engineTools = new Set(catalogue().map((tool) => tool.name))
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
           const stoppedForRedirect =
@@ -1629,15 +1638,46 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* Queue.offer(held.wake, undefined)
             return true
           }
-          if (event.type === 'permission') {
-            const { kind, subject, title } = event
-            const index = spec.permissions.findIndex(
-              (rule) =>
-                (rule.kind === '*' || rule.kind === kind) &&
-                matches(rule.match, subject),
+          if (event.type === 'tool_call') {
+            const { id, kind, title, status, subAgent } = event
+            const call = toolCall(masker, {
+              id,
+              kind,
+              title,
+              status,
+              ...(subAgent !== undefined && { sub_agent: subAgent }),
+            })
+            clock.call(id, call)
+            yield* enqueue([call])
+          }
+          if (event.type === 'permission' || event.type === 'tool_call') {
+            const { source } = event
+            if (
+              source !== undefined &&
+              (source === 'prohibited' ||
+                (typeof source === 'number'
+                  ? !selected.has(source)
+                  : source.server !== 'nigel' || !engineTools.has(source.tool)))
             )
+              return yield* new HarnessError({
+                reason: 'protocol',
+                message: 'The harness reported a prohibited tool or server.',
+                cause: undefined,
+              })
+            if (event.type === 'tool_call') return true
+            const { kind, subject, title } = event
+            const ambiguous =
+              spec.inventory !== undefined && event.source === undefined
+            const index = ambiguous
+              ? -1
+              : spec.permissions.findIndex(
+                  (rule) =>
+                    (rule.kind === '*' || rule.kind === kind) &&
+                    matches(rule.match, subject),
+                )
             const decision =
-              index < 0 || spec.permissions[index]?.decision === 'allow'
+              !ambiguous &&
+              (index < 0 || spec.permissions[index]?.decision === 'allow')
                 ? 'allow'
                 : 'deny'
             yield* enqueue([
@@ -1656,17 +1696,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 redirecting.await,
                 Deferred.await(closing),
               ])
-          } else if (event.type === 'tool_call') {
-            const { id, kind, title, status, subAgent } = event
-            const call = toolCall(masker, {
-              id,
-              kind,
-              title,
-              status,
-              ...(subAgent !== undefined && { sub_agent: subAgent }),
-            })
-            clock.call(id, call)
-            yield* enqueue([call])
           } else yield* enqueue(sessionEvents(masker, event))
           return true
         })

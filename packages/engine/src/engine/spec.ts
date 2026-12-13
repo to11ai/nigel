@@ -232,10 +232,10 @@ export const buildSpec = Effect.fnUntraced(function* (
         versions.some((version, index) => version !== proof.versions[index])
       )
         return undefined
-      const policy = policyFor(agent, proof)
-      if (!policy) return undefined
+      const selection = policyFor(agent, proof)
+      if (!selection) return undefined
       qualification = {
-        policy,
+        ...selection,
         qualifiedServices: structuredClone(proof.services),
       }
     } else if (
