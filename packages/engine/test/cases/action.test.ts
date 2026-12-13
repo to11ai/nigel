@@ -90,6 +90,57 @@ for (const kind of ['agent', 'action'])
     ),
   )
 
+it.effect.each([
+  {
+    check: ['command_killed'],
+    path: ['build', 'check'],
+    stage: 'check',
+    reason: 'run_failed:command_killed',
+    problems: [],
+  },
+  {
+    check: [{ exit_code: 1 }, 'timeout'],
+    path: example.expect.path,
+    stage: 'check',
+    reason: 'run_failed:timeout',
+    problems: [{ kind: 'reason' }],
+  },
+  {
+    check: [{ exit_code: 1 }, { exit_code: 7 }],
+    path: example.expect.path,
+    stage: 'build',
+    reason: 'not_passed',
+    problems: [{ kind: 'stage' }, { kind: 'reason' }],
+  },
+] as const)('$stage owns $reason', ({ check, path, stage, reason, problems }) =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(process)
+      const expect = {
+        path,
+        state: 'needs_decision',
+        stage: 'check',
+        reason: 'run_failed:command_killed',
+      } as const
+      const run = yield* startCase(project, {
+        ...example,
+        stages: { check },
+        expect,
+      })
+      yield* runWithFakes(run.script, {
+        answer: (_, command) => run.answer(command),
+        overrides: run.form,
+      })
+      yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+      assert.deepStrictEqual(yield* run.observe(), {
+        expected: expect,
+        actual: { state: 'needs_decision', path, stage, reason },
+        problems: [...problems],
+      })
+    }),
+  ),
+)
+
 it.effect(
   'an empty output map leaves the required file missing for collection',
   () =>

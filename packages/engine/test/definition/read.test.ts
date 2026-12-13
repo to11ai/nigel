@@ -107,6 +107,29 @@ describe('checking all cases before running any', () => {
       }),
   )
 
+  it.effect('only terminal run failures can replace stage results', () =>
+    Effect.gen(function* () {
+      const { definition } = yield* example({
+        'tests/fail.yaml': `task: { title: Draft }
+stages:
+  plan: [timeout, could_not_run, not_passed]
+  check: [command_killed, reported_could_not_run, { exit_code: 75 }]
+expect: { path: [planning, plan], state: needs_decision, stage: plan, reason: 'run_failed:unknown' }`,
+      })
+      const { problems, suite } = yield* checkSuite(definition)
+      assert.isUndefined(suite)
+      assert.sameMembers(
+        problems.filter((p) => p.level === 'error').map((p) => p.path),
+        [
+          '/stages/plan/1',
+          '/stages/plan/2',
+          '/stages/check/1',
+          '/expect/reason',
+        ],
+      )
+    }),
+  )
+
   it.effect('checks action files against the schema only on zero exit', () =>
     Effect.gen(function* () {
       const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
@@ -567,7 +590,7 @@ expect: { path: [], state: finished }`,
         'tests/last.yaml': `task: { title: Draft, start: plan }
 stages:
   plan: [{ plan: 12 }]
-  implement: [timeout]
+  implement: [timeuot]
 expect: { path: [], state: finished }
 `,
       })

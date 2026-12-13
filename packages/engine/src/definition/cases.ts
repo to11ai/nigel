@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaIssue } from 'effect'
+import { failureReasons } from '../runs/reasons.ts'
 import { formErrors } from '../runs/result-form.ts'
 import { isStart, processGraph } from './checks/graph.ts'
 import {
@@ -19,6 +20,13 @@ import { DecisionReason, listOf, mapOf, Text } from './values.ts'
 import { quoted } from './words.ts'
 import { readYaml } from './yaml.ts'
 
+const terminalFailure = Schema.Literals(
+  failureReasons.filter(
+    (reason) =>
+      reason !== 'could_not_run' && reason !== 'reported_could_not_run',
+  ),
+)
+
 const CaseFile = Schema.Struct({
   task: Schema.Struct({
     title: Text,
@@ -26,7 +34,11 @@ const CaseFile = Schema.Struct({
     labels: listOf(Text),
     start: Schema.optionalKey(Text),
   }),
-  stages: mapOf(Schema.Array(Schema.Record(Text, Schema.Json))),
+  stages: mapOf(
+    Schema.Array(
+      Schema.Union([Schema.Record(Text, Schema.Json), terminalFailure]),
+    ),
+  ),
   outputs: Schema.optionalKey(
     Schema.Record(Text, Schema.Array(Schema.Record(Text, Text))),
   ),
@@ -231,7 +243,7 @@ export const checkSuite = Effect.fnUntraced(function* (
           )
       })
       for (const [index, entry] of entries.entries()) {
-        if (entry === undefined) continue
+        if (entry === undefined || typeof entry === 'string') continue
         const at = `${path}/${index}`
         if (stage.kind !== 'run') {
           yield* checkResult(at, entry)
@@ -303,6 +315,15 @@ export const checkSuite = Effect.fnUntraced(function* (
       }
     }
     const expect = value.expect
+    if (
+      expect?.reason?.startsWith('run_failed:') &&
+      !Schema.is(terminalFailure)(expect.reason.slice('run_failed:'.length))
+    )
+      fault(
+        '/expect/reason',
+        'case_expect',
+        `${quoted(expect.reason)} does not name a terminal run failure`,
+      )
     if (expect?.state !== undefined) {
       for (const key of ['stage', 'reason'] as const) {
         const path = `/expect/${key}`

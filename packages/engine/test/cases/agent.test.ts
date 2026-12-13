@@ -45,6 +45,32 @@ const example = {
   expect: { state: 'finished', path: ['review', 'check', 'check'] },
 } as const
 
+it.effect('a scripted timeout ends the agent run without a verdict', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(process)
+      const expect = {
+        path: ['review', 'check'],
+        state: 'needs_decision',
+        stage: 'check',
+        reason: 'run_failed:timeout',
+      } as const
+      const run = yield* startCase(project, {
+        ...example,
+        stages: { check: ['timeout'] },
+        expect,
+      })
+      yield* runWithFakes(run.script, { overrides: run.form })
+      yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+      assert.deepStrictEqual(yield* run.observe(), {
+        expected: expect,
+        actual: expect,
+        problems: [],
+      })
+    }),
+  ),
+)
+
 it.effect(
   'an agent writes its file separately from its verdict and leaves the next output unused',
   () =>
