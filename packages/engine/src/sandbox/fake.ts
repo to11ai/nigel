@@ -35,8 +35,17 @@ export type CommandAnswer = {
   readonly stderr?: Output
   readonly takes?: Duration.Input
 } & (
-  | { readonly result?: Schema.Json; readonly link?: never }
-  | { readonly link: string; readonly result?: never }
+  | {
+      readonly result?: Schema.Json
+      readonly link?: never
+      readonly file?: never
+    }
+  | { readonly link: string; readonly result?: never; readonly file?: never }
+  | {
+      readonly file: Uint8Array | 'missing' | 'directory'
+      readonly result?: never
+      readonly link?: never
+    }
 )
 
 const encoder = new TextEncoder()
@@ -230,11 +239,12 @@ function fakeFiles(
     const name = yield* destination(path)
     files.set(name, { size: data.length, chunks: [new Uint8Array(data)] })
   })
-  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes) =>
+  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes, beforeRead) =>
     Stream.unwrap(
       Effect.gen(function* () {
         yield* checkTransfer(path, maxBytes)
         const file = yield* openFile(path, maxBytes)
+        if (beforeRead) yield* beforeRead(file.size)
         function* parts() {
           for (const data of file.chunks) {
             for (let i = 0; i < data.length; i += defaults.fileChunkBytes)
@@ -290,6 +300,12 @@ function fakeFiles(
       links.set(name, answer.link)
     } else if (answer.result !== undefined) {
       yield* writeFile(path, encoder.encode(JSON.stringify(answer.result)))
+    } else if (answer.file instanceof Uint8Array) {
+      yield* writeFile(path, answer.file)
+    } else if (answer.file !== undefined) {
+      const name = yield* destination(path)
+      files.delete(name)
+      if (answer.file === 'directory') folders.add(name)
     }
   })
   const directory = Effect.fnUntraced(function* (path: string) {

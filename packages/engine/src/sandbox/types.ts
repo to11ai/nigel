@@ -71,10 +71,11 @@ export interface Sandbox {
     path: string,
     maxBytes: number,
   ): Effect.Effect<Uint8Array, SandboxFileError | SandboxError>
-  readTaskFile(
+  readTaskFile<E = never>(
     path: string,
     maxBytes: number,
-  ): Stream.Stream<Uint8Array, SandboxFileError | SandboxError>
+    beforeRead?: (size: number) => Effect.Effect<void, E>,
+  ): Stream.Stream<Uint8Array, SandboxFileError | SandboxError | E>
   /** A fresh workspace folder and a writer relative to it. */
   readonly prepareTaskFiles: Effect.Effect<
     {

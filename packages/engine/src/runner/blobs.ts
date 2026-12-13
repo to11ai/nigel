@@ -10,10 +10,14 @@ export class BlobError extends Schema.TaggedError<BlobError>()('BlobError', {
   cause: Schema.Defect(),
 }) {}
 
+export const Blobs = Context.Service<BlobStore>('@nigel/engine/runner/Blobs')
+
 export interface BlobStore {
+  readonly checkSpace: (size: number) => Effect.Effect<void, BlobError>
   readonly put: <E, R>(
     task: string,
     bytes: Stream.Stream<Uint8Array, E, R>,
+    promoted?: (digest: string) => void,
   ) => Effect.Effect<string, BlobError | E, R>
   readonly read: (
     task: string,
@@ -28,10 +32,6 @@ export interface BlobStore {
     digest: string,
   ) => Effect.Effect<void, BlobError>
 }
-
-export class Blobs extends Context.Service<Blobs, BlobStore>()(
-  '@nigel/engine/runner/Blobs',
-) {}
 
 const io = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({
@@ -57,7 +57,15 @@ export function localBlobs(root: string): BlobStore {
     return join(directory(task), digest)
   }
   return {
-    put: (task, bytes) =>
+    checkSpace: (size) =>
+      io(async () => {
+        const { bavail, bsize } = await fs.statfs(root)
+        if (bavail * bsize < size)
+          throw Object.assign(new Error('Insufficient storage'), {
+            code: 'ENOSPC',
+          })
+      }),
+    put: (task, bytes, promoted) =>
       Effect.gen(function* () {
         const dir = yield* io(async () => {
           const dir = directory(task)
@@ -84,6 +92,7 @@ export function localBlobs(root: string): BlobStore {
         // Only a complete file can own the digest. Let a racing writer win
         // and wait for the link to settle before releasing the task permit.
         yield* io(() => fs.link(temp, join(dir, digest))).pipe(
+          Effect.tap(() => Effect.sync(() => promoted?.(digest))),
           Effect.catchIf(
             (error) => error.code === 'EEXIST',
             () => Effect.void,

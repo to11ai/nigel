@@ -9,6 +9,7 @@ import {
   Latch,
   MutableList,
   Option,
+  Predicate,
   Pull,
   Queue,
   Result,
@@ -36,6 +37,7 @@ import { RunnerApi } from './api.ts'
 import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
+import { publication } from './publication.ts'
 import { handoffConflict, restoreFiles } from './restore.ts'
 import { Secrets } from './secrets.ts'
 import {
@@ -155,6 +157,7 @@ function turnClock(held: Held) {
 }
 
 interface Held {
+  task: string
   run: string
   attempt: number
   stop: Deferred.Deferred<void>
@@ -270,7 +273,7 @@ export function attemptEvents(
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
-  { task, spec: claim }: Claimed,
+  claim: Claimed['spec'],
   { PATH, LANG, TERM }: BaseEnvironment,
   events: ReturnType<typeof attemptEvents>,
 ) {
@@ -346,6 +349,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       ),
     )
     if (!sandbox) return { state: 'giveBack' } as const
+    const { callTool, declared } = yield* publication(
+      held.task,
+      sandbox,
+      values.values(),
+    )
     let asked: number | undefined
     const changed = yield* Queue.sliding<void>(1)
     const resume = (now: number) => {
@@ -402,6 +410,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
     let actionEnd: ReportedOutcome | undefined
+    let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         if (phase === 'start') {
@@ -410,7 +419,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             stop,
             Effect.result(
               Effect.timeout(
-                restoreFiles(sandbox, task, claim.files),
+                restoreFiles(sandbox, held.task, claim.files),
                 claim.timeLimitMs,
               ),
             ),
@@ -457,9 +466,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             masker,
             writeOutput,
           )
-          if (end === 'stopped') return { state: 'giveBack' } as const
+          if (end === 'stopped' || end === 'interrupted')
+            return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
-          if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
+          if (end === 'lost' || end.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
         }
       }
@@ -495,19 +505,49 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         writeOutput,
       )
       if (end === 'stopped') return { state: 'giveBack' } as const
+      if (end === 'interrupted') {
+        yield* finishOutput
+        yield* notice(
+          target.repeatable
+            ? 'The runner stopped and ended the command. It gave the run back.'
+            : 'The runner stopped and ended the command. It did not give the run back.',
+        )
+        return target.repeatable
+          ? ({ state: 'giveBack' } as const)
+          : failed('outcome_unknown')
+      }
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
-      if (end?.kind === 'signaled') return failed('outcome_unknown')
-      if (end?.kind !== 'exited') return failed('could_not_run')
+      if (end.kind === 'signaled') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command ended by ${end.signal}.`).slice(0, 1),
+        )
+        return failed('command_killed')
+      }
+      if (end.kind === 'not_started') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command could not start: ${end.detail}`).slice(
+            0,
+            1,
+          ),
+        )
+        return failed('could_not_run')
+      }
+      if (end.code === target.couldNotRun)
+        return failed('reported_could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
-      const read = yield* readResult(sandbox, path, masker)
-      actionEnd =
-        read === 'invalid' && result.ok
+      const read = yield* readResult(sandbox, path, masker, result.ok)
+      if (typeof read === 'string') {
+        actionEnd = result.ok
           ? failed('result_invalid')
-          : {
-              state: 'succeeded',
-              result: read === 'invalid' ? result : { ...read, ...result },
-            }
+          : { state: 'succeeded', result }
+        // A sandbox loss can interrupt a wait for the output batch to finish.
+        resultNotice = read
+      } else {
+        actionEnd = { state: 'succeeded', result: { ...read, ...result } }
+      }
       return actionEnd
     })
     const drive = Effect.gen(function* () {
@@ -537,7 +577,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
         const reply = yield* Effect.raceFirst(
-          api.callTool(input),
+          callTool(input),
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
         if (input.tool === 'submit_result') submission = undefined
@@ -574,6 +614,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 ok: false,
                 fault: 'arguments',
                 message: safe.failure.message,
+              } as const
+            if (
+              tool === 'add_artifact' &&
+              Predicate.hasProperty(args, 'path') &&
+              Predicate.hasProperty(safe.success.arguments, 'path') &&
+              args.path !== safe.success.arguments.path
+            )
+              return {
+                ok: false,
+                fault: 'arguments',
+                message:
+                  'The workspace path must not contain a secret or invalid text.',
               } as const
             const input = {
               run,
@@ -1346,6 +1398,40 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       yield* notice(
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
+    if (resultNotice !== undefined) yield* notice(resultNotice)
+    const paths = claim.declaredFiles
+    const success = kept
+      ? { state: 'succeeded' as const }
+      : 'state' in result && result.state === 'succeeded'
+        ? result
+        : undefined
+    if (paths && success) {
+      // Stop the writer before reading its files. The attempt owns the
+      // publication permit through the report, beyond sandbox cleanup.
+      yield* Scope.close(sessionScope, Exit.void)
+      const remaining =
+        claim.timeLimitMs - beat(held, yield* Clock.currentTimeMillis).activeMs
+      const transfer = Scope.provide(attemptScope)(declared(paths))
+      const report =
+        remaining <= 0
+          ? undefined
+          : yield* Effect.raceFirst(
+              stop,
+              transfer.pipe(
+                Effect.timeoutOrElse({
+                  duration: remaining,
+                  orElse: () => Effect.undefined,
+                }),
+              ),
+            )
+      if (!report) {
+        // Giving back a completed action would run its command again.
+        if (Deferred.isDoneUnsafe(held.stop)) return success
+        return failed(claim.kind === 'action' ? 'timeout' : 'budget_time')
+      }
+      for (const message of report.notices) yield* notice(message)
+      return { ...success, files: report.files }
+    }
     if ('_tag' in result) {
       if (
         result._tag === 'SandboxFileError' ||
@@ -1399,7 +1485,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     )
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
-  if (kept) return { state: 'succeeded' } as const
+  if (kept)
+    return outcome.state === 'succeeded'
+      ? outcome
+      : ({ state: 'succeeded' } as const)
   if (expired === 'stop' && forced) return failed('interrupt_timeout')
   if (expired === 'stop' || outcome.state === 'giveBack')
     return 'giveBack' as const
@@ -1527,9 +1616,10 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       return
     }
-    const { run, attempt } = claimed
+    const { run, attempt, spec } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
+      task: claimed.task,
       run,
       attempt,
       restoredMs: 0,
@@ -1559,7 +1649,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
           )
         : Effect.void
       let outcome = yield* Effect.raceFirst(
-        Effect.andThen(start, attemptWork(one, claimed, environment, events)),
+        Effect.andThen(start, attemptWork(one, spec, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis

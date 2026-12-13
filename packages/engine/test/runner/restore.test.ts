@@ -22,8 +22,7 @@ import { alice, withStore } from '../helpers/store.ts'
 
 const path = 'clips/audio.bin'
 const bytes = Uint8Array.of(0, 255, 128, 13, 10)
-const retained = Effect.gen(function* () {
-  const { project } = yield* applyProcess(`process:
+const recording = `process:
   start: record
   stages:
     record:
@@ -39,7 +38,9 @@ const retained = Effect.gen(function* () {
       needs: check
       agent: planner
       prompt: Review the recording.
-`)
+`
+const retained = Effect.gen(function* () {
+  const { project } = yield* applyProcess(recording)
   const { id } = yield* createTask(newTask(project))
   const blobs = memoryBlobs()
   const digest = yield* blobs.put(id, Stream.succeed(bytes))
@@ -150,12 +151,12 @@ for (const [first, second] of [
 it.effect('start, the action and the next agent see the retained binary', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, blobs } = yield* retained
+      const { project } = yield* applyProcess(recording)
+      const { id } = yield* createTask(newTask(project))
       const inputs: Uint8Array[] = []
       const { sandboxes, sessions } = yield* runWithFakes(
         [{ type: 'call', name: 'submit_result', args: { result: {} } }],
         {
-          blobs,
           provider: (fake) => ({
             ...fake,
             create: (spec) =>
@@ -164,7 +165,10 @@ it.effect('start, the action and the next agent see the retained binary', () =>
                 spawn: (command, options) =>
                   Effect.gen(function* () {
                     const folder = options.env.NIGEL_FILES
-                    if (folder) {
+                    if (command[2] === 'record') {
+                      yield* box.writeFile(path, bytes)
+                      yield* box.writeFile('copy', bytes)
+                    } else if (folder && options.env.NIGEL_STAGE !== 'record') {
                       const name = `${folder}/${path}`
                       inputs.push(yield* box.readFile(name, 10))
                       if (command[2] === 'check')
@@ -179,9 +183,10 @@ it.effect('start, the action and the next agent see the retained binary', () =>
       yield* untilTask(id, (task) => task.state === 'finished')
       assert.deepStrictEqual(inputs, [bytes, bytes, bytes, bytes, bytes])
       assert.isTrue(sandboxes[0]?.ended)
+      assert.isTrue(sandboxes[1]?.ended)
       const folder = sessions[0]?.env.NIGEL_FILES
       assert.deepStrictEqual(
-        sandboxes[1]?.files.get(`${folder}/${path}`),
+        sandboxes[2]?.files.get(`${folder}/${path}`),
         bytes,
       )
     }),
