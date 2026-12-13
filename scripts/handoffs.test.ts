@@ -186,6 +186,21 @@ test('proposed cycles include textual prerequisites, inherited blockers and pare
   reject(input, /cycle: #7, parent, read, write/)
 })
 
+test('a proposed parent takes the latest requirement kind among its children', () => {
+  const input = proposal()
+  const issue = { id: '#8', kind: 'implementation', blockedBy: ['parent'] }
+  input.existing.push(issue)
+  reject(input, /#8: release requirement parent cannot block implementation/)
+  issue.kind = 'acceptance'
+  reject(input, /#8: release requirement parent cannot block acceptance/)
+  input.tickets.pop()
+  check(input, 0, '--proposal')
+  issue.kind = 'implementation'
+  reject(input, /#8: acceptance requirement parent cannot block implementation/)
+  input.tickets.pop()
+  check(input, 0, '--proposal')
+})
+
 test('proposed text cannot contradict or silently add blockers', () => {
   const write = ticket('write', ['read'])
   const input = { ...proposal(), tickets: [ticket('read'), write] }

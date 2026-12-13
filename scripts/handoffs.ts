@@ -665,7 +665,7 @@ function proposal({ version, parent, existing, tickets }: Proposal) {
   )
   const findings: string[] = []
   const kinds = ['implementation', 'acceptance', 'release']
-  const nodes = new Map<string, Requirement>()
+  const kindById = new Map<string, string>()
   const edges = new Map<string, Set<string>>()
   function blockers(id: string, list: string[]) {
     assert(
@@ -689,12 +689,12 @@ function proposal({ version, parent, existing, tickets }: Proposal) {
         id !== 'none',
       `/to-tickets: invalid identity ${id}`,
     )
-    assert(!nodes.has(id), `/to-tickets: repeated identity ${id}`)
+    assert(!kindById.has(id), `/to-tickets: repeated identity ${id}`)
     assert(
       kinds.includes(kind),
       `/to-tickets ${id}: choose ${kinds.join(', ')}`,
     )
-    nodes.set(id, node)
+    kindById.set(id, kind)
     const needs = blockers(id, blockedBy)
     edges.set(id, needs)
     return needs
@@ -703,8 +703,11 @@ function proposal({ version, parent, existing, tickets }: Proposal) {
     add(issue, /^#[1-9]\d*$/)
     assertIssueNumber(Number(issue.id.slice(1)))
   }
+  let parentKind = 'implementation'
   for (const ticket of tickets) {
     const needs = add(ticket, /^[a-z][a-z0-9-]*$/)
+    if (kinds.indexOf(ticket.kind) > kinds.indexOf(parentKind))
+      parentKind = ticket.kind
     const { id, title, body, pullRequests } = ticket
     assert(
       typeof title === 'string' && title.trim() && !/[\r\n]/.test(title),
@@ -737,15 +740,15 @@ function proposal({ version, parent, existing, tickets }: Proposal) {
       }
     }
   }
+  kindById.set('parent', parentKind)
   for (const [id, needs] of edges) {
-    const kind = nodes.get(id)?.kind
+    const kind = kindById.get(id)
     for (const blocker of needs) {
-      if (blocker === 'parent') continue
-      const need = nodes.get(blocker)
+      const need = kindById.get(blocker)
       if (!need) findings.push(`/to-tickets ${id}: unknown blocker ${blocker}`)
-      else if (kind && kinds.indexOf(need.kind) > kinds.indexOf(kind))
+      else if (kind && kinds.indexOf(need) > kinds.indexOf(kind))
         findings.push(
-          `/to-tickets ${id}: ${need.kind} requirement ${blocker} cannot block ${kind}`,
+          `/to-tickets ${id}: ${need} requirement ${blocker} cannot block ${kind}`,
         )
     }
   }
