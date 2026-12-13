@@ -261,6 +261,23 @@ it.effect(
           first.spec.skills.map((skill) => skill.name),
           ['implement', 'tdd'],
         )
+        const commands = first.spec.permissions.filter(
+          (rule) => rule.kind === 'execute' || rule.kind === '*',
+        )
+        assert.deepStrictEqual(commands.at(-1), {
+          kind: 'execute',
+          match: '*',
+          decision: 'deny',
+        })
+        const allowed = commands
+          .filter((rule) => rule.decision === 'allow')
+          .map((rule) => rule.match)
+        assert.isFalse(allowed.some((command) => command.includes('*')))
+        assert.includeMembers(allowed, [
+          'env -u FACTORY_PUSH_TOKEN pnpm check',
+          'env -u FACTORY_PUSH_TOKEN pnpm check && git commit -F .git/nigel-message',
+          'git push origin HEAD:refs/heads/task/$NIGEL_TASK_ID',
+        ])
         assert.isFalse((yield* submit(first, { head: 'main' })).ok)
         const broken = commit('README.md', 'broken')
         assert.isTrue((yield* submit(first, { head: broken })).ok)
