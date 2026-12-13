@@ -530,6 +530,33 @@ describe('a definition that passes its check', () => {
 })
 
 describe('run.spec', () => {
+  it.effect(
+    'leaves working tool requests queued instead of claiming the baseline',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const files = withProcess(yield* fixtureFiles, chain)
+          for (const choice of [
+            'files: read',
+            'shell: false',
+            'web: none, delegation: auto',
+          ]) {
+            const { project } = yield* applyFiles({
+              ...files,
+              'agents/planner.md': `---\nharness: { type: claude-code }\nenvironment: docker-node\ncapabilities: { ${choice} }\n---\nPlan.`,
+            })
+            const { id } = yield* createTask(newTask(project))
+            const before = yield* readThread(yield* Database, id)
+            assert.isUndefined(yield* claim({ subAgents: ['claude-code'] }))
+            assert.deepStrictEqual(
+              yield* readThread(yield* Database, id),
+              before,
+            )
+          }
+        }),
+      ),
+  )
+
   for (const [policy, enabled] of [
     ['', true],
     ['capabilities: {}', false],

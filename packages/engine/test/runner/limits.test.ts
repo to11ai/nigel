@@ -2,6 +2,7 @@ import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
+import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import type { Step } from '../../src/harness/fake.ts'
@@ -200,26 +201,43 @@ for (const source of ['interrupt', 'stream'] as const)
         ),
     )
 
-it.effect('a late reminder refusal cannot replace a budget stop', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { id, end } = yield* plan()
-      const { sessions } = yield* runWithFakes(
-        [
-          { type: 'idle', background: [], after: 1000 },
-          { type: 'say', text: 'Working again.' },
-          { type: 'stuck' },
-        ],
-        { secondSend: Effect.as(Effect.sleep(6000), 'not_delivered' as const) },
-      )
-      yield* untilTask(id, () => !!sessions[0]?.messages.length)
-      yield* TestClock.adjust(3000)
-      const task = yield* end
-      assert.strictEqual(task.reason, 'run_failed:budget_time')
-      assert.strictEqual(sessions[0]?.interrupts, 1)
-      assert.closeTo(task.activeMs, 20_000, 500)
-    }),
-  ),
+it.effect.each(['reminder', 'comment'])(
+  'a late %s refusal cannot replace a budget stop',
+  (kind) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const { sessions } = yield* runWithFakes(
+          [
+            {
+              type: 'idle',
+              background: kind === 'comment' ? ['build'] : [],
+              after: 2500,
+            },
+            { type: 'say', text: 'Working again.' },
+            { type: 'stuck' },
+          ],
+          {
+            secondSend: Effect.as(Effect.sleep(6000), 'not_delivered' as const),
+          },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        if (kind === 'comment') {
+          yield* commentTask({
+            task: id,
+            actor: alice,
+            writer: 'person',
+            text: 'Continue.',
+          })
+          yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        }
+        yield* TestClock.adjust(3000)
+        const task = yield* end
+        assert.strictEqual(task.reason, 'run_failed:budget_time')
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.closeTo(task.activeMs, 20_000, 500)
+      }),
+    ),
 )
 
 it.effect(
@@ -230,31 +248,63 @@ it.effect(
         const { id, end } = yield* plan()
         const api = yield* inProcess
         const keys: string[] = []
+        const blocked = yield* Deferred.make<void>()
+        const reported = yield* Deferred.make<void>()
+        let interrupted = false
         const { sessions } = yield* runWithFakes([submit('late')], {
           answer: (command) =>
-            command === 'npm ci' ? { stdout: ['Installed.'] } : {},
+            command === 'npm ci'
+              ? { stdout: `${'a'.repeat(1024 * 1024)}end` }
+              : {},
           overrides: {
             append: (batch) =>
               Effect.tap(api.append(batch), () => {
                 if (
-                  !batch.events.some((event) => event.type === 'setup.output')
+                  !batch.events.some(
+                    (event) =>
+                      event.type === 'setup.output' &&
+                      Object.hasOwn(event.payload as object, 'left_out'),
+                  )
                 )
                   return Effect.void
                 keys.push(batch.key)
-                return keys.length === 1 ? Effect.never : Effect.void
+                if (keys.length > 1) return Effect.void
+                return Effect.andThen(
+                  Deferred.succeed(blocked, undefined),
+                  Effect.onInterrupt(Effect.never, () =>
+                    Effect.sync(() => {
+                      interrupted = true
+                    }),
+                  ),
+                )
               }),
+            end: (input) =>
+              Effect.tap(api.end(input), () =>
+                Deferred.succeed(reported, undefined),
+              ),
           },
         })
+        // Receipt recovery uses real database time, not the attempt's test clock.
+        yield* Deferred.await(blocked)
+        yield* TestClock.adjust(4999)
+        assert.isFalse(interrupted)
+        yield* TestClock.adjust(1)
+        assert.isTrue(interrupted)
+        yield* Deferred.await(reported)
         const task = yield* end
         assert.strictEqual(task.reason, 'run_failed:budget_time')
-        assert.closeTo(task.activeMs, 5000, 500)
+        assert.strictEqual(task.activeMs, 5000)
         assert.lengthOf(sessions, 0)
         assert.lengthOf(keys, 2)
         assert.strictEqual(keys[0], keys[1])
-        assert.lengthOf(
-          (yield* eventsOf(id)).filter((e) => e.type === 'setup.output'),
-          1,
+        const output = (yield* eventsOf(id)).filter(
+          (e) => e.type === 'setup.output',
         )
+        assert.lengthOf(output, 65)
+        assert.deepStrictEqual(output[48]?.payload, { left_out: 3 })
+        assert.deepInclude(output.at(-1)?.payload, {
+          text: `${'a'.repeat(16381)}end`,
+        })
       }),
     ),
 )

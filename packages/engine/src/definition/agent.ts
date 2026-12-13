@@ -38,6 +38,22 @@ export const AgentFile = Schema.Struct({
   }).annotate({ description: 'The harness that runs the agent.' }),
   capabilities: Schema.optionalKey(
     Schema.Struct({
+      files: Schema.optionalKey(
+        Schema.Literals(['none', 'read', 'write']).annotate({
+          description:
+            'File access: none, read (including listing and search) or write (including read).',
+        }),
+      ),
+      shell: Schema.optionalKey(
+        Schema.Boolean.annotate({
+          description: 'Whether the agent may use a shell, as a boolean.',
+        }),
+      ),
+      web: Schema.optionalKey(
+        Schema.Literals(['none', 'search', 'fetch', 'both']).annotate({
+          description: 'Web access: none, search, fetch or both.',
+        }),
+      ),
       delegation: Schema.optionalKey(
         Schema.Literals(['auto', 'off', 'required']).annotate({
           description:
@@ -94,6 +110,18 @@ export const AgentFile = Schema.Struct({
 
 // An agent: its front matter, and the body of its file as its instructions.
 export type Agent = typeof AgentFile.Type & { readonly instructions: string }
+
+// The request with defaults, not a grant. Only omission selects the adapter baseline.
+export function requestedCapabilities(choices: Agent['capabilities']) {
+  if (choices === undefined) return undefined
+  return {
+    files: 'none',
+    shell: false,
+    web: 'none',
+    delegation: 'off',
+    ...choices,
+  } as const
+}
 
 // Splits an agent file at its first two lines `---`. The front matter keeps
 // the first `---`, so that its lines count from the top of the file. A file
