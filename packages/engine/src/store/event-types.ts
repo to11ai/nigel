@@ -12,6 +12,13 @@ import { Actor, Trust } from './event.ts'
 export const detachedRisk =
   'Detached work may survive outside managed process groups.'
 
+export const ExecutionEvidence = Schema.Literals([
+  'unknown',
+  'occupied',
+  'groups_absent',
+  'verified_stop',
+])
+
 export const Recovery = Schema.Union([
   Schema.Struct({ policy: Schema.Literal('verified') }),
   Schema.Struct({
@@ -608,6 +615,30 @@ export const eventTypes = {
       }),
     }),
     content: ['reads', 'fault'],
+    endsAttempt: false,
+  }),
+  'execution.inspected': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      scope: Schema.Literal('machine'),
+      evidence: ExecutionEvidence,
+      risk: Schema.Literals(['may_still_act', 'detached_work', 'none']),
+      outcome: Schema.Literals(['retry', 'needs_person', 'verified']),
+    }),
+    content: [],
+    endsAttempt: false,
+  }),
+  'execution.risk_accepted': eventType({
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      scope: Schema.Literal('machine'),
+      inspection: Schema.String,
+      risk: Schema.Literals(['may_still_act', 'detached_work']),
+      note: Schema.String,
+    }),
+    content: ['note'],
     endsAttempt: false,
   }),
   'follow_up.added': eventType({

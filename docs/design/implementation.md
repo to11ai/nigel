@@ -237,6 +237,7 @@ type ProcessEventType =
   | 'task.created' | 'task.blocked' | 'task.unblocked' | 'task.moved' | 'task.needs_decision' | 'task.retried' | 'task.finished' | 'task.cancelled'
   | 'stage.entered' | 'stage.skipped' | 'stage.passed' | 'stage.not_passed' | 'loop.round_started' | 'condition.evaluated'
   | 'run.queued' | 'run.spec' | 'run.started' | 'run.tools' | 'run.lease_expired' | 'run.released' | 'run.retried' | 'run.paused' | 'run.ended' | 'run.over'
+  | 'execution.inspected' | 'execution.risk_accepted'
   | 'permission.decided'
   | 'sub_agent.started' | 'sub_agent.finished' | 'sub_agent.failed' | 'sub_agent.cancelled'
   | 'steering.delivered' | 'session.compacted'
@@ -357,6 +358,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Entries of one stage per task | 5 |
 | Warm period after a question | 10 min unless set, 2 h with the `local` provider |
 | Wait between SIGTERM and SIGKILL for a local process group | 5 s |
+| Inspection of an unresolved execution | 15 s per check (the cleanup wait), one retry after 5 s (the local process group grace period) |
 | Unread bytes drained per local pipe at cleanup | 1 MB |
 | Wait for a session or sandbox to clean up, then for the remaining processes to stop together | 15 s per wait |
 | Wait for a turn to end after an interrupt | 15 s (`runner.interruptMs`) |

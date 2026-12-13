@@ -19,6 +19,11 @@ import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
+import {
+  acceptExecutionRisk,
+  inspectExecution,
+  inspectionDelay,
+} from '../../src/runs/recovery.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
@@ -539,6 +544,16 @@ describe('a zero character in text that enters the engine', () => {
             )
           }
           const noRun = [
+            ['inspection delay', inspectionDelay(of)],
+            ['inspect', inspectExecution({ ...of, evidence: 'unknown' })],
+            [
+              'accept risk',
+              acceptExecutionRisk({
+                ...of,
+                cursor: 'e1',
+                note: 'Checked.',
+              }),
+            ],
             ['append', appendEvents({ ...of, key: 'k', events: [] })],
             ['heartbeat', heartbeat({ attempts: [{ ...of, activeMs: 1 }] })],
             ['give back', giveBack({ ...of, activeMs: 1 })],
