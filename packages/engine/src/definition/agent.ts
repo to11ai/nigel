@@ -123,6 +123,16 @@ export function requestedCapabilities(choices: Agent['capabilities']) {
   } as const
 }
 
+// An unavailable required delegation leaves no valid choice.
+export function delegationFor(
+  choices: Agent['capabilities'],
+  qualified: boolean,
+) {
+  const policy = requestedCapabilities(choices)?.delegation ?? 'auto'
+  const enabled = policy !== 'off' && qualified
+  return policy === 'required' && !enabled ? undefined : enabled
+}
+
 // Splits an agent file at its first two lines `---`. The front matter keeps
 // the first `---`, so that its lines count from the top of the file. A file
 // that does not start with front matter gives nothing. A byte-order mark

@@ -3,7 +3,7 @@
 // docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect, Result } from 'effect'
-import { requestedCapabilities } from '../definition/agent.ts'
+import { delegationFor } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { pathFault } from '../definition/file-path.ts'
 import { compilePattern } from '../definition/pattern.ts'
@@ -194,10 +194,11 @@ export const buildSpec = Effect.fnUntraced(function* (
       Object.keys(agent.capabilities).some((key) => key !== 'delegation')
     )
       return undefined
-    const policy =
-      requestedCapabilities(agent.capabilities)?.delegation ?? 'auto'
-    const delegation = policy !== 'off' && subAgents.has(agent.harness.type)
-    if (policy === 'required' && !delegation) return undefined
+    const delegation = delegationFor(
+      agent.capabilities,
+      subAgents.has(agent.harness.type),
+    )
+    if (delegation === undefined) return undefined
     selected = yield* inputs
     const skills: Array<Skill> = []
     for (const name of skillNames(agent.skills, stage.skills)) {
