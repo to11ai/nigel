@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import {
   closeSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -55,6 +56,35 @@ function interruptedExit(code: number) {
 
 function location(directory: string, file: string) {
   return posix.join(directory.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
+}
+
+// Walk from the checkout without following links, including dangling ones.
+function fileState(directory: string, file: string) {
+  const parts = [
+    ...(directory && directory !== '.' ? directory.split(/[\\/]/) : []),
+    ...file.split(/[\\/]/),
+  ]
+  if (
+    parts.some(
+      (part) =>
+        !part || part === '.' || part === '..' || /[:\0]|[. ]$/.test(part),
+    )
+  )
+    return 'unknown'
+  let path = '.'
+  for (const [index, part] of parts.entries()) {
+    path += `/${part}`
+    try {
+      const stat = lstatSync(path)
+      if (index === parts.length - 1 && stat.isFile()) return 'file'
+      if (!stat.isDirectory()) return 'unknown'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'absent'
+        : 'unknown'
+    }
+  }
+  return 'unknown'
 }
 
 function diagnosis(task: Task, log: string) {
@@ -162,10 +192,18 @@ function diagnosis(task: Task, log: string) {
     lines.every((line) => {
       if (line === summary?.[0] || !/^(?:❯ |test at ).*\.test\./.test(line))
         return true
-      const frame = line.match(/^❯ (?:\|[^|]+\| )?(.+\.test\.ts)(?::\d+:\d+)?$/)
+      const frame = line.match(/^❯ (?:\|[^|]+\| )?(.+\.test\.ts)(:\d+:\d+)?$/)
+      const path = frame?.[1]
+      if (!path || path.split(/[\\/]/).includes('..')) return false
+      if (location(task.directory, path) === vitestFile) return true
+      // Why: Vitest separates a method and path with a space, also legal in paths.
+      const suffix = path.match(
+        /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)* (.+)$/,
+      )?.[1]
+      if (!frame?.[2] || !suffix || suffix !== summary?.[1]) return false
       return (
-        frame?.[1] !== undefined &&
-        location(task.directory, frame[1]) === vitestFile
+        fileState(task.directory, suffix) === 'file' &&
+        fileState(task.directory, path) === 'absent'
       )
     })
   return {

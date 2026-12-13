@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
+import { stripVTControlCharacters } from 'node:util'
 
 function checkout(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-'))
@@ -91,6 +98,65 @@ test('compare the first failure with checks of clean revisions', (t) => {
   const compare = (...args: Parameters<typeof classify>) =>
     classify(...args).classification
   const passing = report(0)
+  mkdirSync(join(cwd, 'first suite'))
+  commit(
+    'first suite/api.test.ts',
+    `function helper() { throw new Error('expected 20ms') }
+test('waits 30ms', () => helper())`,
+  )
+  const vitest = spawnSync(
+    process.execPath,
+    [
+      resolve('packages/engine/node_modules/vitest/vitest.mjs'),
+      'run',
+      '--reporter=default',
+      '--globals',
+      '--no-cache',
+    ],
+    { cwd, env, encoding: 'utf8' },
+  )
+  assert.equal(vitest.status, 1, vitest.stdout + vitest.stderr)
+  // Exercise the fallback for logs without a FAIL heading using real reporter lines.
+  const output = stripVTControlCharacters(`${vitest.stdout}\n${vitest.stderr}`)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^(❯ |× |Error: )/.test(line))
+    .join('\n')
+  assert.match(output, /❯ helper first suite[\\/]api.test.ts:\d+:\d+/)
+  commit(
+    'lint.js',
+    `console.log(${JSON.stringify(output)}); process.exitCode = 1`,
+  )
+  const named = report(1)
+  assert.ok(
+    readFileSync(join(cwd, named.evidence), 'utf8').includes(
+      '❯ helper first suite',
+    ),
+  )
+  mkdirSync(join(cwd, 'helper first suite'))
+  commit('helper first suite/api.test.ts', 'another file')
+  const ambiguous = report(1)
+  const dotted = output.replace('❯ helper ', '❯ Api.helper ')
+  commit(
+    'lint.js',
+    `console.log(${JSON.stringify(dotted)}); process.exitCode = 1`,
+  )
+  const method = report(1)
+  commit('Api.helper first suite', 'not a directory')
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  const escaped = output.replaceAll(
+    /first suite[\\/]/g,
+    'first suite/../first suite/',
+  )
+  commit(
+    'lint.js',
+    `console.log(${JSON.stringify(escaped)}); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  git('reset', '--hard', passing.revision)
+  assert.equal(compare(named, passing), 'regression')
+  assert.equal(compare(method, passing), 'regression')
+  assert.equal(compare(ambiguous, passing), 'inconclusive')
   commit(
     'lint.js',
     `const { existsSync } = require('node:fs')
