@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   isDeepStrictEqual,
   parseArgs,
@@ -88,7 +88,9 @@ async function run(
     cwd,
     env,
     detached: install && !windows,
-    stdio: ['ignore', 'pipe', install ? 'pipe' : 'inherit'],
+    stdio: install
+      ? ['ignore', 'pipe', 'pipe']
+      : ['ignore', 'pipe', 'inherit', 'ipc'],
   })
   let stdout = ''
   for (const input of [child.stdout, child.stderr])
@@ -98,8 +100,12 @@ async function run(
   function interrupt(signal: NodeJS.Signals) {
     interrupted = true
     if (!child.pid) return
-    if (install && !windows) {
-      // The reporter owns its check group. Only the install group belongs here.
+    if (!install) {
+      // Why: Windows would terminate the reporter before it can save evidence.
+      if (child.connected) child.send(signal, () => {})
+      return
+    }
+    if (!windows) {
       try {
         process.kill(-child.pid, signal)
       } catch (error) {
@@ -108,15 +114,12 @@ async function run(
       return
     }
     if (child.exitCode !== null || child.signalCode !== null) return
-    if (windows) {
-      const stopped = spawnSync(
-        `${env.SystemRoot}\\System32\\taskkill.exe`,
-        ['/pid', String(child.pid), '/t', '/f'],
-        { stdio: 'ignore' },
-      )
-      if (stopped.status === 0) return
-    }
-    child.kill(signal)
+    const stopped = spawnSync(
+      `${env.SystemRoot}\\System32\\taskkill.exe`,
+      ['/pid', String(child.pid), '/t', '/f'],
+      { stdio: 'ignore' },
+    )
+    if (stopped.status !== 0) child.kill(signal)
   }
   const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const
   for (const signal of signals) process.on(signal, interrupt)
@@ -207,7 +210,8 @@ async function verify(base: string, head: string) {
       return 'inconclusive'
   }
   git('init', '--quiet', format)
-  git('fetch', '--quiet', '--no-tags', resolve('.'), base, head)
+  const source = git('-C', process.cwd(), 'rev-parse', '--show-toplevel')
+  git('fetch', '--quiet', '--no-tags', source, base, head)
   const common = spawnSync('git', ['merge-base', base, head], {
     cwd: root,
     env,

@@ -107,6 +107,27 @@ test('check the pinned head in a clean checkout and keep its evidence', (t) => {
   assert.equal(git('status', '--porcelain'), 'M lint.js')
 })
 
+test('check from a subdirectory without ignoring the log directory', (t) => {
+  const { cwd, env, commit } = checkout(t)
+  const base = commit('.gitignore', 'node_modules/\n')
+  const head = commit('other', 'changed')
+  const nested = join(cwd, 'nested')
+  mkdirSync(nested)
+  const result = spawnSync(
+    process.execPath,
+    [resolve('scripts/check-integration.ts'), base, head, '--json'],
+    { cwd: nested, env, encoding: 'utf8' },
+  )
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.reports.head.revision, head)
+  assert.equal(row.reports.base.revision, base)
+  assert.match(
+    readFileSync(join(nested, row.reports.head.evidence), 'utf8'),
+    /full evidence/,
+  )
+})
+
 test('a passing subset cannot silently drop a required task', (t) => {
   const { cwd, commit, check } = proposal(t)
   const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
@@ -842,6 +863,33 @@ setTimeout(() => process.exit(1), 5000)`,
   )
   const checkoutPath = readFileSync(stopped, 'utf8')
   assert.throws(() => readFileSync(checkoutPath), { code: 'ENOENT' })
+})
+
+test('the reporter saves interrupted evidence on a cancellation message', async (t) => {
+  const { cwd, env, commit } = checkout(t)
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  commit('package.json', JSON.stringify(manifest))
+  commit(
+    'lint.js',
+    `console.error('lint: FAIL ready'); setTimeout(()=>process.exit(1),5000)`,
+  )
+  const reporter = spawn(
+    process.execPath,
+    [resolve('scripts/check-report.ts'), '--json'],
+    { cwd, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+  )
+  assert.ok(reporter.stdout && reporter.stderr)
+  let output = ''
+  reporter.stdout.setEncoding('utf8').on('data', (chunk) => {
+    output += chunk
+  })
+  reporter.stderr.once('data', () => reporter.send('SIGTERM'))
+  const [code] = await once(reporter, 'close')
+  assert.equal(code, 1)
+  const row = JSON.parse(output)
+  assert.equal(row.status, 'incomplete', output)
+  assert.match(readFileSync(join(cwd, row.evidence), 'utf8'), /FAIL ready/)
 })
 
 test('the log keeps partial lines on different streams separate', (t) => {
