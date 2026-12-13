@@ -827,6 +827,37 @@ for (const first of ['startup', 'readiness'])
     ),
   )
 
+it.effect(
+  'discovery during interrupted startup cleanup misses the deadline',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const { sandboxes } = yield* runWithFakes([], {
+          places: 1,
+          adapter: (fake) => ({
+            ...fake,
+            engineTools: 'http',
+            start: () =>
+              Effect.onInterrupt(Effect.never, () => Effect.sleep(2000)),
+          }),
+          connected: Effect.sleep(301000),
+        })
+        yield* untilTask(id, () => sandboxes.length === 1)
+        yield* TestClock.adjust(302000)
+        yield* ended('could_not_run')
+        const metrics = yield* Metric.snapshot
+        assert.lengthOf(metrics, 2)
+        assert.deepStrictEqual(
+          metrics.map((m) => m.attributes?.outcome),
+          ['timeout', 'timeout'],
+        )
+        for (const sample of metrics)
+          assert.deepInclude(sample.state, { count: 1, sum: 300000 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+)
+
 for (const stalled of [true, false])
   it.effect(
     `startup and HTTP share five minutes: ${stalled ? 'stalled start' : 'late discovery'}`,

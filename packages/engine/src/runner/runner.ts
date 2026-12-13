@@ -812,8 +812,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
-        const { session, tools } = yield* Effect.timeout(
+        // Time the wait, not the cleanup. Discovery can still finish while
+        // the interrupted adapter is releasing its resources.
+        const starting = yield* Effect.forkChild(
           Scope.provide(sessionScope)(start),
+          { startImmediately: true },
+        )
+        const { session, tools } = yield* Effect.timeout(
+          Fiber.join(starting),
           startMs,
         ).pipe(
           Effect.onExit((exit) =>
@@ -838,6 +844,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 )
             }),
           ),
+          Effect.ensuring(Fiber.interrupt(starting)),
         )
         yield* append([yield* listedTools(masker, tools)])
         return session
