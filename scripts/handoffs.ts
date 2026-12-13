@@ -126,8 +126,8 @@ function sections(body: string | null) {
   let quotedBlock = ''
   const paragraph: string[] = []
   function example(line: string) {
-    if (line.trim() && !result.get(section)?.trim())
-      result.set(section, '[example]\n')
+    if (line.trim())
+      result.set(section, `${result.get(section) ?? ''}[example]\n`)
   }
   function afterComment(line: string) {
     let tail = line

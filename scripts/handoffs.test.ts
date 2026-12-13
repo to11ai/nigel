@@ -298,22 +298,30 @@ test('a fenced summary counts as content when references precede the template', 
     'Fixes #12. Part of #10.\n## Summary',
   )
   check(input, 0)
+  const placeholder = '<diagram, diff-sketch, or tree>'
+  const diagram = '```text\nwrite → replay\n```'
+  for (const content of [diagram, '> Replay restores the saved change.']) {
+    for (const parts of [
+      [placeholder, content],
+      [content, placeholder],
+    ]) {
+      const body = input.pr.body.replace(diagram, parts.join('\n\n'))
+      check({ ...input, pr: { ...input.pr, body } }, 0)
+    }
+  }
   for (const instruction of [
-    '<diagram, diff-sketch, or tree>',
+    placeholder,
     '<diagram,\ndiff-sketch, or tree>',
     '<diagram, diff-sketch, or tree> <!-- pending -->',
     '<!-- pending --> <diagram, diff-sketch, or tree>',
   ]) {
-    const body = input.pr.body.replace(
-      '```text\nwrite → replay\n```',
-      instruction,
-    )
+    const body = input.pr.body.replace(diagram, instruction)
     assert.deepEqual(check({ ...input, pr: { ...input.pr, body } }).findings, [
       '/pr: fill in Summary',
     ])
   }
   input.pr.body = input.pr.body.replace(
-    '```text\nwrite → replay\n```',
+    diagram,
     'The diagram, diff-sketch, or tree now shows replay errors.',
   )
   assert.equal(check(input, 0).semanticReview, 'required')
