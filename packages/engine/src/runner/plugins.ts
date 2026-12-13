@@ -1,4 +1,5 @@
 import {
+  Clock,
   Context,
   Deferred,
   Effect,
@@ -24,6 +25,7 @@ import {
   type SandboxProvider,
 } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
+import { recordDuration } from './timings.ts'
 
 const fields = {
   plugin: Schema.String,
@@ -104,6 +106,7 @@ export class HarnessAdapters extends Context.Service<
             ...adapter,
             start: (dispatch, spec, onAbandoned) =>
               managed(
+                'session_cleanup',
                 (track) =>
                   dispatch('session', () =>
                     adapter.start({
@@ -188,6 +191,7 @@ function trackProcesses(
 }
 
 const managed = Effect.fnUntraced(function* <A, E>(
+  operation: 'session_cleanup' | 'sandbox_cleanup',
   open: (
     track: (sandbox: Sandbox) => Sandbox,
   ) => Effect.Effect<A, E, Scope.Scope>,
@@ -199,14 +203,24 @@ const managed = Effect.fnUntraced(function* <A, E>(
   const done = yield* Deferred.make<boolean>()
   yield* Effect.addFinalizer((exit) =>
     Effect.gen(function* () {
+      const start = yield* Clock.monotonicTimeNanos
       const cleanup = yield* closeWithinLimit(plugin, exit)
       const stopped = yield* closeWithinLimit(processes, exit)
-      yield* Deferred.succeed(
-        done,
-        Option.isSome(cleanup) && Option.isSome(stopped),
-      )
+      const elapsed = (yield* Clock.monotonicTimeNanos) - start
+      const withinLimit = Option.isSome(cleanup) && Option.isSome(stopped)
+      yield* Deferred.succeed(done, withinLimit)
       // A failed or interrupted open leaves no handle to read cleanedUp from.
-      if (onAbandoned && !(yield* Deferred.await(done))) yield* onAbandoned
+      const complete = yield* Deferred.await(done)
+      if (onAbandoned && !complete) yield* onAbandoned
+      yield* recordDuration(
+        operation,
+        !withinLimit
+          ? 'timeout'
+          : Exit.isFailure(cleanup.value) || Exit.isFailure(stopped.value)
+            ? 'incomplete'
+            : 'success',
+        elapsed,
+      )
       if (Option.isSome(cleanup)) yield* cleanup.value
       if (Option.isSome(stopped)) yield* stopped.value
     }),
@@ -267,6 +281,7 @@ export class SandboxProviders extends Context.Service<
             ...provider,
             create: (dispatch, spec, onAbandoned) =>
               managed(
+                'sandbox_cleanup',
                 (track) =>
                   Effect.map(
                     dispatch('sandbox', () => provider.create(spec)),

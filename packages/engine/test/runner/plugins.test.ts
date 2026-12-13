@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Exit, Fiber, Layer, Scope } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Layer, Metric, Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type { HarnessAdapter } from '../../src/harness/types.ts'
@@ -195,11 +195,13 @@ it.effect(
     }),
 )
 
-for (const separate of [false, true]) {
+for (const separate of [false, true, 'earlier'] as const) {
   it.effect(
-    separate
-      ? 'an owner closing during a stalled spawn close waits for the same stop'
-      : 'bounds the wait for a stalled process after the provider times out',
+    separate === 'earlier'
+      ? 'a previous spawn timeout does not time out the owner cleanup sample'
+      : separate
+        ? 'an owner closing during a stalled spawn close waits for the same stop'
+        : 'bounds the wait for a stalled process after the provider times out',
     () =>
       Effect.gen(function* () {
         const release = yield* Deferred.make<void>()
@@ -238,6 +240,19 @@ for (const separate of [false, true]) {
         )
         if (!separate) yield* TestClock.adjust(15_000)
         yield* Deferred.await(stopping)
+        if (separate === 'earlier') {
+          yield* TestClock.adjust(15_000)
+          yield* Fiber.join(closing)
+          yield* Deferred.succeed(release, undefined)
+          yield* Scope.close(scope, Exit.void)
+          assert.isFalse(yield* sandbox.cleanedUp)
+          const sample = (yield* Metric.snapshot).find(
+            (m) => m.attributes?.operation === 'sandbox_cleanup',
+          )
+          assert.strictEqual(sample?.attributes?.outcome, 'success')
+          assert.deepInclude(sample?.state, { count: 1, sum: 0 })
+          return
+        }
         const ownerClosing = separate
           ? yield* Effect.forkChild(Scope.close(scope, Exit.void))
           : closing
@@ -252,7 +267,7 @@ for (const separate of [false, true]) {
         yield* Fiber.join(closing)
         yield* Fiber.join(ownerClosing)
         assert.isFalse(yield* sandbox.cleanedUp)
-      }),
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
   )
 }
 
