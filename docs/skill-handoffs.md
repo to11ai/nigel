@@ -29,6 +29,8 @@
 
 Separate `##` from the section name with spaces or tabs. `##Summary` does not start a section.
 
+Level 3 through 6 headings fill the current section only when their titles contain visible text. Empty titles, HTML comments and closing hashes alone do not count. A subheading cannot start a template section or supply issue declarations or evidence fields.
+
 Nonempty quotations and fenced or indented code blocks can fill a section. They cannot supply template headings, issue declarations or evidence fields. Empty quotations and quotations containing only HTML comments leave a section empty.
 
 The checker recognizes one list level. A declaration can follow a bullet or an ordered marker (`1.` or `1)`) that starts an item. Only `1.` or `1)` can interrupt ordinary prose to start a numbered list. A number inside a paragraph does not introduce a declaration.

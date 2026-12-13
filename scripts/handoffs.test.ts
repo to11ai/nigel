@@ -310,6 +310,66 @@ test('tabs separate template headings but a missing separator does not', () => {
   assert.deepEqual(check(input).findings, ['/pr: fill in Summary'])
 })
 
+test('only visible subheadings fill the current parent and PR sections', () => {
+  const input = sample()
+  const body = sample().pr.body.replace(
+    '## Summary\nCloses #12. Part of #10.\n```text\nwrite → replay\n```',
+    'Closes #12. Part of #10.\n## Summary\nTitle',
+  )
+  function setTitle(heading: string) {
+    input.parent.body = sample().parent.body.replace('Record changes', heading)
+    input.pr.body = body.replace('Title', heading)
+  }
+  for (const heading of [
+    '### Details',
+    '#### <!-- note --> Details ###',
+    '##### `<!-- -->`',
+    '###### Details',
+    '> ### Details',
+    '> ~~~\n> ### <!-- hidden -->\n> ~~~',
+  ]) {
+    setTitle(heading)
+    check(input, 0)
+  }
+  for (const heading of [
+    '###',
+    '####   ',
+    '##### ###',
+    '###### <!-- hidden -->',
+    '### <!-- note --> ###',
+    '> ### <!-- hidden -->',
+    '- ### ###',
+  ]) {
+    setTitle(heading)
+    assert.deepEqual(check(input).findings, [
+      '/to-spec #10: fill in Solution',
+      '/pr: fill in Summary',
+    ])
+  }
+})
+
+test('subheadings cannot supply template headings, declarations or fields', () => {
+  const input = sample()
+  input.parent.body = input.parent.body.replace('## Solution', '### Solution')
+  input.pr.body = input.pr.body
+    .replace('## Summary', '#### Summary')
+    .replace('Closes', '### Details. Closes')
+    .replace('- **Before:', '##### **Before:')
+    .replace('  **After:', '###### **After:')
+    .replace(
+      '## Merge Danger',
+      '- ### Details. Closes #12. Part of #10.\n## Merge Danger',
+    )
+  assert.deepEqual(check(input).findings, [
+    '/to-spec #10: fill in Solution',
+    '/pr: fill in Summary',
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+    '/pr: fill in Before',
+    '/pr: fill in After',
+  ])
+})
+
 test('lazy quote continuations cannot supply references or evidence', () => {
   const input = sample()
   input.pr.body = input.pr.body

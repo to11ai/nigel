@@ -20,7 +20,8 @@ const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
 const commentStart = /^ {0,3}<!--/
 const quotePrefix = /^(?: {0,3}> ?)+/
 const indented = /^(?: {4}| {0,3}\t)/
-const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
+const headingStart = /^ {0,3}#{1,2}(?:\s|$)/
+const subheadingStart = /^ {0,3}#{3,6}(?:\s|$)/
 const listItem = /^ {0,3}(?:(\d{1,9})[.)]|[-+*])[ \t]+(?=\S)/
 const thematicBreak =
   /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
@@ -88,6 +89,11 @@ function inline(lines: string[]) {
     visible.push(line.trim())
   }
   return { text: visible.join('\n'), blockComment }
+}
+
+function subheadingTitle(line: string) {
+  const title = inline([line]).text.replace(subheadingStart, '').trim()
+  return /^#+$/.test(title) ? '' : title
 }
 
 function closesFence(line: string, fence: string) {
@@ -159,6 +165,8 @@ function quoteLine(
       text: text ?? '',
     }
   }
+  if (subheadingStart.test(content))
+    return { block: '', paragraph: false, text: subheadingTitle(content) }
   const fence = fenceStart.exec(content)?.[1] ?? ''
   return {
     block: fence,
@@ -240,6 +248,7 @@ function completeComments(lines: string[]) {
         !!raw.trim() &&
         ((!prefix && paragraph) || !indented.test(line)) &&
         (!!prefix || !headingStart.test(line)) &&
+        !subheadingStart.test(line) &&
         !thematicBreak.test(line)
       if (!paragraph || prefix) quoted = false
     }
@@ -368,9 +377,10 @@ function sections(body: string | null) {
     const marker = fenceStart.exec(line)?.[1]
     const quote = readQuote(line, quoteDepth)
     const isHeading = !prefix && headingStart.test(line)
+    const isSubheading = subheadingStart.test(line)
     if (!quote || prefix) quotedBlock = ''
     quoteDepth = quote?.depth ?? 0
-    if (marker || isHeading || separator) flush()
+    if (marker || isHeading || isSubheading || separator) flush()
     if (quote && paragraph.length) flush()
     if (comments.has(i)) flush()
     if (blockComment || (!paragraph.length && commentStart.test(line))) {
@@ -384,6 +394,8 @@ function sections(body: string | null) {
       const heading = line.trimStart()
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('##') ? heading.slice(3).trim() : ''
+    } else if (isSubheading) {
+      example(subheadingTitle(line))
     } else if (quote) {
       const next = quoteLine(quote, quotedBlock, quoted)
       flush()
