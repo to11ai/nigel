@@ -1758,17 +1758,27 @@ it.effect(
               ],
               { places: 2 },
             )
-            yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
-            assert.strictEqual(
-              (yield* foldTask(db, c.id)).runs[c.run]?.state,
-              'queued',
+            // Each claim takes one place. Let it start before the next tick.
+            yield* untilTask(
+              a.id,
+              () => !!fakes.sessions[0]?.messages.length,
+              'hold',
             )
-            yield* untilTask(a.id, (t) => t.state === 'finished')
-            const shared = fakes.beats.filter(
-              (beat) => beat.attempts.length === 2,
+            yield* TestClock.adjust(1000)
+            yield* fakes.beats.at(-1)?.settled ?? Effect.void
+            yield* untilTask(
+              b.id,
+              () => !!fakes.sessions[1]?.messages.length,
+              'hold',
             )
-            const [first, second] = shared
+            yield* TestClock.adjust(1000)
+            const first = fakes.beats.at(-1)
             assert.isDefined(first)
+            yield* first.settled
+            yield* TestClock.adjust(999)
+            assert.strictEqual(fakes.beats.at(-1), first)
+            yield* TestClock.adjust(1)
+            const second = fakes.beats.at(-1)
             assert.isDefined(second)
             assert.strictEqual(second.at - first.at, 1000)
             assert.deepStrictEqual(
@@ -1785,6 +1795,12 @@ it.effect(
                 activeMs: x.activeMs + 1000,
               })),
             )
+            yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
+            assert.strictEqual(
+              (yield* foldTask(db, c.id)).runs[c.run]?.state,
+              'queued',
+            )
+            yield* untilTask(a.id, (t) => t.state === 'finished')
             yield* untilTask(c.id, (t) => t.runs[c.run]?.result != null)
             yield* untilTask(b.id, (t) => t.state === 'finished')
             return fakes
