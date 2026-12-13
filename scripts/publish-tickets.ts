@@ -122,7 +122,12 @@ function dependencyOrder(tickets: Ticket[]) {
 }
 
 function publicationInput() {
-  const [repository, parentNumber, directory] = process.argv.slice(2)
+  const [repository, parentNumber, directory, mode, extra] =
+    process.argv.slice(2)
+  assert(
+    extra === undefined && (mode === undefined || mode === '--start'),
+    'Use --start only on first publication',
+  )
   assert(
     repository &&
       /^[\w-]+\/[\w.-]+$/.test(repository) &&
@@ -140,13 +145,14 @@ function publicationInput() {
     repository,
     parentNumber: Number(parentNumber),
     directory,
+    start: mode === '--start',
     bytes,
     split,
   }
 }
 
 function publish() {
-  const { repository, parentNumber, directory, bytes, split } =
+  const { repository, parentNumber, directory, start, bytes, split } =
     publicationInput()
   const ordered = dependencyOrder(split.tickets)
   const { issues, repositoryId, ids } = snapshot(repository)
@@ -236,7 +242,13 @@ function publish() {
 
   // Why: GitHub echoes clientMutationId but does not deduplicate it. A missing
   // marker after an attempted write is not proof that the write failed.
-  mkdirSync(directory, { recursive: true })
+  if (start) {
+    assert(
+      !ordered.some(({ id }) => found.has(id)),
+      'Publication already has ticket markers',
+    )
+    mkdirSync(directory, { mode: 0o700 })
+  }
   const identity = createHash('sha256')
     .update(JSON.stringify([repositoryId, parent.id]))
     .update(bytes)
@@ -254,6 +266,7 @@ function publish() {
     )
     recorded.add(record.key)
   }
+  assert(start || recorded.has('issue:parent'), 'Missing publication record')
   function record(key: string, ticket?: string) {
     const file = createHash('sha256').update(key).digest('hex')
     const issue = ticket ? found.get(ticket) : undefined

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
@@ -90,14 +96,16 @@ console.log(JSON.stringify({data}))
 `,
     { mode: 0o755 },
   )
-  function run(lose = '', expectedStatus = lose ? 1 : 0) {
+  const directory = join(cwd, 'attempts')
+  function run(lose = '', expectedStatus = lose ? 1 : 0, start = false) {
     const result = spawnSync(
       process.execPath,
       [
         resolve('scripts/publish-tickets.ts'),
         'acme/api',
         '10',
-        join(cwd, 'attempts'),
+        directory,
+        ...(start ? ['--start'] : []),
       ],
       {
         cwd,
@@ -110,12 +118,14 @@ console.log(JSON.stringify({data}))
     return JSON.parse(result.stdout)
   }
   const read = () => JSON.parse(readFileSync(file, 'utf8'))
-  return { run, read, file }
+  const start = (lose = '', expectedStatus = lose ? 1 : 0) =>
+    run(lose, expectedStatus, true)
+  return { start, run, read, file, directory }
 }
 
 test('resume the checked split after losing an issue reply and a native link reply', (t) => {
-  const { run, read } = destination(t)
-  assert.equal(run('create read').status, 'needs_decision')
+  const { start, run, read } = destination(t)
+  assert.equal(start('create read').status, 'needs_decision')
   assert.equal(read().issues.length, 3)
   assert.equal(run('parent i11 i10').status, 'needs_decision')
   assert.equal(run('block i10 i9').status, 'needs_decision')
@@ -140,17 +150,34 @@ test('resume the checked split after losing an issue reply and a native link rep
   ])
 })
 
+test('a lost or emptied directory cannot resume publication after an uncertain create', (t) => {
+  const { start, run, read, directory, file } = destination(t)
+  start('create read')
+  rmSync(directory, { recursive: true })
+  assert.equal(run('', 1).status, 'needs_decision')
+  assert.equal(start('', 1).status, 'needs_decision')
+  mkdirSync(directory)
+  const db = read()
+  db.issues.pop()
+  writeFileSync(file, JSON.stringify(db))
+  assert.equal(run('', 1).status, 'needs_decision')
+  assert.deepEqual(
+    read().calls.filter((call: string) => call !== 'read'),
+    ['create read'],
+  )
+})
+
 test('a new prerequisite on an existing blocker stops publication before creating tickets', (t) => {
-  const { run, read, file } = destination(t)
+  const { start, read, file } = destination(t)
   const db = read()
   db.issues[0].blockedBy = { totalCount: 1, nodes: [{ id: 'i10' }] }
   writeFileSync(file, JSON.stringify(db))
-  assert.equal(run('', 1).status, 'needs_decision')
+  assert.equal(start('', 1).status, 'needs_decision')
   assert.deepEqual(read().calls, ['read'])
 })
 
 test('unapproved native children inside or outside the repository stop publication', (t) => {
-  const { run, read, file } = destination(t)
+  const { start, read, file } = destination(t)
   const db = read()
   const child = {
     ...db.issues[0],
@@ -163,14 +190,14 @@ test('unapproved native children inside or outside the repository stop publicati
     { ...db, externalChildren: 1 },
   ]) {
     writeFileSync(file, JSON.stringify(state))
-    assert.equal(run('', 1).status, 'needs_decision')
+    assert.equal(start('', 1).status, 'needs_decision')
     assert.deepEqual(read().calls, ['read'])
   }
 })
 
 test('stop before another write when evidence is missing, ambiguous or contradicts an earlier reply', (t) => {
-  const { run, read, file } = destination(t)
-  run('create ship')
+  const { start, run, read, file } = destination(t)
+  start('create ship')
   const original = read()
   const [, , readIssue, ship] = original.issues
   for (const changes of [
