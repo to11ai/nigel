@@ -1,0 +1,51 @@
+{
+  "limit": 40,
+  "allowed": [
+    "README.md",
+    "GLOSSARY.md",
+    "docs/",
+    "packages/engine/src/",
+    "packages/engine/test/"
+  ],
+  "sensitiveNames": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "SKILL.md",
+    "SECURITY.md",
+    ".gitattributes",
+    ".gitmodules",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    ".npmrc",
+    ".pnpmfile.cjs",
+    ".pnpmfile.mjs",
+    "tsconfig.json",
+    "vitest.config.ts",
+    "biome.json",
+    "turbo.json"
+  ],
+  "sensitivePaths": [
+    ".nigel/",
+    ".agents/",
+    ".claude/",
+    ".github/",
+    "scripts/",
+    "docs/agents/",
+    "patches/",
+    "packages/engine/src/runs/",
+    "packages/engine/src/runner/",
+    "packages/engine/src/sandbox/",
+    "packages/engine/src/harness/",
+    "packages/engine/src/api/",
+    "packages/engine/src/cli/",
+    "packages/engine/src/local/",
+    "packages/engine/src/store/migrate.ts",
+    "packages/engine/src/store/migrations/",
+    "packages/engine/src/engine/gates.ts",
+    "packages/engine/src/engine/digest.ts",
+    "packages/engine/src/engine/answer.ts"
+  ]
+}
