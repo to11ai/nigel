@@ -155,6 +155,16 @@ test('lazy quote continuations cannot supply references or evidence', () => {
     .replace('Example\n', 'Example\n\n')
     .replace('More\n', 'More\n\n')
   check(input, 0)
+  for (const block of [
+    '> <!-- example -->',
+    '> <!--\n> note -->',
+    '>     code',
+    '> ---',
+    '> ## Title',
+  ]) {
+    input.pr.body = sample().pr.body.replace('Closes', `${block}\nCloses`)
+    check(input, 0)
+  }
 })
 
 test('empty and example-only parent sections do not count', () => {

@@ -18,6 +18,10 @@ function assertIssueNumber(n: number) {
 
 const fenceStart = /^ {0,3}(`{3,}|~{3,})/
 const quote = /^ {0,3}>/
+const indented = /^(?: {4}| {0,3}\t)/
+const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
+const thematicBreak =
+  /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
 
 // A backtick run is literal unless another run of its length can close it
 // in the same paragraph. Scan backwards once rather than searching per run.
@@ -83,6 +87,7 @@ function sections(body: string | null) {
   let fence = ''
   let blockComment = false
   let quoted = false
+  let quotedComment = false
   const paragraph: string[] = []
   function flush() {
     quoted = false
@@ -92,6 +97,7 @@ function sections(body: string | null) {
     paragraph.length = 0
   }
   for (const raw of body.split(/\r?\n/)) {
+    if (!quote.test(raw)) quotedComment = false
     const marker = fenceStart.exec(raw)?.[1]
     if (fence) {
       if (marker?.startsWith(fence) && raw.trim() === marker) fence = ''
@@ -103,23 +109,30 @@ function sections(body: string | null) {
     } else if (marker) {
       flush()
       fence = marker
-    } else if (/^ {0,3}#{1,6}\s/.test(raw)) {
+    } else if (headingStart.test(raw)) {
       flush()
       const heading = raw.trimStart()
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('## ') ? heading.slice(3).trim() : ''
     } else if (quote.test(raw)) {
+      const continuation: boolean = quoted
       flush()
-      const content = raw.replace(quote, '').trim()
-      quoted =
-        !!content && !fenceStart.test(content) && !/^#{1,6}\s/.test(content)
+      const content = raw.replace(/^ {0,3}> ?/, '')
+      if (quotedComment || /^ {0,3}<!--/.test(content)) {
+        quotedComment = !content.includes('-->')
+      } else {
+        quoted =
+          !!content.trim() &&
+          (continuation || !indented.test(content)) &&
+          !fenceStart.test(content) &&
+          !headingStart.test(content) &&
+          !thematicBreak.test(content)
+      }
+    } else if (!raw.trim() || thematicBreak.test(raw)) {
+      flush()
     } else {
-      if (!raw.trim() || /^ {0,3}(?:[-+*]|1[.)])\s+\S/.test(raw)) flush()
-      if (
-        !quoted &&
-        raw.trim() &&
-        (paragraph.length || !/^(?: {4}| {0,3}\t)/.test(raw))
-      )
+      if (/^ {0,3}(?:[-+*]|1[.)])\s+\S/.test(raw)) flush()
+      if (!quoted && (paragraph.length || !indented.test(raw)))
         paragraph.push(raw.trim())
     }
   }
