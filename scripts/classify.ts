@@ -40,6 +40,16 @@ function text(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+function observation(row: CheckReport) {
+  if (row.rule !== row.failedTasks[0] || !row.observed.startsWith('× '))
+    return row.observed
+  // Vitest appends rounded milliseconds to the progress title, not the FAIL heading.
+  const parts = row.observed.split(/(: \w*Error(?: \[\w+\])?:)/)
+  const title = parts[0]?.match(/^(× .+) \d+ms$/)
+  if (parts.length !== 3 || !title) return null
+  return `${title[1]}${parts[1]}${parts[2]}`
+}
+
 function complete(row: CheckReport) {
   return (
     row?.check === 'check' &&
@@ -59,7 +69,8 @@ function complete(row: CheckReport) {
         row.failedTasks.length === 1 &&
         row.tasks.includes(row.failedTasks[0] ?? '') &&
         text(row.location) &&
-        row.comparable === true) &&
+        row.comparable === true &&
+        observation(row) !== null) &&
     text(row.conditions?.node) &&
     text(row.conditions.platform) &&
     text(row.conditions.arch) &&
@@ -74,7 +85,7 @@ function sameFailure(initial: CheckReport, row: CheckReport) {
     row.failedTasks[0] === initial.failedTasks[0] &&
     row.rule === initial.rule &&
     row.location === initial.location &&
-    row.observed === initial.observed
+    observation(row) === observation(initial)
   )
 }
 

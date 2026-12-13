@@ -93,7 +93,14 @@ test('compare the first failure with checks of clean revisions', (t) => {
   const passing = report(0)
   commit(
     'lint.js',
-    `if (!require('node:fs').existsSync('.turbo/pass')) { console.log('src/api.ts(1,3): error TS2322: wrong type'); process.exitCode = 1 }`,
+    `const { existsSync } = require('node:fs')
+if (!existsSync('.turbo/pass')) {
+  const duration = existsSync('readme') && !existsSync('.turbo/repeat') ? 8 : 7
+  console.log('❯ test/api.test.ts (1 test | 1 failed) 10ms')
+  console.log('× waits 30ms ' + duration + 'ms')
+  console.log('AssertionError: expected 20ms')
+  process.exitCode = 1
+}`,
   )
   const failure = report(1)
   assert.equal(compare(failure, passing), 'regression')
@@ -125,7 +132,50 @@ test('compare the first failure with checks of clean revisions', (t) => {
     assert.equal(compare(failure, { ...passing, ...change }), 'inconclusive')
   commit('readme', 'another change')
   const later = report(1)
+  assert.equal(
+    failure.observed,
+    '× waits 30ms 7ms: AssertionError: expected 20ms',
+  )
+  assert.equal(
+    later.observed,
+    '× waits 30ms 8ms: AssertionError: expected 20ms',
+  )
   assert.equal(compare(later, failure), 'pre_existing')
+  writeFileSync(join(cwd, '.turbo/repeat'), '')
+  const repeat = report(1)
+  assert.equal(repeat.observed, failure.observed)
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(repeat))
+  assert.equal(compare(later, failure, '--rerun=.turbo/retry'), 'pre_existing')
+  for (const observed of [
+    '× waits: AssertionError: expected 20ms',
+    '× waits 7ms: Error: example 8ms: AssertionError: expected 20ms',
+  ]) {
+    assert.equal(
+      compare({ ...later, observed }, { ...failure, observed }),
+      'inconclusive',
+    )
+  }
+  const heading = (ms: number) =>
+    `FAIL test/api.test.ts > waits ${ms}ms: AssertionError: expected 20ms`
+  assert.equal(
+    compare(
+      { ...later, observed: heading(8) },
+      { ...failure, observed: heading(7) },
+    ),
+    'inconclusive',
+  )
+  for (const timing of ['30ms', '20ms']) {
+    const observed = failure.observed.replace(timing, '40ms')
+    assert.equal(compare(later, { ...failure, observed }), 'inconclusive')
+    writeFileSync(
+      join(cwd, '.turbo/retry'),
+      JSON.stringify({ ...repeat, observed }),
+    )
+    assert.equal(
+      compare(later, failure, '--rerun=.turbo/retry'),
+      'inconsistent_rerun',
+    )
+  }
   for (const change of [
     { location: 'other.ts:1:3' },
     { rule: 'TS1234' },
