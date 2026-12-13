@@ -561,8 +561,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                     Deferred.await(closing),
                     Effect.interrupt,
                   )
-                // An engine call can arrive after its turn ended. During a
-                // redirect only the ordered harness stream can resume work.
+                // Before the first end a call proves the prompt started.
+                // Later calls can outlive their turn and cannot prove a restart.
+                if (delivered === 0) foreground.openUnsafe()
                 if (commentState === 'redirect') return call
                 const now = time.currentTimeMillisUnsafe()
                 resume(now)
@@ -946,11 +947,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               if (way === 'not_delivered') {
                 refusedComment = question === undefined
                 expected = previous
-                // A refused prompt has no turn that can acknowledge a stop.
-                if (first) {
-                  foreground.closeUnsafe()
-                  if (redirected) Deferred.doneUnsafe(redirected, Effect.void)
-                }
                 return way
               }
               confirm(way)
@@ -989,7 +985,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (last.kind === 'comment') {
             commentState = 'pending'
             if (idle) foreground.closeUnsafe()
-            else foreground.openUnsafe()
+            // Dispatch alone does not prove the first turn has started.
+            else if (!first) foreground.openUnsafe()
             // Race only the join. Cancelling the send would withdraw a comment
             // whose insertion the harness has not yet decided.
             const pending = yield* Effect.forkChild(receipt, {
@@ -1009,6 +1006,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               const settled = yield* Effect.gen(function* () {
                 while (!pending.pollUnsafe() || foreground.isOpen()) {
                   if (foreground.isOpen()) {
+                    // A tool can call back inline as the adapter starts the
+                    // first turn. Let it register the turn before stopping it.
+                    if (first) {
+                      yield* Effect.yieldNow
+                      if (!foreground.isOpen()) continue
+                    }
                     if (!(yield* stopTurn)) return 'uncertain' as const
                   } else {
                     yield* Effect.raceFirst(

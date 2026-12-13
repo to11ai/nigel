@@ -612,7 +612,7 @@ it.effect('a pending idle comment needs no interrupt before cancellation', () =>
   ),
 )
 
-it.effect.each(['insert', 'reject'])(
+it.effect.each(['insert', 'late', 'tool', 'silent', 'reject'])(
   'a redirect during a first prompt with a pending comment: %s',
   (outcome) =>
     withStore(() =>
@@ -621,7 +621,11 @@ it.effect.each(['insert', 'reject'])(
         const reply = yield* Deferred.make<void>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
         const { sessions, sandboxes, beats } = yield* runWithFakes(
-          [{ type: 'hang' }],
+          outcome === 'silent'
+            ? [{ type: 'hang' }]
+            : outcome === 'tool'
+              ? [submit, { type: 'hang' }]
+              : [{ type: 'say', text: 'Started.' }, { type: 'hang' }],
           {
             answer: () => ({ takes: 3000 }),
             harness: {
@@ -647,6 +651,7 @@ it.effect.each(['insert', 'reject'])(
         yield* untilTask(id, () => beats.some((b) => b.steering.length === 2))
         yield* TestClock.adjust(1000)
         assert.lengthOf(sessions[0]?.attempts ?? [], 1)
+        if (outcome !== 'insert') assert.strictEqual(sessions[0]?.interrupts, 0)
         if (outcome === 'reject') {
           yield* Deferred.succeed(insert, 'reject')
           yield* untilTask(id, (t) => t.runs[run]?.state === 'queued')
@@ -658,9 +663,17 @@ it.effect.each(['insert', 'reject'])(
           assert.isEmpty(sessions[0]?.messages ?? [])
           return
         }
-        assert.strictEqual(sessions[0]?.interrupts, 1)
+        if (outcome !== 'insert') {
+          yield* Deferred.succeed(insert, 'insert')
+          yield* TestClock.adjust(1000)
+        }
+        assert.strictEqual(
+          sessions[0]?.interrupts,
+          outcome === 'silent' ? 0 : 1,
+        )
         yield* Deferred.succeed(reply, undefined)
         yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        assert.strictEqual(sessions[0]?.interrupts, 1)
         assert.strictEqual(
           sessions[0]?.messages[1],
           'Redirect from alice:\n\nChange.',
