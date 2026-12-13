@@ -39,11 +39,11 @@ nigel does not serve the protocol of another board, and it does not keep its thr
 
 | Level | From | Who | What the engine does |
 | --- | --- | --- | --- |
-| Comment | 0.1 | Commenter | Delivers it to a running or waiting agent, during the turn when the adapter can and at the start of the next turn when it cannot. When no agent is running or waiting, the next prompt holds it. The reply says which: `run` or `thread`. |
-| Answer or skip | 0.1 | Any user in 0.1; from 0.2 the people asked, or an owner | Closes the open question. The last open question of a run gives the agent every answer in one message. |
-| Approve or reject | 0.1 | Approver | Closes an approval gate. Typed text never does. |
-| Redirect | 0.1 | Owner | Drops the result that the run kept, interrupts the current turn or ends a wait for answers, and starts a new turn with the instruction. A paused run is queued again. The run takes no new result until the instruction has reached the agent. |
-| Cancel | 0.1 | Owner | Stops the run and cancels the task. |
+| Comment | 0.1-alpha | Commenter | Delivers it to a running or waiting agent, during the turn when the adapter can and at the start of the next turn when it cannot. When no agent is running or waiting, the next prompt holds it. The reply says which: `run` or `thread`. |
+| Answer or skip | 0.1-alpha | The local user through 0.1; from 0.2 the people asked, or an owner | Closes the open question. The last open question of a run gives the agent every answer in one message. |
+| Approve or reject | 0.1-alpha | Approver | Closes an approval gate. Typed text never does. |
+| Redirect | 0.1-alpha | Owner | Drops the result that the run kept, interrupts the current turn or ends a wait for answers, and starts a new turn with the instruction. A paused run is queued again. The run takes no new result until the instruction has reached the agent. |
+| Cancel | 0.1-alpha | Owner | Stops the run and cancels the task. |
 | Stop | 0.3 | Commenter | Interrupts the run. The task then needs a decision, and the thread names who stopped it. Everyone on the task can use this brake. |
 | Take over | Later | | |
 

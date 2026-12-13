@@ -2,15 +2,15 @@
 
 nigel is an open-source orchestration engine for AI agents. It turns signals from outside systems into tasks, moves each task through a process that it enforces, and hands each step to an agent harness such as Claude Code or Codex in a sandbox. People can watch the work and steer it from Slack.
 
-> **Status: design stage.** Nothing described here is built yet. The design for the first version is in [docs/design](docs/design/), and the plan is in [docs/roadmap.md](docs/roadmap.md).
+> **Status: building 0.1-alpha.** The engine is under development. The first milestone tests one real issue on a trusted machine. The [roadmap](docs/roadmap.md) says what each release must prove. The [design](docs/design/) describes how the parts work together.
 
 ## What you can build with it
 
 A project on nigel is a factory. Work comes in, moves through stages and leaves as a finished result. An agent does a stage, or a plain command does, and a person or an agent approves where the process says so.
 
-- **A software factory** takes an issue to a merged pull request. It is the first one, because nigel is built with nigel. Milestone 0.1 builds it.
+- **A software factory** takes an issue to a merged pull request. In 0.1-alpha a person merges and nigel verifies the outcome. Milestone 0.1 also takes an idea through an approved spec to published tickets.
 - **A video converter** runs a command without an agent. A person supplies a recording, FFmpeg converts it, and the person downloads the result. The same runner can run a whole process of commands without a model login.
-- **A content factory** takes a brief to a finished video. One agent writes the script. Actions generate clips and a voiceover, then assemble the cut. A reviewer checks it against the brief, and a person approves and downloads it. Milestone 0.1 supports this on one machine. The project chooses the media tools. The same process can take an outline to a post, review it against a style guide and publish it after approval.
+- **A content factory** takes a brief to a finished video. One agent writes the script. Actions generate clips and a voiceover, then assemble the cut. A reviewer checks it against the brief, and a person approves and downloads it. Milestone 0.1 demonstrates this locally without a vendor login. Vendor examples and large-file support follow in 0.2. The project chooses the media tools. The same process can take an outline to a post, review it against a style guide and publish it after approval.
 
 The core of nigel does not know what a repository, a video or a post is. The project defines the stages, commands and any agents and their instructions in files. The same engine can therefore run all three processes and other work that people, commands and agents share.
 
@@ -89,7 +89,8 @@ The files of this example are in [Definitions and skills](docs/design/definition
 
 | Milestone | Who it is for, or what it proves |
 | --- | --- |
-| **0.1 nigel builds nigel** | One person on one machine, at the command line |
+| **0.1-alpha** | Maintainers take one real issue through a human merge on a trusted machine |
+| **0.1 nigel builds nigel** | One person installs and runs the software and content factories locally at the command line |
 | **0.2 The boundary** | An agent that misbehaves cannot approve where a person was asked, cannot reach a long-lived credential and cannot send data where it likes |
 | **0.3 Teams** | A team in Slack and GitHub |
 | **0.4 Speed and scale** | Runs start fast, and more than one of everything works |

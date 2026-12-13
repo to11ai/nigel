@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
+import { ToolServer } from '../../src/runner/tools.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
 import { Database } from '../../src/store/database.ts'
@@ -115,6 +116,41 @@ it.effect(
         assert.strictEqual(task.state, 'finished')
         assert.strictEqual(task.runs[run]?.state, 'succeeded')
         assert.isTrue(sessions[0]?.ended)
+      }),
+    ),
+)
+
+it.effect.each([false, true])(
+  'an unsolicited or orphaned helper fails the protocol (delegation: %s)',
+  (delegation) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        yield* runWithFakes(
+          [
+            {
+              type: 'sub_agent',
+              status: 'started',
+              execution: 2,
+              parent: delegation ? 1 : null,
+              name: 'check',
+            },
+            { type: 'fail', text: 'end' },
+          ],
+          {
+            harness: { subAgents: delegation },
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) => fake.start({ ...spec, delegation: true }),
+            }),
+          },
+        )
+        yield* ended('harness_protocol')
+        assert.isFalse(
+          (yield* readThread(yield* Database, id)).some(
+            (e) => e.type === 'sub_agent.started',
+          ),
+        )
       }),
     ),
 )
@@ -673,6 +709,24 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   ),
 )
 
+it.effect(
+  'an HTTP session that never lists tools times out without a prompt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const { sessions } = yield* runWithFakes([], {
+          server: yield* ToolServer.http,
+          adapter: (fake) => ({ ...fake, engineTools: 'http' }),
+        })
+        yield* untilTask(id, () => sessions.length === 1)
+        yield* TestClock.adjust('5 minutes')
+        assert.match((yield* ended('could_not_run')).join(), /5 min/)
+        assert.deepInclude(sessions[0], { ended: true, messages: [] })
+      }),
+    ),
+)
+
 for (const stalled of [true, false])
   it.effect(
     `startup and HTTP share five minutes: ${stalled ? 'stalled start' : 'four plus two'}`,
@@ -1163,9 +1217,15 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, ended } = yield* queued
+        const cleaning = yield* Deferred.make<void>()
         const { sessions } = yield* runWithFakes([], {
           places: 1,
-          harness: { cleanup: Effect.never },
+          harness: {
+            cleanup: Effect.andThen(
+              Deferred.succeed(cleaning, undefined),
+              Effect.never,
+            ),
+          },
           adapter: (fake) => ({
             ...fake,
             start: (spec) => Effect.andThen(fake.start(spec), Effect.never),
@@ -1173,6 +1233,8 @@ it.effect(
         })
         yield* untilTask(id, () => !!sessions.length)
         yield* TestClock.adjust('5 minutes')
+        yield* Deferred.await(cleaning)
+        yield* TestClock.adjust('15 seconds')
         const notices = yield* ended('could_not_run')
         assert.match(notices[1] ?? '', /session/)
       }),

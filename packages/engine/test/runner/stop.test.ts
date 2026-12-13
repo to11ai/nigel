@@ -1,6 +1,7 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
+import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
@@ -163,16 +164,17 @@ it.effect('stop gives back a run still waiting for its sandbox', () =>
   ),
 )
 
-it.effect(
-  'a late prompt failure cannot cut short the stop of a stuck turn',
-  () =>
+it.effect.each(['plain', 'with comments'])(
+  'a late prompt failure cannot cut short the stop of a stuck turn: %s',
+  (kind) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* plan
         const receipt = yield* Deferred.make<never, HarnessError>()
-        const { sessions, batches, stop } = yield* runWithFakes(
+        const { sessions, batches, sandboxes, stop } = yield* runWithFakes(
           [{ type: 'say', text: 'Working.' }, { type: 'stuck' }],
           {
+            answer: () => ({ takes: 3000 }),
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
@@ -187,11 +189,26 @@ it.effect(
             }),
           },
         )
+        if (kind === 'with comments') {
+          yield* untilTask(id, () => sandboxes.length > 0)
+          for (const text of ['First.', 'Second.'])
+            yield* commentTask({
+              task: id,
+              actor: alice,
+              writer: 'person',
+              text,
+            })
+        }
         yield* untilTask(id, () =>
           batches.some((batch) =>
             batch.events.some((e) => e.type === 'agent.message'),
           ),
         )
+        if (kind === 'with comments')
+          assert.match(
+            sessions[0]?.messages[0] ?? '',
+            /First\.[\s\S]+Second\.$/,
+          )
         const stopping = yield* Effect.forkChild(stop, {
           startImmediately: true,
         })

@@ -11,7 +11,12 @@ import {
 import type { Sandbox } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import type { RunnerCalls } from './api.ts'
-import { type Masker, outputStream, type SafeEvent, safeJson } from './step.ts'
+import {
+  type Masker,
+  type OutputBlock,
+  outputStream,
+  safeJson,
+} from './step.ts'
 
 export const readResult = Effect.fn('runner.readResult')(function* (
   sandbox: Sandbox,
@@ -52,7 +57,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
     stopping: Deferred.Deferred<void>,
     masker: Masker,
     enqueue: (
-      events: ReadonlyArray<SafeEvent>,
+      events: ReadonlyArray<OutputBlock>,
     ) => Effect.Effect<void, Effect.Error<ReturnType<RunnerCalls['append']>>>,
   ) {
     const scope = yield* Scope.fork(yield* Effect.scope)
@@ -120,6 +125,8 @@ export const runCommand = Effect.fn('runner.runCommand')(
   },
   Effect.scoped,
   Effect.catchTag(['SandboxError', 'SandboxFileError'], (error) =>
-    error.reason === 'ended' ? Effect.fail(error) : Effect.void,
+    error.reason === 'ended'
+      ? Effect.fail(error)
+      : Effect.succeed({ kind: 'not_started' as const, detail: error.message }),
   ),
 )
