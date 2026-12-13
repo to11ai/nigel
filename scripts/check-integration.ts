@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import {
   mkdirSync,
   mkdtempSync,
@@ -70,15 +71,67 @@ const git = (...args: string[]) =>
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
 
-function check(role: string, revision: string) {
+const windows = process.platform === 'win32'
+let interrupted = false
+async function run(
+  cwd: string,
+  command: string,
+  args: string[],
+  install = false,
+) {
+  const child = spawn(command, args, {
+    cwd,
+    env,
+    detached: install && !windows,
+    stdio: ['ignore', 'pipe', install ? 'pipe' : 'inherit'],
+  })
+  let stdout = ''
+  for (const input of [child.stdout, child.stderr])
+    input?.setEncoding('utf8').on('data', (chunk) => {
+      stdout = install ? (stdout + chunk).slice(-4096) : stdout + chunk
+    })
+  function interrupt(signal: NodeJS.Signals) {
+    interrupted = true
+    if (!child.pid) return
+    if (install && !windows) {
+      // The reporter owns its check group. Only the install group belongs here.
+      try {
+        process.kill(-child.pid, signal)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+      return
+    }
+    if (child.exitCode !== null || child.signalCode !== null) return
+    if (windows) {
+      const stopped = spawnSync(
+        `${env.SystemRoot}\\System32\\taskkill.exe`,
+        ['/pid', String(child.pid), '/t', '/f'],
+        { stdio: 'ignore' },
+      )
+      if (stopped.status === 0) return
+    }
+    child.kill(signal)
+  }
+  const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const
+  for (const signal of signals) process.on(signal, interrupt)
+  try {
+    const [status] = await once(child, 'close')
+    return { status, stdout }
+  } finally {
+    for (const signal of signals) process.off(signal, interrupt)
+  }
+}
+
+async function check(role: string, revision: string) {
   const cwd = join(root, `check-${role}`)
   // Why: linked worktrees would share local Git settings written by a check.
   git('init', '--quiet', format, cwd)
   git('-C', cwd, 'fetch', '--quiet', '--no-tags', root, revision)
   git('-C', cwd, 'checkout', '--quiet', '--detach', revision)
   mkdirSync(join(cwd, '.turbo'))
-  const windows = process.platform === 'win32'
-  execFileSync(
+  const install = await run(
+    cwd,
     windows ? 'cmd.exe' : 'pnpm',
     [
       ...(windows ? ['/d', '/s', '/c', 'pnpm'] : []),
@@ -86,16 +139,17 @@ function check(role: string, revision: string) {
       '--frozen-lockfile',
       '--ignore-scripts',
     ],
-    { cwd, env, stdio: 'pipe' },
+    true,
   )
-  const run = spawnSync(
-    process.execPath,
-    [join(import.meta.dirname, 'check-report.ts'), '--json', ...selection],
-    { cwd, env, encoding: 'utf8' },
-  )
-  if (run.error) throw run.error
-  if (!run.stdout) return 'inconclusive'
-  const report: CheckReport = JSON.parse(run.stdout)
+  if (interrupted) return 'inconclusive'
+  if (install.status !== 0) throw Error(install.stdout || 'Install failed')
+  const reporter = await run(cwd, process.execPath, [
+    join(import.meta.dirname, 'check-report.ts'),
+    '--json',
+    ...selection,
+  ])
+  if (!reporter.stdout) return 'inconclusive'
+  const report: CheckReport = JSON.parse(reporter.stdout)
   if (report.evidence) {
     const log = readFileSync(join(cwd, report.evidence))
     mkdirSync('.turbo', { recursive: true })
@@ -108,8 +162,9 @@ function check(role: string, revision: string) {
   }
   reports[role] ??= report
   if (
+    interrupted ||
     report.revision !== revision ||
-    run.status !== (report.status === 'passed' ? 0 : 1)
+    reporter.status !== (report.status === 'passed' ? 0 : 1)
   )
     return 'inconclusive'
   return report.status === 'incomplete' ? 'inconclusive' : report.status
@@ -133,7 +188,7 @@ function compare(initial: string, other?: string) {
   return JSON.parse(run.stdout).classification as string
 }
 
-function verify(base: string, head: string) {
+async function verify(base: string, head: string) {
   if (![base, head].every((id) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)))
     return 'inconclusive'
   for (const id of [base, head]) {
@@ -191,7 +246,7 @@ function verify(base: string, head: string) {
   }
   const revisions = { head, ...(integration !== head && { integration }), base }
   for (const [role, id] of Object.entries(revisions)) {
-    const status = check(role, id)
+    const status = await check(role, id)
     if (status === 'infrastructure_error' || status === 'inconclusive')
       return status
   }
@@ -211,14 +266,14 @@ let classification: string
 let retryable = false
 let detail: string | undefined
 try {
-  classification = verify(base, head)
+  classification = await verify(base, head)
 } catch (error) {
   classification = 'infrastructure_error'
   // Only a temporary failure to start a process before checks began is safe.
   const fault = error as NodeJS.ErrnoException
   retryable =
     fault.code === 'EAGAIN' &&
-    fault.syscall?.startsWith('spawnSync ') === true &&
+    /^spawn(?:Sync)? /.test(fault.syscall ?? '') &&
     Object.keys(reports).length === 0
   detail = String(error)
 } finally {

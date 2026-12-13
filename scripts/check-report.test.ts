@@ -759,6 +759,47 @@ setTimeout(() => process.exit(1), 5000)`,
     assert.equal(readFileSync(join(cwd, 'stopped'), 'utf8'), 'yes')
   })
 
+test('cancelling integration stops the running task before cleanup', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { cwd, env, revision, commit } = checkout(t)
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  commit('package.json', JSON.stringify(manifest))
+  const stopped = join(cwd, 'stopped')
+  const head = commit(
+    'lint.js',
+    `process.on('SIGTERM', () => {
+  require('node:fs').writeFileSync(${JSON.stringify(stopped)}, process.cwd())
+  process.exit(1)
+})
+console.error('lint: FAIL ready')
+setTimeout(() => process.exit(1), 5000)`,
+  )
+  const wrapper = spawn(
+    process.execPath,
+    [resolve('scripts/check-integration.ts'), revision, head, '--json'],
+    { cwd, env },
+  )
+  let output = ''
+  wrapper.stdout.setEncoding('utf8').on('data', (chunk) => {
+    output += chunk
+  })
+  wrapper.stderr.once('data', () => wrapper.kill('SIGTERM'))
+  const [code] = await once(wrapper, 'close')
+  assert.equal(code, 1)
+  const row = JSON.parse(output)
+  assert.equal(row.classification, 'inconclusive', output)
+  assert.equal(row.reports.head.status, 'incomplete')
+  assert.equal(row.reports.base, undefined)
+  assert.match(
+    readFileSync(join(cwd, row.reports.head.evidence), 'utf8'),
+    /FAIL ready/,
+  )
+  const checkoutPath = readFileSync(stopped, 'utf8')
+  assert.throws(() => readFileSync(checkoutPath), { code: 'ENOENT' })
+})
+
 test('the log keeps partial lines on different streams separate', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
