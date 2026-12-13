@@ -79,7 +79,15 @@ test('a complete decision never transfers merge authority to the caller', () => 
 function connection(...nodes: unknown[]) {
   return { nodes, totalCount: nodes.length }
 }
+const attempt = {
+  id: 'new',
+  name: 'check',
+  conclusion: 'SUCCESS',
+  url: `${url}/checks/2`,
+}
 const check = {
+  id: attempt.id,
+  checkSuite: { checkRuns: connection(attempt) },
   name: 'check',
   isRequired: true,
   status: 'COMPLETED',
@@ -127,6 +135,7 @@ function page(
           },
           closingIssuesReferences: connection(issue),
           reviewDecision: null,
+          dismissals: { filteredCount: 0, nodes: [] },
           reviews: connection(),
           reviewThreads: connection(),
           reviewRequests: connection(),
@@ -240,10 +249,18 @@ test('unfinished runs and pending statuses do not prove failure', () => {
     })),
   ]) {
     const report = JSON.parse(
-      replay(page({}, connection(check, pending)), '--json').stdout,
+      replay(
+        page({ mergeStateStatus: 'BLOCKED' }, connection(check, pending)),
+        '--json',
+      ).stdout,
     )
     assert.equal(report.status, 'unknown')
     assert.match(JSON.stringify(report.reasons), /Incomplete check/)
+    const failed = page(
+      { mergeStateStatus: 'BLOCKED' },
+      connection({ ...check, conclusion: 'FAILURE' }, pending),
+    )
+    assert.equal(JSON.parse(replay(failed, '--json').stdout).status, 'blocked')
   }
 })
 
@@ -326,6 +343,33 @@ exec /bin/cat "$PATH/response"
   }
   const clean = page()
   assert.equal(live(clean).status, 'eligible')
+  const first = {
+    ...attempt,
+    id: 'old',
+    url: `${url}/checks/1`,
+    conclusion: 'FAILURE',
+  }
+  const retry = live(
+    page(
+      {},
+      connection({
+        ...check,
+        checkSuite: { checkRuns: connection(attempt, first) },
+      }),
+    ),
+  )
+  assert.equal(retry.status, 'blocked')
+  assert.equal(retry.reasons[0].url, first.url)
+  assert.equal(
+    live(page({}, connection({ ...check, checkSuite: null }))).status,
+    'unknown',
+  )
+  for (const conclusion of ['SKIPPED', 'NEUTRAL']) {
+    assert.equal(
+      live(page({}, connection({ ...check, conclusion }))).status,
+      'blocked',
+    )
+  }
   const large = JSON.stringify(clean).padStart(2 * 1024 * 1024)
   assert.equal(live(large).status, 'eligible')
   assert.equal(live(large.slice(0, -1)).status, 'unknown')
@@ -351,7 +395,7 @@ exec /bin/cat "$PATH/response"
   const objection = {
     state: 'CHANGES_REQUESTED',
     url,
-    author: { id: 'alice' },
+    author: { __typename: 'User', id: 'alice' },
     submittedAt: '2026-12-12T10:00:00Z',
   }
   const approval = {
@@ -365,7 +409,52 @@ exec /bin/cat "$PATH/response"
     live(page({ reviews: connection(objection, approval) })).status,
     'eligible',
   )
+  const bot = { __typename: 'Bot', id: 'alice' }
+  assert.equal(
+    live(
+      page({
+        reviews: connection(
+          { ...objection, author: bot },
+          { ...approval, author: bot },
+        ),
+      }),
+    ).status,
+    'eligible',
+  )
+  const dismissed = { ...objection, state: 'DISMISSED' }
+  const event = {
+    review: { url },
+    createdAt: '2026-12-12T10:30:00Z',
+    previousReviewState: 'APPROVED',
+  }
+  const dismissals = { filteredCount: 1, nodes: [event] }
+  const reviewed = { reviews: connection(dismissed, approval), dismissals }
+  assert.equal(live(page(reviewed)).status, 'eligible')
+  assert.equal(
+    live(page({ ...reviewed, dismissals: { ...dismissals, filteredCount: 2 } }))
+      .status,
+    'unknown',
+  )
+  assert.equal(
+    live(page({ ...reviewed, dismissals: { filteredCount: 0, nodes: [] } }))
+      .status,
+    'unknown',
+  )
+  const removedObjection = {
+    filteredCount: 1,
+    nodes: [{ ...event, previousReviewState: 'CHANGES_REQUESTED' }],
+  }
+  assert.equal(
+    live(
+      page({
+        dismissals: removedObjection,
+        reviews: connection(dismissed, { ...approval, author: bot }),
+      }),
+    ).status,
+    'blocked',
+  )
   for (const change of [
+    { author: bot },
     { author: { id: 'agent' } },
     { submittedAt: objection.submittedAt },
     { commit: { oid: revision.base } },

@@ -22,12 +22,19 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
       } }
       commits(last:1) { nodes { commit { oid statusCheckRollup {
         contexts(first:100) { totalCount nodes {
-          ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) }
+          ... on CheckRun { id name status conclusion isRequired(pullRequestNumber:$number)
+            checkSuite { checkRuns(first:100, filterBy:{checkType:ALL}) {
+              totalCount nodes { id name conclusion url }
+            } }
+          }
           ... on StatusContext { context state isRequired(pullRequestNumber:$number) }
         } }
       } } } }
       reviewDecision reviewRequests(first:1) { totalCount }
-      reviews(first:100) { totalCount nodes { state url submittedAt author { ... on User { id } } commit { oid } } }
+      dismissals: timelineItems(first:100,itemTypes:[REVIEW_DISMISSED_EVENT]) {
+        filteredCount nodes { ... on ReviewDismissedEvent { previousReviewState createdAt review { url } } }
+      }
+      reviews(first:100) { totalCount nodes { state url submittedAt author { __typename ... on User { id } ... on Bot { id } } commit { oid } } }
       reviewThreads(first:100) { totalCount nodes { isResolved comments(first:1) { nodes { url } } } }
     }
   }
@@ -42,6 +49,15 @@ type Issue = {
 }
 type Check =
   | {
+      id: string
+      checkSuite: {
+        checkRuns: Connection<{
+          id: string
+          name: string
+          conclusion: string | null
+          url: string
+        }>
+      } | null
       isRequired: boolean
       name: string
       status: string
@@ -82,11 +98,19 @@ type Page = {
             }
           }[]
         }
+        dismissals: {
+          filteredCount: number
+          nodes: {
+            previousReviewState: string
+            createdAt: string
+            review: { url: string } | null
+          }[]
+        }
         reviews: Connection<{
           state: string
           url: string
           submittedAt: string
-          author: { id?: string } | null
+          author: { __typename: string; id?: string } | null
           commit: Commit | null
         }>
         reviewThreads: Connection<{
@@ -160,10 +184,6 @@ function observe(page: Page, number: number) {
     unknown('Missing or stale branch tip')
   if (pr.baseRefName !== repo.defaultBranchRef?.name)
     block('Target is not the default base')
-  if (['BEHIND', 'BLOCKED', 'DIRTY', 'DRAFT'].includes(pr.mergeStateStatus))
-    block(`GitHub merge state: ${pr.mergeStateStatus}`)
-  else if (pr.mergeStateStatus !== 'CLEAN')
-    unknown('GitHub has not established a clean merge')
   const issues = read('closing issues', pr.closingIssuesReferences)
   if (!issues.length) unknown('No closing issue to check for blockers')
   function dependencies(issue: Issue) {
@@ -182,6 +202,7 @@ function observe(page: Page, number: number) {
     if (issue.parent !== null && issue.parent?.parent !== null)
       unknown('Incomplete issue ancestry')
   }
+  let pending = false
   const commit = pr.commits?.nodes?.[0]?.commit
   if (!commit || commit.oid !== revision.head)
     unknown('Checks do not identify the current head')
@@ -194,18 +215,51 @@ function observe(page: Page, number: number) {
       if (!name || typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
       if (!check.isRequired && name !== 'check') continue
+      // Why: the rollup can show only the retry even when the suite retains a failure.
+      if ('name' in check) {
+        const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
+        if (
+          !check.id ||
+          !runs.some(
+            (run) =>
+              run.id === check.id &&
+              run.name === name &&
+              run.conclusion === check.conclusion,
+          )
+        )
+          unknown(`Cannot verify current attempt for ${name}`)
+        for (const run of runs) {
+          if (!run.name || !run.id) unknown(`Incomplete attempt for ${name}`)
+          if (run.name !== name || run.id === check.id) continue
+          if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
+          else if (run.conclusion !== 'SUCCESS')
+            block(
+              `Required check ${name} also recorded ${run.conclusion}`,
+              run.url,
+            )
+        }
+      }
       const state = 'name' in check ? check.conclusion : check.state
       if (
         !state ||
         state === 'PENDING' ||
         state === 'EXPECTED' ||
         ('name' in check && check.status !== 'COMPLETED')
-      )
+      ) {
+        pending = true
         unknown(`Incomplete check ${name}`)
-      else if (state !== 'SUCCESS')
+      } else if (state !== 'SUCCESS')
         block(`Required check ${name}: ${state}`, `${url}/checks`)
     }
   }
+  if (pr.mergeStateStatus === 'BLOCKED' && pending)
+    unknown('GitHub reports BLOCKED while checks are pending')
+  else if (
+    ['BEHIND', 'BLOCKED', 'DIRTY', 'DRAFT'].includes(pr.mergeStateStatus)
+  )
+    block(`GitHub merge state: ${pr.mergeStateStatus}`)
+  else if (pr.mergeStateStatus !== 'CLEAN')
+    unknown('GitHub has not established a clean merge')
   if (pr.reviewDecision === 'REVIEW_REQUIRED')
     block('Requested review outstanding')
   if (pr.reviewDecision === 'CHANGES_REQUESTED') block('Changes requested')
@@ -222,27 +276,66 @@ function observe(page: Page, number: number) {
   )
     unknown('Missing review decision')
   const reviews = read('reviews', pr.reviews)
+  const dismissals = read('dismissal history', {
+    totalCount: pr.dismissals?.filteredCount,
+    nodes: pr.dismissals?.nodes,
+  })
+  if (
+    dismissals.some(
+      (event) =>
+        !event.review?.url ||
+        !reviews.some(
+          (review) =>
+            review.state === 'DISMISSED' && review.url === event.review?.url,
+        ),
+    )
+  )
+    unknown('Unmatched review dismissal')
   // Why: a missing review may be the objector's later approval.
   const completeHistory =
     !page.errors &&
     reviews.length === pr.reviews?.totalCount &&
     reviews.length === pr.reviews?.nodes?.length
   for (const review of reviews) {
-    if (review.state === 'CHANGES_REQUESTED') {
-      const withdrawn =
+    if (review.state === 'CHANGES_REQUESTED' || review.state === 'DISMISSED') {
+      let state = review.state
+      let since = review.submittedAt
+      if (state === 'DISMISSED') {
+        const matches = dismissals.filter(
+          (event) => event.review?.url === review.url,
+        )
+        const event = matches[0]
+        if (
+          matches.length !== 1 ||
+          !event ||
+          !['CHANGES_REQUESTED', 'APPROVED'].includes(
+            event.previousReviewState,
+          ) ||
+          !(Date.parse(event.createdAt) >= Date.parse(review.submittedAt))
+        ) {
+          unknown('Cannot verify dismissed review')
+          continue
+        }
+        state = event.previousReviewState
+        since = event.createdAt
+      }
+      const reapproved =
         review.author?.id &&
+        ['User', 'Bot'].includes(review.author.__typename) &&
         reviews.some(
           (later) =>
             later.state === 'APPROVED' &&
+            later.author?.__typename === review.author?.__typename &&
             later.author?.id === review.author?.id &&
             later.commit?.oid === revision.head &&
-            Date.parse(later.submittedAt) > Date.parse(review.submittedAt),
+            Date.parse(later.submittedAt) > Date.parse(since),
         )
-      if (completeHistory && !withdrawn)
+      if (reapproved) continue
+      if (state === 'APPROVED')
+        unknown('Dismissed approval needs renewed review')
+      else if (completeHistory)
         block('Reviewer objection needs withdrawal by its author', review.url)
-    } else if (review.state === 'DISMISSED')
-      unknown('Dismissal does not establish withdrawal')
-    else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
+    } else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
       unknown('Incomplete review')
   }
   for (const thread of read('review threads', pr.reviewThreads)) {
