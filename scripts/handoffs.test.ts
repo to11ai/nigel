@@ -167,6 +167,25 @@ test('lazy quote continuations cannot supply references or evidence', () => {
   }
 })
 
+test('only backtick fences forbid backticks in their info string', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  const invalid = '```example `name`'
+  input.pr.body = sample().pr.body.replace(refs, `${invalid}\n\n${refs}`)
+  check(input, 0)
+  for (const example of [
+    [invalid, '```', refs, '```'],
+    ['~~~example `name`', refs, '~~~'],
+    [`> ${invalid}`, refs],
+  ]) {
+    input.pr.body = sample().pr.body.replace(refs, example.join('\n'))
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
+})
+
 test('a quoted fence ends at the quote boundary or its matching delimiter', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'

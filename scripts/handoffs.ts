@@ -16,7 +16,7 @@ function assertIssueNumber(n: number) {
   assert(Number.isSafeInteger(n) && n > 0, 'use positive issue numbers')
 }
 
-const fenceStart = /^ {0,3}(`{3,}|~{3,})/
+const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
 const quote = /^ {0,3}>/
 const indented = /^(?: {4}| {0,3}\t)/
 const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
