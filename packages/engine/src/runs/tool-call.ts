@@ -146,6 +146,7 @@ export const callTool = runnerInput(ToolCall, (call) =>
               attempt: call.attempt,
               actor: { kind: 'agent', id: String(declared?.agent) },
               selectors: declared?.files as AgentStage['files'],
+              resultSources: run.resultSources,
               result: run.result,
               people,
               ...(file === undefined ? {} : { file }),
