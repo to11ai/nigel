@@ -167,8 +167,12 @@ test('Markdown evidence links are content but the untouched Design instruction i
   input.pr.body +=
     '\n## Design\n<only when the PR changes `docs/design`: each departure from what the design said, with who confirmed it, and each choice where the design left a case open>'
   assert.deepEqual(check(input).findings, ['/pr: fill in Design'])
+  input.pr.body = input.pr.body
+    .replace('PR changes', 'PR\nchanges')
+    .replace('with who', 'with\nwho')
+  assert.deepEqual(check(input).findings, ['/pr: fill in Design'])
   input.pr.body = input.pr.body.replace(
-    /<only when.*>/,
+    /<only when.*>/s,
     'No departures. Replay in insertion order.',
   )
   check(input, 0)
@@ -182,6 +186,32 @@ test('references can introduce explanations but must match the whole issue numbe
   )
   check(input, 0)
   input.pr.body = input.pr.body.replace('#12', '#120').replace('#10', '#101')
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+})
+
+test('literal comment delimiters cannot hide real sections or expose fenced references', () => {
+  const input = sample()
+  input.pr.body = input.pr.body.replace('write → replay', '<!--')
+  check(input, 0)
+  input.pr.body = sample().pr.body.replace(
+    '## Evidence',
+    '\n    <!--\n\n## Evidence',
+  )
+  check(input, 0)
+  input.pr.body = sample()
+    .pr.body.replace('Closes #12. Part of #10.', 'Use `<!--` here.')
+    .replace('write → replay', '-->\nCloses #12. Part of #10.')
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+  input.pr.body = sample().pr.body.replace(
+    'Closes #12. Part of #10.',
+    '<!--\n~~~\nCloses #12. Part of #10.\n-->',
+  )
   assert.deepEqual(check(input).findings, [
     '/pr: declare Closes #12',
     '/pr: declare Part of #10',

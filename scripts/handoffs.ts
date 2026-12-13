@@ -21,18 +21,41 @@ function sections(body: string) {
   const result = new Map<string, string>()
   let section = ''
   let fence = ''
-  for (const line of body
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+  let comment = false
+  for (const raw of body.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1]
     if (fence) {
-      if (marker?.startsWith(fence) && line.trim() === marker) fence = ''
-      else if (line.trim() && !result.get(section)?.trim())
+      if (marker?.startsWith(fence) && raw.trim() === marker) fence = ''
+      else if (raw.trim() && !result.get(section)?.trim())
         result.set(section, '[code]\n')
-    } else if (marker) fence = marker
-    else if (/^#{1,2}\s/.test(line))
+      continue
+    }
+    if (!comment && marker) {
+      fence = marker
+      continue
+    }
+    if (!comment && /^ {4}|^\t|^ *>/.test(raw)) continue
+    let line = ''
+    let start = 0
+    let ticks = ''
+    for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
+      if (comment) {
+        if (token === '-->') {
+          comment = false
+          start = index + token.length
+        }
+      } else if (token.startsWith('`')) {
+        if (!ticks) ticks = token
+        else if (token === ticks) ticks = ''
+      } else if (!ticks && token === '<!--') {
+        line += raw.slice(start, index)
+        comment = true
+      }
+    }
+    if (!comment) line += raw.slice(start)
+    if (/^#{1,2}\s/.test(line))
       section = line.startsWith('## ') ? line.slice(3).trim() : ''
-    else if (!/^ {4}|^\t|^ *>|^#{3,6}\s/.test(line))
+    else if (!/^#{3,6}\s/.test(line))
       result.set(section, `${result.get(section) ?? ''}${line.trim()}\n`)
   }
   return result
@@ -190,7 +213,7 @@ function check({
     if (!field(pull.get('Evidence'), name))
       findings.push(`/pr: fill in ${name}`)
   }
-  const design = pull.get('Design')?.trim()
+  const design = pull.get('Design')?.trim().replace(/\s+/g, ' ')
   if (
     pr.changesDesign &&
     (!design || /^<only when the PR changes `docs\/design`:.*>$/.test(design))
