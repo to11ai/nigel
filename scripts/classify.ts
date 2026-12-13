@@ -41,7 +41,13 @@ function text(value: unknown): value is string {
 }
 
 function observation(row: CheckReport) {
-  if (row.rule !== row.failedTasks[0] || !row.observed.startsWith('× '))
+  if (row.rule !== row.failedTasks[0] || !/^[×✖] /.test(row.observed))
+    return row.observed
+  if (
+    'untimedNodeTitle' in row &&
+    row.untimedNodeTitle === true &&
+    row.observed.startsWith('✖ ')
+  )
     return row.observed
   const end = 'timedTitleLength' in row ? row.timedTitleLength : undefined
   if (
@@ -51,7 +57,13 @@ function observation(row: CheckReport) {
     !row.observed.startsWith(': ', end)
   )
     return null
-  const title = row.observed.slice(0, end).match(/^(× .+) \d+ms$/)
+  const title = row.observed
+    .slice(0, end)
+    .match(
+      row.observed.startsWith('× ')
+        ? /^(× .+) \d+ms$/
+        : /^(✖ .+) \(\d+(?:\.\d+)?ms\)$/,
+    )
   return title ? title[1] + row.observed.slice(end) : null
 }
 

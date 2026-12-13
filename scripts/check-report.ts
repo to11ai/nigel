@@ -128,22 +128,36 @@ function diagnosis(task: Task, log: string) {
   ]
   const file = named ?? files[0]?.[1]
   const paired = lines[pair]
+  const nodeSummary =
+    paired?.startsWith('✖ ') &&
+    titles.length === 3 &&
+    titles[1] === '✖ failing tests:' &&
+    titles[2] === paired &&
+    files[0]?.[0].startsWith('test at ')
+  const liveName = nodeSummary
+    ? titles[0]?.replace(/ \(\d+(?:\.\d+)?ms\)$/, '')
+    : undefined
   const uniqueTitle =
     pair < 0
       ? titles.length === 1 && titles[0] !== '✖ failing tests:'
       : paired !== '✖ failing tests:' &&
-        titles.every((line) => line === paired || line === '✖ failing tests:')
-  // Why: a test name can itself end in milliseconds. Require Vitest's timed file summary.
+        (liveName === paired ||
+          titles.every(
+            (line) => line === paired || line === '✖ failing tests:',
+          ))
+  // Why: a test name can itself end in milliseconds. Require the reporter's summary.
   const progress = paired ?? titles[0]
-  const timedTitleLength =
+  const vitest =
     progress?.startsWith('× ') &&
     /^❯ .*\.test\.ts \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m.test(
       detail,
     )
-      ? progress.length
-      : undefined
   return {
-    timedTitleLength,
+    timedTitleLength:
+      vitest || (nodeSummary && liveName !== paired)
+        ? progress?.length
+        : undefined,
+    untimedNodeTitle: nodeSummary && liveName === paired,
     specific:
       (named !== undefined || files.length === 1) &&
       uniqueTitle &&

@@ -153,6 +153,38 @@ if (!existsSync('.turbo/pass')) {
   assert.equal(repeat.observed, failure.observed)
   writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(repeat))
   assert.equal(compare(later, failure, '--rerun=.turbo/retry'), 'pre_existing')
+  commit(
+    'api.test.ts',
+    `require('node:test').test('waits (30ms)', () => require('node:assert/strict').fail('expected 20ms'))`,
+  )
+  commit('lint.js', `require('./api.test.ts')`)
+  const nodeBase = report(1)
+  assert.match(
+    nodeBase.observed,
+    /^✖ waits \(30ms\)(?: \(\d+(?:\.\d+)?ms\))?: AssertionError \[ERR_ASSERTION\]: expected 20ms$/,
+  )
+  commit('readme', 'same Node failure')
+  const nodeFailure = report(1)
+  assert.equal(compare(nodeFailure, nodeBase), 'pre_existing')
+  const nodeRetry = report(1)
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(nodeRetry))
+  assert.equal(
+    compare(nodeFailure, nodeBase, '--rerun=.turbo/retry'),
+    'pre_existing',
+  )
+  for (const timing of ['30ms', '20ms']) {
+    const observed = nodeBase.observed.replace(timing, '40ms')
+    assert.equal(
+      compare(nodeFailure, { ...nodeBase, observed }),
+      'inconclusive',
+    )
+  }
+  commit(
+    'lint.js',
+    `console.log('✖ waits (30ms) (7ms)\\n✖ failing tests:\\ntest at ${nodeBase.location}\\n✖ waits (30ms)\\nAssertionError [ERR_ASSERTION]: expected 20ms'); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), nodeBase), 'pre_existing')
+  git('reset', '--hard', later.revision)
   for (const observed of [
     '× waits: AssertionError: expected 20ms',
     '× waits 7ms: Error: example 8ms: AssertionError: expected 20ms',
