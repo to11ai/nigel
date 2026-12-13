@@ -1,0 +1,62 @@
+<style>
+#lab{padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid var(--border,#c8d4d0)}
+#lab dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:18px 0;padding:14px;border:1px solid var(--border,#c8d4d0);border-radius:10px;font-variant-numeric:tabular-nums}
+#lab dd{margin:0;text-align:right;font-weight:600}#lab dt{color:var(--muted-foreground,#516663)}
+#lab output{display:block;margin:12px 0;border-left:3px solid var(--success,#187354);padding-left:12px}
+#advance{background:var(--foreground,#163e34);color:var(--background,white)}
+</style>
+<section id="lab">
+<small>Nigel / Scheduling and spending · Interactive examples</small>
+<h1>What can we safely use again?</h1>
+<p>A free account place can hide a busy endpoint. A finished render can still have an unpaid bill. Follow a guide or try the actions in any order.</p>
+<div class="buttons" id="guides"></div><p id="intro"></p>
+<div class="buttons"><button type="button" id="advance"></button><button type="button" id="restart">Reset</button></div>
+<dl></dl><output aria-live="polite"></output><div class="buttons" id="choices"></div>
+</section>
+<script>(()=>{
+const guides=[
+ ['Busy endpoint','A render is first in line. An image can use the second account place while another render is running.',[0,0,1,0]],
+ ['Expired grant','Wait past the deadline. Only a committed withdrawal frees the place. Try using the old grant after replacement.',[2,3,4,5,3,6]],
+ ['Late bill','The $40 maximum covers $39 of work and a $1 investigation. A provisional amount cannot release funds.',[3,7,8,9,10,11,11]],
+ ['Broken bound','Record the whole bill even when it exceeds the promised maximum. Further paid work must stop.',[3,9,12]]
+];
+const labels=['Grant next','Finish prior render','Pass deadline','Use first grant','Withdraw expired grant','Replace grant','Use replacement','Cancel locally','Investigate · $1','Confirm job ended','Report $15 provisional','Confirm $28 total','Confirm $45 total'];
+function change(s,a){
+ const next=(fields,text)=>[{...s,...fields},text];
+ if(a===0 && s.prior+s.image+s.render<2){
+  if(!s.prior&&!s.render)return next({render:1},'The queued render now fits both limits.');
+  if(!s.image)return next({image:1},'The image takes one account place without using a render place.');
+ }
+ if(a===1&&s.prior)return next({prior:0},'The prior render released both places.');
+ if(a===2&&s.phase==='First grant')return next({phase:'Expired, still held'},'Expiry alone cannot release the place.');
+ if(a===4&&s.phase==='Expired, still held')return next({phase:'Withdrawn'},'The old worker can no longer start the job.');
+ if(a===5&&s.phase==='Withdrawn'&&!s.cancelled)return next({phase:'Replacement'},'Same job, fresh grant.');
+ if((a===3&&s.phase==='First grant')||(a===6&&s.phase==='Replacement'))return next({phase:'Authorised',sent:true},'The job may now be running. The maximum stays committed.');
+ if(a===7&&!s.cancelled)return next({cancelled:true,phase:s.sent?s.phase:'Withdrawn'},s.sent?'Local cancellation cannot recall a submitted job.':'Cancelled before dispatch.');
+ if(a===8&&s.sent&&!s.ended&&!s.recovered&&!s.bill)return next({recovered:true},'The investigation uses the included allowance. No extra spending authority.');
+ if(a===9&&s.sent&&!s.ended)return next({ended:true,phase:'Ended'},'The place is free. Billing is independent.');
+ if(s.sent&&!s.bill){
+  if(a===10&&!s.partial)return next({partial:true},'The $15 is preliminary. The full $40 still counts.');
+  if(a===11)return next({bill:28},'The final total includes recovery. $12 is available again.');
+  if(a===12)return next({bill:45},'The bill exceeds the bound by $5. Paid work is on hold.');
+ }
+ return [s,`No change. ${a===0?'No queued work fits the remaining places.':'This action is unavailable or already recorded.'}`];
+}
+const q=x=>document.querySelector(`#lab ${x}`);
+let tab,step,s;
+function reset(i){tab=i;step=0;s={prior:1,image:0,render:0,phase:'First grant'};paint('Choose the next guided action or try your own.')}
+function act(a){const [result,text]=change(s,a);s=result;step=guides[tab][2][step]===a?step+1:-1;paint(text)}
+function paint(text){
+ const [,intro,path]=guides[tab];q('#intro').textContent=intro;
+ q('#advance').textContent=path[step]===undefined?'Replay guide':`${step+1} / ${path.length} · ${labels[path[step]]}`;
+ q('output').textContent=text;
+ Array.from(q('#guides').children).forEach((b,i)=>{b.setAttribute('aria-pressed',i===tab)});
+ const rows=tab===0?{'Account places':`${s.prior+s.image+s.render} / 2`,'Render places':`${s.prior+s.render} / 1`,'Queued render':s.render?'Granted':'Waiting','Queued image':s.image?'Granted':'Waiting'}:
+ {'Grant or job':s.phase+(s.cancelled?' · cancelled locally':''),'Provider place':s.ended||s.phase==='Withdrawn'?'Free':'Held','Recovery':s.recovered?'$1 used':s.sent&&!s.ended&&!s.bill?'$1 included':'—','Bill':s.bill?`$${s.bill} final`:s.partial?'$15 provisional':'Unknown','Of $40 available':s.bill>40?'On hold':`$${40-(s.bill||(s.sent?40:0))}`};
+ q('dl').innerHTML=Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('');
+ Array.from(q('#choices').children).forEach((b,i)=>{b.hidden=(tab===0)!==(i<2)});
+}
+function add(where,title,fn){const b=document.createElement('button');b.textContent=title;b.onclick=fn;q(where).append(b)}
+guides.forEach(([title],i)=>{add('#guides',title,()=>reset(i))});labels.forEach((label,i)=>{add('#choices',label,()=>act(i))});
+q('#advance').onclick=()=>{const a=guides[tab][2][step];if(a===undefined)reset(tab);else act(a)};q('#restart').onclick=()=>reset(tab);reset(0);
+})()</script>

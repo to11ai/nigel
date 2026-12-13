@@ -1,6 +1,7 @@
 // Generate an offline replay. Explore both jobs in every reachable order with
 // the experiment's SQL, so the browser needs no second admission algorithm.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import pg from 'pg'
 import { startServer } from '../test/setup/database.ts'
 import { change, intend, reserve, schema, transaction } from './capacity.mjs'
@@ -59,7 +60,7 @@ try {
 console.log(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operation capacity lab</title>
 <style>
 body{font:15px/1.5 var(--font-sans,system-ui);max-width:820px;margin:auto;color:var(--foreground,#192d28);padding:16px;background:var(--background,#fff)}h1{font-size:clamp(23px,4vw,31px);line-height:1.2;letter-spacing:-.04em;margin:6px 0}small,p{color:var(--muted-foreground,#516663)}p{margin:7px 0 14px}nav,aside,.buttons{display:flex;gap:6px;flex-wrap:wrap}button{border:1px solid var(--border,#c8d4d0);border-radius:7px;padding:9px 12px;font:inherit;font-size:14px;color:inherit;background:transparent;cursor:pointer}button[aria-pressed=true],#step{background:var(--foreground,#163e34);color:var(--background,white)}#jobs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:12px}article{border:1px solid var(--border,#c8d4d0);border-radius:12px;padding:14px}article p{min-height:44px;font-size:14px}article b{font-size:17px}#slot{margin:18px 0 12px;padding:12px;background:var(--card,#edf6f1);border-left:4px solid var(--success,#187354);font-weight:600}#notice{margin:14px 0;font-size:14px}footer{border-top:1px solid var(--border,#c8d4d0);padding-top:12px;margin-top:20px}ol{font:13px/1.7 var(--font-mono,monospace);padding-left:32px}
-</style><main><small>Nigel / Capacity experiment</small><h1>When can the next render start?</h1>
+</style>${readFileSync(new URL('./walkthrough.html', import.meta.url), 'utf8')}<main><small>PostgreSQL replay / Original two-task experiment</small><h1>When can the next render start?</h1>
 <p>Two tasks share one provider slot. Try a guided race or choose actions in any order. Authorisation means the request may already have reached the provider.</p>
 <nav></nav><p id="story"></p><aside><button id="step"></button><button id="reset">Reset</button></aside>
 <div id="slot"></div><div id="jobs"></div><div id="notice" role="status"></div><ol reversed></ol>
