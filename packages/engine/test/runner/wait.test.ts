@@ -289,6 +289,8 @@ it.effect.each(['root', 'helper'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id } = yield* asking()
+        const form = yield* inProcess
+        const commentsReady = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
         const reply = yield* Deferred.make<void>()
         const decisions: string[] = []
@@ -313,6 +315,15 @@ it.effect.each(['root', 'helper'])(
               : [submit],
           {
             injectMidTurn: true,
+            overrides: {
+              heartbeat: (beat) =>
+                beat.attempts.length
+                  ? Effect.andThen(
+                      Deferred.await(commentsReady),
+                      form.heartbeat(beat),
+                    )
+                  : form.heartbeat(beat),
+            },
             harness: {
               delivery: (_, text) => (text.endsWith('First.') ? { reply } : {}),
             },
@@ -328,6 +339,8 @@ it.effect.each(['root', 'helper'])(
         yield* untilTask(id, () => decisions.length > 0)
         yield* comment(id, 'First.')
         yield* comment(id, 'Second.')
+        // The runner takes the whole offer before First joins the turn.
+        yield* Deferred.succeed(commentsReady, undefined)
         yield* untilTask(id, () => sessions[0]?.joined.length === 1)
         assert.deepStrictEqual(decisions, ['allow'])
         assert.isFalse(
