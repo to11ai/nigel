@@ -366,7 +366,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Wait for a turn to end after an interrupt | 15 s (`runner.interruptMs`) |
 | A runner that stops waits for the running command of an action | 15 s |
 | Wait for harness startup including its connection to the engine tool server | 5 min |
-| Turn starts the runner holds per session until it sees idle | 256. When the reader falls further behind, the runner skips new timing samples until space opens. It still sends every message. |
+| Turn starts the runner holds per session until it sees idle | 256. When the reader falls further behind, the runner skips new timing samples until space opens. It still sends every message. Output from a skipped turn never counts toward a later turn. |
 | Wait for the first event after the first send | 5 min |
 | Wait for a harness to take a reminder | 5 min |
 | One HTTP request body for the engine tool server | 8 MiB (8,388,608 bytes) |

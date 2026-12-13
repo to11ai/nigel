@@ -1391,7 +1391,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           } else if (resumesWork(event)) {
             lastIdle = undefined
             foreground.openUnsafe()
-            if (event.type === 'message' && event.text.length) timings.output()
+            if (event.type === 'message' && event.text.length)
+              timings.output(delivered)
           }
           if (
             event.type === 'turn_end' &&

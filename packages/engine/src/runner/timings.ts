@@ -131,8 +131,9 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
         return Effect.void
       }
     },
-    output() {
-      const turn = starts.values().next().value
+    output(delivered: number) {
+      // A skipped turn can precede the oldest start still in the map.
+      const turn = starts.get(delivered + 1)
       if (turn) turn.output ??= time.monotonicTimeNanosUnsafe()
     },
     interrupt() {
