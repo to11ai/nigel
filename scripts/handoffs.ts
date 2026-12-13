@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 type Ticket = { number: number; blockedBy: number[] }
+type NativeIssue = { number: number; repository_url: string }
 type Handoff = {
   reserved: string[]
   decisions: Record<string, string>
-  parent: { number: number; body: string }
+  parent: NativeIssue & { body: string }
   approved: Ticket[]
-  subIssues: Ticket[]
+  subIssues: (NativeIssue & { blockedBy: NativeIssue[] })[]
   pr: { ticket: number; changesDesign: boolean; body: string }
 }
 
-function issue(n: number) {
+function assertIssueNumber(n: number) {
   assert(Number.isSafeInteger(n) && n > 0, 'use positive issue numbers')
 }
 
@@ -41,7 +42,7 @@ function graph(source: string, tickets: Ticket[], parent: number) {
   assert(Array.isArray(tickets), `/to-tickets: supply ${source}`)
   const result = new Map<number, Set<number>>()
   for (const { number, blockedBy } of tickets) {
-    issue(number)
+    assertIssueNumber(number)
     assert(
       number !== parent && !result.has(number),
       `/to-tickets: invalid or repeated ${source} #${number}`,
@@ -51,7 +52,7 @@ function graph(source: string, tickets: Ticket[], parent: number) {
       `/to-tickets: supply blockedBy for ${source} #${number}`,
     )
     for (const blocker of blockedBy) {
-      issue(blocker)
+      assertIssueNumber(blocker)
       assert(blocker !== number, `/to-tickets: #${number} blocks itself`)
     }
     const blockers = new Set(blockedBy)
@@ -71,7 +72,12 @@ function field(section: string | undefined, name: string) {
   )
     .exec(section ?? '')?.[1]
     ?.trim()
-  return value && !/^<.*>$/.test(value) ? value : ''
+  return value &&
+    !/^<(?:screenshot\/output\/(?:failing|passing) test run|one-word description)>$/.test(
+      value,
+    )
+    ? value
+    : ''
 }
 
 function check({
@@ -103,7 +109,7 @@ function check({
     )
       findings.push(`/grill-with-docs: record the decision for ${name}`)
   }
-  issue(parent.number)
+  assertIssueNumber(parent.number)
   const spec = sections(parent.body)
   for (const heading of [
     'Problem Statement',
@@ -118,7 +124,30 @@ function check({
       findings.push(`/to-spec #${parent.number}: fill in ${heading}`)
   }
   const expected = graph('approved', approved, parent.number)
-  const observed = graph('subIssues', subIssues, parent.number)
+  assert(
+    typeof parent.repository_url === 'string' && parent.repository_url.trim(),
+    '/to-spec: supply parent repository_url',
+  )
+  function local(issue: NativeIssue) {
+    assert(
+      issue.repository_url === parent.repository_url,
+      `/to-tickets: #${issue.number} must identify the parent repository`,
+    )
+    return issue.number
+  }
+  assert(Array.isArray(subIssues), '/to-tickets: supply subIssues')
+  const observed = graph(
+    'subIssues',
+    subIssues.map((child) => {
+      const number = local(child)
+      assert(
+        Array.isArray(child.blockedBy),
+        `/to-tickets: supply blockedBy for subIssues #${number}`,
+      )
+      return { number, blockedBy: child.blockedBy.map(local) }
+    }),
+    parent.number,
+  )
   for (const [from, to, difference] of [
     [expected, observed, 'missing'],
     [observed, expected, 'unexpected'],
@@ -138,7 +167,7 @@ function check({
         }
     }
   }
-  issue(pr.ticket)
+  assertIssueNumber(pr.ticket)
   assert(typeof pr.changesDesign === 'boolean', '/pr: supply changesDesign')
   if (!expected.has(pr.ticket))
     findings.push(`/pr: #${pr.ticket} is not in the approved split`)
@@ -148,26 +177,24 @@ function check({
     .join('\n')
     .split(/\n|[.!?] +/)
     .map((line) => line.replace(/^[-*+] +/, ''))
-  if (
-    !declarations.some((line) =>
-      new RegExp(
-        `^(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):? +#${pr.ticket}(?:[.,;]|$)`,
-        'i',
-      ).test(line),
-    )
+  const closes = new RegExp(
+    `^(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):? +#${pr.ticket}(?:[.,;]|$)`,
+    'i',
   )
+  const partOf = new RegExp(`^Part of +#${parent.number}(?:[.,;]|$)`, 'i')
+  if (!declarations.some((line) => closes.test(line)))
     findings.push(`/pr: declare Closes #${pr.ticket}`)
-  if (
-    !declarations.some((line) =>
-      new RegExp(`^Part of +#${parent.number}(?:[.,;]|$)`, 'i').test(line),
-    )
-  )
+  if (!declarations.some((line) => partOf.test(line)))
     findings.push(`/pr: declare Part of #${parent.number}`)
   for (const name of ['Before', 'After']) {
     if (!field(pull.get('Evidence'), name))
       findings.push(`/pr: fill in ${name}`)
   }
-  if (pr.changesDesign && !pull.get('Design')?.trim())
+  const design = pull.get('Design')?.trim()
+  if (
+    pr.changesDesign &&
+    (!design || /^<only when the PR changes `docs\/design`:.*>$/.test(design))
+  )
     findings.push('/pr: fill in Design')
   const danger = pull.get('Merge Danger')
   if (!/^(one|two)-way\b/i.test(field(danger, 'Door')))

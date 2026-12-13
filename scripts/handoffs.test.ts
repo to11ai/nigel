@@ -2,12 +2,16 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 
+function native(number: number, repo = 'acme/api') {
+  return { number, repository_url: `https://api.github.com/repos/${repo}` }
+}
+
 function sample() {
   return {
     reserved: ['storage'],
     decisions: { storage: 'Keep the existing database' },
     parent: {
-      number: 10,
+      ...native(10),
       body: `## Problem Statement
 Lost changes
 ## Solution
@@ -28,8 +32,8 @@ See the recovery guide`,
       { number: 12, blockedBy: [11] },
     ],
     subIssues: [
-      { number: 12, blockedBy: [11] },
-      { number: 11, blockedBy: [] },
+      { ...native(12), blockedBy: [native(11)] },
+      { ...native(11), blockedBy: [] },
     ],
     pr: {
       ticket: 12,
@@ -86,10 +90,19 @@ test('empty and example-only parent sections do not count', () => {
   ])
 })
 
+test('a foreign issue with the approved number cannot stand in for a local blocker', () => {
+  const input = sample()
+  input.subIssues = [
+    { ...native(12), blockedBy: [native(11, 'acme/web')] },
+    { ...native(11), blockedBy: [] },
+  ]
+  assert.match(check(input).findings[0], /#11.*repository/)
+})
+
 test('compare the approved split with native membership and directed blockers, not prose', () => {
   const subIssues = [
-    { number: 12, blockedBy: [13], body: 'Blocked by: #11' },
-    { number: 13, blockedBy: [] },
+    { ...native(12), blockedBy: [native(13)], body: 'Blocked by: #11' },
+    { ...native(13), blockedBy: [] },
   ]
   assert.deepEqual(check({ ...sample(), subIssues }).findings, [
     '/to-tickets: missing sub-issue #11 of #10',
@@ -102,7 +115,7 @@ test('compare the approved split with native membership and directed blockers, n
     /approved/,
   )
   assert.match(
-    check({ ...sample(), subIssues: [{ number: 12 }] }).findings[0],
+    check({ ...sample(), subIssues: [native(12)] }).findings[0],
     /blockedBy/,
   )
 })
@@ -141,6 +154,22 @@ test('a fenced summary counts as content when references precede the template', 
   input.pr.body = input.pr.body.replace(
     '## Summary\nCloses #12. Part of #10.',
     'Fixes #12. Part of #10.\n## Summary',
+  )
+  check(input, 0)
+})
+
+test('Markdown evidence links are content but the untouched Design instruction is not', () => {
+  const input = sample()
+  input.pr.body = input.pr.body
+    .replace('Replay lost the change.', '<https://example.org/red>')
+    .replace('Replay restored the change.', '<https://example.org/green>')
+  input.pr.changesDesign = true
+  input.pr.body +=
+    '\n## Design\n<only when the PR changes `docs/design`: each departure from what the design said, with who confirmed it, and each choice where the design left a case open>'
+  assert.deepEqual(check(input).findings, ['/pr: fill in Design'])
+  input.pr.body = input.pr.body.replace(
+    /<only when.*>/,
+    'No departures. Replay in insertion order.',
   )
   check(input, 0)
 })
