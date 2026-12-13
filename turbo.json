@@ -5,9 +5,16 @@
     "typecheck": { "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/**"] },
     "//#test": {
       "inputs": [
+        ".nigel/**",
+        "packages/engine/bin/**",
+        "packages/engine/src/**",
         "scripts/**",
         "package.json",
         "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+        ".pnpmfile.cjs",
+        ".pnpmfile.mjs",
         "packages/engine/package.json",
         "packages/engine/test/helpers/flake-reporter.ts"
       ]
@@ -16,6 +23,7 @@
       "env": ["NIGEL_TEST_DATABASE_URL", "NIGEL_TEST_DATABASE_LOG"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.nigel/**",
         "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/pnpm-workspace.yaml",
         "$TURBO_ROOT$/.npmrc",
