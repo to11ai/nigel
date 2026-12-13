@@ -56,19 +56,22 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
         ? Effect.void
         : recordDuration(
             'interrupt',
-            outcome === 'forced' ? 'timeout' : outcome,
+            outcome === 'forced'
+              ? 'timeout'
+              : outcome === 'success'
+                ? 'success'
+                : 'incomplete',
             end - since,
           )
     const samples = [wait]
     const missing = outcome === 'timeout' ? 'timeout' : 'incomplete'
     let counted = false
     for (const [number, sent] of starts) {
-      if (sent.recover && (delivered === undefined || number > delivered)) {
-        starts.delete(number)
-        continue
-      }
       if (delivered !== undefined && number > delivered) break
       starts.delete(number)
+      // A repeated idle cannot rule out insertion. Only discard an
+      // unconfirmed reminder at exit or when a send reuses its number.
+      if (sent.recover && delivered === undefined) continue
       // One idle covers the turn and its joins. At exit every outstanding
       // turn lacks its own idle report.
       if (delivered !== undefined && counted) continue

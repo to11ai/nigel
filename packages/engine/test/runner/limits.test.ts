@@ -931,6 +931,30 @@ it.effect(
     ),
 )
 
+it.effect('silence cuts short a redirect interrupt before its deadline', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, end } = yield* plan('10m')
+      const { sessions } = yield* runWithFakes([{ type: 'stuck' }])
+      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* TestClock.adjust(295_000)
+      yield* redirectTask({
+        task: id,
+        actor: alice,
+        writer: 'person',
+        text: 'Turn around.',
+      })
+      yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+      yield* end
+      const samples = (yield* Metric.snapshot).filter(
+        (m) => m.attributes?.operation === 'interrupt',
+      )
+      assert.lengthOf(samples, 1)
+      assert.strictEqual(samples[0]?.attributes?.outcome, 'incomplete')
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  ),
+)
+
 it.effect('the first event timeout cannot cut short the interrupt wait', () =>
   withStore(() =>
     Effect.gen(function* () {

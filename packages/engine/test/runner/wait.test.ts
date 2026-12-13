@@ -2806,6 +2806,47 @@ it.effect('warm expiry waits for the final batch of the asking turn', () =>
   ),
 )
 
+it.effect(
+  'a repeated idle before the question turn ends preserves the reminder timing',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, waiting, answer } = yield* asking()
+        let sends = 0
+        yield* runWithFakes(
+          (turn) => (turn === 1 ? [] : turn === 2 ? [ask] : [submit]),
+          {
+            injectMidTurn: true,
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  send: (text, key) =>
+                    Effect.tap(session.send(text, key), () =>
+                      ++sends === 2 ? Effect.never : Effect.void,
+                    ),
+                  events: Stream.flatMap(session.events, (event) =>
+                    event.type === 'turn_end' && event.delivered === 2
+                      ? Stream.make({ ...event, delivered: 1 }, event)
+                      : Stream.succeed(event),
+                  ),
+                })),
+            }),
+          },
+        )
+        yield* waiting
+        yield* answer
+        yield* untilTask(id, (t) => t.state === 'finished')
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.lengthOf(turns, 1)
+        assert.deepInclude(turns[0]?.state, { count: 3 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+)
+
 it.effect.each(['answer', 'reminder', 'injectable reminder'])(
   'an empty %s turn can end before its receipt',
   (kind) =>
@@ -3025,7 +3066,12 @@ it.effect.each(['blocked', 'refused'])(
           (yield* eventsOf(id)).find((e) => e.type === 'run.retried')?.payload,
           { reason: 'could_not_run' },
         )
-      }),
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.lengthOf(turns, 1)
+        assert.deepInclude(turns[0]?.state, { count: 1 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )
 

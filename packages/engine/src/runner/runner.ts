@@ -961,8 +961,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 return Exit.hasInterrupts(exit)
                   ? received({ recover })
                   : Effect.void
-              if (exit.value === 'timeout') return Effect.void
-              return received(exit.value === 'wake' ? { recover } : exit.value)
+              return received(
+                exit.value === 'wake' || exit.value === 'timeout'
+                  ? { recover }
+                  : exit.value,
+              )
             }),
           ),
           { startImmediately: true },
