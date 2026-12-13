@@ -16,7 +16,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { connect } from '../helpers/mcp.ts'
+import { toolCaller } from '../helpers/mcp.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
@@ -78,27 +78,7 @@ for (const path of ['call', 'http'] as const) {
       })
       const next = Effect.gen(function* () {
         const tools = yield* Queue.take(started)
-        let call: (
-          name: string,
-          args: Record<string, unknown>,
-        ) => ReturnType<EngineTools['call']> = tools.call
-        if (path === 'http') {
-          const client = yield* connect(tools.address, tools.token)
-          yield* Effect.promise(() => client.listTools())
-          call = Effect.fnUntraced(function* (name, args) {
-            const reply = yield* Effect.promise(() =>
-              client.callTool({ name, arguments: args }),
-            )
-            assert.lengthOf(reply.content, 1)
-            const [block] = reply.content
-            if (block?.type !== 'text')
-              return assert.fail('expected a tool reply')
-            const body = JSON.parse(block.text)
-            assert.strictEqual(reply.isError, !body.ok)
-            return body
-          })
-        }
-        return { tools, call }
+        return { tools, call: yield* toolCaller(path, tools) }
       })
       const { tools, call } = yield* next
       yield* untilTask(task, () => sessions[0]?.messages.length === 1)
