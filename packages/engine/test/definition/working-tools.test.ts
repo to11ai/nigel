@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import type { ToolEvidence } from '../../src/definition/working-tools.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
+import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { changed } from '../helpers/changed.ts'
 
 const planner = (policy: string, harness = 'writer') =>
@@ -16,6 +17,10 @@ const writer = {
   harness: 'writer',
   model: 'claude-sonnet-5-5',
   environment: 'docker-node',
+  provider: 'docker',
+  placement: 'inside',
+  prevented: [],
+  services: [],
   baseline: { files: 'write', shell: true, web: 'none' },
   demonstrated: [
     ['file read'],
@@ -32,6 +37,139 @@ function evidence(proof: ToolEvidence) {
     ['planner', proof],
   ])
 }
+
+it('reports a shell route and no local containment even with an ordered denial', async () => {
+  for (const shell of [true, false]) {
+    const files = await planner(
+      `capabilities: { files: read, shell: ${shell} }\n`,
+    )
+    const file = 'agents/planner.md'
+    files[file] =
+      files[file]?.replace(
+        'permissions:',
+        'permissions:\n  - { kind: edit, match: "*", decision: deny }',
+      ) ?? ''
+    files['environments/docker-node.yaml'] = 'sandbox: local\n'
+    const workingTools = evidence({
+      ...writer,
+      provider: 'local',
+      prevented: ['file write'],
+    })
+    workingTools.set('builder', {
+      ...writer,
+      harness: 'claude-code',
+      provider: 'local',
+    })
+    const checked = validateDefinition(files, { workingTools })
+    assert.isTrue(checked.ok)
+    const report = checked.enforcement?.get('planner')
+    assert.deepStrictEqual(report?.enforced, [])
+    assert.deepStrictEqual(
+      report?.gaps.find((g) => g.operation === 'file write'),
+      {
+        operation: 'file write',
+        routes: shell ? ['shell'] : [],
+      },
+    )
+    const warning = checked.problems.find(
+      (p) => p.file === file && p.code === 'enforcement_gap',
+    )
+    assert.strictEqual(warning?.level, 'warning')
+    assert.include(warning?.message ?? '', 'local')
+  }
+})
+
+it.effect(
+  'required enforcement needs proof for every restriction, including through the shell',
+  () =>
+    Effect.gen(function* () {
+      const sandbox = yield* fakeSandboxProvider({ name: 'sealed' })
+      const adapter = yield* fakeHarnessAdapter({
+        name: 'reader',
+        script: () => assert.fail('unexpected turn'),
+      })
+      const files = yield* Effect.promise(() =>
+        planner(
+          'capabilities: { files: read, shell: true, enforcement: required }\n',
+          adapter.name,
+        ),
+      )
+      files['agents/planner.md'] =
+        files['agents/planner.md']?.replace('docker-node', 'review') ?? ''
+      files['environments/review.yaml'] = `sandbox: ${sandbox.name}\n`
+      const check = (provider: string, prevented: ToolEvidence['prevented']) =>
+        validateDefinition(files, {
+          workingTools: evidence({
+            ...writer,
+            harness: adapter.name,
+            environment: 'review',
+            provider,
+            prevented,
+          }),
+        })
+      const accepted = check(sandbox.name, [
+        'file write',
+        'web search',
+        'web fetch',
+      ])
+      assert.isTrue(accepted.ok)
+      assert.deepStrictEqual(accepted.enforcement?.get('planner'), {
+        environment: 'review',
+        provider: 'sealed',
+        placement: 'inside',
+        enforced: ['file write', 'web search', 'web fetch'],
+        gaps: [],
+      })
+      const refused = check(sandbox.name, ['web search', 'web fetch'])
+      assert.isFalse(refused.ok)
+      assert.isFalse(refused.workingTools?.has('planner'))
+      const fault = refused.problems.find(
+        (p) => p.level === 'error' && p.path === '/capabilities/enforcement',
+      )
+      assert.include(fault?.message ?? '', 'file write via shell')
+      assert.isFalse(
+        check('other', ['file write', 'web search', 'web fetch']).ok,
+      )
+      assert.isFalse(validateDefinition(files).ok)
+      assert.isEmpty(adapter.record)
+      assert.isEmpty(sandbox.record)
+    }),
+)
+
+it('reports independent service routes without adding their operations to the menu', async () => {
+  const workingTools = evidence({
+    ...writer,
+    prevented: ['file write', 'shell', 'web search', 'web fetch'],
+    services: [{ name: 'publisher', operations: ['file write'] }],
+  })
+  const check = async (mode: string) =>
+    validateDefinition(
+      await planner(`capabilities: { files: read, enforcement: ${mode} }\n`),
+      { workingTools },
+    )
+  const advisory = await check('report')
+  assert.isTrue(advisory.ok)
+  assert.deepStrictEqual(advisory.workingTools?.get('planner')?.operations, [
+    'file read',
+    'file listing',
+    'file search',
+  ])
+  assert.deepStrictEqual(advisory.enforcement?.get('planner')?.gaps, [
+    { operation: 'file write', routes: ['service "publisher"'] },
+  ])
+  assert.isFalse((await check('required')).ok)
+  workingTools.set('planner', {
+    ...writer,
+    prevented: ['file write', 'shell', 'web search', 'web fetch'],
+    services: [{ name: 'worker', operations: ['shell'] }],
+  })
+  const indirect = await check('required')
+  assert.isFalse(indirect.ok)
+  assert.deepStrictEqual(indirect.enforcement?.get('planner')?.gaps[0], {
+    operation: 'file write',
+    routes: ['service "worker"'],
+  })
+})
 
 it.effect(
   'only omission selects the tested baseline, without starting the adapter',

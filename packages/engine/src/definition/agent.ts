@@ -54,6 +54,12 @@ export const AgentFile = Schema.Struct({
           description: 'Web access: none, search, fetch or both.',
         }),
       ),
+      enforcement: Schema.optionalKey(
+        Schema.Literals(['report', 'required']).annotate({
+          description:
+            'Report gaps in sandbox enforcement or require evidence for every restriction.',
+        }),
+      ),
       delegation: Schema.optionalKey(
         Schema.Literals(['auto', 'off', 'required']).annotate({
           description:
@@ -118,6 +124,7 @@ export function requestedCapabilities(choices: Agent['capabilities']) {
     files: 'none',
     shell: false,
     web: 'none',
+    enforcement: 'report',
     delegation: 'off',
     ...choices,
   } as const

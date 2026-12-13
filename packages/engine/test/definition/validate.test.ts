@@ -53,6 +53,7 @@ test('reports invalid capabilities and stage overrides at their keys', async () 
   shell: "false"
   web: read
   delegation: on
+  enforcement: strict
   profile: reviewer
 harness:`,
   )
@@ -62,6 +63,7 @@ harness:`,
     'shell',
     'web',
     'delegation',
+    'enforcement',
     'profile',
   ].entries()) {
     expect(problems).toContainEqual(

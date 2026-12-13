@@ -7,6 +7,7 @@ import {
 } from './parse.ts'
 import { once, type Problem } from './problem.ts'
 import {
+  type Enforcement,
   resolveWorkingTools,
   type ToolEvidence,
   type WorkingTools,
@@ -15,6 +16,7 @@ import {
 export interface ValidatedDefinition {
   // Offline selections only. The current runner does not apply this menu.
   readonly workingTools?: ReadonlyMap<string, WorkingTools>
+  readonly enforcement?: ReadonlyMap<string, Enforcement>
   // True when no problem is an error. A warning and a part that was not
   // checked are no fault.
   readonly ok: boolean
@@ -50,9 +52,13 @@ export function validateParsedDefinition(
   const { definition, problems, read } = parsed
   const { storedSecrets } = deployment
   const subAgents = new Set(deployment.subAgents)
-  const resolution = deployment.workingTools
-    ? resolveWorkingTools(parsed, deployment.workingTools, subAgents)
-    : undefined
+  const resolution =
+    deployment.workingTools ||
+    Object.values(read.agents).some(
+      (agent) => agent.capabilities?.enforcement === 'required',
+    )
+      ? resolveWorkingTools(parsed, deployment.workingTools, subAgents)
+      : undefined
   // A problem of a cross-check gets the position of its key, or of the
   // nearest key above it that the file holds.
   const crossProblems = crossChecks
@@ -71,6 +77,9 @@ export function validateParsedDefinition(
     ok,
     problems: all,
     definition: ok ? definition : undefined,
-    ...(resolution && { workingTools: resolution.workingTools }),
+    ...(resolution && {
+      workingTools: resolution.workingTools,
+      enforcement: resolution.enforcement,
+    }),
   }
 }
