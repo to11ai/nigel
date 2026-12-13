@@ -73,18 +73,22 @@ const runCase = Effect.fnUntraced(function* (
     ),
     Effect.provideService(ToolServer, ToolServer.inProcess),
   )
+  // PostgreSQL runs in real time. The final report can commit before its
+  // answer arrives, so shutdown can still need the runner's retry clock.
+  const tick = Effect.andThen(
+    TestClock.withLive(Effect.sleep(5)),
+    TestClock.adjust(100),
+  )
   for (;;) {
     const result = yield* run.observe()
     if (result) {
       results.push({ name: example.name, ...result })
-      yield* runner.stop
+      yield* Effect.raceFirst(runner.stop, Effect.forever(tick))
       if (result.actual.state !== 'finished')
         yield* cancelTask({ task: run.id, actor: person, writer: 'person' })
       return
     }
-    // PostgreSQL runs in real time. Advance the runner only between polls.
-    yield* TestClock.withLive(Effect.sleep(5))
-    yield* TestClock.adjust(100)
+    yield* tick
   }
 }, Effect.scoped)
 

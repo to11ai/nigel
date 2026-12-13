@@ -8,6 +8,7 @@ import { inject, vi } from 'vitest'
 import { runSuite } from '../../src/cases/suite.ts'
 import * as moves from '../../src/engine/move.ts'
 import * as postgres from '../../src/local/postgres.ts'
+import { losing, RunnerApi } from '../../src/runner/api.ts'
 import * as runner from '../../src/runner/runner.ts'
 import { Database } from '../../src/store/database.ts'
 import { testDatabase } from '../helpers/database.ts'
@@ -193,6 +194,35 @@ it.effect(
         complete: true,
         cases: [{ name: 'publish', expected, actual: expected, problems: [] }],
       })
+      assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
+    }),
+  20000,
+)
+
+it.effect(
+  'shutdown retries a final report whose answer was lost after the gate opened',
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* temporary
+      const make = RunnerApi.make
+      let attempts = 0
+      vi.spyOn(RunnerApi, 'make').mockImplementationOnce((form) => {
+        const unreliable = Effect.runSync(
+          losing(form, [{ call: 'end', when: 'after' }]),
+        )
+        return make({
+          ...unreliable,
+          end: (input) =>
+            Effect.suspend(() => {
+              attempts++
+              return unreliable.end(input)
+            }),
+        })
+      })
+      const result = yield* runSuite({ files, cases: cases.slice(1) })
+      assert.isTrue(result.complete)
+      assert.deepStrictEqual(result.cases[0]?.actual, waiting)
+      assert.equal(attempts, 2)
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
   20000,
