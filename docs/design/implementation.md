@@ -395,6 +395,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | One file of a task | 100 MB |
 | The files of one task together | 1 GB |
 | The paths of one task | 200 |
+| File input selectors per stage, including optional selectors | 200 |
 | Usual chunk of a task file from 0.1-alpha | 256 KiB |
 | File section of a prompt from 0.1-alpha | At most 50 entries and 16 KiB including marks |
 | File catalogue entries on one page of `get_task` from 0.1-alpha | At most 100, fewer when the encoded size requires it |

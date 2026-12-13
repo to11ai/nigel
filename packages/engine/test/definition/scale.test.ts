@@ -38,6 +38,27 @@ async function validated(
 
 const shapeCodes = /^(needs_cycle|needs_other_start|parallel_stages)$/u
 
+test('one stage accepts 200 file selectors and refuses the next, including optional ones', async () => {
+  const check = async (count: number) =>
+    (
+      await validated(
+        'planning',
+        stage(
+          'planning',
+          `      files: [${"{ path: '**/*.wav', optional: true }, ".repeat(count)}]\n`,
+        ),
+      )
+    ).problems.filter(({ level }) => level === 'error')
+  expect(await check(200)).toEqual([])
+  expect(await check(201)).toMatchObject([
+    {
+      level: 'error',
+      path: '/process/stages/planning/files',
+      message: expect.stringContaining('200'),
+    },
+  ])
+})
+
 describe('a process at the limit of its stages', () => {
   test('checks each selector once across a chain of stages', async () => {
     const stages = Array.from({ length: limit }, (_, i) =>

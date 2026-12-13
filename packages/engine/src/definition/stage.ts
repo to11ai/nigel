@@ -165,10 +165,17 @@ const stageFiles = {
           }),
         }),
       ]),
-    ).annotate({
-      description:
-        'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
-    }),
+    )
+      .check(
+        Schema.isMaxLength(definitionLimits.fileSelectors, {
+          code: 'limit',
+          message: `A stage can name at most ${definitionLimits.fileSelectors} file selectors.`,
+        }),
+      )
+      .annotate({
+        description:
+          'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
+      }),
   ),
   artifacts: listOf(Artifact).pipe(
     Schema.annotateEncoded({

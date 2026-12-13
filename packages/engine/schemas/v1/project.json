@@ -192,6 +192,7 @@
                   }
                 ]
               },
+              "maxItems": 200,
               "description": "Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories."
             },
             "artifacts": {
@@ -323,6 +324,7 @@
                   }
                 ]
               },
+              "maxItems": 200,
               "description": "Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories."
             },
             "artifacts": {

@@ -14,6 +14,8 @@ export const definitionLimits = {
   loopRounds: 3,
   // The files of one definition.
   files: 1_000,
+  // Why: the claim checks each selector against every visible path under the task lock.
+  fileSelectors: 200,
   // One file of a definition, in bytes. A MB is 1024 KB, as the other
   // limits of the design count it.
   fileBytes: 1024 * 1024,
