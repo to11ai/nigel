@@ -1,0 +1,19 @@
+task: { title: Fix a typo }
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ head: bcdef0123456789abcdef0123456789abcdef012 }]
+  check:
+    - exit_code: 1
+      result:
+        classification: pre_existing
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+expect:
+  path: [triage, build, implement, check]
+  state: needs_decision
+  stage: check
+  reason: stopped

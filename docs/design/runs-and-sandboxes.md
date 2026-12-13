@@ -47,6 +47,14 @@ The runner sends the events it holds, ends the session and then the sandbox, and
 
 When a redirect fails, the runner starts sending the events it holds and closes the session without waiting for their receipt. It waits for the receipt before ending the sandbox. **Why.** A missing reply must not keep the old turn running after the interrupt wait.
 
+**What outlives ownership (0.1)**
+
+An attempt ends when it loses authority to write. It is over when its runner no longer holds it. `run.over` keeps its meaning for an attempt that a change ended. Neither a result nor the end of ownership proves that execution stopped or that the provider reclaimed its resources. An accepted result stands even when either question remains open.
+
+On restart the engine reads held runs and unresolved executions in one database snapshot. A held run identifies the committed claim, including after cancellation and before confirmation. The provider, run and attempt identify the sandbox (`<run>-<attempt>`); `run.started` and `run.spec` describe the claim in the thread. No command needs a database record of its own.
+
+The change that clears the holder keeps one row per run and attempt only when termination, cleanup or both remain pending. A runner reports what remains with its end, give-back, pause or confirmation. A timeout closing either scope leaves both pending, as does loss of the lease or runner. A normal close needs no extra row. **Why in the same change.** A crash leaves either the claim or the outstanding work. A later attempt, a repeated confirmation and the end of the task cannot erase it.
+
 **Runs and leases**
 
 - Entering a stage queues a run. The run names an environment.

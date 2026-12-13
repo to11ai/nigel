@@ -16,6 +16,7 @@ import { loadDefinition } from '../store/snapshots.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { recordOver } from './confirm.ts'
+import { retainExecution } from './executions.ts'
 import { liveAttempt, lockRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 import { recordPause, stillWaits } from './pause.ts'
@@ -153,6 +154,7 @@ const endLease = Effect.fnUntraced(function* (
       [id, attempt, bound],
     )
     if (due === undefined) return
+    yield* retainExecution(tx, id, attempt, 'both')
     yield* recordOver(context, {
       run: id,
       attempt,
@@ -188,6 +190,7 @@ const endLease = Effect.fnUntraced(function* (
       [id, attempt, bound],
     )
     if (due === undefined) return
+    yield* retainExecution(tx, id, attempt, 'both')
     return yield* recordPause(context, {
       run: id,
       attempt,
@@ -214,6 +217,7 @@ const endLease = Effect.fnUntraced(function* (
     [id, attempt, bound, repeatable, defaults.lease.lostAttempts, kept],
   )
   if (ended === undefined) return
+  yield* retainExecution(tx, id, attempt, 'both')
   const activeMs = Number(ended.reported_ms)
   yield* save({ activeMs: (yield* readState(tx, task.id)).activeMs + activeMs })
   // A run that would be queued again fails when its task has no time left.
