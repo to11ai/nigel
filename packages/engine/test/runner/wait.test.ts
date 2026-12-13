@@ -1956,7 +1956,7 @@ it.effect.each([0, 5000])(
           (turn) => (turn === 1 ? [] : [{ type: 'hang' }]),
           { injectMidTurn: true, ackDelay },
         )
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
         yield* comment(id, 'Before.')
         yield* redirectTask({
           task: id,
@@ -1965,14 +1965,42 @@ it.effect.each([0, 5000])(
           text: 'Stop.',
         })
         yield* comment(id, 'After.')
-        yield* untilTask(id, () => beats.some((b) => b.steering.length === 3))
-        const offered = yield* Clock.currentTimeMillis
-        yield* untilTask(id, () =>
-          beats.some((b) => !!b.attempts[0]?.confirmed?.length),
+        yield* TestClock.adjust(1000)
+        yield* untilTask(
+          id,
+          () => beats.some((b) => b.steering.length === 3),
+          'hold',
         )
-        assert.isBelow((yield* Clock.currentTimeMillis) - offered, 1500)
-        assert.deepStrictEqual(sessions[0]?.joined, [
-          'Comment from alice:\n\nBefore.',
+        const offered = yield* Clock.currentTimeMillis
+        yield* untilTask(
+          id,
+          () => (sessions[0]?.messages.length ?? 0) >= 4,
+          'hold',
+        )
+        yield* beats.at(-1)?.settled ?? Effect.void
+        yield* TestClock.adjust(1000)
+        const confirmation = beats.find((b) =>
+          b.attempts[0]?.confirmed?.some((m) => m.id === 1),
+        )
+        assert.isDefined(confirmation)
+        assert.isBelow(confirmation.at - offered, 1500)
+
+        // A catch-up heartbeat can bring the later comment into the same batch.
+        const confirmed = () =>
+          beats.flatMap((b) => b.attempts[0]?.confirmed ?? [])
+        yield* untilTask(id, () => confirmed().length >= 3)
+        const before = 'Comment from alice:\n\nBefore.'
+        const after = 'Comment from alice:\n\nAfter.'
+        assert.deepStrictEqual(sessions[0]?.messages.slice(2), [
+          before,
+          'Redirect from alice:\n\nStop.',
+          after,
+        ])
+        assert.deepStrictEqual(sessions[0]?.joined, [before, after])
+        assert.deepStrictEqual(confirmed(), [
+          { id: 1, way: 'during_turn' },
+          { id: 2, way: 'next_turn' },
+          { id: 3, way: 'during_turn' },
         ])
       }),
     ),
@@ -3671,25 +3699,66 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking()
-        const { sessions, beats } = yield* runWithFakes((turn) =>
-          turn === 1
-            ? [
-                { type: 'wait', duration: 1500 },
-                ask,
-                { type: 'idle', background: ['build'] },
-              ]
-            : [submit, { type: 'wait', duration: 2500 }],
+        const { id, run, answer } = yield* asking()
+        // Observe replies at the harness, after the runner has handled them.
+        const received = new Set<string>()
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'wait', duration: 1500 },
+                  ask,
+                  { type: 'idle', background: ['build'] },
+                ]
+              : [
+                  { type: 'wait', duration: 1000 },
+                  submit,
+                  { type: 'wait', duration: 1500 },
+                ],
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                fake.start({
+                  ...spec,
+                  tools: {
+                    ...spec.tools,
+                    call: (name, args) =>
+                      Effect.map(spec.tools.call(name, args), (reply) => {
+                        received.add(name)
+                        return reply
+                      }),
+                  },
+                }),
+            }),
+          },
         )
-        yield* waiting
-        // Let the heartbeat queries finish between ticks of the test clock.
-        const idle = beats.length
-        yield* untilTask(id, () => beats.length >= idle + 4)
+        yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
+        yield* TestClock.adjust(1500)
+        yield* untilTask(
+          id,
+          (t) => received.has('ask') && t.runs[run]?.state === 'waiting',
+          'hold',
+        )
+        yield* beats.at(-1)?.settled ?? Effect.void
+        yield* TestClock.adjust(500)
+        for (let second = 0; second < 4; second++) {
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(1000)
+        }
+        yield* beats.at(-1)?.settled ?? Effect.void
         yield* answer
-        const at = yield* Clock.currentTimeMillis
-        yield* untilTask(id, (t) => t.runs[run]?.result != null)
-        assert.isAtMost((yield* Clock.currentTimeMillis) - at, 2000)
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        // The next heartbeat and one second of work use the full two seconds.
+        yield* TestClock.adjust(1000)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
+        yield* TestClock.adjust(1000)
+        yield* untilTask(
+          id,
+          (t) => received.has('submit_result') && t.runs[run]?.result != null,
+          'hold',
+        )
+        yield* TestClock.adjust(1500)
+        const done = yield* untilTask(id, (t) => t.state === 'finished', 'hold')
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.lengthOf(sessions, 1)
         const sent = beats.findIndex((b) => b.steering.length > 0)
@@ -3706,10 +3775,9 @@ it.effect(
             .map((e) => e.payload),
           [{ messages: [{ id: 1, kind: 'answers', way: 'next_turn' }] }],
         )
-        const active = beats[sent]?.attempts[0]?.activeMs ?? -1
-        assert.strictEqual(beats[sent - 1]?.attempts[0]?.activeMs, active)
-        assert.isAtLeast(done.runs[run]?.activeMs ?? 0, active + 2500)
-        assert.isBelow(done.runs[run]?.activeMs ?? 0, active + 3500)
+        assert.strictEqual(beats[sent - 1]?.attempts[0]?.activeMs, 1500)
+        assert.strictEqual(beats[sent]?.attempts[0]?.activeMs, 1500)
+        assert.strictEqual(done.runs[run]?.activeMs, 4000)
       }),
     ),
 )
