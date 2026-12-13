@@ -775,6 +775,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       let redirected: Deferred.Deferred<void> | undefined
+      let redirectDeadline = 0
       const stopTurn = Effect.gen(function* () {
         if (!adapter.capabilities.interrupt) return false
         redirected = Deferred.makeUnsafe()
@@ -802,6 +803,20 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             // Keep the send reservation while draining so a claim cannot
             // take the place between the comment and its replacement.
             while (!clock.drained.isOpen()) yield* clock.drained.await
+            // A restart during drain must not take any of the held comments.
+            if (
+              foreground.isOpen() &&
+              held.steering.at(-1)?.kind === 'redirect'
+            ) {
+              const left = redirectDeadline - time.currentTimeMillisUnsafe()
+              const ended =
+                left > 0
+                  ? yield* Effect.timeoutOption(stopTurn, left)
+                  : Option.none()
+              if (Option.isNone(ended) || !ended.value)
+                return { state: 'giveBack' } as const
+              continue
+            }
             if (held.busy === 'send') delete held.busy
             commentState = undefined
           } else if (!first) yield* Queue.take(held.wake)
@@ -984,6 +999,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               held.steering.at(-1)?.kind === 'redirect'
             ) {
               commentState = 'redirect'
+              redirectDeadline =
+                time.currentTimeMillisUnsafe() + defaults.runner.interruptMs
               const settled = yield* Effect.gen(function* () {
                 while (!pending.pollUnsafe() || foreground.isOpen()) {
                   if (foreground.isOpen()) {

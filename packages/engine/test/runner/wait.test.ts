@@ -495,6 +495,83 @@ it.effect(
     ),
 )
 
+it.effect(
+  'a restart during drain cannot take comments held for the redirect',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const tools = yield* Deferred.make<EngineTools>()
+        const release = yield* Deferred.make<void>()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: 5000 },
+                  { type: 'say', text: 'Restart.' },
+                  { type: 'hang' },
+                ]
+              : [{ type: 'hang' }],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { insert } : {},
+            },
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.andThen(
+                  Deferred.succeed(tools, spec.tools),
+                  base.start(spec),
+                ),
+            }),
+            replyAfter: Deferred.await(release),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Pending.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        yield* comment(id, 'Held.')
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change.',
+        })
+        yield* untilTask(id, () => beats.some((b) => b.steering.length === 3))
+        yield* Effect.forkChild(
+          (yield* Deferred.await(tools)).call(submit.name, submit.args),
+          { startImmediately: true },
+        )
+        yield* Deferred.succeed(insert, 'cancel')
+        yield* TestClock.adjust(5500)
+        assert.lengthOf(sessions[0]?.attempts ?? [], 2)
+        yield* Deferred.succeed(release, undefined)
+        yield* untilTask(id, () => (sessions[0]?.messages.length ?? 0) > 1)
+        assert.strictEqual(
+          sessions[0]?.messages[1],
+          'Comment from alice:\n\nPending.\n\nComment from alice:\n\nHeld.\n\nRedirect from alice:\n\nChange.',
+        )
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.isEmpty(sessions[0]?.joined ?? [])
+        assert.lengthOf(sessions[0]?.attempts ?? [], 3)
+        yield* untilTask(id, () =>
+          beats.some((b) => b.attempts[0]?.confirmed?.length === 3),
+        )
+        assert.deepStrictEqual(
+          beats.flatMap((b) => b.attempts[0]?.confirmed ?? []),
+          [
+            { id: 1, way: 'next_turn' },
+            { id: 2, way: 'next_turn' },
+            { id: 3, way: 'next_turn' },
+          ],
+        )
+      }),
+    ),
+)
+
 it.effect('a pending idle comment needs no interrupt before cancellation', () =>
   withStore(() =>
     Effect.gen(function* () {
