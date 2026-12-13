@@ -66,6 +66,43 @@ function check(input: unknown, status = 1, ...args: string[]) {
   return JSON.parse(result.stdout)
 }
 
+test('a draft checks decisions and sections without published issues', () => {
+  const { reserved, decisions, parent } = sample()
+  const draft = (answers: object, body: string) => {
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/handoffs.ts', '--draft'],
+      {
+        env: {
+          INTERVIEW: JSON.stringify({ reserved, decisions: answers }),
+          SPEC: body,
+        },
+        encoding: 'utf8',
+      },
+    )
+    return { status: result.status, ...JSON.parse(result.stdout) }
+  }
+  assert.deepEqual(draft(decisions, parent.body), {
+    status: 0,
+    structural: 'pass',
+    semanticReview: 'required',
+    findings: [],
+  })
+  const incomplete = parent.body.slice(
+    0,
+    parent.body.indexOf('## Further Notes'),
+  )
+  assert.deepEqual(draft({}, incomplete), {
+    status: 1,
+    structural: 'fail',
+    semanticReview: 'required',
+    findings: [
+      '/grill-with-docs: record the decision for storage',
+      '/to-spec: fill in Further Notes',
+    ],
+  })
+})
+
 function ticket(id: string, blockedBy: string[] = [], kind = 'implementation') {
   return {
     id,

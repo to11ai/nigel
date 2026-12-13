@@ -1,0 +1,41 @@
+task: { title: Add a health endpoint, start: grill }
+stages:
+  grill:
+    - base: abcdef0123456789abcdef0123456789abcdef01
+      interview: '{"reserved":[],"decisions":{"path":"/health"}}'
+  spec:
+    - document: Add a probe.
+    - document: Add GET /health.
+    - document: Return diagnostics from GET /health.
+  check_spec:
+    - exit_code: 0
+      result: { structural: pass, semanticReview: required, findings: [] }
+    - exit_code: 0
+      result: { structural: pass, semanticReview: required, findings: [] }
+    - exit_code: 0
+      result: { structural: pass, semanticReview: required, findings: [] }
+  spec_review:
+    - findings: [{ severity: high, detail: Missing agreed path. }]
+    - findings: []
+    - findings: [{ severity: critical, detail: Exposes credentials. }]
+gates:
+  spec_approval: [reject]
+expect:
+  path:
+    [
+      grill,
+      specification,
+      spec,
+      check_spec,
+      spec_review,
+      spec,
+      check_spec,
+      spec_review,
+      spec_approval,
+      spec,
+      check_spec,
+      spec_review,
+    ]
+  state: needs_decision
+  stage: specification
+  reason: not_passed

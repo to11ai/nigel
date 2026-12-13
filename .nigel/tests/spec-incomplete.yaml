@@ -1,0 +1,18 @@
+task: { title: Add a health endpoint, start: grill }
+stages:
+  grill:
+    - base: abcdef0123456789abcdef0123456789abcdef01
+      interview: '{"reserved":["path"],"decisions":{}}'
+  spec:
+    - document: Add a probe.
+  check_spec:
+    - exit_code: 1
+      result:
+        structural: fail
+        semanticReview: required
+        findings: ["/grill-with-docs: record the decision for path"]
+expect:
+  path: [grill, specification, spec, check_spec]
+  state: needs_decision
+  stage: check_spec
+  reason: stopped
