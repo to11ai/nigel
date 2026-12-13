@@ -609,6 +609,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let receiptFault = Deferred.makeUnsafe<'not_delivered', HarnessError>()
       let receivedAt: number | undefined
       let delivered = 0
+      let lastIdle: Extract<HarnessEvent, { type: 'turn_end' }> | undefined
       let stopReminder: Effect.Effect<void> = Effect.void
       let prompted = false
       // The silence clock starts before insertion and includes outstanding
@@ -683,6 +684,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 if (delivered === 0) foreground.openUnsafe()
                 if (commentState === 'redirect') return call
                 const now = time.currentTimeMillisUnsafe()
+                lastIdle = undefined
                 resume(now)
                 clock.sent(now)
                 working()
@@ -1037,6 +1039,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const last = messages[count - 1]
           if (!last) continue
           if (last.kind === 'redirect') {
+            if (
+              lastIdle &&
+              (lastIdle.background.length ||
+                !adapter.capabilities.backgroundList)
+            ) {
+              MutableList.appendAll(
+                pending,
+                harnessNotice(
+                  masker,
+                  adapter.capabilities.backgroundList
+                    ? `Still running after the redirect: ${lastIdle.background.join(', ')}.`
+                    : 'The harness cannot list what is still running after the redirect.',
+                ),
+              )
+            }
             sendingRedirect = true
             takeRedirect(time.currentTimeMillisUnsafe())
             working()
@@ -1211,25 +1228,49 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const children = new Map<number, number | null>()
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
+          const stoppedForRedirect =
+            event.type === 'turn_end' &&
+            (event.reason === 'cancelled' || event.reason === 'end')
           if (event.type === 'turn_end') {
             // Publish the end and its insertion count together before yielding.
             delivered = event.delivered
             foreground.closeUnsafe()
-          } else if (resumesWork(event)) foreground.openUnsafe()
-          if (interrupting() && event.type === 'turn_end') {
-            reason = 'budget_time'
-            return false
-          }
-          const stoppedForRedirect =
-            event.type === 'turn_end' &&
-            (event.reason === 'cancelled' || event.reason === 'end')
-          if (
-            (redirected || commentState === 'redirect') &&
-            stoppedForRedirect
-          ) {
-            clock.idle()
-            if (redirected) Deferred.doneUnsafe(redirected, Effect.void)
-            return true
+            const previous = lastIdle
+            lastIdle = event
+            if (interrupting()) {
+              reason = 'budget_time'
+              return false
+            }
+            if (
+              (redirected || commentState === 'redirect') &&
+              stoppedForRedirect
+            ) {
+              clock.idle()
+              if (redirected) Deferred.doneUnsafe(redirected, Effect.void)
+              return true
+            }
+            // A send can still be waiting for insertion when idle repeats.
+            if (
+              previous?.delivered === event.delivered &&
+              previous.reason === event.reason
+            ) {
+              // A pending send still has a silence clock, unlike an idle wait.
+              if (clock.working() && !(yield* clock.activity(event))) {
+                reason = 'harness_silent'
+                return false
+              }
+              // An empty list can release the reminder, but ends no new turn.
+              if (
+                idleUntil !== undefined &&
+                adapter.capabilities.backgroundList &&
+                !event.background.length
+              )
+                idleUntil = time.currentTimeMillisUnsafe()
+              return true
+            }
+          } else if (resumesWork(event)) {
+            lastIdle = undefined
+            foreground.openUnsafe()
           }
           if (
             event.type === 'turn_end' &&
@@ -1381,7 +1422,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 ...(index >= 0 && { rule: index + 1 }),
               }),
             ])
-            yield* session.decidePermission(event.id, decision)
+            // Keep reading through the cancelled turn even if its reply stalls.
+            if (!interrupting() && !redirecting.isOpen())
+              yield* Effect.raceAllFirst([
+                session.decidePermission(event.id, decision),
+                redirecting.await,
+                Deferred.await(closing),
+              ])
           } else yield* enqueue(sessionEvents(masker, event))
           return true
         })

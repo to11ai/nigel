@@ -7,7 +7,11 @@ import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { readSteering } from '../../src/engine/steering.ts'
-import { type EngineTools, HarnessError } from '../../src/harness/types.ts'
+import {
+  type EngineTools,
+  type HarnessAdapter,
+  HarnessError,
+} from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
@@ -174,6 +178,195 @@ it.effect('a pending pause report blocks only its own place', () =>
 
 const comment = (task: string, text: string) =>
   commentTask({ task, writer: 'person', actor: alice, text })
+
+type Reply = Effect.Effect<void, HarnessError>
+const holdPermission =
+  (hold: (reply: Reply, decision: 'allow' | 'deny') => Reply) =>
+  (base: HarnessAdapter): HarnessAdapter => ({
+    ...base,
+    start: (spec) =>
+      Effect.map(base.start(spec), (session) => ({
+        ...session,
+        decidePermission: (request, decision) =>
+          hold(session.decidePermission(request, decision), decision),
+      })),
+  })
+
+const permission = {
+  type: 'permission',
+  id: 'call',
+  kind: 'read',
+  title: 'Read file',
+  subject: 'notes',
+  allow: [{ type: 'hang' }],
+  // Let the heartbeat confirm the redirect before submitting its result.
+  deny: [{ type: 'wait', duration: 3000 }, submit],
+} as const
+
+it.effect.each(['redirect', 'stop'])(
+  '%s withdraws a permission decision while a comment awaits insertion',
+  (action) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        let late: Reply | undefined
+        let withdrawn = false
+        const { sessions, stop } = yield* runWithFakes(
+          (turn) => [
+            turn === 1
+              ? permission
+              : {
+                  ...permission,
+                  kind: 'execute',
+                  subject: 'git push --force',
+                  title: 'Push',
+                },
+          ],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { insert } : {},
+            },
+            adapter: holdPermission((reply) =>
+              Effect.gen(function* () {
+                if (late) return yield* Effect.andThen(late, reply)
+                late = reply
+                return yield* Effect.onInterrupt(Effect.never, () =>
+                  Effect.sync(() => {
+                    withdrawn = true
+                  }),
+                )
+              }),
+            ),
+          },
+        )
+        yield* untilTask(id, () => late !== undefined)
+        yield* comment(id, 'Pending.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        assert.isFalse(withdrawn)
+        if (action === 'stop') yield* Effect.forkChild(stop)
+        else
+          yield* redirectTask({
+            task: id,
+            actor: alice,
+            writer: 'person',
+            text: 'Change.',
+          })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* TestClock.adjust(100)
+        assert.isTrue(withdrawn)
+        if (action === 'stop') {
+          yield* untilTask(id, () => sessions[0]?.ended === true)
+          assert.lengthOf(sessions[0]?.messages ?? [], 1)
+          return
+        }
+        yield* Deferred.succeed(insert, 'cancel')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+          'Comment from alice:\n\nPending.\n\nRedirect from alice:\n\nChange.',
+        ])
+        const decisions = (yield* eventsOf(id)).filter(
+          (e) => e.type === 'permission.decided',
+        )
+        assert.lengthOf(decisions, 2)
+        assert.deepInclude(decisions[0]?.payload, {
+          decision: 'allow',
+          subject: 'notes',
+        })
+        assert.deepInclude(decisions[1]?.payload, {
+          decision: 'deny',
+          subject: 'git push --force',
+        })
+      }),
+    ),
+)
+
+it.effect.each(['root', 'helper'])(
+  'a %s permission can finish and compact the turn before the comment receipt',
+  (agent) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const release = yield* Deferred.make<void>()
+        const reply = yield* Deferred.make<void>()
+        const decisions: string[] = []
+        const { sessions, beats, batches } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  {
+                    ...permission,
+                    allow: [
+                      {
+                        type: 'tool_call',
+                        id: permission.id,
+                        kind: 'read',
+                        title: 'Read file',
+                        ...(agent === 'helper' && { subAgent: agent }),
+                      },
+                      { type: 'compact', summary: 'Read notes.' },
+                    ],
+                  },
+                ]
+              : [submit],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) => (text.endsWith('First.') ? { reply } : {}),
+            },
+            adapter: holdPermission((answer, decision) =>
+              Effect.gen(function* () {
+                decisions.push(decision)
+                yield* Deferred.await(release)
+                yield* answer
+              }),
+            ),
+          },
+        )
+        yield* untilTask(id, () => decisions.length > 0)
+        yield* comment(id, 'First.')
+        yield* comment(id, 'Second.')
+        yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+        assert.deepStrictEqual(decisions, ['allow'])
+        assert.isFalse(
+          batches.some((b) => b.events.some((e) => e.type === 'tool.call')),
+        )
+        yield* Deferred.succeed(release, undefined)
+        yield* untilTask(id, () =>
+          batches.some((b) =>
+            b.events.some((e) => e.type === 'session.compacted'),
+          ),
+        )
+        assert.isEmpty(beats.flatMap((b) => b.attempts[0]?.confirmed ?? []))
+        assert.lengthOf(sessions[0]?.attempts ?? [], 2)
+        yield* Deferred.succeed(reply, undefined)
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+          'Comment from alice:\n\nFirst.',
+          'Comment from alice:\n\nSecond.',
+        ])
+        const events = yield* eventsOf(id)
+        assert.deepInclude(
+          events.find((e) => e.type === 'tool.call')?.payload,
+          {
+            title: 'Read file',
+            ...(agent === 'helper' && { sub_agent: 'helper' }),
+          },
+        )
+        assert.deepStrictEqual(
+          events
+            .filter((e) => e.type === 'steering.delivered')
+            .flatMap((e) => (e.payload as { messages: unknown[] }).messages),
+          [
+            { id: 1, kind: 'comment', way: 'during_turn' },
+            { id: 2, kind: 'comment', way: 'next_turn' },
+          ],
+        )
+      }),
+    ),
+)
 
 it.effect(
   'equal comments wait for the prompt and keep their own receipts',
@@ -367,6 +560,193 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
           sessions[0]?.messages[2],
           'You ended your turn without handing in a result.',
         )
+      }),
+    ),
+)
+
+it.effect.each([true, false])(
+  'a redirect reports surviving work and lets it restart the session (list: %s)',
+  (backgroundList) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* asking()
+        const background = backgroundList ? ['build auth-value', 'test'] : []
+        const { sessions, sandboxes } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background, after: 5000 },
+                  { type: 'say', text: 'Built.' },
+                  { type: 'wait', duration: 700 },
+                  submit,
+                ]
+              : [{ type: 'idle', background }],
+          { backgroundList },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change direction.',
+        })
+        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5700)
+        assert.lengthOf(sessions, 1)
+        assert.strictEqual(sessions[0]?.interrupts, 0)
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.isTrue(sessions[0]?.ended)
+        assert.isTrue(sandboxes[0]?.ended)
+        const events = yield* eventsOf(id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'steering.delivered'),
+          1,
+        )
+        assert.deepEqual(
+          events
+            .filter((e) => e.type === 'harness.notice')
+            .map((e) => e.payload),
+          [
+            {
+              text: backgroundList
+                ? 'Still running after the redirect: build ***, test.'
+                : 'The harness cannot list what is still running after the redirect.',
+            },
+          ],
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'idle updates during a queued comment show life without confirming delivery',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: '3 minutes' },
+                  { type: 'idle', background: ['build'] },
+                ]
+              : [{ type: 'wait', duration: 2000 }, submit],
+          {
+            harness: {
+              delivery: (_key, _text, session) =>
+                session.messages.length ? { insert } : {},
+            },
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Continue.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        yield* TestClock.adjust('6 minutes')
+        assert.isFalse(sessions[0]?.ended)
+        assert.notInclude(
+          (yield* eventsOf(id)).map((e) => e.type),
+          'steering.delivered',
+        )
+        yield* Deferred.succeed(insert, 'insert')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      }),
+    ),
+)
+
+it.effect.each([true, false])(
+  'an empty idle update releases the reminder only with a known list (list: %s)',
+  (backgroundList) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  {
+                    type: 'idle',
+                    background: backgroundList ? ['build'] : [],
+                    after: '3 minutes',
+                  },
+                  { type: 'idle', background: [] },
+                ]
+              : [submit],
+          { backgroundList },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('2 minutes')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* TestClock.adjust('1 minute')
+        if (!backgroundList) {
+          yield* TestClock.adjust('6 minutes')
+          assert.lengthOf(sessions[0]?.messages ?? [], 1)
+          yield* TestClock.adjust('1 minute')
+        }
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        assert.include(sessions[0]?.messages[1] ?? '', 'submit_result')
+      }),
+    ),
+)
+
+it.effect(
+  'a repeated idle snapshot cannot postpone the reminder of a second cycle',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  { type: 'idle', background: ['build'], after: '2 minutes' },
+                  { type: 'say', text: 'Checking.' },
+                  {
+                    type: 'usage',
+                    tokens: [{ model: 'm', kind: 'in', count: 4 }],
+                  },
+                  { type: 'idle', background: ['build'] },
+                ]
+              : [submit],
+          {
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.flatMap(session.events, (event) =>
+                    event.type === 'turn_end' && event.unprompted
+                      ? Stream.concat(
+                          Stream.succeed(event),
+                          Stream.fromEffect(
+                            Effect.as(Effect.sleep('5 minutes'), event),
+                          ),
+                        )
+                      : Stream.succeed(event),
+                  ),
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* TestClock.adjust('11 minutes')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* TestClock.adjust('1 minute')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        const types = (yield* eventsOf(id)).map((e) => e.type)
+        assert.lengthOf(
+          types.filter((type) => type === 'usage'),
+          1,
+        )
+        assert.lengthOf(
+          types.filter((type) => type === 'harness.notice'),
+          1,
+        )
+        assert.notInclude(types, 'steering.delivered')
       }),
     ),
 )
@@ -2944,7 +3324,7 @@ it.effect.each([false, true])(
                   ask,
                   { type: 'idle', background: ['build'], after: 2000 },
                   { type: 'say', text: 'Restarted.' },
-                  { type: 'hang' },
+                  { type: 'hang', background: ['test'] },
                 ]
               : [{ type: 'wait', duration: 5000 }, submit],
           {
@@ -2969,6 +3349,16 @@ it.effect.each([false, true])(
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5000)
         assert.lengthOf(sessions, 1)
         assert.strictEqual(sessions[0]?.interrupts, restart ? 1 : 0)
+        assert.deepEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'harness.notice')
+            .map((e) => e.payload),
+          [
+            {
+              text: `Still running after the redirect: ${restart ? 'test' : 'build'}.`,
+            },
+          ],
+        )
         const redirect = beats
           .flatMap((b) => b.steering)
           .find((m) => m.kind === 'redirect')
