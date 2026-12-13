@@ -447,12 +447,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
       if (end.kind === 'signaled') {
+        yield* finishOutput
         yield* enqueue(
           harnessNotice(masker, `Command ended by ${end.signal}.`).slice(0, 1),
         )
         return failed('command_killed')
       }
       if (end.kind === 'not_started') {
+        yield* finishOutput
         yield* enqueue(
           harnessNotice(masker, `Command could not start: ${end.detail}`).slice(
             0,
