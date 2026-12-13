@@ -45,18 +45,16 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
   let accepted = 0
   // The initial prompt cannot join another turn, even before its receipt.
   let latestTurn = 1
-  let interrupted: { since: bigint; target: number; turn: number } | undefined
+  let interrupted: bigint | undefined
 
   const finish = (
     outcome: 'success' | 'incomplete' | 'forced' | 'timeout',
     delivered?: number,
   ) => {
     const end = time.monotonicTimeNanosUnsafe()
-    // Earlier idle reports can still be in the reader's queue at dispatch.
-    const pending = interrupted
-    const settles =
-      delivered === undefined || delivered >= (pending?.target ?? 0)
-    const since = settles ? pending?.since : undefined
+    // A receipt during the wait can prove an earlier idle was still queued.
+    const settles = delivered === undefined || delivered >= accepted
+    const since = settles ? interrupted : undefined
     if (settles) interrupted = undefined
     const wait =
       since === undefined
@@ -84,7 +82,6 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       if (delivered !== undefined && counted) continue
       counted = true
       const { start, output } = sent
-      const target = pending?.turn ?? latestTurn
       const sample = Effect.andThen(
         recordDuration(
           'first_output',
@@ -93,7 +90,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
         ),
         recordDuration(
           'turn',
-          outcome === 'forced' && number !== target
+          outcome === 'forced' && number !== latestTurn
             ? 'incomplete'
             : since !== undefined && outcome === 'success'
               ? 'interrupted'
@@ -149,11 +146,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       if (turn) turn.output ??= time.monotonicTimeNanosUnsafe()
     },
     interrupt() {
-      interrupted ??= {
-        since: time.monotonicTimeNanosUnsafe(),
-        target: accepted,
-        turn: latestTurn,
-      }
+      interrupted ??= time.monotonicTimeNanosUnsafe()
     },
     interruptDeadline() {
       return interrupted === undefined ? Effect.void : finish('forced')

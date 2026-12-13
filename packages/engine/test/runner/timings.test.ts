@@ -4,17 +4,24 @@ import { TestClock } from 'effect/testing'
 import { turnTimings } from '../../src/runner/timings.ts'
 import { defaults } from '../../src/store/defaults.ts'
 
-it.effect.each(['idle', 'deadline'])(
-  'an interrupt belongs to the latest accepted turn with delayed reports: %s',
-  (end) =>
+it.effect.each([
+  ['idle', 'early'],
+  ['deadline', 'early'],
+  ['idle', 'late'],
+  ['deadline', 'late'],
+])(
+  'an interrupt belongs to the latest accepted turn: %s with %s receipt',
+  ([end, receipt]) =>
     Effect.gen(function* () {
       const timings = turnTimings(yield* Clock.Clock, true)
       yield* timings.send(1)('next_turn')
       yield* TestClock.adjust(100)
-      yield* timings.send(2)('next_turn')
+      const confirm = timings.send(2)
+      if (receipt === 'late') timings.interrupt()
+      yield* confirm('next_turn')
       yield* timings.send(3)('during_turn')
       timings.send(4)
-      timings.interrupt()
+      if (receipt === 'early') timings.interrupt()
       yield* TestClock.adjust(200)
       if (end === 'idle') yield* timings.finish('success', 1)
       yield* TestClock.adjust(500)
