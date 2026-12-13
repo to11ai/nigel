@@ -4,6 +4,7 @@
 // emptied (see What the thread proves in docs/design/tasks-and-process.md).
 
 import { DateTime, Effect, Schema } from 'effect'
+import { Admission } from '../runs/admission.ts'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
@@ -89,7 +90,10 @@ export const removePayload = storeInput(
     actor,
     cursor,
   }),
-  ({ task, cursor, reason, actor }) => remove(task, cursor, reason, actor),
+  ({ task, cursor, reason, actor }) =>
+    Effect.flatMap(Admission, (admission) =>
+      remove(task, cursor, reason, actor, admission),
+    ),
 )
 
 // The removal, once its input is decoded.
@@ -98,10 +102,11 @@ function remove(
   cursor: string,
   reason: string,
   actor: Actor,
+  admission: Admission['Service'],
 ): Effect.Effect<
   RemovalReply,
   CursorError | NotFoundError | DatabaseError | NoAnswerError,
-  Database | TransactionClock
+  Database | TransactionClock | Admission
 > {
   return withTask(task, ({ tx, at, append }) =>
     Effect.gen(function* () {
@@ -118,6 +123,8 @@ function remove(
       if (isRemovalMark(row.payload)) {
         return { removed: false, code: 'already_removed' } as const
       }
+      // Why before commit: a prompt awaiting handover can already hold this text.
+      admission.invalidateRecovery(task)
       const type = String(row.type)
       const run = row.run === null ? undefined : String(row.run)
       const payload: Members = isObject(row.payload) ? row.payload : {}

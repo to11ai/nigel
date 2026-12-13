@@ -5,6 +5,7 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
+import type { Admission } from '../../src/runs/admission.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
@@ -14,6 +15,7 @@ import type { EventType } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
+import type { TestDatabase } from '../helpers/database.ts'
 import { applyProcess, chain, claimOf, newTask } from '../helpers/engine.ts'
 import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -715,7 +717,11 @@ describe('a run queued again after a redirect', () => {
     end: (attempt: {
       readonly run: string
       readonly attempt: number
-    }) => Effect.Effect<unknown, unknown, Database | TransactionClock>,
+    }) => Effect.Effect<
+      unknown,
+      unknown,
+      Database | TransactionClock | Admission | TestDatabase
+    >,
     type: 'run.released' | 'run.retried',
   ) =>
     withStore(() =>

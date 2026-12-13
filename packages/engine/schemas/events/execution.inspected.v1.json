@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": [
+        "machine"
+      ]
+    },
+    "evidence": {
+      "type": "string",
+      "enum": [
+        "unknown",
+        "occupied",
+        "groups_absent",
+        "verified_stop"
+      ]
+    },
+    "risk": {
+      "type": "string",
+      "enum": [
+        "may_still_act",
+        "detached_work",
+        "none"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "retry",
+        "needs_person",
+        "verified"
+      ]
+    }
+  },
+  "required": [
+    "scope",
+    "evidence",
+    "risk",
+    "outcome"
+  ],
+  "additionalProperties": false
+}

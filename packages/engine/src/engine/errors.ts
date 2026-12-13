@@ -21,6 +21,7 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
       'duration',
       'gate',
       'actor',
+      'cursor',
       'digest',
       'note',
       'payload',

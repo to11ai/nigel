@@ -59,6 +59,7 @@ export const recordEnd = Effect.fnUntraced(function* (
     ),
 ) {
   const held = end.held === true
+  if (held) context.endExecution()
   const { tx, task, save, append } = context
   const [run] = yield* tx.query(
     'select kind, usage, reported_ms from runs where id = $1',

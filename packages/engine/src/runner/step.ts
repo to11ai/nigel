@@ -578,7 +578,7 @@ export function sessionEvents(
   masker: Masker,
   event: Exclude<
     HarnessEvent,
-    { type: 'turn_end' | 'permission' | 'sub_agent' }
+    { type: 'turn_end' | 'permission' | 'sub_agent' | 'tool_call' }
   >,
 ): SafeEvent[] {
   switch (event.type) {
@@ -588,22 +588,11 @@ export function sessionEvents(
       return harnessNotice(masker, event.text)
     case 'compaction':
       return [sessionCompacted(masker, event.summary)]
-    case 'tool_call': {
-      const { id, kind, title, status, subAgent } = event
-      return [
-        toolCall(masker, {
-          id,
-          kind,
-          title,
-          status,
-          ...(subAgent !== undefined && { sub_agent: subAgent }),
-        }),
-      ]
-    }
     case 'usage': {
       const { context, tokens, cost } = event
       return [
         made('usage', {
+          ...(event.partial && { partial: true }),
           ...(context && { context }),
           ...(tokens && {
             tokens: tokens.map(({ model, kind, count }) => ({

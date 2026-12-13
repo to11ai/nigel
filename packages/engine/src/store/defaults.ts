@@ -100,6 +100,7 @@ export const defaults = {
     startMs: 300_000,
     timedTurns: 256,
     firstEventMs: 300_000,
+    commentNoticeMs: 10_000,
     silenceNoticeMs: 300_000,
     silenceFailureMs: 1_800_000,
     maskedChars: 8,

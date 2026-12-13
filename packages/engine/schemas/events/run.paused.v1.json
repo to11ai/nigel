@@ -25,6 +25,13 @@
     "usage": {
       "type": "object",
       "properties": {
+        "partial": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "The harness reported a gap during this attempt."
+        },
         "context": {
           "type": "object",
           "properties": {

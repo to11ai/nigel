@@ -9,11 +9,17 @@ import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
 import type { PromptLimits } from '../engine/prompt.ts'
 import { type BuiltSpec, buildSpec, recordSpec } from '../engine/spec.ts'
-import { Database } from '../store/database.ts'
+import {
+  Database,
+  type DatabaseError,
+  type NoAnswerError,
+} from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
 import { Text, TextMap } from '../store/input.ts'
+import type { NotFoundError } from '../store/not-found.ts'
 import { withTask } from '../store/with-task.ts'
+import { Admission } from './admission.ts'
 import { RunnerInputError } from './errors.ts'
 import { lockRun, wantsRun } from './fence.ts'
 import { runnerInput } from './input.ts'
@@ -35,8 +41,28 @@ const Claim = Schema.Struct({
 /** What a runner claims with. */
 export type Claim = typeof Claim.Type
 
-/** Internal settings for claim tests, never part of a runner's request. */
+export interface Assignment {
+  readonly task: string
+  readonly stage: string
+  readonly entry: number
+}
+
+interface Recovery {
+  readonly pinned: ReadonlySet<string>
+  readonly reads: ReadonlyArray<string>
+  /** A synchronous check of local authority at admission. */
+  readonly permits: (spec: RunSpec) => boolean
+}
+
+/** Controller settings, never part of a runner's request. */
 export interface ClaimOptions {
+  readonly recover?: (
+    assignment: Assignment,
+  ) => Effect.Effect<
+    Recovery | 'blocked' | undefined,
+    DatabaseError | NoAnswerError | NotFoundError,
+    Database
+  >
   /** The limits of the prompt of an agent run. */
   readonly prompt?: PromptLimits
   /** The producers visible in an agent's prompt, task tool and file handoff. */
@@ -54,8 +80,9 @@ export interface Claimed {
   readonly project: string
   readonly stage: string
   readonly kind: 'agent' | 'action'
-  /** The spec of the run: the runner needs nothing else to start it. */
   readonly spec: RunSpec
+  /** Local recovery only. Preparation can outlive the permission to continue. */
+  readonly recheck?: () => boolean
 }
 
 /**
@@ -127,132 +154,168 @@ export const claimRun = runnerInput(
         }
       }
       const subAgents = new Set(claim.subAgents)
-      const candidates = yield* (yield* Database).query(
-        `select id, task from runs
+      const admission = yield* Admission
+      const admit = yield* admission.select
+      if (!admit) return undefined
+      const database = yield* Database
+      const candidates = yield* database.query(
+        `select id, task, stage, entry, attempt from runs
         where state = 'queued' and provider = any($1)
         order by task, id`,
         [claim.providers],
       )
       for (const candidate of candidates) {
-        const change = withTask(String(candidate.task), (context) =>
-          Effect.gen(function* () {
-            const { tx, task, at, append } = context
-            const run = yield* lockRun(tx, task.id, String(candidate.id))
-            if (
-              run?.state !== 'queued' ||
-              (run.nextTry !== undefined &&
-                DateTime.toEpochMillis(at) < run.nextTry.getTime()) ||
-              !(yield* wantsRun(context, run))
-            ) {
-              return undefined
-            }
-            const attempt = (run.attempt ?? 0) + 1
-            // Why the payload of `run.spec` before the run starts: a spec
-            // that the thread cannot record refuses the claim, and nothing
-            // of the attempt is written then.
-            const built = yield* buildSpec(
-              context,
-              run,
-              attempt,
-              claim.harnesses,
-              subAgents,
-              options.prompt,
-              options.reads,
-            ).pipe(
-              Effect.flatMap(
-                Effect.fnUntraced(function* (spec: BuiltSpec | undefined) {
-                  if (spec === undefined) return undefined
-                  const record = yield* recordSpec(
-                    context,
-                    spec,
-                    run.stage,
-                    options.prompt,
-                  )
-                  return { ...spec, record }
-                }),
-              ),
-              Effect.catchTag('SpecRefusedError', (refused) =>
-                Effect.gen(function* () {
-                  if (refused.evaluated !== undefined) {
-                    yield* append({
-                      type: 'condition.evaluated',
-                      payload: refused.evaluated,
-                      actor: engine,
-                    })
-                  }
-                  yield* needDecision(
-                    context,
-                    refused.reason,
-                    refused.stage,
-                    refused.missing === undefined
-                      ? {}
-                      : {
-                          files: [
-                            { fault: 'missing', paths: [refused.missing] },
-                          ],
-                        },
-                  )
-                  return undefined
-                }),
-              ),
-            )
-            if (built === undefined) return undefined
-            const { leaseMs, heartbeatMs } = defaults.lease
-            yield* tx.query(
-              `update runs set state = 'running', holder = $2, deadline = $3,
+        const change = Effect.gen(function* () {
+          const recovery =
+            options.recover &&
+            (yield* options.recover({
+              task: String(candidate.task),
+              stage: String(candidate.stage),
+              entry: Number(candidate.entry),
+            }))
+          return yield* withTask(String(candidate.task), (context) =>
+            Effect.gen(function* () {
+              const { tx, task, at, append } = context
+              const run = yield* lockRun(tx, task.id, String(candidate.id))
+              if (
+                run?.state !== 'queued' ||
+                (options.recover &&
+                  run.attempt !== (candidate.attempt ?? undefined)) ||
+                (run.nextTry !== undefined &&
+                  DateTime.toEpochMillis(at) < run.nextTry.getTime()) ||
+                !(yield* wantsRun(context, run))
+              ) {
+                return undefined
+              }
+              if (recovery === 'blocked') {
+                yield* needDecision(context, 'recovery_blocked', run.stage)
+                return undefined
+              }
+              const reads = recovery?.reads ?? options.reads
+              const attempt = (run.attempt ?? 0) + 1
+              // Why the payload of `run.spec` before the run starts: a spec
+              // that the thread cannot record refuses the claim, and nothing
+              // of the attempt is written then.
+              const built = yield* buildSpec(
+                context,
+                run,
+                attempt,
+                claim.harnesses,
+                subAgents,
+                options.prompt,
+                reads,
+                recovery?.pinned,
+              ).pipe(
+                Effect.flatMap(
+                  Effect.fnUntraced(function* (spec: BuiltSpec | undefined) {
+                    if (spec === undefined) return undefined
+                    const record = yield* recordSpec(
+                      context,
+                      spec,
+                      run.stage,
+                      options.prompt,
+                    )
+                    return { ...spec, record }
+                  }),
+                ),
+                Effect.catchTag('SpecRefusedError', (refused) =>
+                  Effect.gen(function* () {
+                    if (refused.evaluated !== undefined) {
+                      yield* append({
+                        type: 'condition.evaluated',
+                        payload: refused.evaluated,
+                        actor: engine,
+                      })
+                    }
+                    yield* needDecision(
+                      context,
+                      refused.reason,
+                      refused.stage,
+                      refused.missing === undefined
+                        ? {}
+                        : {
+                            files: [
+                              { fault: 'missing', paths: [refused.missing] },
+                            ],
+                          },
+                    )
+                    return undefined
+                  }),
+                ),
+              )
+              if (built === undefined) return undefined
+              if (recovery && !recovery.permits(built.spec)) {
+                yield* needDecision(context, 'recovery_blocked', run.stage)
+                return undefined
+              }
+              // A writer may have invalidated the selection while the claim
+              // waited for the task. Only a committed reply can dispatch.
+              if (!admit(run.id, attempt, recovery && task.id)) return undefined
+              const { leaseMs, heartbeatMs } = defaults.lease
+              yield* tx.query(
+                `update runs set state = 'running', holder = $2, deadline = $3,
                     usage = $4, reported_ms = 0, graces = 0, next_try = null,
                     messages = 0, time_limit_of = $5, thread_lines = $6,
                     result_sources = $7
               where id = $1`,
-              [
-                run.id,
-                claim.runner,
-                DateTime.toDate(DateTime.add(at, { milliseconds: leaseMs })),
-                JSON.stringify(noUsage),
-                built.spec.timeLimitOf,
-                built.threadLines,
-                run.kind === 'agent' ? (options.reads ?? null) : null,
-              ],
-            )
-            yield* append({
-              type: 'run.started',
-              payload: {
-                runner: claim.runner,
-                ...(built.spec.catalogue.length === 0
-                  ? {}
-                  : {
-                      handoff: built.spec.catalogue.flatMap(
-                        ({ available, cursor }) => (available ? [cursor] : []),
-                      ),
-                    }),
-                ...(built.omittedFiles?.length
-                  ? { omittedFiles: built.omittedFiles }
-                  : {}),
-              },
-              actor: { kind: 'runner', id: claim.runner },
-              run: run.id,
-              attempt,
-            })
-            yield* append({
-              type: 'run.spec',
-              payload: built.record,
-              actor: engine,
-              run: run.id,
-              attempt,
-            })
-            return {
-              run: run.id,
-              attempt,
-              leaseMs,
-              heartbeatMs,
-              task: task.id,
-              project: task.project,
-              stage: run.stage,
-              kind: run.kind,
-              spec: built.spec,
-            } satisfies Claimed
-          }),
-        )
+                [
+                  run.id,
+                  claim.runner,
+                  DateTime.toDate(DateTime.add(at, { milliseconds: leaseMs })),
+                  JSON.stringify(noUsage),
+                  built.spec.timeLimitOf,
+                  built.threadLines,
+                  run.kind === 'agent' ? (reads ?? null) : null,
+                ],
+              )
+              yield* append({
+                type: 'run.started',
+                payload: {
+                  runner: claim.runner,
+                  recovery: admission.recovery,
+                  ...(built.spec.catalogue.length === 0
+                    ? {}
+                    : {
+                        handoff: built.spec.catalogue.flatMap(
+                          ({ available, cursor }) =>
+                            available ? [cursor] : [],
+                        ),
+                      }),
+                  ...(built.omittedFiles?.length
+                    ? { omittedFiles: built.omittedFiles }
+                    : {}),
+                },
+                actor: { kind: 'runner', id: claim.runner },
+                run: run.id,
+                attempt,
+              })
+              yield* append({
+                type: 'run.spec',
+                payload: built.record,
+                actor: engine,
+                run: run.id,
+                attempt,
+              })
+              const recheck =
+                recovery &&
+                (() =>
+                  admission.canRecover(run.id, attempt) &&
+                  recovery.permits(built.spec))
+              return {
+                ...(recheck && { recheck }),
+                run: run.id,
+                attempt,
+                leaseMs,
+                heartbeatMs,
+                task: task.id,
+                project: task.project,
+                stage: run.stage,
+                kind: run.kind,
+                spec: built.spec,
+              } satisfies Claimed
+            }),
+          )
+        })
         const exit = yield* Effect.exit(change)
         if (Exit.isSuccess(exit)) {
           if (exit.value !== undefined) return exit.value

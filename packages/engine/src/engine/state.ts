@@ -16,6 +16,7 @@ export type DecisionReason =
   | 'max_visits'
   | 'expression_error'
   | 'file_fault'
+  | 'recovery_blocked'
   | 'removed_content'
   | 'prompt_too_large'
   | 'gate_expired'

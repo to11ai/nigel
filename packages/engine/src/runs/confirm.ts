@@ -76,7 +76,7 @@ export const confirmOver = runnerInput(AttemptReport, (over) =>
             'select reported_ms from runs where id = $1',
             [over.run],
           )
-          yield* retainExecution(tx, over.run, over.attempt, over.pending)
+          yield* retainExecution(context, over.run, over.attempt, over.pending)
           yield* recordOver(context, {
             run: over.run,
             attempt: over.attempt,

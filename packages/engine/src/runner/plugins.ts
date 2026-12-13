@@ -16,7 +16,9 @@ import type {
   Session,
   SessionSpec,
 } from '../harness/types.ts'
+import type { Dispatch } from '../runs/admission.ts'
 import type { Claim } from '../runs/claim.ts'
+import type { AttemptRefusedError } from '../runs/errors.ts'
 import {
   type Sandbox,
   SandboxError,
@@ -68,9 +70,14 @@ const byName = Effect.fnUntraced(function* <
 
 type Adapter = Omit<HarnessAdapter, 'start'> & {
   start(
+    dispatch: Dispatch,
     spec: SessionSpec,
     onAbandoned?: Effect.Effect<void>,
-  ): Effect.Effect<Managed<Session>, HarnessStartError, Scope.Scope>
+  ): Effect.Effect<
+    Managed<Session>,
+    HarnessStartError | AttemptRefusedError,
+    Scope.Scope
+  >
 }
 
 export class HarnessAdapters extends Context.Service<
@@ -97,14 +104,16 @@ export class HarnessAdapters extends Context.Service<
         list.map(
           (adapter): Adapter => ({
             ...adapter,
-            start: (spec, onAbandoned) =>
+            start: (dispatch, spec, onAbandoned) =>
               managed(
                 'session_cleanup',
                 (track) =>
-                  adapter.start({
-                    ...spec,
-                    sandbox: track(spec.sandbox),
-                  }),
+                  dispatch('session', () =>
+                    adapter.start({
+                      ...spec,
+                      sandbox: track(spec.sandbox),
+                    }),
+                  ),
                 onAbandoned,
               ),
           }),
@@ -225,11 +234,36 @@ const managed = Effect.fnUntraced(function* <A, E>(
   return { ...resource, cleanedUp: Deferred.await(done) }
 })
 
+// Gate the raw spawn inside its owning fiber, after both scopes have
+// registered cleanup. The plug-in sees a closed attempt as an ended sandbox.
+function admitted(sandbox: Sandbox, dispatch: Dispatch): Sandbox {
+  return {
+    ...sandbox,
+    spawn: (command, options) =>
+      dispatch('spawn', () => sandbox.spawn(command, options)).pipe(
+        Effect.catchTag('AttemptRefusedError', (cause) =>
+          Effect.fail(
+            new SandboxError({
+              reason: 'ended',
+              message: cause.message,
+              cause,
+            }),
+          ),
+        ),
+      ),
+  }
+}
+
 type Provider = Omit<SandboxProvider, 'create'> & {
   create(
+    dispatch: Dispatch,
     spec: Parameters<SandboxProvider['create']>[0],
     onAbandoned?: Effect.Effect<void>,
-  ): Effect.Effect<Managed<Sandbox>, SandboxError, Scope.Scope>
+  ): Effect.Effect<
+    Managed<Sandbox>,
+    SandboxError | AttemptRefusedError,
+    Scope.Scope
+  >
 }
 
 export class SandboxProviders extends Context.Service<
@@ -248,10 +282,14 @@ export class SandboxProviders extends Context.Service<
         list.map(
           (provider): Provider => ({
             ...provider,
-            create: (spec, onAbandoned) =>
+            create: (dispatch, spec, onAbandoned) =>
               managed(
                 'sandbox_cleanup',
-                (track) => Effect.map(provider.create(spec), track),
+                (track) =>
+                  Effect.map(
+                    dispatch('sandbox', () => provider.create(spec)),
+                    (sandbox) => track(admitted(sandbox, dispatch)),
+                  ),
                 onAbandoned,
               ),
           }),

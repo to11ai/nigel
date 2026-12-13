@@ -291,6 +291,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
   })
   return {
     name: 'local',
+    recoveryCoverage: 'group_only',
     capabilities: {
       suspend: false,
       snapshot: false,

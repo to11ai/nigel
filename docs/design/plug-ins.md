@@ -106,7 +106,7 @@ Implementations in the first version:
   - By default the fake inserts as soon as the session can take the message and answers at insertion. For each new key, `delivery` can give a test two independent waits. `insert` releases the message for insertion or rejects or cancels it with `not_delivered`. `reply` holds the answer after insertion. The turn at insertion decides the answer, even if work stops or resumes before the reply. A break fails outstanding sends. Closing the scope releases them with `not_delivered`, which on close confirms nothing about insertion.
   - Before a call of an engine tool the fake waits for the reader of the session to take the events before the call. **Why.** The runner can send the events it holds before the call, but cannot see those still in the queue of the adapter. The wait writes nothing to the raw transcript.
   - A permission decision selects the steps for that call before the rest of the script. An interrupt cancels a hanging turn and reports the background work named by the `hang` step. A stuck turn ignores it until the scope ends. A wait uses the clock that made the fake.
-  - An idle step reports the background work and releases held messages in order. Without a delay the fake discards the remaining steps. With one it queues them when the delay expires. They run before later prompts that start a turn, even when a message joins the running turn in the meantime.
+  - An idle step reports the background work and releases held messages in order. With `repeat` the raw transcript records the idle snapshot twice, but only the transition to idle gives a `turn_end`. Without a delay the fake discards the remaining steps. With one it queues them when the delay expires. They run before later prompts that start a turn, even when a message joins the running turn in the meantime.
 
 **Why version 2 of the protocol.** Version 2 fits what nigel does with a session. A prompt can be sent at any time, and its reply says that the agent has the message. The end of the work is a state of the session and no longer the reply to a prompt. A prompt carries a key, so a repeat is safe. One call resumes a session, replays its history and marks the end of the replay. In version 1 a message for a running agent needs an extension of one wrapper, and a lost reply cannot be told from a lost prompt.
 
@@ -119,6 +119,8 @@ The adapter starts the harness in a mode where it asks for permission, so the en
 **A harness is not trusted.** Inside, a harness runs next to the code of the task, so every message from it is data from a sandbox. The runner serves the engine tools to it and nothing else, in both versions of the protocol: no file of the runner and no terminal. From 0.2 the kit lets a scripted harness ask for a file of the runner and for a terminal, and call a file tool that the runner serves with a path and with a link that leave the work sandbox. Each must fail.
 
 A capability is true only when it works. The engine decides from the capabilities what it does, and it never calls a method to find out. The conformance kit fails an adapter that declares more than it can do.
+
+In 0.1-alpha the fake and the pinned Claude Code configuration must pass the [steering contract](../../packages/engine/test/harness/steering.ts) for `injectMidTurn`. From 0.2 every adapter that declares the capability must pass it. The [fake binding](../../packages/engine/test/harness/steering.test.ts) takes a copy of the inserted messages at each scripted inference. A binding with a scripted model reads the user messages from each request instead. Neither sees a request before the first prompt. A comment sent while a tool waits must appear once in the conversation before the first turn ends, and the tool must finish without interruption. Later requests can repeat that history. A separate test interrupts the blocked tool while a receipt waits. The binding controls insertion, the reply and the end of work independently.
 
 From 0.1-alpha through 0.1 `subAgents` is false for real adapters. From 0.2 it stays false until the installed combination passes the delegation contract. A protocol declaration alone does not qualify it. A helper works inside its parent's attempt and gets no run or lease of its own.
 
@@ -149,6 +151,7 @@ Whether Claude Code needs an adapter for its native interface is decided in 0.4,
 ```ts
 interface SandboxProvider {
   name: string
+  recoveryCoverage: 'complete' | 'group_only'
   warmPeriod?: Duration
   capabilities: {
     suspend: boolean      // stop a sandbox and start it again with its files
@@ -189,6 +192,8 @@ type ProcessEnd =
 ```
 
 The [interface of 0.1](../../packages/engine/src/sandbox/types.ts) names all eight capabilities. Every one is false in 0.1. A method comes with the first provider that supports it: listing sandboxes from 0.2, and attaching, suspending, resuming, taking a snapshot, creating from one and forking in later milestones. A provider that names a warm period sets it in place of the runner's default.
+
+`recoveryCoverage` says which work the provider can account for after loss. Only the fake has `complete` coverage in 0.1-alpha: it starts no processes. Local has `group_only` coverage. Neither the provider's name nor its `boundary` flag qualifies it for [verified recovery](runs-and-sandboxes.md#runs-runners-and-workspaces).
 
 - **Lifetime.** The runner chooses a nonempty id of letters `A` to `Z` or `a` to `z`, digits, `_` and `-`. The provider refuses an id it still holds. The end of the scope of `create` ends every process left in the sandbox, removes its folders and frees the id. `ended` waits for the reason, `destroyed` in 0.1.
 - **Folders.** The workspace, the home of the processes, the configuration folder of the harness and the folder for temporary files start empty, next to each other. A relative path starts in the workspace. An absolute path starts in one of the four folders. A path cannot step out of that folder, even to enter another one. A `..` can step back only from an existing folder. If `missing` does not exist, `exists("missing/../file")` is false and a read or write at that path fails with `not_found`.
