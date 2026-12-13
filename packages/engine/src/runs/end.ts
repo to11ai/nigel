@@ -3,7 +3,6 @@
 
 import { DateTime, Effect, Schema } from 'effect'
 import { checkValue, compileSchema } from '../definition/declared-schema.ts'
-import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import {
   endAtTaskLimit,
   type RunOutcome,
@@ -12,11 +11,6 @@ import {
 } from '../engine/end-run.ts'
 import { graphOf } from '../engine/graph.ts'
 import { readState } from '../engine/state.ts'
-import {
-  canonical,
-  unsafeNumberAt,
-  zeroCharacterAt,
-} from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor } from '../store/event.ts'
 import { fileFaults, type PayloadOf, type Usage } from '../store/event-types.ts'
@@ -31,10 +25,11 @@ import { recordGiveBack } from './give-back.ts'
 import { ReadFile, runnerInput, validFile } from './input.ts'
 import { endedInPause } from './pause.ts'
 import { isFailureReason } from './reasons.ts'
+import { formErrors } from './result-form.ts'
 
 // Why the file and the reason are no types of a text: the way in judges
 // both. A file is checked under the lock of its task, and one that does not
-// fit appends `result.rejected` and fails the run, which a decode before the
+// fit appends `result.rejected`, which a decode before the
 // lock cannot write. A reason is one of the list of reasons, and any other
 // text is refused with the input `reason`.
 const ActionResult = Schema.Struct({
@@ -87,7 +82,8 @@ export type AttemptEnd = typeof AttemptEnd.Type
  * report. Without one, the success report counts as a
  * give-back if it crossed a redirect, and otherwise fails the run with
  * `no_result`. A result of an action that fails a check appends
- * `result.rejected` and fails the run with `result_invalid`. A run that
+ * `result.rejected`. A successful command then fails the run with
+ * `result_invalid`; a failed command keeps its verdict alone. A run that
  * could not run is tried again within limits. A reason that is not in the
  * list, and an input that does not fit, are a `RunnerInputError`, and
  * nothing is written.
@@ -297,6 +293,12 @@ const outcomeOf = Effect.fnUntraced(function* (
       run: run.id,
       ...(run.attempt === undefined ? {} : { attempt: run.attempt }),
     })
+    if (!handed.ok) {
+      return {
+        state: 'succeeded',
+        result: { ok: false, exit_code: handed.exit_code },
+      } satisfies RunOutcome
+    }
     return { state: 'failed', reason: 'result_invalid' } satisfies RunOutcome
   }
   return {
@@ -313,73 +315,6 @@ export const actionResult = (handed: ActionResult) => ({
   ...(isObject(handed.file) ? handed.file : {}),
   ok: handed.ok,
   exit_code: handed.exit_code,
-})
-
-// What the canonical form of the result as a member adds around the result.
-const wrapper = '{"result":}'
-
-/** A part of a result that does not fit: its JSON pointer and a message. */
-export interface ResultError {
-  readonly path: string
-  readonly message: string
-}
-
-/**
- * What does not fit in the form of a result, in the order of the checks:
- * the canonical form takes it, it is at most the bytes of one result, it
- * holds no zero character, and it holds only numbers that every language
- * reads alike. It gives the first fault alone. The path of a name with a
- * zero character is the path of its map, and the path of another fault
- * holds U+FFFD in the place of such a character, so every path can be
- * stored.
- * `pushes` says who pushes a file that holds a long text, such
- * as `the command pushes`.
- */
-export const formErrors = Effect.fnUntraced(function* (
-  result: unknown,
-  pushes: string,
-) {
-  // Why the result as a member: `run.ended` holds it one level down, and
-  // the canonical form of that payload must take it.
-  const form = yield* Effect.result(canonical({ result }))
-  if (form._tag === 'Failure') {
-    return [
-      {
-        path: form.failure.at.slice('/result'.length) || '/',
-        message: form.failure.message,
-      },
-    ] satisfies ReadonlyArray<ResultError>
-  }
-  const limit = defaults.run.resultBytes
-  const size = Buffer.byteLength(form.success, 'utf8') - wrapper.length
-  if (size > limit) {
-    return [
-      {
-        path: '/',
-        message: `the result is larger than ${limit / 1024} KB; put a long text into a file that ${pushes}`,
-      },
-    ]
-  }
-  const zero = zeroCharacterAt(result)
-  if (zero !== undefined) {
-    return [
-      {
-        path: zero.at || '/',
-        message: `${zeroHolder(zero)} ${zeroRefused}`,
-      },
-    ]
-  }
-  const unsafe = unsafeNumberAt(result)
-  if (unsafe !== undefined) {
-    return [
-      {
-        path: unsafe || '/',
-        message:
-          'the number is not the same in every language; write it as text',
-      },
-    ]
-  }
-  return []
 })
 
 /**
@@ -424,7 +359,7 @@ export const schemaErrors = Effect.fnUntraced(function* (
 /**
  * What does not fit in the result of an action of the stage: its form
  * always, and its schema without `ok` and `exit_code` when `ok` is true. The
- * file of a failed command is not checked.
+ * file of a failed command skips only the schema check.
  */
 export const actionErrors = Effect.fnUntraced(function* (
   context: TaskContext,

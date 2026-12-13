@@ -8,7 +8,7 @@ import { ToolServer } from '../../src/runner/tools.ts'
 import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
 import {
@@ -117,6 +117,41 @@ it.effect(
         assert.strictEqual(task.state, 'finished')
         assert.strictEqual(task.runs[run]?.state, 'succeeded')
         assert.isTrue(sessions[0]?.ended)
+      }),
+    ),
+)
+
+it.effect.each([false, true])(
+  'an unsolicited or orphaned helper fails the protocol (delegation: %s)',
+  (delegation) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        yield* runWithFakes(
+          [
+            {
+              type: 'sub_agent',
+              status: 'started',
+              execution: 2,
+              parent: delegation ? 1 : null,
+              name: 'check',
+            },
+            { type: 'fail', text: 'end' },
+          ],
+          {
+            harness: { subAgents: delegation },
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) => fake.start({ ...spec, delegation: true }),
+            }),
+          },
+        )
+        yield* ended('harness_protocol')
+        assert.isFalse(
+          (yield* readThread(yield* Database, id)).some(
+            (e) => e.type === 'sub_agent.started',
+          ),
+        )
       }),
     ),
 )
@@ -542,14 +577,16 @@ for (const operation of ['writeFile', 'readFile'] as const)
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                [operation]: () =>
-                  Effect.fail(
-                    new SandboxError({
-                      reason: 'not_supported',
-                      message: 'access denied',
-                      cause: undefined,
-                    }),
-                  ),
+                [operation]: (path: string, bytes: Uint8Array) =>
+                  operation === 'writeFile' && !path.endsWith('/result.json')
+                    ? sandbox.writeFile(path, bytes)
+                    : Effect.fail(
+                        new SandboxError({
+                          reason: 'not_supported',
+                          message: 'access denied',
+                          cause: undefined,
+                        }),
+                      ),
               })),
           }),
         })
@@ -1002,7 +1039,7 @@ it.effect('a tool waiting behind a full batch prevents silence', () =>
 )
 
 it.effect(
-  'a cancelled tool flush keeps both the original batch and later events',
+  'a disconnected tool call survives a lost batch receipt and keeps later events',
   () =>
     withStore(() =>
       Effect.gen(function* () {
@@ -1012,7 +1049,7 @@ it.effect(
         yield* runWithFakes(
           [
             say,
-            { type: 'call', name: 'post_update', args: { text: 'cancelled' } },
+            { type: 'call', name: 'post_update', args: { text: 'posted' } },
             { type: 'say', text: 'later' },
             { type: 'stop', reason: 'quota' },
           ],
@@ -1025,7 +1062,15 @@ it.effect(
                     return Effect.void
                   return Effect.flatMap(
                     Deferred.succeed(committed, undefined),
-                    (first) => (first ? Effect.never : Effect.void),
+                    (first) =>
+                      first
+                        ? Effect.fail(
+                            new NoAnswerError({
+                              message: 'Lost batch receipt',
+                              cause: undefined,
+                            }),
+                          )
+                        : Effect.void,
                   )
                 }),
             },
@@ -1054,9 +1099,11 @@ it.effect(
         const events = yield* readThread(yield* Database, id)
         assert.deepStrictEqual(
           events
-            .filter((e) => e.type === 'agent.message')
+            .filter(
+              (e) => e.type === 'agent.message' || e.type === 'update.posted',
+            )
             .map((e) => e.payload),
-          [{ text: 'working' }, { text: 'later' }],
+          [{ text: 'working' }, { text: 'posted' }, { text: 'later' }],
         )
       }),
     ),

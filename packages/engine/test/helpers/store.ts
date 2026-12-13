@@ -85,6 +85,7 @@ export const startAttempt = (
   run: string,
   attempt: number,
   actor: Actor = testRunner,
+  omittedFiles?: ReadonlyArray<string>,
 ) =>
   withTask(task, ({ tx, append }) =>
     Effect.andThen(
@@ -95,7 +96,10 @@ export const startAttempt = (
       ),
       append({
         type: 'run.started',
-        payload: { runner: testRunner.id },
+        payload: {
+          runner: testRunner.id,
+          ...(omittedFiles === undefined ? {} : { handoff: [], omittedFiles }),
+        },
         actor,
         run,
         attempt,

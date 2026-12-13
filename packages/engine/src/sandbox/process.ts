@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto'
+import { open, rm, writeFile } from 'node:fs/promises'
 import { Socket } from 'node:net'
+import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PassThrough, type Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -49,7 +52,7 @@ function output(pipe: Readable) {
   return { stream, drain }
 }
 
-function groupExists(pid: number) {
+export function groupExists(pid: number) {
   try {
     return process.kill(-pid, 0)
   } catch (cause) {
@@ -60,17 +63,31 @@ function groupExists(pid: number) {
   }
 }
 
-export function guardedProcess(
+export const workPrefix = '.nigel-work-'
+
+async function syncDirectory(path: string) {
+  const folder = await open(path, 'r')
+  try {
+    await folder.sync()
+  } finally {
+    await folder.close()
+  }
+}
+
+export async function guardedProcess(
+  dir: string,
+  isClosed: () => boolean,
   command: readonly string[],
   env: Readonly<Record<string, string>>,
   cwd: string,
   killDelayMs: number,
-): { handle: Process; stop: Effect.Effect<void> } {
+): Promise<{ handle: Process; stop: Effect.Effect<void> }> {
   const guard = fileURLToPath(new URL('./process-guard.mjs', import.meta.url))
+  const launch = randomUUID()
   let child: ReturnType<typeof startProcess>
   try {
     child = startProcess(
-      [process.execPath, guard],
+      [process.execPath, guard, launch],
       {},
       {
         detached: true,
@@ -99,6 +116,7 @@ export function guardedProcess(
   const pipes = child.stdio ?? []
   const [control, input, stdout, stderr] = pipes.slice(3)
   if (
+    !child.pid ||
     !(input instanceof Socket) ||
     !(stdout instanceof Socket) ||
     !(stderr instanceof Socket) ||
@@ -144,8 +162,6 @@ export function guardedProcess(
     )
     closed.resolve()
   })
-  const request: GuardRequest = { command, env, cwd, killDelayMs }
-  control.write(`${JSON.stringify(request)}\n`)
   // A failed write reports the error to its callback and emits it as well.
   input.on('error', () => {})
   const write = (chunk: Uint8Array) =>
@@ -165,6 +181,29 @@ export function guardedProcess(
     stderr: error.stream,
     end,
   }
+  const record = join(dir, workPrefix + launch)
+  const request: GuardRequest = { command, env, cwd, killDelayMs }
+  let registered = false
+  try {
+    const line = `${JSON.stringify(request)}\n`
+    await writeFile(
+      record,
+      JSON.stringify({ sandbox: basename(dir), guard: pid, launch }),
+      {
+        flag: 'wx',
+        mode: 0o600,
+        flush: true,
+      },
+    )
+    await syncDirectory(dir)
+    await syncDirectory(dirname(dir))
+    registered = true
+    if (isClosed()) throw new Error('Sandbox closed during registration.')
+    control.write(line)
+  } catch (cause) {
+    result.resolve({ kind: 'not_started', detail: String(cause) })
+    control.destroy()
+  }
   const stop = Effect.gen(function* () {
     if (!control.destroyed) control.write('stop\n')
     yield* Effect.promise(() => closed.promise)
@@ -179,13 +218,14 @@ export function guardedProcess(
     stderr.destroy()
     // SIGKILL ends the owner too. A descendant can still be exiting, but
     // a reused number or an unreaped zombie can stay visible indefinitely.
-    for (let waited = 0; pid && groupExists(pid); waited += 10) {
+    for (let waited = 0; groupExists(pid); waited += 10) {
       if (waited >= killDelayMs)
         return yield* Effect.die(
           new Error(`Process group ${pid} is still present.`),
         )
       yield* Effect.sleep(10)
     }
+    if (registered) yield* Effect.promise(() => rm(record, { force: true }))
   })
   return { handle, stop }
 }

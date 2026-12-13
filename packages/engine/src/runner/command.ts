@@ -1,4 +1,14 @@
-import { Deferred, Effect, Exit, Option, Result, Scope, Stream } from 'effect'
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Predicate,
+  Result,
+  Scope,
+  Stream,
+} from 'effect'
 import type { Sandbox } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import type { RunnerCalls } from './api.ts'
@@ -13,6 +23,7 @@ export const readResult = Effect.fn('runner.readResult')(function* (
   sandbox: Sandbox,
   path: string,
   masker: Masker,
+  ok: boolean,
 ) {
   const read = yield* Effect.result(
     sandbox.readFile(path, defaults.run.resultBytes),
@@ -20,15 +31,21 @@ export const readResult = Effect.fn('runner.readResult')(function* (
   if (Result.isFailure(read)) {
     if (read.failure.reason === 'ended') return yield* read.failure
     if (read.failure.reason === 'not_found') return {}
-    return 'invalid' as const
+    if (read.failure.reason === 'not_a_file')
+      return 'The result file is a link or not a regular file.'
+    if (read.failure.reason === 'too_large')
+      return `The result file exceeds ${defaults.run.resultBytes / 1024} KB.`
+    return `Could not read result file: ${read.failure.message}`
   }
   const text = new TextDecoder().decode(read.success).trim()
   if (!text) return {}
-  const file = Result.flatMap(
-    Result.try((): unknown => JSON.parse(text)),
-    (value) => safeJson(masker, value),
-  )
-  return Result.isFailure(file) ? ('invalid' as const) : { file: file.success }
+  const parsed = Result.try((): unknown => JSON.parse(text))
+  if (Result.isFailure(parsed)) return 'The result file is not JSON.'
+  if (!ok && !Predicate.isObject(parsed.success)) return {}
+  const file = safeJson(masker, parsed.success)
+  if (Result.isFailure(file))
+    return `Invalid result file: ${file.failure.message}`
+  return { file: file.success }
 })
 
 export const runCommand = Effect.fn('runner.runCommand')(
@@ -51,12 +68,20 @@ export const runCommand = Effect.fn('runner.runCommand')(
         cwd: sandbox.workspace,
       }),
     )
-    if (Deferred.isDoneUnsafe(stopping)) return 'stopped' as const
     const stop = Deferred.await(stopping)
-    const process = yield* phase === 'action'
-      ? spawn
-      : Effect.raceFirst(spawn, stop)
-    if (!process) return 'stopped' as const
+    // The command can already be running before spawn replies. Both waits
+    // share one deadline, measured from the runner's stop.
+    const deadline =
+      phase === 'action'
+        ? Fiber.join(
+            yield* Effect.forkScoped(
+              Effect.andThen(stop, Effect.sleep(defaults.runner.actionStopMs)),
+            ),
+          )
+        : stop
+    if (Deferred.isDoneUnsafe(stopping)) return 'stopped' as const
+    const process = yield* Effect.raceFirst(spawn, deadline)
+    if (!process) return 'interrupted' as const
     let stopped = false
     const drain = Effect.fnUntraced(function* (stream: 'out' | 'error') {
       const output = outputStream(
@@ -83,12 +108,10 @@ export const runCommand = Effect.fn('runner.runCommand')(
         // A provider can close input before it reports that the command never started.
         stdin: Effect.result(Stream.run(Stream.empty, process.stdin)),
         end: Effect.ensuring(
-          phase === 'action'
-            ? end
-            : Effect.map(Effect.raceFirst(end, stop), (result) => {
-                stopped = result === undefined
-                return result
-              }),
+          Effect.map(Effect.raceFirst(end, deadline), (result) => {
+            stopped = result === undefined
+            return result
+          }),
           Scope.close(scope, Exit.void),
         ),
       },
@@ -98,7 +121,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
       Effect.catchTag(['SandboxError', 'SandboxFileError'], () => Effect.void),
     )
     if (!result) return 'lost' as const
-    if (!result.end) return 'stopped' as const
+    if (!result.end) return 'interrupted' as const
     if (Option.isNone(result.end)) return 'timeout' as const
     if (
       Result.isFailure(result.stdin) &&
@@ -109,6 +132,8 @@ export const runCommand = Effect.fn('runner.runCommand')(
   },
   Effect.scoped,
   Effect.catchTag(['SandboxError', 'SandboxFileError'], (error) =>
-    error.reason === 'ended' ? Effect.fail(error) : Effect.void,
+    error.reason === 'ended'
+      ? Effect.fail(error)
+      : Effect.succeed({ kind: 'not_started' as const, detail: error.message }),
   ),
 )

@@ -1,5 +1,6 @@
 import { JsonSchema, Schema } from 'effect'
 import { AgentFile } from './agent.ts'
+import { WrittenCaseFile } from './cases.ts'
 import { EnvironmentFile } from './environment.ts'
 import { ProjectFile } from './project.ts'
 import { SignalFile } from './signal.ts'
@@ -75,4 +76,5 @@ export const publishedSchemas = {
   agent: published(AgentFile),
   environment: published(EnvironmentFile),
   signal: published(SignalFile),
+  case: published(WrittenCaseFile),
 }
