@@ -157,6 +157,14 @@ Clients, boards and later milestones read what 0.1 writes. What an event holds i
 
 ### Trust levels
 
+**Selecting producers at claim (internal in 0.1).** Definitions still refuse `reads`. Without a selection the prompt follows the ordinary rules in this section. With one, the engine considers only the named stages for earlier results, failed command output and the work they recorded in the thread. An empty selection names none. A draft can reach an editor without the research that the writer read. The engine applies the selection before it counts updates, checks for removed results or shortens the prompt. A skipped or missing result adds nothing. A selected removal follows the ordinary rules. A replaced memory stays replaced even if its replacement is hidden.
+
+Only claim tests can supply a selection. It does not restrict the file list in `# Files`, workspace files, `with` values or task tools. **Why internal.** A restricted prompt alone cannot keep a producer's work from an agent.
+
+On a resume, `# Earlier attempts` still reports open tool calls of the current entry, even with an empty selection. It takes nothing from another entry. The selection still applies to updates, memories, questions with their answers and follow-ups from the current entry.
+
+The restricted prompt keeps the title and body and adds nonempty labels as a JSON list under `# Task`, at the level of `task.created`. It keeps comments, redirects and approval notes from people, excludes outside comments and keeps an answer with its question. The ordinary limit to updates of the agent's own stage still holds. The selection changes neither the trust marks nor the person's thread. `run.spec` lists only the sources the prompt actually uses.
+
 Every text in the thread has one of three trust levels. The control plane sets the level from who wrote the text. The writer never sets it.
 
 | Level | Who wrote the text |
