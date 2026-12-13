@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import {
   Cause,
   Clock,
@@ -828,6 +829,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           for (const [path, text] of Object.entries(skill.files))
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
+        }
+        if (spec.policy) {
+          const actual = adapter.inspect
+            ? yield* adapter.inspect(sandbox, model)
+            : undefined
+          if (
+            !actual ||
+            actual.harness !== adapter.name ||
+            !isDeepStrictEqual(actual.versions, spec.harness.versions) ||
+            actual.model !== model ||
+            actual.provider !== provider.name ||
+            actual.placement !== spec.policy.placement ||
+            !isDeepStrictEqual(actual.services, spec.qualifiedServices)
+          )
+            return 'The installed combination does not match the working tool qualification.'
         }
         if (recheck && !recheck()) return new RecoveryBlocked()
         // Time the wait, not the cleanup. Discovery can still finish while

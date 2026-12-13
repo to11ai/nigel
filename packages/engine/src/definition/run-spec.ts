@@ -8,7 +8,7 @@ import { sha256 } from '../store/hash.ts'
 import type { Agent } from './agent.ts'
 import type { Environment } from './environment.ts'
 import type { AgentStage, RunStage } from './stage.ts'
-import type { AttemptPolicy } from './working-tools.ts'
+import type { AttemptPolicy, ToolEvidence } from './working-tools.ts'
 
 /** A variable of a run with the trust level of its value. */
 export interface Variable {
@@ -48,11 +48,16 @@ export interface HarnessSpec {
   readonly versions?: ReadonlyArray<string>
 }
 
+export interface LaunchQualification {
+  readonly policy: AttemptPolicy
+  /** Only for the launch check. The event keeps the routes without names. */
+  readonly qualifiedServices: ToolEvidence['services']
+}
+
 /** What an agent run is given besides its environment and its variables. */
-export interface AgentGiven {
+export interface AgentGiven extends Partial<LaunchQualification> {
   readonly agent: string
   readonly delegation: boolean
-  readonly policy?: AttemptPolicy
   /** The prompt that the engine built for the run. */
   readonly prompt: string
   /** The body of the agent file. */
@@ -167,20 +172,22 @@ export function agentGiven(
   skills: ReadonlyArray<Skill>,
   versions: ReadonlyArray<string> | undefined,
   delegation: boolean,
-  policy?: AttemptPolicy,
+  qualification?: LaunchQualification,
 ): AgentGiven {
   const { type, model, auth } = agent.harness
   return {
     agent: name,
     delegation,
-    ...(policy && { policy }),
+    ...qualification,
     prompt: stage.prompt,
     instructions: agent.instructions,
     harness: {
       type,
       ...(model === undefined ? {} : { model }),
       ...(auth === undefined ? {} : { auth }),
-      ...(versions === undefined || versions.length === 0 ? {} : { versions }),
+      ...(versions === undefined || versions.length === 0
+        ? {}
+        : { versions: [...versions] }),
     },
     result: stage.result,
     permissions: agent.permissions,

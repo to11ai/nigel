@@ -48,6 +48,7 @@ interface HarnessAdapter {
   engineTools: "http" | "call"
   skillsFolder?: string                    // relative to the configuration folder
   versions?: readonly string[]              // one name@version for each pinned part
+  inspect?(sandbox: Sandbox, model: string | undefined): Effect<InstalledCombination | undefined>
   capabilities: { resume: boolean; injectMidTurn: boolean; interrupt: boolean;
                   permissionRequests: boolean; usage: boolean;
                   isolatedSettings: boolean; modelRoute: boolean; clientTools: boolean;
@@ -127,6 +128,8 @@ From 0.1-alpha through 0.1 `subAgents` is false for real adapters. From 0.2 it s
 The adapter prevents launches when `delegation` is false. Otherwise it reports `sub_agent` at launch, even for a helper that uses no tools, and again on a known outcome. It assigns a fresh positive execution number for each launch within the attempt, independent of the protocol id and display name. It reports the parent before the child and repeats the same number for repeated observations. The runner keeps the first launch and first outcome. A helper when delegation is off, a missing parent or an outcome without a launch is a protocol fault. Only the root reports `turn_end`. A helper can fail while the parent continues. See [States and events](implementation.md#states-and-events).
 
 From 0.1 `validateDefinition` can check [working tools](definitions.md#definition-files) offline. The deployment supplies `workingTools` by agent for the combination it qualified, including the adapter, harness and wrapper versions, model settings, sandbox provider, placement and services. The check matches the harness type, model, environment and its sandbox provider in the definition. A missing or mismatched entry is an error. Without the map the check skips working tools unless the agent requires enforcement, in which case it reports missing evidence.
+
+From 0.1 a qualified attempt needs `inspect` after setup and skill installation, before the runner opens the engine tools or starts a session. The adapter reports the installed harness type, ordered pins (adapter, harness, wrapper and any protocol library), effective model, sandbox provider, placement and ordered services with their operations. It starts no harness and calls no model. If it cannot establish the combination it returns `undefined`. The runner compares these values with the claim, keeping a copy of the service list only in memory. **Why.** Two services can offer the same operations without sharing a qualification. Missing inspection or any difference gives a fixed `harness.notice` without the values and ends the attempt with `could_not_run`. A retry needs its own matching claim and inspection.
 
 Each group in `demonstrated` names all operations that one independently selectable tool grants. Only tested tools belong here. The check takes groups wholly within the request and reports every operation still missing, even for the adapter baseline. A combined reader that lists and searches files can satisfy `files: read`. A search tool that also grants a shell cannot. Permission rules and advertisements supply no evidence. The result gives available operations and the same delegation choice as a claim.
 

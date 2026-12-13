@@ -1,4 +1,5 @@
 import { type Effect, Schema, type Scope, type Stream } from 'effect'
+import type { QualifiedTools } from '../definition/working-tools.ts'
 import type { AttemptRefusedError } from '../runs/errors.ts'
 import type { ToolReply } from '../runs/tool-call.ts'
 import type { Sandbox } from '../sandbox/types.ts'
@@ -31,6 +32,11 @@ export class HarnessError extends Schema.TaggedError<HarnessError>()(
   },
 ) {}
 
+export type InstalledCombination = Pick<
+  QualifiedTools,
+  'harness' | 'versions' | 'model' | 'provider' | 'placement' | 'services'
+>
+
 export interface HarnessAdapter {
   readonly name: string
   readonly capabilities: {
@@ -49,6 +55,11 @@ export interface HarnessAdapter {
   readonly engineTools: 'http' | 'call'
   readonly skillsFolder?: string
   readonly versions?: ReadonlyArray<string>
+  /** Observe the prepared installation without starting a session. */
+  inspect?(
+    sandbox: Sandbox,
+    model: string | undefined,
+  ): Effect.Effect<InstalledCombination | undefined>
   start(
     spec: SessionSpec,
   ): Effect.Effect<Session, HarnessStartError, Scope.Scope>
