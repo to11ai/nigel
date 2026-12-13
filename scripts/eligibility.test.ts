@@ -204,6 +204,15 @@ test('a resolved conversation and another reviewer cannot lift a change request'
     replay(input).stdout,
     /blocked: .*objection.*pullrequestreview-1/,
   )
+  const reviews = { nodes: [objection], totalCount: 2 }
+  assert.equal(
+    JSON.parse(replay(page({ reviews }), '--json').stdout).status,
+    'unknown',
+  )
+  assert.match(
+    replay(page({ reviews, reviewDecision: 'CHANGES_REQUESTED' })).stdout,
+    /^blocked: .*\n[\s\S]*Changes requested/,
+  )
   assert.match(
     replay(
       page({
@@ -219,6 +228,23 @@ test('a resolved conversation and another reviewer cannot lift a change request'
     replay(page({ reviewDecision: 'REVIEW_REQUIRED' })).stdout,
     /blocked: .*requested review/i,
   )
+})
+
+test('unfinished runs and pending statuses do not prove failure', () => {
+  for (const pending of [
+    { ...check, status: 'IN_PROGRESS', conclusion: null },
+    ...['PENDING', 'EXPECTED'].map((state) => ({
+      isRequired: true,
+      context: 'build',
+      state,
+    })),
+  ]) {
+    const report = JSON.parse(
+      replay(page({}, connection(check, pending)), '--json').stdout,
+    )
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), /Incomplete check/)
+  }
 })
 
 test('report contradictory checks and native blockers even when the merge state is clean', () => {
@@ -256,18 +282,19 @@ test('live mode asks gh only for a query and agrees with offline replay without 
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const input = page({ isDraft: true })
   input.data.repository.viewerPermission = 'READ'
+  writeFileSync(`${dir}/response`, JSON.stringify(input))
   writeFileSync(
     `${dir}/gh`,
     `#!/bin/sh
 printf '%s\\n' "$@" >> "$PATH/calls"
-printf '%s' "$PAGE"
+exec /bin/cat "$PATH/response"
 `,
     { mode: 0o755 },
   )
   const result = spawnSync(
     process.execPath,
     ['scripts/eligibility.ts', '7', '--json'],
-    { encoding: 'utf8', env: { PATH: dir, PAGE: JSON.stringify(input) } },
+    { encoding: 'utf8', env: { PATH: dir } },
   )
   assert.equal(result.stdout, replay(input, '--json').stdout)
   assert.equal(JSON.parse(result.stdout).authority, 'denied')
@@ -285,9 +312,13 @@ printf '%s' "$PAGE"
   function live(snapshot: unknown, hash = digest) {
     const args = ['scripts/eligibility.ts', '7', '--json', '--evidence', file]
     if (hash) args.push('--trusted-sha256', hash)
+    writeFileSync(
+      `${dir}/response`,
+      typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot),
+    )
     const run = spawnSync(process.execPath, args, {
       encoding: 'utf8',
-      env: { PATH: dir, PAGE: JSON.stringify(snapshot) },
+      env: { PATH: dir },
     })
     const report = JSON.parse(run.stdout)
     assert.equal(run.status, report.status === 'eligible' ? 0 : 1)
@@ -295,6 +326,9 @@ printf '%s' "$PAGE"
   }
   const clean = page()
   assert.equal(live(clean).status, 'eligible')
+  const large = JSON.stringify(clean).padStart(2 * 1024 * 1024)
+  assert.equal(live(large).status, 'eligible')
+  assert.equal(live(large.slice(0, -1)).status, 'unknown')
   assert.equal(live(clean).authority, 'unknown')
   assert.equal(live(clean, '').status, 'unknown')
   assert.equal(live(clean, '0'.repeat(64)).status, 'unknown')

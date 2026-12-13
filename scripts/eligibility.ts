@@ -194,11 +194,16 @@ function observe(page: Page, number: number) {
       if (!name || typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
       if (!check.isRequired && name !== 'check') continue
-      if ('name' in check && check.status !== 'COMPLETED')
-        unknown(`Incomplete check ${name}`)
       const state = 'name' in check ? check.conclusion : check.state
-      if (state !== 'SUCCESS')
-        block(`Required check ${name}: ${state ?? 'pending'}`, `${url}/checks`)
+      if (
+        !state ||
+        state === 'PENDING' ||
+        state === 'EXPECTED' ||
+        ('name' in check && check.status !== 'COMPLETED')
+      )
+        unknown(`Incomplete check ${name}`)
+      else if (state !== 'SUCCESS')
+        block(`Required check ${name}: ${state}`, `${url}/checks`)
     }
   }
   if (pr.reviewDecision === 'REVIEW_REQUIRED')
@@ -217,6 +222,11 @@ function observe(page: Page, number: number) {
   )
     unknown('Missing review decision')
   const reviews = read('reviews', pr.reviews)
+  // Why: a missing review may be the objector's later approval.
+  const completeHistory =
+    !page.errors &&
+    reviews.length === pr.reviews?.totalCount &&
+    reviews.length === pr.reviews?.nodes?.length
   for (const review of reviews) {
     if (review.state === 'CHANGES_REQUESTED') {
       const withdrawn =
@@ -228,7 +238,7 @@ function observe(page: Page, number: number) {
             later.commit?.oid === revision.head &&
             Date.parse(later.submittedAt) > Date.parse(review.submittedAt),
         )
-      if (!withdrawn)
+      if (completeHistory && !withdrawn)
         block('Reviewer objection needs withdrawal by its author', review.url)
     } else if (review.state === 'DISMISSED')
       unknown('Dismissal does not establish withdrawal')
@@ -316,7 +326,11 @@ try {
           '-f',
           `query=${query}`,
         ],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          maxBuffer: 16 * 1024 * 1024,
+        },
       )
   reason = 'Malformed or incomplete GitHub response for the requested PR'
   const observation = observe(JSON.parse(raw), number)
