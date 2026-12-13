@@ -107,6 +107,15 @@ export type StopReason =
   | 'error'
 
 export type HarnessEvent =
+  | ({
+      readonly type: 'sub_agent'
+      readonly status: 'started'
+    } & PayloadOf<'sub_agent.started'>)
+  | {
+      readonly type: 'sub_agent'
+      readonly status: 'finished' | 'failed' | 'cancelled'
+      readonly execution: number
+    }
   | { readonly type: 'message'; readonly text: string }
   | ({
       readonly type: 'tool_call'

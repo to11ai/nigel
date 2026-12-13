@@ -21,6 +21,18 @@ function defaultOf(what: string): string | undefined {
     ?.trim()
 }
 
+test('the engine tool server uses the HTTP limits of the table', () => {
+  const { bodyBytes, outstanding } = defaults.mcp
+  expect(defaultOf('One HTTP request body for the engine tool server')).toBe(
+    `${bodyBytes / 1024 / 1024} MiB (${bodyBytes.toLocaleString('en-US')} bytes)`,
+  )
+  expect(
+    defaultOf(
+      'Outstanding HTTP requests to the engine tool server per attempt',
+    ),
+  ).toBe(`${outstanding} by default, set by the runner`)
+})
+
 test('the runner and local provider use the warm periods of the table', () => {
   expect(defaultOf('Warm period after a question')).toBe(
     `${defaults.runner.warmMs / 60_000} min unless set, ${defaults.local.warmMs / 3_600_000} h with the \`local\` provider`,
@@ -169,6 +181,9 @@ test('the events that a runner appends are limited as the table of default numbe
 })
 
 test('the runner uses the places and intervals of the table', () => {
+  expect(
+    defaultOf('A runner that stops waits for the running command of an action'),
+  ).toBe(`${defaults.runner.actionStopMs / 1000} s`)
   expect(defaultOf('Wait for a turn to end after an interrupt')).toBe(
     `${defaults.runner.interruptMs / 1000} s (\`runner.interruptMs\`)`,
   )

@@ -14,9 +14,12 @@ export class ToolServer extends Context.Service<
     ): Effect.Effect<EngineTools, never, Scope.Scope>
   }
 >()('@nigel/engine/runner/ToolServer') {
-  static readonly http = Effect.map(listenForTools, (open) =>
-    ToolServer.of({ open }),
-  )
+  static httpWithLimit(outstanding?: number) {
+    return Effect.map(listenForTools(outstanding), (open) =>
+      ToolServer.of({ open }),
+    )
+  }
+  static readonly http = ToolServer.httpWithLimit()
   static readonly layer = Layer.effect(ToolServer, ToolServer.http)
 
   static readonly inProcess = ToolServer.of({

@@ -51,7 +51,7 @@ export type Step =
       readonly deny: ReadonlyArray<Step>
     })
   | { readonly type: 'fail'; readonly text: string }
-  | Extract<HarnessEvent, { type: 'usage' | 'notice' }>
+  | Extract<HarnessEvent, { type: 'usage' | 'notice' | 'sub_agent' }>
   | { readonly type: 'compact'; readonly summary?: string }
   | ({ readonly type: 'stop' } & Omit<TurnEnd, 'type' | 'background'>)
   | { readonly type: 'say'; readonly text: string }
@@ -82,6 +82,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
     readonly injectMidTurn?: boolean
+    readonly interrupt?: boolean
     readonly subAgents?: boolean
     readonly delivery?: (
       key: string,
@@ -263,6 +264,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                   detail: step.text,
                   background: [],
                 }
+              case 'sub_agent':
+                if (spec.delegation) emit(step)
+                break
               case 'notice':
               case 'usage':
                 emit(step)
@@ -432,7 +436,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       capabilities: {
         resume: false,
         injectMidTurn: options.injectMidTurn ?? false,
-        interrupt: true,
+        interrupt: options.interrupt ?? true,
         permissionRequests: true,
         usage: true,
         isolatedSettings: true,
