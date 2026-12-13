@@ -34,10 +34,11 @@ import type { FailureReason } from '../runs/reasons.ts'
 import type { ToolCall } from '../runs/tool-call.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
+import { Blobs } from './blobs.ts'
 import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
-import { publication } from './publication.ts'
+import { FileActions, publication } from './publication.ts'
 import { handoffConflict, restoreFiles } from './restore.ts'
 import { Secrets } from './secrets.ts'
 import {
@@ -1749,6 +1750,13 @@ export const startRunner = Effect.fn('startRunner')(function* (
       Effect.forkChild,
     )
   })
+  const blobs = yield* Blobs
+  const recovery = yield* Effect.forkScoped(
+    Effect.repeat(
+      blobs.recover(yield* FileActions),
+      Schedule.spaced(defaults.runner.recoverMs),
+    ),
+  )
   const beats = yield* Effect.forkScoped(
     Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
   )
@@ -1765,6 +1773,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
     for (const one of held) yield* Deferred.await(one.done)
     yield* Fiber.interrupt(claims)
     yield* Fiber.interrupt(beats)
+    yield* Fiber.interrupt(recovery)
   })
   return { stop }
 })

@@ -385,6 +385,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | One stored content | 16 MB, counted as the bytes of its text in UTF-8; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | A runner repeats a call that the control plane did not answer | after 1 s, then after twice the pause before, 15 s at most |
 | A runner asks for a run | every 1 s, while it has a free place or a run of it waits with an idle session |
+| A runner checks for interrupted file publications | at startup and 5 min after each pass (`runner.recoverMs`) |
 | A runner sends the events that it holds | after 500 ms, or at 50 events |
 | A run that could not run is tried again | after 10 s, then after twice the pause before, 5 min at most, for 30 min |
 | A queued run that no runner can execute: the thread says why after (from 0.2) | 1 min |
