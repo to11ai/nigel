@@ -11,6 +11,7 @@ type Issue = Ref & {
   title: string
   body: string
   parent: Ref | null
+  subIssues: { totalCount: number }
   blockedBy: { totalCount: number; nodes: Ref[] }
 }
 type Ticket = Proposal['tickets'][number]
@@ -50,7 +51,10 @@ function snapshot(repository: string) {
         id nameWithOwner
         issues(first:50,after:$cursor,orderBy:{field:CREATED_AT,direction:ASC}) {
           totalCount pageInfo { hasNextPage endCursor }
-          nodes { id number title body parent { id } blockedBy(first:100) { totalCount nodes { id } } }
+          nodes {
+            id number title body parent { id } subIssues(first:1) { totalCount }
+            blockedBy(first:100) { totalCount nodes { id } }
+          }
         }
       }
     }`,
@@ -165,9 +169,16 @@ function publish() {
     }),
   )
   const titles = new Map(ordered.map((t) => [t.id, t.title]))
+  let matchedChildren = 0
   for (const issue of issues.values()) {
     const marker = `<!-- ${scope}`
-    if (!issue.body.includes(marker)) continue
+    if (!issue.body.includes(marker)) {
+      assert(
+        issue.parent?.id !== parent.id,
+        `Unexpected child #${issue.number}`,
+      )
+      continue
+    }
     const id = issue.body.split(marker)[1]?.split(' ')[0]
     assert(
       id &&
@@ -182,8 +193,14 @@ function publish() {
       issue.parent === null || issue.parent.id === parent.id,
       `Wrong parent for ${id}`,
     )
+    if (issue.parent) matchedChildren++
     found.set(id, issue)
   }
+  // Why: the parent can also have children outside this repository.
+  assert(
+    parent.subIssues.totalCount === matchedChildren,
+    'Unmatched native children',
+  )
   const shared = new Set(split.parent.blockedBy)
   const links = [
     { id: 'parent', blockedBy: split.parent.blockedBy },
@@ -193,10 +210,15 @@ function publish() {
     })),
   ]
   const present = new Set<string>()
-  for (const { id, blockedBy } of links) {
+  for (const { id, blockedBy } of [...split.existing, ...links]) {
     const issue = found.get(id)
     if (!issue) continue
-    if (id !== 'parent') {
+    if (id.startsWith('#')) {
+      assert(
+        issue.blockedBy.totalCount === blockedBy.length,
+        `Changed prerequisites for ${id}`,
+      )
+    } else if (id !== 'parent') {
       present.add(`create:${id}`)
       if (issue.parent) present.add(`parent:${id}`)
     }

@@ -57,7 +57,9 @@ let data
 if (!input) {
   calls.push('read')
   const offset = Number(variables.cursor)
-  const nodes = issues.slice(offset,offset+3)
+  const nodes = issues.slice(offset,offset+3).map(issue => ({...issue,
+    subIssues:{totalCount:issues.filter(child => child.parent?.id === issue.id).length + (issue.id === 'i10' ? db.externalChildren || 0 : 0)}
+  }))
   const endCursor = String(offset+nodes.length)
   data = {repository:{nameWithOwner:'acme/api',id:'repo',issues:{totalCount:issues.length,nodes,pageInfo:{hasNextPage:Number(endCursor)<issues.length,endCursor}}}}
 } else {
@@ -136,6 +138,34 @@ test('resume the checked split after losing an issue reply and a native link rep
     'read',
     'read',
   ])
+})
+
+test('a new prerequisite on an existing blocker stops publication before creating tickets', (t) => {
+  const { run, read, file } = destination(t)
+  const db = read()
+  db.issues[0].blockedBy = { totalCount: 1, nodes: [{ id: 'i10' }] }
+  writeFileSync(file, JSON.stringify(db))
+  assert.equal(run('', 1).status, 'needs_decision')
+  assert.deepEqual(read().calls, ['read'])
+})
+
+test('unapproved native children inside or outside the repository stop publication', (t) => {
+  const { run, read, file } = destination(t)
+  const db = read()
+  const child = {
+    ...db.issues[0],
+    id: 'i11',
+    number: 11,
+    parent: { id: 'i10' },
+  }
+  for (const state of [
+    { ...db, issues: [...db.issues, child] },
+    { ...db, externalChildren: 1 },
+  ]) {
+    writeFileSync(file, JSON.stringify(state))
+    assert.equal(run('', 1).status, 'needs_decision')
+    assert.deepEqual(read().calls, ['read'])
+  }
 })
 
 test('stop before another write when evidence is missing, ambiguous or contradicts an earlier reply', (t) => {
