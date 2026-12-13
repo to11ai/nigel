@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
 import { Effect, Stream } from 'effect'
-import type { TaskFile } from '../definition/run-spec.ts'
+import type { RunSpec, TaskFile } from '../definition/run-spec.ts'
 import { holdsZero } from '../definition/words.ts'
+import { type Assignment, type Claim, claimRun } from '../runs/claim.ts'
 import { Database } from '../store/database.ts'
 import { readFileVersions } from '../store/thread.ts'
+import { inProcess } from './api.ts'
 import type { BlobStore } from './blobs.ts'
+import { handoffConflict } from './restore.ts'
 
 export type Continuation =
   | { readonly mode: 'observation_only' }
@@ -85,4 +88,91 @@ export const checkContinuation = Effect.fnUntraced(function* (
         : contract.mode,
     problems,
   } as const
+})
+
+interface RecoveryPolicy {
+  readonly contract: Continuation
+  readonly producers: ReadonlySet<string>
+  readonly authorized: boolean
+  readonly versions: ReadonlyArray<string>
+}
+
+/** In-process runner form. Only an explicit ordinary entry bypasses recovery.
+ * The lookup reads local policy synchronously, including at admission. */
+export const recoveryClaims = Effect.fnUntraced(function* (
+  blobs: BlobStore,
+  lookup: (assignment: Assignment) => RecoveryPolicy | 'ordinary' | undefined,
+) {
+  const context =
+    yield* Effect.context<Effect.Services<ReturnType<typeof claimRun>>>()
+  const recover = Effect.fnUntraced(function* (assignment: Assignment) {
+    const policy = lookup(assignment)
+    if (policy === 'ordinary') return undefined
+    if (!policy) return 'blocked' as const
+    const { contract, producers } = policy
+    if (!policy.authorized || contract.mode !== 'automatic')
+      return 'blocked' as const
+    const reads = [...producers]
+    const required = [...contract.required]
+    const submitted = new Map<string, string>()
+    for (const name of required) {
+      const cursor = contract.submitted.get(name)
+      if (cursor === undefined) return 'blocked' as const
+      submitted.set(name, cursor)
+    }
+    const checked = yield* checkContinuation(
+      assignment.task,
+      { mode: 'automatic', required, submitted },
+      producers,
+      blobs,
+    ).pipe(
+      Effect.catchTags({
+        CursorError: () => Effect.succeed(undefined),
+        UnstorableTextError: () => Effect.succeed(undefined),
+      }),
+    )
+    if (checked?.outcome !== 'automatic') return 'blocked' as const
+    const pinned = new Set(submitted.values())
+    return {
+      pinned,
+      reads,
+      permits(spec: RunSpec) {
+        const current = lookup(assignment)
+        if (
+          current === 'ordinary' ||
+          !current?.authorized ||
+          current.contract.mode !== 'automatic'
+        )
+          return false
+        const latest = current.contract
+        if (
+          latest.required.length !== required.length ||
+          !required.every(
+            (name, index) =>
+              latest.required[index] === name &&
+              latest.submitted.get(name) === submitted.get(name),
+          ) ||
+          !reads.every((stage) => current.producers.has(stage)) ||
+          spec.kind !== 'agent' ||
+          spec.delegation ||
+          spec.timeLimitMs <= 0 ||
+          !spec.harness.versions?.length ||
+          !spec.harness.versions.every((v) => current.versions.includes(v)) ||
+          handoffConflict(spec.files)
+        )
+          return false
+        const available = new Set(
+          spec.catalogue
+            .filter((file) => file.available)
+            .map((file) => file.cursor),
+        )
+        return [...pinned].every((cursor) => available.has(cursor))
+      },
+    }
+  })
+  return {
+    ...(yield* inProcess),
+    claim: (input: Claim) =>
+      Effect.provideContext(claimRun(input, { recover }), context),
+  }
 })

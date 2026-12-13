@@ -119,6 +119,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   subAgents: ReadonlySet<string>,
   limits: PromptLimits = promptLimits,
   reads?: ReadonlyArray<string>,
+  pinned?: ReadonlySet<string>,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -139,7 +140,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   const { definition } = snapshot
   const state = yield* readState(tx, task.id)
   const texts = yield* textTrust(tx, task.id)
-  const current = yield* filesOf(tx, task.id)
+  const current = yield* filesOf(tx, task.id, pinned)
   // Why check at claim: an event already in the thread may have bypassed
   // the tool that checks paths. Neither the prompt nor the runner can use it.
   for (const { file, event } of current) {

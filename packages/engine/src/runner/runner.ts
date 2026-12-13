@@ -293,7 +293,7 @@ export function attemptEvents(
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
-  claim: Claimed['spec'],
+  { spec: claim, recheck }: Claimed,
   { PATH, LANG, TERM }: BaseEnvironment,
   events: ReturnType<typeof attemptEvents>,
 ) {
@@ -488,6 +488,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
           }
           fileVariables = restored.success
+          if (recheck && !(yield* recheck))
+            return yield* fault(
+              'Recovery could not be confirmed after file restoration.',
+              'setup_failed',
+            )
         }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),
@@ -823,6 +828,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
+        if (recheck && !(yield* recheck))
+          return 'Recovery could not be confirmed before session startup.'
         // Time the wait, not the cleanup. Discovery can still finish while
         // the interrupted adapter is releasing its resources.
         const starting = yield* Effect.forkChild(
@@ -860,6 +867,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Effect.ensuring(Fiber.interrupt(starting)),
         )
         yield* append([yield* listedTools(masker, tools)])
+        if (recheck && !(yield* recheck))
+          return 'Recovery could not be confirmed before the first prompt.'
         return session
       }).pipe(
         Effect.timeoutOrElse({
@@ -872,7 +881,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         return { state: 'giveBack' } as const
       if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
         return failed('budget_time')
-      if (typeof session === 'string') return yield* fault(session)
+      if (typeof session === 'string')
+        return yield* fault(session, recheck ? 'setup_failed' : 'could_not_run')
       let sends = 0
       let recorded = 0
       // Either the receipt or the end of the delivered turn can arrive first.
@@ -2007,7 +2017,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       return
     }
-    const { run, attempt, spec } = claimed
+    const { run, attempt } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
       task: claimed.task,
@@ -2040,7 +2050,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
           )
         : Effect.void
       let outcome = yield* Effect.raceFirst(
-        Effect.andThen(start, attemptWork(one, spec, environment, events)),
+        Effect.andThen(start, attemptWork(one, claimed, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       if (Deferred.isDoneUnsafe(one.ended)) outcome = undefined

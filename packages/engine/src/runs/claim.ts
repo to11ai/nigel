@@ -9,10 +9,15 @@ import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
 import type { PromptLimits } from '../engine/prompt.ts'
 import { type BuiltSpec, buildSpec, recordSpec } from '../engine/spec.ts'
-import { Database } from '../store/database.ts'
+import {
+  Database,
+  type DatabaseError,
+  type NoAnswerError,
+} from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
 import { Text, TextMap } from '../store/input.ts'
+import type { NotFoundError } from '../store/not-found.ts'
 import { withTask } from '../store/with-task.ts'
 import { Admission } from './admission.ts'
 import { RunnerInputError } from './errors.ts'
@@ -36,8 +41,28 @@ const Claim = Schema.Struct({
 /** What a runner claims with. */
 export type Claim = typeof Claim.Type
 
-/** Internal settings for claim tests, never part of a runner's request. */
+export interface Assignment {
+  readonly task: string
+  readonly stage: string
+  readonly entry: number
+}
+
+interface Recovery {
+  readonly pinned: ReadonlySet<string>
+  readonly reads: ReadonlyArray<string>
+  /** A synchronous check of local authority at admission. */
+  readonly permits: (spec: RunSpec) => boolean
+}
+
+/** Controller settings, never part of a runner's request. */
 export interface ClaimOptions {
+  readonly recover?: (
+    assignment: Assignment,
+  ) => Effect.Effect<
+    Recovery | 'blocked' | undefined,
+    DatabaseError | NoAnswerError | NotFoundError,
+    Database
+  >
   /** The limits of the prompt of an agent run. */
   readonly prompt?: PromptLimits
   /** The producers visible in an agent's prompt, task tool and file handoff. */
@@ -55,8 +80,9 @@ export interface Claimed {
   readonly project: string
   readonly stage: string
   readonly kind: 'agent' | 'action'
-  /** The spec of the run: the runner needs nothing else to start it. */
   readonly spec: RunSpec
+  /** Local recovery only. Preparation can outlive the permission to continue. */
+  readonly recheck?: Effect.Effect<boolean>
 }
 
 /**
@@ -131,25 +157,40 @@ export const claimRun = runnerInput(
       const admission = yield* Admission
       const admit = yield* admission.select
       if (!admit) return undefined
-      const candidates = yield* (yield* Database).query(
-        `select id, task from runs
+      const database = yield* Database
+      const candidates = yield* database.query(
+        `select id, task, stage, entry, attempt from runs
         where state = 'queued' and provider = any($1)
         order by task, id`,
         [claim.providers],
       )
       for (const candidate of candidates) {
+        const recovery =
+          options.recover &&
+          (yield* options.recover({
+            task: String(candidate.task),
+            stage: String(candidate.stage),
+            entry: Number(candidate.entry),
+          }))
         const change = withTask(String(candidate.task), (context) =>
           Effect.gen(function* () {
             const { tx, task, at, append } = context
             const run = yield* lockRun(tx, task.id, String(candidate.id))
             if (
               run?.state !== 'queued' ||
+              (options.recover &&
+                run.attempt !== (candidate.attempt ?? undefined)) ||
               (run.nextTry !== undefined &&
                 DateTime.toEpochMillis(at) < run.nextTry.getTime()) ||
               !(yield* wantsRun(context, run))
             ) {
               return undefined
             }
+            if (recovery === 'blocked') {
+              yield* needDecision(context, 'recovery_blocked', run.stage)
+              return undefined
+            }
+            const reads = recovery?.reads ?? options.reads
             const attempt = (run.attempt ?? 0) + 1
             // Why the payload of `run.spec` before the run starts: a spec
             // that the thread cannot record refuses the claim, and nothing
@@ -161,7 +202,8 @@ export const claimRun = runnerInput(
               claim.harnesses,
               subAgents,
               options.prompt,
-              options.reads,
+              reads,
+              recovery?.pinned,
             ).pipe(
               Effect.flatMap(
                 Effect.fnUntraced(function* (spec: BuiltSpec | undefined) {
@@ -201,6 +243,10 @@ export const claimRun = runnerInput(
               ),
             )
             if (built === undefined) return undefined
+            if (recovery && !recovery.permits(built.spec)) {
+              yield* needDecision(context, 'recovery_blocked', run.stage)
+              return undefined
+            }
             // A writer may have invalidated the selection while the claim
             // waited for the task. Only a committed reply can dispatch.
             if (!admit(run.id, attempt)) return undefined
@@ -218,7 +264,7 @@ export const claimRun = runnerInput(
                 JSON.stringify(noUsage),
                 built.spec.timeLimitOf,
                 built.threadLines,
-                run.kind === 'agent' ? (options.reads ?? null) : null,
+                run.kind === 'agent' ? (reads ?? null) : null,
               ],
             )
             yield* append({
@@ -241,14 +287,34 @@ export const claimRun = runnerInput(
               run: run.id,
               attempt,
             })
-            yield* append({
+            const recorded = yield* append({
               type: 'run.spec',
               payload: built.record,
               actor: engine,
               run: run.id,
               attempt,
             })
+            // Why any removal: a prompt can depend on the removed text even
+            // when the assignment still has all its required files.
+            const recheck =
+              recovery &&
+              database
+                .query(
+                  `select 1 from runs r join events s on s.task = r.task
+                where r.id = $1 and r.attempt = $2 and r.state = 'running'
+                  and s.cursor = $3 and not exists (
+                    select 1 from events e where e.task = s.task
+                      and e.position > s.position and e.type = 'payload.removed')`,
+                  [run.id, attempt, recorded.cursor],
+                )
+                .pipe(
+                  Effect.map(
+                    (rows) => rows.length === 1 && recovery.permits(built.spec),
+                  ),
+                  Effect.catch(() => Effect.succeed(false)),
+                )
             return {
+              ...(recheck && { recheck }),
               run: run.id,
               attempt,
               leaseMs,
