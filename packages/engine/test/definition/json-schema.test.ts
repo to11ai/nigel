@@ -87,7 +87,7 @@ describe('the published JSON Schemas', () => {
     )
     const common = ['description', 'needs', 'when']
     const outcome = ['passes', 'stops']
-    const variables = ['with', 'env', 'artifacts']
+    const variables = ['with', 'env', 'files', 'artifacts']
     expect(kindsOf(project, stage, stageKinds)).toEqual({
       agent: [
         ...common,

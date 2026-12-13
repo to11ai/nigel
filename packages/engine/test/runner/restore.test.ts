@@ -5,6 +5,7 @@ import { engine } from '../../src/engine/enter.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
+import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -17,7 +18,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { claimed, passing, report } from '../helpers/runner.ts'
+import { claim, claimed, passing, report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const path = 'clips/audio.bin'
@@ -39,19 +40,230 @@ const recording = `process:
       agent: planner
       prompt: Review the recording.
 `
-const retained = Effect.gen(function* () {
-  const { project } = yield* applyProcess(recording)
-  const { id } = yield* createTask(newTask(project))
-  const blobs = memoryBlobs()
-  const digest = yield* blobs.put(id, Stream.succeed(bytes))
-  const file = { path, digest, size: bytes.length }
-  yield* report(yield* claimed, {
-    state: 'succeeded',
-    result: { ok: true, exit_code: 0 },
-    files: [file, { ...file, path: 'copy' }],
+const retain = (process: string) =>
+  Effect.gen(function* () {
+    const { project } = yield* applyProcess(process)
+    const { id } = yield* createTask(newTask(project))
+    const blobs = memoryBlobs()
+    const digest = yield* blobs.put(id, Stream.succeed(bytes))
+    const file = { path, digest, size: bytes.length }
+    yield* report(yield* claimed, {
+      state: 'succeeded',
+      result: { ok: true, exit_code: 0 },
+      files: [file, { ...file, path: 'copy' }],
+    })
+    return { id, blobs }
   })
-  return { id, blobs }
-})
+const retained = retain(recording)
+
+it.effect(
+  'start, action and agent see the catalogue without reading an unselected original',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, blobs } = yield* retain(
+          recording
+            .replace('run: check', 'run: check\n      files: []')
+            .replace('agent: planner', 'agent: planner\n      files: [copy]'),
+        )
+        const original = yield* withTask(id, ({ append }) =>
+          append({
+            type: 'artifact.added',
+            actor: engine,
+            trust: 'agent',
+            payload: {
+              stage: 'record',
+              path: 'original.mov',
+              digest: 'b'.repeat(64),
+              size: 99,
+            },
+          }),
+        )
+        const reads: string[] = []
+        const { sandboxes, sessions } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          {
+            blobs: {
+              ...blobs,
+              read: (task, digest) => {
+                reads.push(digest)
+                return blobs.read(task, digest)
+              },
+            },
+          },
+        )
+        yield* untilTask(id, () => sessions.length > 0)
+        assert.lengthOf(reads, 1)
+        assert.notInclude(reads, 'b'.repeat(64))
+        assert.lengthOf(sandboxes, 2)
+        for (const [index, box] of sandboxes.entries()) {
+          const env = index === 0 ? box.commands.at(-1)?.env : sessions[0]?.env
+          const name = env?.NIGEL_FILE_CATALOGUE
+          assert.isDefined(name)
+          assert.notInclude(name, String(env?.NIGEL_FILES))
+          assert.strictEqual(box.commands[2]?.env.NIGEL_FILE_CATALOGUE, name)
+          assert.deepStrictEqual(
+            JSON.parse(new TextDecoder().decode(box.files.get(name))),
+            [
+              {
+                path,
+                size: 5,
+                stage: 'record',
+                trust: 'external',
+                available: false,
+              },
+              {
+                path: 'copy',
+                size: 5,
+                stage: 'record',
+                trust: 'external',
+                available: index === 1,
+              },
+              {
+                path: 'original.mov',
+                size: 99,
+                stage: 'record',
+                trust: 'agent',
+                available: false,
+              },
+            ],
+          )
+          assert.strictEqual(
+            box.files.has(`${env?.NIGEL_FILES}/copy`),
+            index === 1,
+          )
+        }
+        const db = yield* Database
+        const readers = (yield* readThread(db, id))
+          .filter((e) => e.type === 'run.spec')
+          .slice(1)
+          .map(
+            (e) =>
+              e.payload as {
+                files: { digest: string }
+                prompt?: { digest: string }
+                events: string[]
+              },
+          )
+        assert.lengthOf(readers, 2)
+        for (const reader of readers) {
+          assert.include(reader.events, original.cursor)
+          assert.include(
+            yield* readContent(db, id, reader.files.digest),
+            'original.mov',
+          )
+        }
+        const prompt = String(readers[1]?.prompt?.digest)
+        const text = yield* readContent(db, id, prompt)
+        assert.include(text, '3 visible, 1 selected')
+        assert.match(text, /copy \(5 bytes.*clips\/audio\.bin.*original\.mov/su)
+        yield* removePayload(id, original.cursor, 'Removed.', alice)
+        for (const digest of [prompt, ...readers.map((r) => r.files.digest)])
+          assert.isTrue(yield* Effect.isFailure(readContent(db, id, digest)))
+      }),
+    ),
+)
+
+it.effect('two selected versions at a path stop before sandbox creation', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, blobs } = yield* retained
+      yield* withTask(id, ({ append }) =>
+        append({
+          type: 'artifact.added',
+          actor: engine,
+          trust: 'agent',
+          payload: { stage: 'record', path, digest: 'b'.repeat(64), size: 1 },
+        }),
+      )
+      const { sandboxes } = yield* runWithFakes([], { blobs })
+      yield* untilTask(
+        id,
+        (t) => t.state === 'needs_decision' || sandboxes.length > 0,
+      )
+      assert.isEmpty(sandboxes)
+      assert.include(
+        JSON.stringify(
+          (yield* eventsOf(id)).find((e) => e.type === 'harness.notice')
+            ?.payload,
+        ),
+        'conflicting versions',
+      )
+    }),
+  ),
+)
+
+it.effect(
+  'a required selector cannot cross a slash and stops before start',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* retain(
+          recording.replace(
+            'run: check',
+            `run: check
+      files: [{ path: missing, optional: true }, '*.bin']`,
+          ),
+        )
+        assert.isUndefined(yield* claim())
+        const thread = yield* eventsOf(id)
+        assert.lengthOf(
+          thread.filter((e) => e.type === 'run.started'),
+          1,
+        )
+        assert.deepStrictEqual(thread.at(-1)?.payload, {
+          reason: 'file_fault',
+          stage: 'check',
+          files: [{ fault: 'missing', paths: ['*.bin'] }],
+        })
+      }),
+    ),
+)
+
+it.effect(
+  'recursive selectors overlap once in thread order, including at the root',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* retain(
+          recording.replace(
+            'run: check',
+            `run: check
+      repeatable: true
+      files: ['**/copy', 'clips/**', '**/a*o.bin', {path: missing, optional: true}]`,
+          ),
+        )
+        const first = yield* claimed
+        assert.deepStrictEqual(
+          first.spec.files.map((f) => f.path),
+          [path, 'copy'],
+        )
+        yield* withTask(id, ({ append }) =>
+          append({
+            type: 'artifact.added',
+            actor: engine,
+            trust: 'external',
+            payload: {
+              stage: 'record',
+              path: 'clips/sub/late',
+              size: 1,
+              digest: 'a'.repeat(64),
+            },
+          }),
+        )
+        yield* passing('1 minute')
+        const next = yield* claimed
+        assert.deepStrictEqual(
+          first.spec.catalogue.map((f) => f.path),
+          [path, 'copy'],
+        )
+        assert.deepStrictEqual(
+          next.spec.files.map((f) => f.path),
+          [path, 'copy', 'clips/sub/late'],
+        )
+      }),
+    ),
+)
 
 for (const [first, second] of [
   ['report', 'report/out/log.txt'],
@@ -247,11 +459,19 @@ for (const [fault, detail] of [
   ['short', /received 1 of 5/],
   ['corrupt', /digest/],
   ['write', /ENOSPC/],
+  ['catalogue', /ENOSPC/],
 ] as const) {
   it.effect(`no start with incomplete inputs: ${fault}`, () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, blobs } = yield* retained
+        const { id, blobs } = yield* fault === 'missing'
+          ? retain(
+              recording.replace(
+                'run: check',
+                `run: check\n      files: [{path: '${path}', optional: true}]`,
+              ),
+            )
+          : retained
         if (fault === 'write')
           yield* report(yield* claimed, {
             state: 'succeeded',
@@ -259,6 +479,13 @@ for (const [fault, detail] of [
           })
         const run = yield* queuedRun(id)
         let reads = 0
+        const full = Effect.fail(
+          new SandboxError({
+            reason: 'not_supported',
+            message: 'ENOSPC',
+            cause: undefined,
+          }),
+        )
         const { sandboxes, sessions } = yield* runWithFakes([], {
           answer: () => ({ stdout: 'Preparing.' }),
           blobs: {
@@ -278,6 +505,7 @@ for (const [fault, detail] of [
             create: (spec) =>
               Effect.map(fake.create(spec), (box) => ({
                 ...box,
+                writeFile: fault === 'catalogue' ? () => full : box.writeFile,
                 prepareTaskFiles: Effect.map(
                   box.prepareTaskFiles,
                   (folder) => ({
@@ -285,13 +513,7 @@ for (const [fault, detail] of [
                     availableBytes: fault === 'space' ? 9 : 10,
                     writeTaskFile: (name, source, size) =>
                       fault === 'write' && name === 'copy'
-                        ? Effect.fail(
-                            new SandboxError({
-                              reason: 'not_supported',
-                              message: 'ENOSPC',
-                              cause: undefined,
-                            }),
-                          )
+                        ? full
                         : folder.writeTaskFile(name, source, size),
                   }),
                 ),

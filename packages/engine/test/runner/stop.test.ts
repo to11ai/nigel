@@ -414,10 +414,12 @@ it.effect('stop during result file creation never launches the action', () =>
             Effect.map(fake.create(spec), (sandbox) => ({
               ...sandbox,
               writeFile: (path, bytes) =>
-                Effect.andThen(
-                  Deferred.succeed(writing, undefined),
-                  Effect.delay(sandbox.writeFile(path, bytes), 1000),
-                ),
+                !path.endsWith('/result.json')
+                  ? sandbox.writeFile(path, bytes)
+                  : Effect.andThen(
+                      Deferred.succeed(writing, undefined),
+                      Effect.delay(sandbox.writeFile(path, bytes), 1000),
+                    ),
             })),
         }),
       })

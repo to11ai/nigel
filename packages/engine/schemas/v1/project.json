@@ -165,6 +165,35 @@
               },
               "description": "Variables of the run by name. Each value is text used as it stands, not an expression; quote a number or true."
             },
+            "files": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "A task path or pattern to copy, such as clips/*.mp4."
+                      },
+                      "optional": {
+                        "type": "boolean",
+                        "description": "Allow no match. Every matching file must still be copied."
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "optional"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "description": "Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories."
+            },
             "artifacts": {
               "type": "array",
               "items": {
@@ -266,6 +295,35 @@
                 "type": "string"
               },
               "description": "Variables of the run by name. Each value is text used as it stands, not an expression; quote a number or true."
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "A task path or pattern to copy, such as clips/*.mp4."
+                      },
+                      "optional": {
+                        "type": "boolean",
+                        "description": "Allow no match. Every matching file must still be copied."
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "optional"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "description": "Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories."
             },
             "artifacts": {
               "type": "array",

@@ -39,6 +39,21 @@ async function validated(
 const shapeCodes = /^(needs_cycle|needs_other_start|parallel_stages)$/u
 
 describe('a process at the limit of its stages', () => {
+  test('checks each selector once across a chain of stages', async () => {
+    const stages = Array.from({ length: limit }, (_, i) =>
+      stage(
+        `s${i}`,
+        `${i ? `      needs: s${i - 1}\n` : ''}      files: [${"'**/a*/**/*.wav', ".repeat(40)}'a**']\n`,
+      ),
+    ).join('')
+    const { problems, took, bytes } = await validated('s0', stages)
+    expect(bytes).toBeLessThan(fileBytes)
+    expect(
+      problems.filter(({ code }) => code === 'file_selector'),
+    ).toHaveLength(limit)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('a file declared many times gives one problem per stage', async () => {
     const stages = Array.from({ length: limit }, (_, i) =>
       stage(

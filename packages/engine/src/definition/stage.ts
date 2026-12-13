@@ -149,8 +149,27 @@ export const Artifact = Schema.Record(Schema.String, Schema.Unknown)
   )
 export type Artifact = typeof Artifact.Type
 
-// The artifacts of a stage that runs.
-const artifacts = {
+// The inputs and outputs of a stage that runs.
+const stageFiles = {
+  files: Schema.optionalKey(
+    Schema.Array(
+      Schema.Union([
+        Text,
+        Schema.Struct({
+          path: Text.annotate({
+            description: 'A task path or pattern to copy, such as clips/*.mp4.',
+          }),
+          optional: Schema.Boolean.annotate({
+            description:
+              'Allow no match. Every matching file must still be copied.',
+          }),
+        }),
+      ]),
+    ).annotate({
+      description:
+        'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
+    }),
+  ),
   artifacts: listOf(Artifact).pipe(
     Schema.annotateEncoded({
       description:
@@ -242,7 +261,7 @@ export const WrittenAgentStage = Schema.Struct({
     }),
   ),
   ...variables,
-  ...artifacts,
+  ...stageFiles,
   ...outcome,
 })
 
@@ -298,7 +317,7 @@ export const WrittenRunStage = Schema.Struct({
     }),
   ),
   ...variables,
-  ...artifacts,
+  ...stageFiles,
   ...outcome,
 })
 
