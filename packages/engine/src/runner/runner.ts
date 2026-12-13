@@ -99,12 +99,12 @@ function turnClock(held: Held) {
     warnAt = now + silenceNoticeMs
     failAt = now + silenceFailureMs
   }
-  const tool = Effect.sync(() => {
+  const tool = () => {
     if (held.busy === 'closing') return false
     drained.closeUnsafe()
     waiting++
     return true
-  })
+  }
   const replied = Effect.gen(function* () {
     // A reply can outlive its interrupted turn. Only activity starts work again.
     if (failAt !== Infinity) reset(yield* Clock.currentTimeMillis)
@@ -582,6 +582,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       // Keep one queue across tools, separate from the append lock so the
       // first submission can still be recovered if a batch blocks until expiry.
       const callSlot = yield* Semaphore.make(1)
+      let callsPaused = false
       const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
         // Only the event reader can pass a blocked receipt during a redirect.
         if (!events.empty)
@@ -595,7 +596,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if ('task' in reply) return { ...reply, task: markedTask(reply.task) }
         if (input.tool === 'submit_result') submission = undefined
         // A reply from the old turn cannot restore a redirected result or wait.
-        if (commentState === 'redirect') return reply
+        if (callsPaused) return reply
         if (input.tool === 'submit_result' && reply.ok) {
           kept = true
           resultUntil =
@@ -673,18 +674,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           // waits for that queue and must not discard an admitted result.
           (call) =>
             Effect.acquireUseRelease(
-              clock.tool,
+              Effect.sync(() => {
+                // Even a refused call proves the first prompt started. Later
+                // calls can outlive their turn and cannot prove a restart.
+                if (delivered === 0) foreground.openUnsafe()
+                return callsPaused ? ('paused' as const) : clock.tool()
+              }),
               (admitted) => {
+                if (admitted === 'paused')
+                  return Effect.succeed({
+                    ok: false,
+                    fault: 'redirect_pending',
+                    message: 'An owner redirected you. End your turn now.',
+                  } as const)
                 // Interrupting a late call can end the turn as cancelled.
                 if (!admitted)
                   return Effect.andThen(
                     Deferred.await(closing),
                     Effect.interrupt,
                   )
-                // Before the first end a call proves the prompt started.
-                // Later calls can outlive their turn and cannot prove a restart.
-                if (delivered === 0) foreground.openUnsafe()
-                if (commentState === 'redirect') return call
+                if (callsPaused) return call
                 const now = time.currentTimeMillisUnsafe()
                 lastIdle = undefined
                 resume(now)
@@ -692,7 +701,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 working()
                 return call
               },
-              (admitted) => (admitted ? clock.replied : Effect.void),
+              (admitted) => (admitted === true ? clock.replied : Effect.void),
             ),
           Effect.catch((fault) => {
             if (fault._tag !== 'AttemptRefusedError') return Effect.die(fault)
@@ -928,14 +937,19 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         state: 'redirectFailed',
         reason: adapter.capabilities.interrupt ? 'timeout' : 'unsupported',
       } as const
+      let idleDuringDrain = false
       const stopTurn = Effect.gen(function* () {
-        if (!adapter.capabilities.interrupt) return false
+        // The reader may already hold the end while it waits for a tool.
+        const idle = idleDuringDrain
+        if (!idle && !adapter.capabilities.interrupt) return false
         redirected = Deferred.makeUnsafe()
         redirecting.openUnsafe()
-        yield* Effect.raceFirst(
-          Deferred.await(redirected),
-          Effect.andThen(session.interrupt(), Effect.never),
-        )
+        if (idle) yield* Deferred.await(redirected)
+        else
+          yield* Effect.raceFirst(
+            Deferred.await(redirected),
+            Effect.andThen(session.interrupt(), Effect.never),
+          )
         redirecting.closeUnsafe()
         redirected = undefined
         return true
@@ -1018,6 +1032,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
               continue
             if (clock.working()) {
+              callsPaused = true
               if (!(yield* stopBeforeDeadline(tail.id))) return failedStop
               yield* drainCalls
               // A heartbeat may have replaced the offer during the interrupt.
@@ -1152,6 +1167,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             const next = held.steering.at(-1)
             if (result === 'redirect' || next?.kind === 'redirect') {
               commentState = 'redirect'
+              callsPaused = true
               const now = time.currentTimeMillisUnsafe()
               takeRedirect(now)
               // A reader waiting on the old result must keep reading ends
@@ -1206,6 +1222,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           } else if (last.kind === 'redirect') {
             const left = redirectTimeLeft(last.id)
             if (!left) return unsettledRedirect
+            callsPaused = false
             const answer = yield* Effect.timeoutOption(receipt, left)
             if (Option.isNone(answer)) return unsettledRedirect
             way = answer.value
@@ -1244,6 +1261,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             lastIdle = event
             // An idle harness may have stopped listening for a tool reply.
             // Keep the end available to a concurrent interrupt or redirect.
+            idleDuringDrain = stoppedForRedirect && delivered >= expected
             while (
               !clock.drained.isOpen() &&
               !interrupting() &&
@@ -1255,6 +1273,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 Deferred.await(closing),
                 redirecting.await,
               ])
+            idleDuringDrain = false
             if (interrupting()) {
               reason = 'budget_time'
               return false

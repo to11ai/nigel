@@ -16,7 +16,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { toolCaller } from '../helpers/mcp.ts'
+import { marks, toolCaller } from '../helpers/mcp.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
@@ -33,6 +33,8 @@ for (const path of ['call', 'http'] as const) {
     const setup = Effect.fnUntraced(function* (
       overrides: Partial<RunnerForm>,
       duration = 1000,
+      beforeInterrupt: Effect.Effect<void> | false = Effect.void,
+      redirectReceipt?: Deferred.Deferred<void>,
     ) {
       const { project } = yield* applyProcess(`process:
   start: plan
@@ -53,29 +55,46 @@ for (const path of ['call', 'http'] as const) {
       const server =
         path === 'http' ? yield* ToolServer.http : ToolServer.inProcess
       // Keep each turn open until the test advances the clock.
-      const { sessions } = yield* runWithFakes([{ type: 'wait', duration }], {
-        overrides,
-        server: {
-          open: (call) =>
-            server.open(
-              Effect.fnUntraced(function* (name, args) {
-                const reply = yield* Effect.forkChild(call(name, args), {
-                  startImmediately: true,
-                })
-                yield* Queue.offer(accepted, undefined)
-                return yield* Fiber.join(reply)
+      const { sessions, beats } = yield* runWithFakes(
+        [{ type: 'wait', duration }],
+        {
+          overrides,
+          harness: {
+            interrupt: beforeInterrupt !== false,
+            delivery: (_, text) =>
+              redirectReceipt && text.startsWith('Redirect from')
+                ? { reply: redirectReceipt }
+                : {},
+          },
+          server: {
+            open: (call) =>
+              server.open(
+                Effect.fnUntraced(function* (name, args) {
+                  const reply = yield* Effect.forkChild(call(name, args), {
+                    startImmediately: true,
+                  })
+                  yield* Queue.offer(accepted, undefined)
+                  return yield* Fiber.join(reply)
+                }),
+              ),
+          },
+          adapter: (fake) => ({
+            ...fake,
+            engineTools: path,
+            start: (spec) =>
+              Effect.gen(function* () {
+                const session = yield* fake.start(spec)
+                yield* Queue.offer(started, spec.tools)
+                if (!beforeInterrupt) return session
+                return {
+                  ...session,
+                  interrupt: () =>
+                    Effect.andThen(beforeInterrupt, session.interrupt()),
+                }
               }),
-            ),
+          }),
         },
-        adapter: (fake) => ({
-          ...fake,
-          engineTools: path,
-          start: (spec) =>
-            Effect.tap(fake.start(spec), () =>
-              Queue.offer(started, spec.tools),
-            ),
-        }),
-      })
+      )
       const next = Effect.gen(function* () {
         const tools = yield* Queue.take(started)
         return { tools, call: yield* toolCaller(path, tools) }
@@ -90,9 +109,165 @@ for (const path of ['call', 'http'] as const) {
         yield* Queue.take(accepted)
         return reply
       })
-      return { task, run, sessions, call, submit, tools, project, next }
+      return { task, run, sessions, beats, call, submit, tools, project, next }
     })
     const start = setup({})
+
+    it.effect.each(['idle', 'reply'])(
+      'refuses calls until both idle and the last reply arrive (%s first)',
+      (first) =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const api = yield* inProcess
+            const release = yield* Deferred.make<void>()
+            const stopping = yield* Deferred.make<void>()
+            const stop = yield* Deferred.make<void>()
+            const receipt = yield* Deferred.make<void>()
+            const calls: string[] = []
+            const { task, sessions, beats, call, submit, project, next } =
+              yield* setup(
+                {
+                  callTool: Effect.fnUntraced(function* (input) {
+                    calls.push(input.tool)
+                    if (calls.length === 1) yield* Deferred.await(release)
+                    return yield* api.callTool(input)
+                  }),
+                },
+                60000,
+                Effect.andThen(
+                  Deferred.succeed(stopping, undefined),
+                  Deferred.await(stop),
+                ),
+                receipt,
+              )
+            const active = yield* submit('post_update', { text: 'Accepted' })
+            const queued = yield* submit('get_task', {})
+            yield* createTask(newTask(project))
+            yield* redirectTask({ task, ...by, text: 'Use HTTPS.' })
+            yield* untilTask(
+              task,
+              () => Deferred.isDoneUnsafe(stopping) && sessions.length === 2,
+            )
+            const other = yield* next
+            const idle = Effect.gen(function* () {
+              yield* Deferred.succeed(stop, undefined)
+              yield* untilTask(task, () => sessions[0]?.interrupts === 1)
+              yield* TestClock.adjust(100)
+            })
+            const reply = Effect.gen(function* () {
+              yield* Deferred.succeed(release, undefined)
+              assert.isTrue((yield* Fiber.join(active)).ok)
+              const view = yield* Fiber.join(queued)
+              if (!('task' in view)) return assert.fail('expected a task')
+              const note = view.task.thread.notes.at(-1)?.text ?? ''
+              assert.strictEqual(note, marks(note)('Accepted'))
+            })
+            yield* first === 'idle' ? idle : reply
+            assert.lengthOf(sessions[0]?.messages ?? [], 1)
+            const pending = { ok: false, fault: 'redirect_pending' } as const
+            const dispatched = calls.length
+            assert.deepInclude(
+              yield* call('post_update', { text: 'Late' }),
+              pending,
+            )
+            assert.lengthOf(calls, dispatched)
+            assert.isTrue(
+              (yield* other.call('post_update', { text: 'Other' })).ok,
+            )
+            yield* first === 'idle' ? reply : idle
+            yield* untilTask(task, () => sessions[0]?.messages.length === 2)
+            assert.include(sessions[0]?.messages[1] ?? '', 'Use HTTPS.')
+            assert.isTrue((yield* call('post_update', { text: 'New' })).ok)
+            assert.deepInclude(
+              yield* call('ask', { questions: [host] }),
+              pending,
+            )
+            assert.deepInclude(
+              yield* call('submit_result', { result: { plan: 'New' } }),
+              pending,
+            )
+            assert.deepStrictEqual(calls.slice(-2), ['ask', 'submit_result'])
+            yield* Deferred.succeed(receipt, undefined)
+            yield* untilTask(task, () =>
+              beats
+                .slice(0, -1)
+                .some((beat) =>
+                  beat.attempts.some((attempt) => attempt.confirmed?.length),
+                ),
+            )
+            assert.isTrue(
+              (yield* call('submit_result', { result: { plan: 'New' } })).ok,
+            )
+          }),
+        ),
+    )
+
+    it.effect('an idle session drains without interrupt support', () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const api = yield* inProcess
+          const release = yield* Deferred.make<void>()
+          const { task, sessions, beats, submit, call } = yield* setup(
+            {
+              callTool: (input) =>
+                Effect.andThen(Deferred.await(release), api.callTool(input)),
+            },
+            1000,
+            false,
+          )
+          const active = yield* submit('get_task', {})
+          yield* TestClock.adjust(1500)
+          yield* redirectTask({ task, ...by, text: 'Use HTTPS.' })
+          yield* untilTask(task, () =>
+            beats.some((beat) => beat.steering.length === 1),
+          )
+          assert.isFalse(sessions[0]?.ended)
+          assert.lengthOf(sessions[0]?.messages ?? [], 1)
+          assert.deepInclude(yield* call('get_task', {}), {
+            fault: 'redirect_pending',
+          })
+          yield* Deferred.succeed(release, undefined)
+          assert.isTrue((yield* Fiber.join(active)).ok)
+          yield* untilTask(task, () => sessions[0]?.messages.length === 2)
+          assert.strictEqual(sessions[0]?.interrupts, 0)
+          assert.isTrue((yield* call('get_task', {})).ok)
+        }),
+      ),
+    )
+
+    it.effect.each([false, true])(
+      'gives the redirect to a fresh handle when stopping fails (interrupt: %s)',
+      (interrupt) =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { task, sessions, tools, next } = yield* setup(
+              {},
+              60000,
+              interrupt && Effect.never,
+            )
+            yield* redirectTask({ task, ...by, text: 'Use HTTPS.' })
+            yield* untilTask(task, () => sessions[0]?.ended === true)
+            yield* untilTask(task, () => sessions.length === 2)
+            const replacement = yield* next
+            yield* untilTask(task, () => sessions[1]?.messages.length === 1)
+            assert.include(sessions[1]?.messages[0] ?? '', 'Use HTTPS.')
+            assert.lengthOf(sessions[0]?.messages ?? [], 1)
+            if (path === 'http') {
+              assert.notStrictEqual(tools.token, replacement.tools.token)
+              const response = yield* Effect.promise(() =>
+                fetch(tools.address, {
+                  headers: { Authorization: `Bearer ${tools.token}` },
+                }),
+              )
+              assert.strictEqual(response.status, 401)
+            } else {
+              const old = yield* Effect.forkChild(tools.call('get_task', {}))
+              assert.strictEqual((yield* Fiber.await(old))._tag, 'Failure')
+            }
+            assert.isTrue((yield* replacement.call('get_task', {})).ok)
+          }),
+        ),
+    )
 
     it.effect(
       'closing an attempt interrupts its active call and drops its queue without stopping another attempt',
