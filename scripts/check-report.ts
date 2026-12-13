@@ -60,6 +60,11 @@ function location(directory: string, file: string) {
 
 // Walk from the checkout without following links, including dangling ones.
 function fileState(directory: string, file: string) {
+  if (
+    process.platform !== 'win32' &&
+    (directory.includes('\\') || file.includes('\\'))
+  )
+    return 'unknown'
   const parts = [
     ...(directory && directory !== '.' ? directory.split(/[\\/]/) : []),
     ...file.split(/[\\/]/),
@@ -184,9 +189,10 @@ function diagnosis(task: Task, log: string) {
         /^❯ (?:\|[^|]+\| )?(.+\.test\.ts) \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m,
       )
     : null
-  const vitestFile = summary?.[1]
-    ? location(task.directory, summary[1])
-    : undefined
+  const vitestFile =
+    summary?.[1] && !summary[1].split(/[\\/]/).includes('..')
+      ? location(task.directory, summary[1])
+      : undefined
   const oneVitestFile =
     vitestFile !== undefined &&
     lines.every((line) => {
