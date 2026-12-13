@@ -163,7 +163,7 @@ For an agent, the claim first resolves file replacements across the task. It the
 
 Only tests can supply a selection at claim. The [checks on `with`](definitions.md#definition-files) run separately when the engine validates a definition. **Why internal.** Task tools can still give an agent a hidden producer's work.
 
-On a resume, `# Earlier attempts` still reports open tool calls of the current entry, even with an empty selection. It takes nothing from another entry. The selection still applies to updates, memories, questions with their answers and follow-ups from the current entry.
+On a resume, `# Earlier attempts` reports open tool calls of the current entry. Even with an empty selection, a fresh session also gets that entry's updates, memories, questions with their answers and follow-ups. This covers every run of the same stage and entry on the task, including a retry and a return after the warm period. A move or another round starts a new entry. Only the ordinary selection can then bring back earlier work, even for the same agent.
 
 The restricted prompt keeps the title and body and adds nonempty labels as a JSON list under `# Task`, at the level of `task.created`. It keeps comments, redirects and approval notes from people, excludes outside comments and keeps an answer with its question. The ordinary limit to updates of the agent's own stage still holds. The selection changes neither the trust marks nor the person's thread. `run.spec` lists only the sources the prompt actually uses.
 
