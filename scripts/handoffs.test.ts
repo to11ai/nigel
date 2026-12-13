@@ -210,6 +210,13 @@ test('a quote interrupts a paragraph even without a blank line', () => {
     'Show a literal ` here.\nCloses #12. Part of #10.\n> An example ` here.',
   )
   check(input, 0)
+  input.pr.body = input.pr.body.replace('\n>', '\n   >')
+  check(input, 0)
+  input.pr.body = input.pr.body.replace('\n   >', '\n    >')
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
 })
 
 test('escaped backticks are literal but paired backslashes still allow code examples', () => {

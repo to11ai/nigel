@@ -17,7 +17,7 @@ function assertIssueNumber(n: number) {
 }
 
 const fenceStart = /^ {0,3}(`{3,}|~{3,})/
-const quote = /^ *>/
+const quote = /^ {0,3}>/
 
 // A backtick run is literal unless another run of its length can close it
 // in the same paragraph. Scan backwards once rather than searching per run.
