@@ -122,18 +122,34 @@ test('waits 30ms', () => helper())`,
     { cwd, env, encoding: 'utf8' },
   )
   assert.equal(vitest.status, 1, vitest.stdout + vitest.stderr)
+  const full = stripVTControlCharacters(`${vitest.stdout}\n${vitest.stderr}`)
+  const replay = (log: string) => {
+    commit(
+      'lint.js',
+      `console.log(${JSON.stringify(log)}); process.exitCode = 1`,
+    )
+    return report(1)
+  }
+  const original = replay(full)
+  assert.match(original.observed, /^FAIL /)
+  assert.equal(compare(original, passing), 'regression')
+  const changed = replay(
+    full.replace(/❯ helper .*\.test\.ts:\d+:\d+/, (frame) => `${frame}9`),
+  )
+  assert.equal(compare(changed, original), 'inconclusive')
+  assert.equal(
+    compare(replay(`${full}\n❯ second suite/api.test.ts:1:27`), passing),
+    'inconclusive',
+  )
+  assert.equal(compare(replay(`${full}\n`), original), 'pre_existing')
   // Exercise the fallback for logs without a FAIL heading using real reporter lines.
-  const output = stripVTControlCharacters(`${vitest.stdout}\n${vitest.stderr}`)
+  const output = full
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => /^(❯ |× |Error: )/.test(line))
     .join('\n')
   assert.match(output, /❯ helper first suite[\\/]api.test.ts:\d+:\d+/)
-  commit(
-    'lint.js',
-    `console.log(${JSON.stringify(output)}); process.exitCode = 1`,
-  )
-  const named = report(1)
+  const named = replay(output)
   assert.ok(
     readFileSync(join(cwd, named.evidence), 'utf8').includes(
       '❯ helper first suite',
@@ -143,18 +159,10 @@ test('waits 30ms', () => helper())`,
   commit('helper first suite/api.test.ts', 'another file')
   const ambiguous = report(1)
   const dotted = output.replace('❯ helper ', '❯ Api.helper ')
-  commit(
-    'lint.js',
-    `console.log(${JSON.stringify(dotted)}); process.exitCode = 1`,
-  )
-  const method = report(1)
+  const method = replay(dotted)
   if (process.platform !== 'win32') {
     const backslash = dotted.replaceAll('first suite/', 'first suite\\')
-    commit(
-      'lint.js',
-      `console.log(${JSON.stringify(backslash)}); process.exitCode = 1`,
-    )
-    assert.equal(compare(report(1), passing), 'inconclusive')
+    assert.equal(compare(replay(backslash), passing), 'inconclusive')
     commit(
       'lint.js',
       `console.log(${JSON.stringify(dotted)}); process.exitCode = 1`,
@@ -164,11 +172,7 @@ test('waits 30ms', () => helper())`,
   assert.equal(compare(report(1), passing), 'inconclusive')
   const escaped =
     '❯ first suite/../first suite/api.test.ts (1 test | 1 failed) 10ms\n× saves 7ms\nError: first\n❯ first suite/api.test.ts:12:5'
-  commit(
-    'lint.js',
-    `console.log(${JSON.stringify(escaped)}); process.exitCode = 1`,
-  )
-  assert.equal(compare(report(1), passing), 'inconclusive')
+  assert.equal(compare(replay(escaped), passing), 'inconclusive')
   git('reset', '--hard', passing.revision)
   assert.equal(compare(named, passing), 'regression')
   assert.equal(compare(method, passing), 'regression')

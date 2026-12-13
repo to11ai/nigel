@@ -182,20 +182,26 @@ function diagnosis(task: Task, log: string) {
           ))
   // Why: a test name can itself end in milliseconds. Require the reporter's summary.
   const progress = paired ?? titles[0]
-  const vitest = progress?.startsWith('× ')
+  const heading = progress?.startsWith('FAIL ')
+  const vitest = heading || progress?.startsWith('× ')
   // Why: the display location may contain only the suffix after a space.
   const summary = vitest
     ? detail.match(
         /^❯ (?:\|[^|]+\| )?(.+\.test\.ts) \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m,
       )
     : null
+  const source = heading
+    ? progress?.match(/^FAIL +(?:\|[^|]+\| )?(.+?\.test\.ts)(?: > |$)/)?.[1]
+    : summary?.[1]
   const vitestFile =
-    summary?.[1] && !summary[1].split(/[\\/]/).includes('..')
-      ? location(task.directory, summary[1])
+    source && !source.split(/[\\/]/).includes('..')
+      ? location(task.directory, source)
       : undefined
   const references = new Set<string>()
   const oneVitestFile =
     vitestFile !== undefined &&
+    (!summary?.[1] ||
+      summary[1].replaceAll('\\', '/') === source?.replaceAll('\\', '/')) &&
     lines.every((line) => {
       if (line === summary?.[0] || !/^(?:❯ |test at ).*\.test\./.test(line))
         return true
@@ -208,7 +214,7 @@ function diagnosis(task: Task, log: string) {
       const suffix = path.match(
         /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)* (.+)$/,
       )?.[1]
-      if (!frame?.[2] || !suffix || suffix !== summary?.[1]) return false
+      if (!frame?.[2] || !suffix || suffix !== source) return false
       return (
         fileState(task.directory, suffix) === 'file' &&
         fileState(task.directory, path) === 'absent'
@@ -216,6 +222,7 @@ function diagnosis(task: Task, log: string) {
     })
   // Keep every possible display location alongside the complete frame coordinates.
   if (oneVitestFile) {
+    if (named) references.add(location(task.directory, named))
     for (const match of files)
       references.add(location(task.directory, match[1] ?? ''))
   }
@@ -223,12 +230,12 @@ function diagnosis(task: Task, log: string) {
     vitestFile,
     vitestLocations: oneVitestFile ? [...references].sort() : undefined,
     timedTitleLength:
-      oneVitestFile || (nodeSummary && liveName !== paired)
+      (oneVitestFile && !heading) || (nodeSummary && liveName !== paired)
         ? progress?.length
         : undefined,
     untimedNodeTitle: nodeSummary && liveName === paired,
     specific:
-      (named !== undefined || (vitest ? oneVitestFile : files.length === 1)) &&
+      (vitest ? oneVitestFile : files.length === 1) &&
       uniqueTitle &&
       errors.length === 1 &&
       /:\s*\S/.test(errors[0] ?? ''),

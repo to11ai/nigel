@@ -41,10 +41,10 @@ function text(value: unknown): value is string {
 }
 
 function observation(row: CheckReport) {
-  if (row.rule !== row.failedTasks[0] || !/^[×✖] /.test(row.observed))
+  if (row.rule !== row.failedTasks[0] || !/^(?:[×✖]|FAIL) /.test(row.observed))
     return row.observed
   if (
-    row.observed.startsWith('× ') &&
+    !row.observed.startsWith('✖ ') &&
     (!('vitestLocations' in row) ||
       !Array.isArray(row.vitestLocations) ||
       !row.vitestLocations.every(text) ||
@@ -52,6 +52,7 @@ function observation(row: CheckReport) {
       !text(row.vitestFile))
   )
     return null
+  if (row.observed.startsWith('FAIL ')) return row.observed
   if (
     'untimedNodeTitle' in row &&
     row.untimedNodeTitle === true &&
