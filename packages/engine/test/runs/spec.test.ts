@@ -544,6 +544,67 @@ describe('a definition that passes its check', () => {
 
 describe('run.spec', () => {
   it.effect(
+    'qualifies the same agent across projects and snapshot versions in one queue',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const files = withProcess(yield* fixtureFiles, chain)
+          const queue = Effect.fnUntraced(function* (
+            name: string,
+            marker: string,
+          ) {
+            const { project, version } = yield* applyFiles({
+              ...named(files, name),
+              'agents/planner.md': `---\nharness: { type: fake }\nenvironment: docker-node\ncapabilities: { shell: false }\n---\nPlan ${marker}.`,
+            })
+            const { id } = yield* createTask(newTask(project))
+            const proof = {
+              project,
+              version,
+              agent: 'planner',
+              runner: 'one',
+              versions: ['1'],
+              qualification: marker.repeat(32),
+              harness: 'fake',
+              environment: 'docker-node',
+              provider: 'docker',
+              placement: 'inside',
+              prevented: [],
+              services: [],
+              baseline: { files: 'none', shell: false, web: 'none' },
+              demonstrated: [],
+            } as const
+            return { id, proof }
+          })
+          const tasks = [
+            yield* queue('alpha', 'a'),
+            yield* queue('alpha', 'b'),
+            yield* queue('beta', 'c'),
+          ]
+          const workingTools = tasks.map(({ proof }) => proof)
+          const runner = {
+            runner: 'one',
+            providers: ['docker'],
+            harnesses: { fake: ['1'] },
+          }
+          assert.isUndefined(
+            yield* claimRun(runner, {
+              workingTools: [...workingTools, ...workingTools],
+            }),
+          )
+          for (const _task of tasks)
+            assert.isDefined(yield* claimRun(runner, { workingTools }))
+          for (const { id, proof } of tasks) {
+            const [spec] = yield* eventsOfType(id, 'run.spec')
+            assert.deepNestedInclude(spec?.payload, {
+              'policy.qualification': proof.qualification,
+            })
+          }
+        }),
+      ),
+  )
+
+  it.effect(
     'requires fresh proof for every restriction even after a qualified apply',
     () =>
       withStore(() =>
@@ -575,6 +636,7 @@ describe('run.spec', () => {
           const { id } = yield* createTask(newTask(project))
           const proof = {
             ...evidence,
+            agent: 'planner',
             project,
             version,
             runner: 'one',
@@ -595,12 +657,12 @@ describe('run.spec', () => {
           ]) {
             assert.isUndefined(
               yield* claimRun(runner, {
-                workingTools: new Map([['planner', { ...proof, ...stale }]]),
+                workingTools: [{ ...proof, ...stale }],
               }),
             )
           }
           const first = yield* claimRun(runner, {
-            workingTools: new Map([['planner', proof]]),
+            workingTools: [proof],
           })
           assert.strictEqual(first?.attempt, 1)
           const [spec] = yield* eventsOfType(id, 'run.spec')
@@ -634,13 +696,14 @@ describe('run.spec', () => {
       ),
   )
 
-  for (const [policy, request, operations] of [
-    ['', 'baseline', ['shell']],
-    ['capabilities: {}', {}, []],
+  for (const [policy, request, operations, service] of [
+    ['', 'baseline', ['shell'], 'web fetch'],
+    ['capabilities: {}', {}, [], 'shell'],
     [
       'capabilities: { files: read }',
       { files: 'read' },
       ['file read', 'file listing', 'file search'],
+      'web fetch',
     ],
   ] as const) {
     it.effect(
@@ -666,6 +729,7 @@ describe('run.spec', () => {
               const proof = {
                 project,
                 version,
+                agent: 'planner',
                 runner,
                 placement,
                 qualification,
@@ -685,13 +749,13 @@ describe('run.spec', () => {
                     : [
                         {
                           name: 'private tool content',
-                          operations: ['web fetch'] as const,
+                          operations: [service] as const,
                         },
                       ],
               } as const
               return claimRun(
                 { runner, providers: ['docker'], harnesses },
-                { workingTools: new Map([['planner', proof]]) },
+                { workingTools: [proof] },
               )
             }
             const one = 'a'.repeat(32)
@@ -741,8 +805,19 @@ describe('run.spec', () => {
                 ...common,
                 qualification: two,
                 placement: 'split',
-                enforced: ['file write'],
-                serviceRoutes: ['web fetch'],
+                enforced: service === 'shell' ? [] : ['file write'],
+                serviceRoutes:
+                  service === 'shell'
+                    ? [
+                        'file read',
+                        'file listing',
+                        'file search',
+                        'file write',
+                        'shell',
+                        'web search',
+                        'web fetch',
+                      ]
+                    : ['web fetch'],
               },
             })
           }),

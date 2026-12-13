@@ -45,9 +45,19 @@ export type AttemptPolicy = typeof AttemptPolicy.Type
 export interface QualifiedTools extends ToolEvidence {
   readonly project: string
   readonly version: number
+  readonly agent: string
   readonly runner: string
   readonly versions: readonly string[]
   readonly qualification: string
+}
+
+export function qualificationKey({
+  project,
+  version,
+  agent,
+  runner,
+}: Pick<QualifiedTools, 'project' | 'version' | 'agent' | 'runner'>) {
+  return JSON.stringify([project, version, agent, runner])
 }
 
 export interface ToolEvidence {
@@ -87,6 +97,10 @@ export interface Enforcement {
   }>
 }
 
+function serviceAllows(operations: readonly Operation[], operation: Operation) {
+  return operations.includes(operation) || operations.includes('shell')
+}
+
 function checkEnforcement(
   proof: ToolEvidence,
   operations: readonly Operation[],
@@ -101,10 +115,7 @@ function checkEnforcement(
     const routes = []
     if (!blocked && shellAvailable) routes.push('shell')
     for (const service of proof.services) {
-      if (
-        service.operations.includes(operation) ||
-        service.operations.includes('shell')
-      )
+      if (serviceAllows(service.operations, operation))
         routes.push(`service ${quoted(service.name)}`)
     }
     if (blocked && routes.length === 0) {
@@ -161,7 +172,7 @@ export function policyFor(
     placement: proof.placement,
     enforced: report.enforced,
     serviceRoutes: allOperations.filter((op) =>
-      proof.services.some((service) => service.operations.includes(op)),
+      proof.services.some((service) => serviceAllows(service.operations, op)),
     ),
   }
   return Schema.is(AttemptPolicy)(policy) ? policy : undefined

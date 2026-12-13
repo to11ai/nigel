@@ -4,7 +4,10 @@
 
 import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect'
 import type { RunSpec } from '../definition/run-spec.ts'
-import type { QualifiedTools } from '../definition/working-tools.ts'
+import {
+  type QualifiedTools,
+  qualificationKey,
+} from '../definition/working-tools.ts'
 import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
@@ -57,8 +60,8 @@ interface Recovery {
 
 /** Controller settings, never part of a runner's request. */
 export interface ClaimOptions {
-  /** Qualification by agent for this runner and definition. */
-  readonly workingTools?: ReadonlyMap<string, QualifiedTools>
+  /** Qualifications across the queued projects and definition versions. */
+  readonly workingTools?: readonly QualifiedTools[]
   readonly recover?: (
     assignment: Assignment,
   ) => Effect.Effect<
@@ -157,6 +160,9 @@ export const claimRun = runnerInput(
         }
       }
       const subAgents = new Set(claim.subAgents)
+      const workingTools =
+        options.workingTools &&
+        Map.groupBy(options.workingTools, qualificationKey)
       const admission = yield* Admission
       const admit = yield* admission.select
       if (!admit) return undefined
@@ -207,7 +213,7 @@ export const claimRun = runnerInput(
                   runner: claim.runner,
                   harnesses: claim.harnesses,
                   subAgents,
-                  workingTools: options.workingTools,
+                  workingTools,
                 },
                 options.prompt,
                 reads,

@@ -24,6 +24,7 @@ import {
   type AttemptPolicy,
   policyFor,
   type QualifiedTools,
+  qualificationKey,
 } from '../definition/working-tools.ts'
 import type { ContentReference } from '../store/content.ts'
 import { defaults } from '../store/defaults.ts'
@@ -129,7 +130,9 @@ export const buildSpec = Effect.fnUntraced(function* (
     readonly runner: string
     readonly harnesses: Readonly<Record<string, ReadonlyArray<string>>>
     readonly subAgents: ReadonlySet<string>
-    readonly workingTools: ReadonlyMap<string, QualifiedTools> | undefined
+    readonly workingTools:
+      | ReadonlyMap<string, readonly QualifiedTools[]>
+      | undefined
   },
   limits: PromptLimits = promptLimits,
   reads?: ReadonlyArray<string>,
@@ -206,12 +209,19 @@ export const buildSpec = Effect.fnUntraced(function* (
       : undefined
     let policy: AttemptPolicy | undefined
     if (workingTools) {
-      const proof = workingTools.get(stage.agent)
+      const proofs = workingTools.get(
+        qualificationKey({
+          project: task.project,
+          version: task.definitionVersion,
+          agent: stage.agent,
+          runner,
+        }),
+      )
+      // Conflicting qualifications cannot be settled by the order of the list.
+      if (proofs?.length !== 1) return undefined
+      const [proof] = proofs
       if (
         !proof ||
-        proof.project !== task.project ||
-        proof.version !== task.definitionVersion ||
-        proof.runner !== runner ||
         proof.harness !== agent.harness.type ||
         proof.model !== agent.harness.model ||
         proof.environment !== agent.environment ||
