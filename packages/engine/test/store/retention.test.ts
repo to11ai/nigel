@@ -3,6 +3,7 @@ import { Cause, DateTime, Deferred, Effect, Exit, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import { sha256 } from '../../src/store/hash.ts'
@@ -46,13 +47,13 @@ const withRetention = (files: DefinitionFiles, stream: string | undefined) => ({
 const withDatabase = <A, E>(
   test: (
     database: TestDatabaseService,
-  ) => Effect.Effect<A, E, Database | TransactionClock>,
+  ) => Effect.Effect<A, E, Database | TransactionClock | Admission>,
 ) =>
   Effect.gen(function* () {
     const database = yield* testDatabase
     return yield* test(database).pipe(
       Effect.provideService(Database, database.app),
-      Effect.provide(testTransactionClock),
+      Effect.provide([testTransactionClock, Admission.layer]),
     )
   })
 

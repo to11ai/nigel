@@ -2,6 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { DateTime, Effect } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { walkTask } from '../../src/engine/walk.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { Database } from '../../src/store/database.ts'
 import { newId } from '../../src/store/ids.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
@@ -138,7 +139,7 @@ describe('an upgrade', () => {
       })
       yield* test.pipe(
         Effect.provideService(Database, database.app),
-        Effect.provide([testTransactionClock, testPeople]),
+        Effect.provide([testTransactionClock, testPeople, Admission.layer]),
       )
     }),
   )
@@ -212,7 +213,7 @@ describe('an upgrade to the table of gates', () => {
         })
         yield* test.pipe(
           Effect.provideService(Database, database.app),
-          Effect.provide(testTransactionClock),
+          Effect.provide([testTransactionClock, Admission.layer]),
         )
       }),
   )

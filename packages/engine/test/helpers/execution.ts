@@ -1,10 +1,13 @@
-import { Clock, Effect } from 'effect'
+import { Clock, Deferred, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
+import { fileActions } from '../../src/engine/background.ts'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
 import type { HarnessAdapter } from '../../src/harness/types.ts'
 import { inProcess, RunnerApi, type RunnerForm } from '../../src/runner/api.ts'
+import { type BlobStore, Blobs } from '../../src/runner/blobs.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
+import { FileActions } from '../../src/runner/publication.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { Secrets } from '../../src/runner/secrets.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
@@ -12,11 +15,27 @@ import { memoryTranscripts, Transcripts } from '../../src/runner/transcripts.ts'
 import type { Batch } from '../../src/runs/append.ts'
 import type { Heartbeat, SteeringMessage } from '../../src/runs/heartbeat.ts'
 import {
+  type Command,
   type CommandAnswer,
   fakeSandboxProvider,
 } from '../../src/sandbox/fake.ts'
 import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
+import { memoryBlobs } from './blobs.ts'
+import { withProcess } from './engine.ts'
+import { applyFiles, fixtureFiles } from './snapshots.ts'
+
+export const applyTimedProcess = Effect.fnUntraced(function* (
+  budget: string,
+  process: string,
+) {
+  const files = yield* fixtureFiles
+  files['agents/planner.md'] = (files['agents/planner.md'] ?? '').replace(
+    '45m',
+    budget,
+  )
+  return yield* applyFiles(withProcess(files, process))
+})
 
 export const runWithFakes = Effect.fnUntraced(function* (
   steps:
@@ -52,12 +71,14 @@ export const runWithFakes = Effect.fnUntraced(function* (
     provider?: (fake: SandboxProvider) => SandboxProvider
     sandboxCleanup?: Effect.Effect<void>
     connected?: Effect.Effect<void>
+    server?: ToolServer['Service']
     replyAfter?: Effect.Effect<void>
     places?: number
     overrides?: Partial<RunnerForm>
+    blobs?: BlobStore
     transcripts?: Transcripts['Service']
     cleanup?: Effect.Effect<void>
-    answer?: (command: string) => CommandAnswer
+    answer?: (command: string, request: Command) => CommandAnswer
     secrets?: ReadonlyArray<readonly [string, string]>
   } = {},
 ) {
@@ -73,17 +94,23 @@ export const runWithFakes = Effect.fnUntraced(function* (
     name: 'docker',
     ...(warmPeriod !== undefined && { warmPeriod }),
     ...(options.sandboxCleanup && { cleanup: options.sandboxCleanup }),
-    answer: ({ command }) => answer?.(command[2] ?? '') ?? {},
+    answer: (request) => answer?.(request.command[2] ?? '', request) ?? {},
   })
   const form = { ...(yield* inProcess), ...overrides }
   const batches: (Batch & { at: number; sent: number })[] = []
-  const beats: (Heartbeat & { at: number; steering: SteeringMessage[] })[] = []
-  yield* startRunner(
+  const beats: (Heartbeat & {
+    at: number
+    steering: SteeringMessage[]
+    settled: Effect.Effect<void>
+  })[] = []
+  const { stop } = yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
     places,
   ).pipe(
     Effect.provideService(Secrets, Secrets.fromList(secrets)),
+    Effect.provideService(Blobs, options.blobs ?? memoryBlobs()),
+    Effect.provideService(FileActions, yield* fileActions),
     Effect.provideService(Transcripts, transcripts),
     Effect.provideService(
       RunnerApi,
@@ -104,12 +131,16 @@ export const runWithFakes = Effect.fnUntraced(function* (
         heartbeat: (beat) =>
           Effect.gen(function* () {
             const steering: SteeringMessage[] = []
+            const settled = Deferred.makeUnsafe<void>()
             beats.push({
               ...beat,
               at: yield* Clock.currentTimeMillis,
               steering,
+              settled: Deferred.await(settled),
             })
-            const replies = yield* form.heartbeat(beat)
+            const replies = yield* form
+              .heartbeat(beat)
+              .pipe(Effect.ensuring(Deferred.succeed(settled, undefined)))
             for (const reply of replies)
               if (reply.alive) steering.push(...reply.steering)
             return replies
@@ -160,10 +191,11 @@ export const runWithFakes = Effect.fnUntraced(function* (
                 connected,
               })),
           }
-        : ToolServer.inProcess,
+        : (options.server ?? ToolServer.inProcess),
     ),
   )
   return {
+    stop,
     sessions: adapter.record,
     sandboxes: provider.record,
     batches,
@@ -174,6 +206,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
 export const untilTask = Effect.fnUntraced(function* (
   task: string,
   reached: (state: FoldedTask) => boolean,
+  clock: 'advance' | 'hold' = 'advance',
 ) {
   const db = yield* Database
   for (let step = 0; step < 200; step++) {
@@ -181,7 +214,7 @@ export const untilTask = Effect.fnUntraced(function* (
     if (reached(state)) return state
     // The database works in real time while the test clock stands still.
     yield* TestClock.withLive(Effect.sleep(5))
-    yield* TestClock.adjust(100)
+    if (clock === 'advance') yield* TestClock.adjust(100)
   }
   return yield* Effect.die(
     new Error(`Task ${task} did not reach the expected state`),

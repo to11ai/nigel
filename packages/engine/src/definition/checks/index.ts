@@ -6,6 +6,7 @@ import { expressions } from './expressions.ts'
 import { files } from './files.ts'
 import { names } from './names.ts'
 import { notActedOn } from './not-acted-on.ts'
+import { producers } from './producers.ts'
 import { reads } from './reads.ts'
 import { references } from './references.ts'
 import { required } from './required.ts'
@@ -28,6 +29,7 @@ export const crossChecks: ReadonlyArray<CrossCheck> = [
   names,
   types,
   reads,
+  producers,
   required,
   canBeNull,
   decides,

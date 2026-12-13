@@ -16,6 +16,38 @@ The repository and its issues are public. An issue holds no secret, no token and
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
+## Ticket readiness
+
+`pnpm ready` reads open issues in the current repository through `gh`. `pnpm ready --json` prints the same report as one array. **Ready means available for consideration.** The command never approves, claims or starts work. It reads no comments and makes no model calls. Issue-body markers are optional hints for this report. Check the issue and discussion for decisions or stack requirements the report may have missed.
+
+- An issue with children or a `Parent spec` line is blocked even before the split or after every child closes. An assignee or an open PR linked to close a ticket counts as a claim. GitHub ignores closing keywords on a non-default base, so the report also recognizes affirmative declarations such as `This PR fixes #123`, `Closes #123, resolves #124` and `Closes https://github.com/acme/api/issues/123` for local issues. It looks at the start of a sentence, line or list item and does not interpret arbitrary prose. This is evidence of work in progress only. It does not close the issue.
+- The report looks for `ready-for-agent` as the only [triage label](triage-labels.md) on the ticket and every ancestor. A missing open ancestor or missing or conflicting triage gives `unknown`, `wontfix` blocks work and other triage needs a human. A `Decision:` or `- [ ] Decision:` line or a heading `Decisions to settle`, `Open decisions` or `Outstanding decisions` anywhere in that chain gives `human`. A checked box does not trigger the marker. No label or prose proves approval.
+- Open native blockers on the ticket or any ancestor block work. The default branch is the base unless the ticket declares `Stack base: #123` on its own line. That one blocker must have exactly one open PR claim with a live branch in this repository. Otherwise the base is unknown. The prerequisite still merges first.
+- When only `Part of #123`, `Blocked by: #123` or a reference at the start of a line or list item under `## Parent` or `## Blocked by` records a relationship, the report cannot verify it. It returns `unknown` instead of recommending the ticket or its apparent parent.
+
+`pnpm ready --replay < pages.json` reads an array of recorded GraphQL responses instead of contacting GitHub. A cycle, repeated page, incomplete response (including more than 100 open PRs in the repository or 100 labels, blockers or closing PRs per issue) or failed query exits 1 with `unknown` and no candidates. Individual unknown tickets remain in a complete report, which exits 0.
+
+## Merge eligibility
+
+`pnpm eligibility 123` reads PR #123 in the current repository with one `gh api graphql` query. Add `--json` for the revision, verdict, linked reasons and separate merge authority. `pnpm eligibility 123 --replay < response.json` reads one recorded query response instead. Neither mode writes to GitHub or calls a model.
+
+The report checks the default branch, the head and base against the proposed merge's parents, the merge commit and tree, required checks on the head, native blockers of closing issues, review requests, change requests and unresolved threads. Pending checks and incomplete review history give `unknown` unless GitHub independently reports a blocker, such as a failed check or a current request for changes. An incomplete query, including a connection truncated at 100 entries, cannot establish eligibility. Both `blocked` and `unknown` exit 1.
+
+A green head does not identify the [integration result that ran](../integration-strategies.md). The report retains earlier failures of the same required job in its check suite even when the rollup shows a successful retry. A skipped or neutral required check does not prove success. GitHub's `BLOCKED` while a check is pending does not by itself prove a failure. The query checks native dependencies on closing issues and their parents. Deeper ancestry gives `unknown`.
+
+The report counts open invitations separately from required reviews. A change request blocks unless the same reviewer later approves the current head and the caller verifies withdrawal. The author type and ID must both match: a bot can withdraw only its own objection. A reply or thread resolution does not suffice. For a dismissed review the command checks the original state in the dismissal history and requires a fresh approval after dismissal. Missing history gives `unknown`. The command does not interpret prose.
+
+`pnpm eligibility 123 --evidence result.json --trusted-sha256 <digest>` can report `eligible` (exit 0) only against live GitHub state. **The caller must independently verify the source and freshness of the evidence** and supply its lowercase SHA-256 from a trusted channel outside the change. Hashing an untrusted file yourself proves nothing about its origin. The digest checks the exact bytes. Neither a file nor a replay can declare itself trusted. Run the command from a trusted checkout and refresh the evidence before acting.
+
+The caller supplies one compact UTF-8 JSON object (`JSON.stringify` without indentation, to reject duplicate keys). Include exactly the `revision` object from `--json` for the result actually verified: PR URL including repository and number, `updatedAt`, target `branch`, `base`, `head`, proposed `merge` and `tree`. Include four other fields, each `passed`, `failed` or `unknown`:
+
+- `checks`: the required checks passed on the exact integration result and `pnpm check` passed on the head.
+- `dependencies`: the caller verified the full set of prerequisites, including any outside GitHub.
+- `reviews`: all required reviews apply, every finding is settled and each person who objected lifted their own objection.
+- `confirmations`: every applicable human decision is confirmed, or the caller verified none applies.
+
+Only four passes can supplement a clean observation. They cannot remove any GitHub blocker. Eligibility grants no permission. Read and triage access rule out merging. Write access alone leaves the caller's authority `unknown` under the [merge rules](../../AGENTS.md#commits-and-pull-requests).
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_

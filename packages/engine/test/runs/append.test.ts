@@ -2,14 +2,16 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
-import { claimed, passing, report, submit } from '../helpers/runner.ts'
+import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // The events of a thread from a position on, with who wrote them.
@@ -727,24 +729,202 @@ describe('a batch of a runner', () => {
   )
 
   it.effect(
-    'a lost lease carries the usage, and the next claim sets it back',
+    'replays a lost helper separately from the same number on retry',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const db = yield* Database
+          const { project } = yield* applyProcess(chain)
+          const { id } = yield* createTask(newTask(project))
+          const qualified = claim({ subAgents: ['claude-code'] })
+          const first = yield* qualified
+          assert.isDefined(first)
+          const { run } = first
+          const start = {
+            type: 'sub_agent.started',
+            payload: {
+              execution: 1,
+              parent: null,
+              name: 'private name',
+              model: 'private model',
+            },
+          }
+          const finish = {
+            type: 'sub_agent.finished',
+            payload: { execution: 1, duration_ms: 734 },
+          }
+          yield* append(first, 'one', [start])
+          const started = (yield* readThread(db, id)).find(
+            (e) => e.type === start.type,
+          )
+          assert.isDefined(started)
+          assert.strictEqual(
+            (yield* foldTask(db, id)).subAgents[0]?.status,
+            'running',
+          )
+          yield* passing('70 seconds')
+          const second = yield* qualified
+          assert.isDefined(second)
+          const stale = yield* Effect.flip(append(first, 'late', [finish]))
+          assert.strictEqual(stale._tag, 'AttemptRefusedError')
+          yield* append(second, 'two', [start, finish])
+          yield* removePayload(id, started.cursor, 'Private.', alice)
+          const events = yield* readThread(db, id)
+          assert.deepStrictEqual(
+            events
+              .filter((e) => e.type.startsWith('sub_agent.'))
+              .map((e) => e.type),
+            [start.type, start.type, finish.type],
+          )
+          const retry = events.find(
+            (e) => e.type === start.type && e.attempt === 2,
+          )
+          assert.isDefined(retry)
+          assert.deepStrictEqual((yield* foldTask(db, id)).subAgents, [
+            {
+              run,
+              attempt: 1,
+              execution: 1,
+              parent: null,
+              startedAt: started.at,
+              status: 'unconfirmed',
+            },
+            {
+              run,
+              attempt: 2,
+              ...start.payload,
+              startedAt: retry.at,
+              status: 'finished',
+              durationMs: 734,
+            },
+          ])
+        }),
+      ),
+  )
+
+  it.effect(
+    'replays both attempts after loss, counting each session cost once',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const plan = yield* claimedPlan
           const usage = {
             tokens: [{ model: 'opus', kind: 'input', count: 5 }],
+            cost: { usd: 0.75, source: 'harness' as const },
           }
-          yield* append(plan, 'k1', [{ type: 'usage', payload: usage }])
+          yield* append(plan, 'k1', [
+            { type: 'usage', payload: usage },
+            { type: 'usage', payload: { cost: usage.cost } },
+          ])
           const from = yield* countOf(plan.task)
           yield* passing('70 seconds')
           const [expired] = yield* writtenFrom(plan.task, from)
           assert.strictEqual(expired?.type, 'run.lease_expired')
           assert.deepInclude(expired?.payload, { usage })
-          yield* claimed
+          assert.deepStrictEqual(yield* usageOf(plan.run), usage)
+          const next = yield* claimed
           assert.deepStrictEqual(yield* usageOf(plan.run), { tokens: [] })
+          const second = {
+            tokens: [
+              { model: 'opus', kind: 'input', count: 12 },
+              { model: 'opus', kind: 'cache_read', count: 9 },
+              { model: 'haiku', kind: 'input', count: 3 },
+            ],
+            cost: { usd: 0.25, source: 'harness' as const },
+          }
+          yield* append(next, 'k2', [{ type: 'usage', payload: second }])
+          yield* report(next, { state: 'failed', reason: 'setup_failed' })
+          assert.deepStrictEqual(yield* usageOf(plan.run), second)
+          const folded = yield* foldTask(yield* Database, plan.task)
+          assert.deepStrictEqual(folded.usage, {
+            attempts: [
+              {
+                run: plan.run,
+                attempt: 1,
+                source: 'harness',
+                coverage: 'partial',
+                usage,
+              },
+              {
+                run: plan.run,
+                attempt: 2,
+                source: 'harness',
+                coverage: 'complete',
+                usage: second,
+              },
+            ],
+            tokens: [
+              { model: 'opus', kind: 'input', count: 17 },
+              { model: 'opus', kind: 'cache_read', count: 9 },
+              { model: 'haiku', kind: 'input', count: 3 },
+            ],
+            usd: 1,
+          })
         }),
       ),
+  )
+
+  it.effect(
+    'keeps a total beyond the safe integer range exact across attempts',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const first = yield* claimedPlan
+          const tokens = (count: number) => [
+            { model: 'opus', kind: 'input', count },
+          ]
+          yield* append(first, 'one', [
+            {
+              type: 'usage',
+              payload: { tokens: tokens(Number.MAX_SAFE_INTEGER) },
+            },
+          ])
+          yield* passing('70 seconds')
+          const second = yield* claimed
+          yield* append(second, 'two', [
+            { type: 'usage', payload: { tokens: tokens(2) } },
+          ])
+          yield* report(second, { state: 'failed', reason: 'setup_failed' })
+          const folded = yield* foldTask(yield* Database, first.task)
+          assert.strictEqual(folded.usage.tokens[0]?.count, '9007199254740993')
+        }),
+      ),
+  )
+
+  it.effect('distinguishes a missing report from reported zero', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const plan = yield* claimedPlan
+        yield* giveBack({ run: plan.run, attempt: plan.attempt, activeMs: 0 })
+        const db = yield* Database
+        const before = yield* foldTask(db, plan.task)
+        assert.isNull(before.usage.usd)
+        assert.deepInclude(before.usage.attempts[0], {
+          coverage: 'unknown',
+          source: null,
+        })
+        const next = yield* claimed
+        yield* append(next, 'zero', [
+          {
+            type: 'usage',
+            payload: {
+              tokens: [{ model: 'opus', kind: 'input', count: 0 }],
+              cost: { usd: 0, source: 'harness' },
+            },
+          },
+        ])
+        yield* report(next, { state: 'failed', reason: 'could_not_run' })
+        const after = yield* foldTask(db, plan.task)
+        assert.strictEqual(after.usage.usd, 0)
+        assert.deepStrictEqual(after.usage.tokens, [
+          { model: 'opus', kind: 'input', count: 0 },
+        ])
+        assert.deepInclude(after.usage.attempts[1], {
+          coverage: 'complete',
+          source: 'harness',
+        })
+      }),
+    ),
   )
 
   it.effect.each([
@@ -871,6 +1051,9 @@ describe('a batch of a runner', () => {
           )
           assert.deepInclude(ended?.payload, { state: 'cancelled' })
           assert.notProperty(ended?.payload, 'usage')
+          const folded = yield* foldTask(yield* Database, plan.task)
+          assert.lengthOf(folded.usage.attempts, 1)
+          assert.deepStrictEqual(folded.usage.tokens, usage.tokens)
         }),
       ),
   )

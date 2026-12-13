@@ -1,0 +1,13 @@
+type: object
+additionalProperties: false
+required: [findings]
+properties:
+  findings:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [severity, detail]
+      properties:
+        severity: { type: string, enum: [critical, high, medium, low] }
+        detail: { type: string, maxLength: 1000, pattern: '\S' }

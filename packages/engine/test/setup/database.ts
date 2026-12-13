@@ -10,13 +10,14 @@ import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import type { TestProject } from 'vitest/node'
+import { freePort } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
+import { migrate, readMigrations } from '../../src/store/migrate.ts'
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -27,6 +28,7 @@ declare module 'vitest' {
     databaseOwnerAddress: string
     /** Logs in as `nigel_app` to the same database. */
     databaseAppAddress: string
+    databaseTemplate: 'nigel_migrated' | null
   }
 }
 
@@ -36,6 +38,12 @@ export async function setup(project: TestProject): Promise<void> {
   // Why `||` and not `??`: an empty value starts the embedded server, and
   // does not turn the driver to the server that the machine has by default.
   let ownerAddress = process.env.NIGEL_TEST_DATABASE_URL || undefined
+  // Why only for a single run on our own server: a watch may see new
+  // migrations, and the contributor's server outlives the run.
+  const template =
+    ownerAddress === undefined && !project.config.watch
+      ? 'nigel_migrated'
+      : null
   if (ownerAddress === undefined) {
     server = await startServer()
     ownerAddress = server.address
@@ -61,6 +69,16 @@ export async function setup(project: TestProject): Promise<void> {
       yield* owner.query(
         `${role.length === 1 ? 'alter' : 'create'} role nigel_app login password '${appPassword}'`,
       )
+      if (template) {
+        yield* owner.query(`create database ${template}`)
+        const address = new URL(ownerAddress)
+        address.pathname = `/${template}`
+        yield* readMigrations.pipe(
+          Effect.flatMap(migrate),
+          Effect.provide(Database.layer(address.href)),
+        )
+        yield* owner.query(`alter database ${template} allow_connections false`)
+      }
     }).pipe(Effect.scoped),
   )
   const appAddress = new URL(ownerAddress)
@@ -68,6 +86,7 @@ export async function setup(project: TestProject): Promise<void> {
   appAddress.password = appPassword
   project.provide('databaseOwnerAddress', ownerAddress)
   project.provide('databaseAppAddress', appAddress.href)
+  project.provide('databaseTemplate', template)
 }
 
 export async function teardown(): Promise<void> {
@@ -329,21 +348,4 @@ function isRunning(pid: number): boolean {
     // EPERM: the process runs and belongs to another user.
     return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.once('error', reject)
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address()
-      probe.close(() => {
-        if (address !== null && typeof address === 'object') {
-          resolve(address.port)
-        } else {
-          reject(new Error('the probe for a free port got no address'))
-        }
-      })
-    })
-  })
 }

@@ -11,6 +11,7 @@ import {
   Stream,
 } from 'effect'
 import type { AttemptRefusedError } from '../runs/errors.ts'
+import { writeOutput } from '../sandbox/fake.ts'
 import type {
   HarnessAdapter,
   HarnessEvent,
@@ -46,16 +47,18 @@ export type Step =
       readonly repeat?: boolean
     }
   | { readonly type: 'wait'; readonly duration: Duration.Input }
-  | { readonly type: 'hang' | 'stuck' }
+  | { readonly type: 'hang'; readonly background?: ReadonlyArray<string> }
+  | { readonly type: 'stuck' }
   | (Extract<HarnessEvent, { type: 'permission' }> & {
       readonly allow: ReadonlyArray<Step>
       readonly deny: ReadonlyArray<Step>
     })
   | { readonly type: 'fail'; readonly text: string }
-  | Extract<HarnessEvent, { type: 'usage' | 'notice' }>
+  | Extract<HarnessEvent, { type: 'usage' | 'notice' | 'sub_agent' }>
   | { readonly type: 'compact'; readonly summary?: string }
   | ({ readonly type: 'stop' } & Omit<TurnEnd, 'type' | 'background'>)
   | { readonly type: 'say'; readonly text: string }
+  | { readonly type: 'write'; readonly path: string; readonly text: string }
   | { readonly type: 'call'; readonly name: string; readonly args: unknown }
   | (Omit<Extract<HarnessEvent, { type: 'tool_call' }>, 'status'> & {
       readonly startOnly?: boolean
@@ -83,6 +86,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
     readonly injectMidTurn?: boolean
+    readonly interrupt?: boolean
     readonly subAgents?: boolean
     readonly delivery?: (
       key: string,
@@ -206,6 +210,8 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       let turn = 0
       let broken: Effect.Effect<never, HarnessError> | undefined
       let stuck = false
+      let survivors: ReadonlyArray<string> = []
+      let requestNumber = 0
       let permission:
         | { id: string; reply: Deferred.Deferred<'allow' | 'deny'> }
         | undefined
@@ -251,14 +257,18 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 return end
               }
               case 'hang':
+                survivors = step.background ?? []
+                return yield* Effect.never
               case 'stuck':
-                stuck = step.type === 'stuck'
+                stuck = true
                 return yield* Effect.never
               case 'permission': {
                 const { allow, deny, ...request } = step
                 const reply = yield* Deferred.make<'allow' | 'deny'>()
-                permission = { id: request.id, reply }
-                emit(request)
+                // A script can repeat a tool id after an interrupt.
+                const id = `${++requestNumber}:${request.id}`
+                permission = { id, reply }
+                emit({ ...request, id })
                 const decision = yield* Deferred.await(reply)
                 permission = undefined
                 steps.push(
@@ -273,6 +283,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                   detail: step.text,
                   background: [],
                 }
+              case 'sub_agent':
+                if (spec.delegation) emit(step)
+                break
               case 'notice':
               case 'usage':
                 emit(step)
@@ -284,6 +297,18 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 return { ...step, type: 'turn_end', background: [] }
               case 'say':
                 emit({ type: 'message', text: step.text })
+                break
+              case 'write':
+                yield* writeOutput(spec.sandbox, step.path, step.text).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new HarnessError({
+                        reason: 'protocol',
+                        message: cause.message,
+                        cause,
+                      }),
+                  ),
+                )
                 break
               case 'call':
                 // A call must not overtake events still in the adapter queue.
@@ -325,8 +350,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 type: 'turn_end',
                 reason: 'cancelled',
                 delivered: keys.length,
-                background: [],
+                background: survivors,
               })
+              survivors = []
             }
           }),
         ),
@@ -442,7 +468,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       capabilities: {
         resume: false,
         injectMidTurn: options.injectMidTurn ?? false,
-        interrupt: true,
+        interrupt: options.interrupt ?? true,
         permissionRequests: true,
         usage: true,
         isolatedSettings: true,

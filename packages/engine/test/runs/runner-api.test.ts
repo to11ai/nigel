@@ -293,9 +293,9 @@ describe('the fence of an attempt', () => {
         Effect.gen(function* () {
           const { project } = yield* applyProcess(chain)
           for (const change of [
-            (task: string) => move(task, 'plan'),
             (task: string) =>
               cancelTask({ task, writer: 'person', actor: alice }),
+            (task: string) => move(task, 'plan'),
           ]) {
             const { id } = yield* createTask(newTask(project))
             const attempt = yield* claimed
@@ -309,6 +309,7 @@ describe('the fence of an attempt', () => {
               why: 'ended',
             })
             assert.strictEqual(yield* countOf(id), before)
+            yield* confirmOver({ ...attempt, activeMs: 0 })
           }
         }),
       ),
@@ -835,6 +836,9 @@ describe('the fold of a run', () => {
           holder: 'runner-1',
           usage: { tokens: [] },
         })
+        const other = yield* createTask(newTask(project))
+        const next = yield* claimed
+        assert.strictEqual(next.task, other.id)
         yield* move(id, 'plan')
         // The runner still holds an attempt that a change ended.
         assert.deepInclude((yield* foldTask(database, id)).runs[attempt.run], {
@@ -842,9 +846,7 @@ describe('the fold of a run', () => {
           holder: 'runner-1',
           over: false,
         })
-        const other = yield* createTask(newTask(project))
-        const next = yield* claimed
-        assert.strictEqual(next.task, other.id)
+        assert.isUndefined(yield* claim())
         yield* report(next, { state: 'failed', reason: 'setup_failed' })
         assert.deepInclude(
           (yield* foldTask(database, other.id)).runs[next.run],

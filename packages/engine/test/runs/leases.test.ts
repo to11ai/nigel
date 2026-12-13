@@ -11,7 +11,14 @@ import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { applyProcess, chain, eventsOf, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
+import {
+  claim,
+  claimed,
+  passing,
+  report,
+  submit,
+  verifyStopped,
+} from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 // Two actions that start a task each: `lint` may run twice, `deploy` not.
@@ -140,24 +147,13 @@ describe('a heartbeat', () => {
             createTask(newTask(project)),
             () => claimed,
           )
-          const ended = yield* claimNew
           const old = yield* claimNew
-          const unwanted = yield* claimNew
-          const kept = yield* claimNew
-          // The lease of `old` runs out, the others are renewed on the way,
-          // and the run of `old` is claimed again.
-          for (let beat = 0; beat < 5; beat += 1) {
-            yield* passing('15 seconds')
-            yield* heartbeat({
-              attempts: [ended, unwanted, kept].map(({ run, attempt }) => ({
-                run,
-                attempt,
-                activeMs: 1000,
-              })),
-            })
-          }
+          yield* passing('1 minute')
           const again = yield* claimed
           assert.deepInclude(again, { run: old.run, attempt: 2 })
+          const ended = yield* claimNew
+          const unwanted = yield* claimNew
+          const kept = yield* claimNew
           yield* moveTask({
             task: ended.task,
             stage: 'plan',
@@ -574,6 +570,7 @@ describe('a late check of the leases', () => {
             state: 'queued',
             graces: 0,
           })
+          yield* verifyStopped(early)
           const late = yield* claimed
           assert.strictEqual(late.run, early.run)
           yield* passing('50 seconds')
@@ -737,8 +734,9 @@ describe('a runner that is gone', () => {
       Effect.gen(function* () {
         const { project } = yield* applyProcess(chain)
         const { id } = yield* createTask(newTask(project))
-        yield* claimed
+        const first = yield* claimed
         yield* runnerGone('runner-1')
+        yield* verifyStopped(first)
         const { run } = yield* claimed
         yield* runnerGone('runner-1')
         assert.deepInclude(yield* rowOf(run), {

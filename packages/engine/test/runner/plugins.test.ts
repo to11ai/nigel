@@ -4,9 +4,12 @@ import { TestClock } from 'effect/testing'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type { HarnessAdapter } from '../../src/harness/types.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
+import type { Dispatch } from '../../src/runs/admission.ts'
 import type { Claim } from '../../src/runs/claim.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import type { Process } from '../../src/sandbox/types.ts'
+
+const launch: Dispatch = (_, start) => start()
 
 it.effect(
   'looks up plug-ins and names only advertised versions in a claim',
@@ -104,7 +107,9 @@ it.effect(
     Effect.gen(function* () {
       const scope = yield* Scope.make()
       const fake = yield* provider(Effect.sleep(14_999))
-      const sandbox = yield* Scope.provide(scope)(fake.create({ id: 'one' }))
+      const sandbox = yield* Scope.provide(scope)(
+        fake.create(launch, { id: 'one' }),
+      )
       yield* closeAfter(scope, 14_999)
       assert.isTrue(yield* sandbox.cleanedUp)
       assert.deepStrictEqual(yield* sandbox.ended, { reason: 'destroyed' })
@@ -117,7 +122,9 @@ it.effect(
     Effect.gen(function* () {
       const scope = yield* Scope.make()
       const fake = yield* provider(Effect.never)
-      const sandbox = yield* Scope.provide(scope)(fake.create({ id: 'one' }))
+      const sandbox = yield* Scope.provide(scope)(
+        fake.create(launch, { id: 'one' }),
+      )
       const a = yield* sandbox.spawn(['a'], { env: {} })
       const b = yield* sandbox.spawn(['b'], { env: {} })
       const ends = yield* Effect.forkChild(
@@ -137,7 +144,7 @@ it.effect(
   'gives up on a session after 15 seconds and ends only its processes',
   () =>
     Effect.gen(function* () {
-      const sandbox = yield* (yield* provider(Effect.void)).create({
+      const sandbox = yield* (yield* provider(Effect.void)).create(launch, {
         id: 'one',
       })
       const other = yield* sandbox.spawn(['other'], { env: {} })
@@ -162,7 +169,7 @@ it.effect(
       const adapter = yield* adapters.get('fake')
       const scope = yield* Scope.make()
       const session = yield* Scope.provide(scope)(
-        adapter.start({
+        adapter.start(launch, {
           sandbox,
           instructions: '',
           delegation: false,
@@ -221,7 +228,9 @@ for (const separate of [false, true]) {
         ])
         const scope = yield* Scope.make()
         const slow = yield* providers.get('slow')
-        const sandbox = yield* Scope.provide(scope)(slow.create({ id: 'one' }))
+        const sandbox = yield* Scope.provide(scope)(
+          slow.create(launch, { id: 'one' }),
+        )
         const spawnScope = separate ? yield* Scope.make() : scope
         yield* Scope.provide(spawnScope)(sandbox.spawn(['slow'], { env: {} }))
         const closing = yield* Effect.forkChild(
@@ -284,7 +293,9 @@ it.effect(
       ])
       const scope = yield* Scope.make()
       const slow = yield* providers.get('slow')
-      const sandbox = yield* Scope.provide(scope)(slow.create({ id: 'one' }))
+      const sandbox = yield* Scope.provide(scope)(
+        slow.create(launch, { id: 'one' }),
+      )
       const spawning = yield* Effect.forkChild(
         sandbox.spawn(['slow'], { env: {} }),
       )
