@@ -1,9 +1,14 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import {
+  closeSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -215,20 +220,41 @@ async function verify(base: string, head: string) {
   let integration = head
   if (ancestor === base) tree = git('rev-parse', `${head}^{tree}`)
   else {
-    const merge = spawnSync('git', ['merge-tree', '--write-tree', base, head], {
-      cwd: root,
-      env,
-      encoding: 'utf8',
-    })
-    if (merge.status === 1) {
-      detail = merge.stdout.trim()
-      return 'conflict'
-    }
-    if (merge.status !== 0)
-      throw (
-        merge.error ?? Error(merge.stderr || 'Cannot compute integration tree')
+    // Conflict lists can exceed the child process buffer. Keep the full list on disk.
+    mkdirSync('.turbo', { recursive: true })
+    const path = `.turbo/merge-${randomUUID()}.log`
+    const fd = openSync(path, 'wx+', 0o600)
+    try {
+      const merge = spawnSync(
+        'git',
+        ['merge-tree', '--write-tree', base, head],
+        { cwd: root, env, encoding: 'utf8', stdio: ['ignore', fd, 'pipe'] },
       )
-    tree = merge.stdout.trim()
+      if (merge.status === 1) {
+        evidence = path
+        const tail = Buffer.alloc(16384)
+        const length = readSync(
+          fd,
+          tail,
+          0,
+          tail.length,
+          Math.max(0, fstatSync(fd).size - tail.length),
+        )
+        detail = stripVTControlCharacters(tail.toString('utf8', 0, length))
+          .trimEnd()
+          .slice(-4096)
+        return 'conflict'
+      }
+      if (merge.status !== 0)
+        throw (
+          merge.error ??
+          Error(merge.stderr || 'Cannot compute integration tree')
+        )
+      tree = readFileSync(path, 'utf8').trim()
+    } finally {
+      closeSync(fd)
+      if (!evidence) rmSync(path)
+    }
     integration = git(
       '-c',
       'user.name=nigel',
@@ -247,7 +273,14 @@ async function verify(base: string, head: string) {
   const revisions = { head, ...(integration !== head && { integration }), base }
   for (const [role, id] of Object.entries(revisions)) {
     const status = await check(role, id)
-    if (status === 'infrastructure_error' || status === 'inconclusive')
+    if (status === 'inconclusive') return status
+    if (
+      status === 'infrastructure_error' &&
+      (role !== 'base' ||
+        !reports.base?.failedTasks.length ||
+        reports.head?.status !== 'passed' ||
+        (reports.integration && reports.integration.status !== 'passed'))
+    )
       return status
   }
   if (
@@ -265,6 +298,7 @@ async function verify(base: string, head: string) {
 let classification: string
 let retryable = false
 let detail: string | undefined
+let evidence: string | undefined
 try {
   classification = await verify(base, head)
 } catch (error) {
@@ -286,6 +320,7 @@ const result = {
   tree,
   reports,
   detail,
+  evidence,
   retryable,
   selection,
 }
@@ -295,6 +330,7 @@ else {
     `${classification}\nBase: ${base}\nHead: ${head}\nIntegration tree: ${tree ?? 'unavailable'}`,
   )
   if (detail) console.log(detail)
+  if (evidence) console.log(`Evidence: ${evidence}`)
   if (retryable) console.log('Safe to retry')
   for (const [role, row] of Object.entries(reports))
     console.log(

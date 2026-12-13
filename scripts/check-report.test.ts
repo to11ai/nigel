@@ -181,6 +181,40 @@ test('a failure only in combination differs from a Git conflict', (t) => {
   assert.match(JSON.parse(conflict.stdout).detail, /flag/)
 })
 
+test('a large Git conflict keeps the full diagnostics and a bounded tail', (t) => {
+  const { cwd, git, revision, check } = proposal(t)
+  const side = (value: string) => {
+    for (let i = 0; i < 2000; i++)
+      writeFileSync(join(cwd, `${'a'.repeat(160)}-${i}`), value)
+    git('add', '.')
+    git('commit', '-qm', value)
+    return git('rev-parse', 'HEAD')
+  }
+  const base = side('one')
+  git('checkout', '-q', '--detach', revision)
+  const result = check(base, side('two'), '--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'conflict')
+  assert.ok(row.detail.length <= 4096)
+  assert.match(row.detail, /CONFLICT/)
+  const log = readFileSync(join(cwd, row.evidence), 'utf8')
+  assert.ok(log.length > 1024 * 1024)
+  assert.ok(log.trimEnd().endsWith(row.detail))
+})
+
+test('a passing change can restore an unavailable base command', (t) => {
+  const { commit, check } = proposal(t)
+  const base = commit('lint.js', 'process.exit(127)')
+  const head = commit('lint.js', `console.log('restored')`)
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 0, result.stdout)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'passed')
+  assert.equal(row.reports.base.status, 'infrastructure_error')
+  assert.deepEqual(row.reports.base.tasks, row.reports.head.tasks)
+})
+
 test('only an explicitly optional selection can be inapplicable', (t) => {
   const { revision, commit, check } = proposal(t)
   const head = commit('other', 'change')
