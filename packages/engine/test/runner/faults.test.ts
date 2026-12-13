@@ -794,18 +794,30 @@ for (const first of ['startup', 'readiness'])
     withStore(() =>
       Effect.gen(function* () {
         const { ended } = yield* queued
+        const starting = yield* Deferred.make<void>()
+        const resume = yield* Deferred.make<void>()
+        const wait = (operation: string) =>
+          Effect.andThen(
+            Deferred.await(resume),
+            Effect.sleep(operation === first ? 300 : 800),
+          )
         yield* runWithFakes([{ type: 'stop', reason: 'quota' }], {
           adapter: (fake) => ({
             ...fake,
             engineTools: 'http',
             start: (spec) =>
-              Effect.andThen(
-                Effect.sleep(first === 'startup' ? 300 : 800),
-                fake.start(spec),
-              ),
+              Effect.gen(function* () {
+                yield* Deferred.succeed(starting, undefined)
+                yield* wait('startup')
+                return yield* fake.start(spec)
+              }),
           }),
-          connected: Effect.sleep(first === 'readiness' ? 300 : 800),
+          connected: wait('readiness'),
         })
+        yield* Deferred.await(starting)
+        // A wall clock correction changes neither elapsed interval.
+        yield* TestClock.adjust(-100)
+        yield* Deferred.succeed(resume, undefined)
         yield* ended('quota')
         const metrics = yield* Metric.snapshot
         assert.lengthOf(metrics, 2)

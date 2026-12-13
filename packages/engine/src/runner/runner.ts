@@ -741,14 +741,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const start = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const tools = yield* restore(open)
-          began = time.currentTimeNanosUnsafe()
+          began = time.monotonicTimeNanosUnsafe()
           // Discovery can finish while the adapter is still starting.
           const discovery =
             adapter.engineTools === 'http'
               ? yield* Effect.forkChild(
                   restore(
                     Effect.map(tools.connected, () => {
-                      connected = time.currentTimeNanosUnsafe()
+                      connected = time.monotonicTimeNanosUnsafe()
                     }),
                   ),
                   { startImmediately: true },
@@ -770,7 +770,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             ),
           )
-          started = time.currentTimeNanosUnsafe()
+          started = time.monotonicTimeNanosUnsafe()
           const raw = Stream.interruptWhen(
             session.raw,
             Deferred.await(abandonedSession),
@@ -825,7 +825,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Effect.onExit((exit) =>
             Effect.gen(function* () {
               if (began === undefined) return
-              const end = time.currentTimeNanosUnsafe()
+              const end = time.monotonicTimeNanosUnsafe()
               const missing =
                 Option.getOrUndefined(Exit.findErrorOption(exit))?._tag ===
                 'TimeoutError'
