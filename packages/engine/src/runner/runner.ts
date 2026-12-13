@@ -7,7 +7,6 @@ import {
   Exit,
   Fiber,
   Latch,
-  Metric,
   MutableList,
   Option,
   Predicate,
@@ -53,6 +52,7 @@ import {
   subAgentEvent,
   toolArguments,
 } from './step.ts'
+import { recordDuration, turnTimings } from './timings.ts'
 import { listedTools, markedTask, ToolServer } from './tools.ts'
 import { Transcripts } from './transcripts.ts'
 
@@ -77,21 +77,6 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
 
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
-
-function recordDuration(
-  operation: 'startup' | 'readiness',
-  outcome: 'success' | 'timeout' | 'incomplete',
-  nanos: bigint,
-) {
-  const duration = Metric.histogram('nigel.runner.duration_ms', {
-    attributes: { operation, outcome },
-    boundaries: [10, 100, 1000, 5000, 10000, 30000, 60000, startMs],
-  })
-  return Metric.update(duration, Number(nanos) / 1e6).pipe(
-    Effect.provideService(Metric.CurrentMetricAttributes, {}),
-    Effect.ignoreCause,
-  )
-}
 
 const resumesWork = (event: HarnessEvent) =>
   event.type !== 'sub_agent' &&
@@ -882,11 +867,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             if (pending.length >= defaults.runner.batchEvents) yield* flush
           }),
         )
-      const send = (text: string) =>
-        Effect.map(session.send(text, `${key}:message:${++sends}`), (way) => {
-          if (way !== 'not_delivered') prompted = true
-          return way
-        })
+      const timings = turnTimings(time)
+      const interruptSession = Effect.suspend(() => {
+        timings.interrupt()
+        return Effect.andThen(session.interrupt(), Effect.never)
+      })
+      const send = (text: string) => {
+        timings.send(expected)
+        return Effect.map(
+          session.send(text, `${key}:message:${++sends}`),
+          (way) => {
+            if (way !== 'not_delivered') prompted = true
+            return way
+          },
+        )
+      }
       const prompt = spec.prompt + skillsSection(paths)
       const promptEnded = yield* Deferred.make<void>()
       let expected = 0
@@ -931,6 +926,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       const remind = Effect.fnUntraced(function* (number: number) {
+        timings.send(number)
         const message = resultReminder(spec.result)
         const id = `${key}:message:${++sends}`
         // A comment must not overtake a queued reminder. Interrupt the
@@ -1013,10 +1009,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         redirecting.openUnsafe()
         if (idle) yield* Deferred.await(redirected)
         else
-          yield* Effect.raceFirst(
-            Deferred.await(redirected),
-            Effect.andThen(session.interrupt(), Effect.never),
-          )
+          yield* Effect.raceFirst(Deferred.await(redirected), interruptSession)
         redirecting.closeUnsafe()
         redirected = undefined
         return true
@@ -1329,6 +1322,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             // An idle harness may have stopped listening for a tool reply.
             // Keep the end available to a concurrent interrupt or redirect.
             idleDuringDrain = stoppedForRedirect && delivered >= expected
+            yield* timings.finish('success', delivered)
             while (
               !clock.drained.isOpen() &&
               !interrupting() &&
@@ -1375,6 +1369,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           } else if (resumesWork(event)) {
             lastIdle = undefined
             foreground.openUnsafe()
+            if (event.type === 'message' && event.text.length) timings.output()
           }
           if (
             event.type === 'turn_end' &&
@@ -1659,7 +1654,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (working && adapter.capabilities.interrupt) {
           // Keep the event reader running. Its turn end wins the race even
           // when the adapter has not acknowledged the interrupt yet.
-          yield* Effect.andThen(session.interrupt(), Effect.never).pipe(
+          yield* interruptSession.pipe(
             Effect.timeoutOption(defaults.runner.interruptMs),
           )
           forced = true
@@ -1682,7 +1677,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         ),
         watch,
         interrupt,
-      ])
+      ]).pipe(
+        Effect.onExit((exit) => {
+          if (
+            Exit.isSuccess(exit) &&
+            exit.value.state === 'failed' &&
+            exit.value.reason === 'harness_silent'
+          )
+            return timings.finish('timeout')
+          const forcedClose =
+            forced ||
+            (interrupting() && !adapter.capabilities.interrupt) ||
+            (Exit.isSuccess(exit) && exit.value.state === 'redirectFailed')
+          return timings.finish(forcedClose ? 'forced' : 'incomplete')
+        }),
+      )
     })
     // Subscribe before spawning. Give an already signalled loss priority over
     // the command exit or harness fault it caused.

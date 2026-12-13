@@ -1,6 +1,6 @@
 import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Queue, Stream } from 'effect'
+import { Deferred, Effect, Metric, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -363,6 +363,14 @@ for (const source of ['interrupt', 'stream'] as const)
               assert.strictEqual(task.runs[run]?.state, 'failed')
             }
             assert.deepInclude(sessions[0], { interrupts: 1, ended: true })
+            const metrics = yield* Metric.snapshot
+            for (const operation of ['turn', 'interrupt']) {
+              const sample = metrics.find(
+                (m) => m.attributes?.operation === operation,
+              )
+              assert.strictEqual(sample?.attributes?.outcome, 'incomplete')
+              assert.deepInclude(sample?.state, { count: 1 })
+            }
             const events = yield* eventsOf(id)
             assert.notInclude(
               events.map((e) => e.type),
@@ -372,7 +380,7 @@ for (const source of ['interrupt', 'stream'] as const)
               type: 'harness.notice',
               payload: { text: 'Harness: Connection closed.' },
             })
-          }),
+          }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
         ),
     )
 
@@ -412,11 +420,20 @@ it.effect(
           () => !!sessions[0]?.ended,
         )
         assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
+        const metrics = yield* Metric.snapshot
+        const interrupt = metrics.find(
+          (m) => m.attributes?.operation === 'interrupt',
+        )
+        assert.strictEqual(interrupt?.attributes?.outcome, 'success')
+        assert.deepInclude(interrupt?.state, { count: 1, sum: 1000 })
+        assert.isFalse(
+          metrics.some((m) => m.attributes?.outcome === 'interrupted'),
+        )
         assert.notInclude(
           (yield* eventsOf(id)).map((e) => e.type),
           'harness.notice',
         )
-      }),
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )
 
@@ -977,6 +994,60 @@ it.effect(
     ),
 )
 
+it.effect(
+  'waiting for idle and cleanup costs the same with diagnostics off',
+  () =>
+    Effect.gen(function* () {
+      const run = withStore(() =>
+        Effect.gen(function* () {
+          const { id } = yield* plan()
+          const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+            harness: { cleanup: Effect.sleep(800) },
+            sandboxCleanup: Effect.sleep(300),
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.tap(session.events, (event) =>
+                    event.type === 'turn_end' ? Effect.sleep(400) : Effect.void,
+                  ),
+                })),
+            }),
+          })
+          yield* waitFor('first prompt', () => !!sessions[0]?.messages.length)
+          yield* TestClock.adjust(6500)
+          const task = yield* untilTask(
+            id,
+            (t) => t.reason === 'run_failed:budget_time',
+            'hold',
+          )
+          return task.activeMs
+        }),
+      )
+      const off: Metric.MetricRegistry = new Map()
+      off.set = () => off
+      const baseline = yield* Effect.scoped(run).pipe(
+        Effect.provideService(Metric.MetricRegistry, off),
+      )
+      assert.strictEqual(off.size, 0)
+      assert.strictEqual(baseline, 6500)
+      assert.strictEqual(yield* Effect.scoped(run), baseline)
+      const metrics = yield* Metric.snapshot
+      for (const [operation, sum] of [
+        ['interrupt', 400],
+        ['session_cleanup', 800],
+        ['sandbox_cleanup', 300],
+      ] as const) {
+        const sample = metrics.find(
+          (m) => m.attributes?.operation === operation,
+        )
+        assert.strictEqual(sample?.attributes?.outcome, 'success', operation)
+        assert.deepInclude(sample?.state, { count: 1, sum })
+      }
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+)
+
 for (const mode of ['hang', 'stuck', 'unsupported'] as const)
   it.effect(`the time limit stops a turn: ${mode}`, () =>
     withStore(() =>
@@ -1017,6 +1088,28 @@ for (const mode of ['hang', 'stuck', 'unsupported'] as const)
         assert.strictEqual(task.runs[run]?.state, 'failed')
         const expected = mode === 'stuck' ? 20_000 : 5000
         assert.closeTo(task.activeMs, expected, 500)
+        const metrics = yield* Metric.snapshot
+        const turn = metrics.find((m) => m.attributes?.operation === 'turn')
+        assert.strictEqual(
+          turn?.attributes?.outcome,
+          mode === 'hang' ? 'interrupted' : 'forced',
+        )
+        assert.deepInclude(turn?.state, { count: 1, sum: expected - 1100 })
+        const interrupts = metrics.filter(
+          (m) => m.attributes?.operation === 'interrupt',
+        )
+        if (mode === 'unsupported') assert.isEmpty(interrupts)
+        else {
+          assert.lengthOf(interrupts, 1)
+          assert.strictEqual(
+            interrupts[0]?.attributes?.outcome,
+            mode === 'hang' ? 'success' : 'timeout',
+          )
+          assert.deepInclude(interrupts[0]?.state, {
+            count: 1,
+            sum: mode === 'hang' ? 0 : 15000,
+          })
+        }
         assert.strictEqual(
           sessions[0]?.interrupts,
           mode === 'unsupported' ? 0 : 1,
@@ -1028,6 +1121,6 @@ for (const mode of ['hang', 'stuck', 'unsupported'] as const)
         assert.lengthOf(notices, mode === 'stuck' ? 1 : 0)
         if (mode === 'stuck')
           assert.match(JSON.stringify(notices), /interrupt.*process/)
-      }),
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
   )

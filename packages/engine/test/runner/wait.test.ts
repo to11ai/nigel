@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Clock, Deferred, Effect, Queue, Stream } from 'effect'
+import { Clock, Deferred, Effect, Metric, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -1869,7 +1869,14 @@ it.effect(
         assert.lengthOf(sessions[0]?.messages ?? [], 3)
         assert.include(sessions[0]?.messages[2], '8080.')
         assert.notInclude(sessions[0]?.messages[2], 'Once.')
-      }),
+        // The comment started a separate turn before the reader saw the first idle.
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.lengthOf(turns, 1)
+        assert.strictEqual(turns[0]?.attributes?.outcome, 'success')
+        assert.deepInclude(turns[0]?.state, { count: 3 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )
 
