@@ -3700,9 +3700,8 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, answer } = yield* asking()
-        const api = yield* inProcess
-        // A committed tool call can be visible before its reply reaches the runner.
-        const replies = new Set<string>()
+        // Observe replies at the harness, after the runner has handled them.
+        const received = new Set<string>()
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -3717,20 +3716,28 @@ it.effect(
                   { type: 'wait', duration: 1500 },
                 ],
           {
-            overrides: {
-              callTool: (input) =>
-                Effect.map(api.callTool(input), (reply) => {
-                  replies.add(input.tool)
-                  return reply
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                fake.start({
+                  ...spec,
+                  tools: {
+                    ...spec.tools,
+                    call: (name, args) =>
+                      Effect.map(spec.tools.call(name, args), (reply) => {
+                        received.add(name)
+                        return reply
+                      }),
+                  },
                 }),
-            },
+            }),
           },
         )
         yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
         yield* TestClock.adjust(1500)
         yield* untilTask(
           id,
-          (t) => replies.has('ask') && t.runs[run]?.state === 'waiting',
+          (t) => received.has('ask') && t.runs[run]?.state === 'waiting',
           'hold',
         )
         yield* beats.at(-1)?.settled ?? Effect.void
@@ -3747,7 +3754,7 @@ it.effect(
         yield* TestClock.adjust(1000)
         yield* untilTask(
           id,
-          (t) => replies.has('submit_result') && t.runs[run]?.result != null,
+          (t) => received.has('submit_result') && t.runs[run]?.result != null,
           'hold',
         )
         yield* TestClock.adjust(1500)
