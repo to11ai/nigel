@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { startPostgres } from '../../src/local/postgres.ts'
@@ -73,3 +74,35 @@ it('a failed initialization restores the process umask', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('stop returns after a crash even when the stale pid names a live process', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
+  try {
+    const pg = await startPostgres(dir)
+    const file = join(dir, 'pg', 'postmaster.pid')
+    const text = await readFile(file, 'utf8')
+    const pid = Number(text.split('\n')[0])
+    process.kill(pid, 'SIGKILL')
+    await expect
+      .poll(() => {
+        try {
+          process.kill(pid, 0)
+          return false
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === 'ESRCH'
+        }
+      })
+      .toBe(true)
+    // Model pid reuse without waiting for the OS to cycle through its ids.
+    await writeFile(file, text.replace(/^\d+/u, String(process.pid)))
+    assert.equal(
+      await Promise.race([
+        pg.stop().then(() => 'stopped'),
+        wait(1000, 'hung', { ref: false }),
+      ]),
+      'stopped',
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 20000)

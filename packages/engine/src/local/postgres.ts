@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
@@ -37,6 +37,17 @@ const credentials = Schema.Struct({
 // the process umask. Two overlapping starts could restore it out of order.
 const init = Semaphore.makeUnsafe(1)
 
+// The pinned library waits for an exit event even if the child has exited.
+// It exposes no liveness check. Use its child handle, never a reusable pid,
+// also when the library's own signal handler calls stop.
+class LocalPostgres extends EmbeddedPostgres {
+  override async stop() {
+    const child = Reflect.get(this, 'process')
+    if (child && (child.exitCode !== null || child.signalCode !== null)) return
+    await super.stop()
+  }
+}
+
 /** The caller owns the data folder and stops the server before removing it. */
 export async function startPostgres(dataDir: string) {
   if (process.getuid?.() === 0)
@@ -64,7 +75,7 @@ export async function startPostgres(dataDir: string) {
     JSON.parse(await readFile(file, 'utf8')),
   )
   const port = await freePort()
-  const pg = new EmbeddedPostgres({
+  const pg = new LocalPostgres({
     databaseDir,
     port,
     ...owner,
@@ -98,22 +109,7 @@ export async function startPostgres(dataDir: string) {
   const url = ({ user, password }: typeof owner | typeof app) =>
     `postgres://${user}:${password}@${host}:${port}/${name}`
   const ownerUrl = url(owner)
-  const stop = async () => {
-    // The library waits for an exit event even if the server already exited.
-    // A killed server can leave its pid file behind.
-    try {
-      const pid = readFileSync(
-        join(databaseDir, 'postmaster.pid'),
-        'utf8',
-      ).split('\n')[0]
-      process.kill(Number(pid), 0)
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ESRCH') return
-      throw error
-    }
-    await pg.stop()
-  }
+  const stop = () => pg.stop()
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
