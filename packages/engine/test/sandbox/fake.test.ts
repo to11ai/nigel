@@ -110,6 +110,7 @@ it.effect(
     Effect.gen(function* () {
       const provider = yield* fakeSandboxProvider({ name: 'fake' })
       const box = yield* provider.create({ id: 'one' })
+      const files = provider.record[0]?.files
       const data = bytes('€')
       yield* box.writeFile('src/nested/file', data)
       data.fill(0)
@@ -120,10 +121,9 @@ it.effect(
       const read = yield* box.readFile(absolute, 3)
       assert.deepStrictEqual(read, bytes('€'))
       read.fill(0)
-      assert.deepStrictEqual(
-        provider.record[0]?.files.get(absolute),
-        bytes('€'),
-      )
+      assert.strictEqual(files?.size, 1)
+      assert.deepStrictEqual(files?.get(absolute), bytes('€'))
+      assert.deepStrictEqual(Array.from(files ?? []), [[absolute, bytes('€')]])
       for (const folder of [box.home, box.config, box.temp]) {
         yield* box.writeFile(`${folder}/file`, bytes('ok'))
         assert.deepStrictEqual(

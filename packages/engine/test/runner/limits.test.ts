@@ -5,6 +5,7 @@ import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import type { Step } from '../../src/harness/fake.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
@@ -51,6 +52,110 @@ const submit = (plan: string) =>
     name: 'submit_result',
     args: { result: { plan } },
   }) as const
+
+it.effect('a failed redirect checks the remaining budget after cleanup', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run, end } = yield* plan()
+      const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        harness: { interrupt: false },
+        cleanup: Effect.sleep(5000),
+      })
+      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* redirectTask({
+        task: id,
+        writer: 'person',
+        actor: alice,
+        text: 'Change direction.',
+      })
+      const task = yield* end
+      assert.strictEqual(task.reason, 'run_failed:budget_time')
+      assert.strictEqual(task.runs[run]?.giveBacks, 0)
+      assert.notMatch(JSON.stringify(yield* eventsOf(id)), /starts again/)
+    }),
+  ),
+)
+
+it.effect.each(['receipt', 'interrupt'])(
+  'a redirect with a pending comment checks the budget after cleanup: missing %s',
+  (missing) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, end } = yield* plan('20s')
+        const reply = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          [{ type: missing === 'receipt' ? 'hang' : 'stuck' }],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { reply } : {},
+            },
+            cleanup: Effect.sleep(5000),
+          },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* commentTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Pending.',
+        })
+        yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Change direction.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        if (missing === 'interrupt') yield* Deferred.succeed(reply, undefined)
+        yield* TestClock.adjust(21000)
+        const task = yield* end
+        assert.strictEqual(task.reason, 'run_failed:budget_time')
+        assert.strictEqual(task.runs[run]?.giveBacks, 0)
+        const notices = JSON.stringify(
+          (yield* eventsOf(id)).filter((e) => e.type === 'harness.notice'),
+        )
+        assert.match(
+          notices,
+          missing === 'receipt'
+            ? /pending comment/
+            : /did not end after the interrupt/,
+        )
+        assert.notMatch(notices, /starts again/)
+      }),
+    ),
+)
+
+it.effect('a limit during a stuck redirect prevents a give-back', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, run, end } = yield* plan()
+      const { sessions } = yield* runWithFakes([
+        submit('old'),
+        { type: 'stuck' },
+      ])
+      yield* untilTask(id, (t) => !!t.runs[run]?.result)
+      yield* redirectTask({
+        task: id,
+        writer: 'person',
+        actor: alice,
+        text: 'Change direction.',
+      })
+      yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+      yield* TestClock.adjust(16_000)
+      const task = yield* end
+      assert.strictEqual(task.reason, 'run_failed:budget_time')
+      assert.strictEqual(task.runs[run]?.giveBacks, 0)
+      const notices = (yield* eventsOf(id)).filter(
+        (e) => e.type === 'harness.notice',
+      )
+      assert.match(JSON.stringify(notices), /did not end after the interrupt/)
+      assert.notMatch(JSON.stringify(notices), /starts again/)
+    }),
+  ),
+)
 
 it.effect(
   'the budget spans both turns but excludes the wait for an answer',
@@ -200,6 +305,37 @@ for (const source of ['interrupt', 'stream'] as const)
           }),
         ),
     )
+
+it.effect(
+  'a repeated idle report can settle a budget interrupt during a queued send',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const { sessions } = yield* runWithFakes(
+          [
+            { type: 'idle', background: ['build'], after: 6000 },
+            { type: 'idle', background: ['build'] },
+          ],
+          { secondSend: Effect.never },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* commentTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Continue.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* TestClock.adjust(15000)
+        assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
+        assert.notInclude(
+          (yield* eventsOf(id)).map((e) => e.type),
+          'harness.notice',
+        )
+      }),
+    ),
+)
 
 it.effect.each(['reminder', 'comment'])(
   'a late %s refusal cannot replace a budget stop',

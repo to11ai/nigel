@@ -176,7 +176,15 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
           ),
         ),
     )
-    const { exists, readFile, writeFile, directory } = localFiles(paths)
+    const {
+      exists,
+      readFile,
+      writeFile,
+      directory,
+      readTaskFile,
+      prepareTaskFiles,
+      writeTaskFile,
+    } = localFiles(paths, active)
     const spawn: Sandbox['spawn'] = (command, { env, cwd }) =>
       active(
         Effect.gen(function* () {
@@ -201,6 +209,9 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
     const sandbox: Sandbox = {
       ...paths,
       spawn,
+      readTaskFile,
+      prepareTaskFiles,
+      writeTaskFile,
       exists: (path) => active(exists(path)),
       readFile: (path, max) => active(readFile(path, max)),
       writeFile: (path, data) => active(writeFile(path, data)),

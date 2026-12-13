@@ -8,7 +8,7 @@ import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
 import type { PromptLimits } from '../engine/prompt.ts'
-import { buildSpec, recordSpec } from '../engine/spec.ts'
+import { type BuiltSpec, buildSpec, recordSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
@@ -160,7 +160,7 @@ export const claimRun = runnerInput(
               options.reads,
             ).pipe(
               Effect.flatMap(
-                Effect.fnUntraced(function* (spec) {
+                Effect.fnUntraced(function* (spec: BuiltSpec | undefined) {
                   if (spec === undefined) return undefined
                   const record = yield* recordSpec(
                     context,
@@ -180,7 +180,18 @@ export const claimRun = runnerInput(
                       actor: engine,
                     })
                   }
-                  yield* needDecision(context, refused.reason, refused.stage)
+                  yield* needDecision(
+                    context,
+                    refused.reason,
+                    refused.stage,
+                    refused.missing === undefined
+                      ? {}
+                      : {
+                          files: [
+                            { fault: 'missing', paths: [refused.missing] },
+                          ],
+                        },
+                  )
                   return undefined
                 }),
               ),
@@ -203,7 +214,19 @@ export const claimRun = runnerInput(
             )
             yield* append({
               type: 'run.started',
-              payload: { runner: claim.runner },
+              payload: {
+                runner: claim.runner,
+                ...(built.spec.catalogue.length === 0
+                  ? {}
+                  : {
+                      handoff: built.spec.catalogue.flatMap(
+                        ({ available, cursor }) => (available ? [cursor] : []),
+                      ),
+                    }),
+                ...(built.omittedFiles?.length
+                  ? { omittedFiles: built.omittedFiles }
+                  : {}),
+              },
               actor: { kind: 'runner', id: claim.runner },
               run: run.id,
               attempt,
