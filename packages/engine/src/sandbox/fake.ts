@@ -51,6 +51,22 @@ export type CommandAnswer = {
 
 const encoder = new TextEncoder()
 
+// A file and a directory cannot occupy the same path. Leave the first
+// write in place so collection reports the conflicting declaration.
+export function writeOutput(
+  sandbox: Pick<Sandbox, 'writeFile'>,
+  path: string,
+  text: string,
+) {
+  return sandbox
+    .writeFile(path, encoder.encode(text))
+    .pipe(
+      Effect.catchTag('SandboxFileError', (error) =>
+        error.reason === 'not_a_file' ? Effect.void : Effect.fail(error),
+      ),
+    )
+}
+
 function output(reads: Output = []) {
   const pieces = typeof reads === 'string' ? [reads] : reads
   return Stream.fromIterable(
@@ -417,7 +433,7 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
         }
         if (answer.end?.kind !== 'not_started') {
           for (const [name, text] of Object.entries(answer.output ?? {}))
-            yield* publicFiles.writeFile(name, encoder.encode(text))
+            yield* writeOutput(publicFiles, name, text)
           const path = request.env.NIGEL_RESULT_FILE
           if (path !== undefined)
             yield* writeResult(

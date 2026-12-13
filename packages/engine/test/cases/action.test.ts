@@ -37,6 +37,59 @@ const example = {
 
 const producer = `${process}            artifacts: [{ file: out/report.txt }]\n`
 
+for (const kind of ['agent', 'action'])
+  it.effect(`conflicting ${kind} outputs reach ordinary file collection`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: write
+  stages:
+    write:
+      ${kind === 'agent' ? 'agent: planner\n      prompt: Write.' : 'run: write\n      environment: docker-node'}
+      artifacts: [{ file: out }, { file: out/report.txt }]
+`)
+        const run = yield* startCase(project, {
+          ...example,
+          stages: { write: [kind === 'agent' ? {} : { exit_code: 0 }] },
+          outputs: {
+            write: [
+              kind === 'agent'
+                ? { out: 'one', 'out/report.txt': 'two' }
+                : { 'out/report.txt': 'two', out: 'one' },
+            ],
+          },
+          expect: {
+            state: 'needs_decision',
+            path: ['write'],
+            stage: 'write',
+            reason: 'file_fault',
+          },
+        })
+        yield* runWithFakes(run.script, {
+          answer: (_, command) => run.answer(command),
+        })
+        yield* untilTask(
+          run.id,
+          (t) => t.state === 'needs_decision' || t.state === 'finished',
+        )
+        const events = yield* eventsOf(run.id)
+        assert.isFalse(events.some((e) => e.type === 'artifact.added'))
+        assert.deepInclude(
+          events.find((e) => e.type === 'task.needs_decision')?.payload,
+          {
+            reason: 'file_fault',
+            files: [
+              {
+                fault: 'not_regular',
+                paths: [kind === 'agent' ? 'out/report.txt' : 'out'],
+              },
+            ],
+          },
+        )
+      }),
+    ),
+  )
+
 it.effect(
   'an empty output map leaves the required file missing for collection',
   () =>
