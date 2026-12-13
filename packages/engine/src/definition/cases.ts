@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect'
+import { Effect, Schema, SchemaIssue } from 'effect'
 import { formErrors } from '../runs/result-form.ts'
 import { isStart, processGraph } from './checks/graph.ts'
 import {
@@ -26,6 +26,8 @@ const CaseFile = Schema.Struct({
     start: Schema.optionalKey(Text),
   }),
   stages: mapOf(Schema.Array(Schema.Record(Text, Schema.Json))),
+  // The definition selects the schema for each answer.
+  gates: mapOf(Schema.Unknown),
   expect: Schema.Struct({
     path: Schema.Array(Text),
     state: Schema.Literals(['finished', 'waiting', 'needs_decision']),
@@ -34,7 +36,25 @@ const CaseFile = Schema.Struct({
   }),
 }).annotate({ place: 'a case' })
 
-export type DefinitionCase = typeof CaseFile.Type & { readonly name: string }
+const actionEntry = Schema.decodeUnknownResult(
+  Schema.Struct({
+    exit_code: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
+    result: Schema.optionalKey(Schema.Record(Text, Schema.Json)),
+  }).annotate({ place: 'an action entry' }),
+  { errors: 'all', onExcessProperty: 'error' },
+)
+
+const answerForms = {
+  approval: Schema.Literals(['approve', 'reject']),
+  signal: Schema.Struct({ payload: Schema.Json }).annotate({
+    place: 'a signal answer',
+  }),
+}
+type Answer = (typeof answerForms)[keyof typeof answerForms]['Type']
+export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates'> & {
+  readonly name: string
+  readonly gates: Readonly<Record<string, readonly Answer[]>>
+}
 
 // Only a complete suite gives the caller cases to run. Keep the files to
 // apply separate from the examples, and check both against the same graph.
@@ -78,11 +98,12 @@ export const checkSuite = Effect.fnUntraced(function* (
       new Map(),
       new Set(yaml.unread.map(pointer)),
     )
-    for (const issue of decoded.issues) {
+    const report = (issue: SchemaIssue.Issue) => {
       for (const problem of problemsOf(file, issue)) {
         problems.push({ ...problem, ...position(file, problem.path) })
       }
     }
+    for (const issue of decoded.issues) report(issue)
     const value = decoded.value as Partly<typeof CaseFile.Type> | undefined
     if (!value) continue
     const fault = (path: string, code: string, message: string) => {
@@ -123,12 +144,12 @@ export const checkSuite = Effect.fnUntraced(function* (
       const path = pointer(['stages', key])
       const stage = stageAt(key, path)
       if (!stage) continue
-      if (stage.kind !== 'agent') {
+      if (stage.kind !== 'agent' && stage.kind !== 'run') {
         if (stage.kind !== undefined)
           fault(
             path,
             'case_kind',
-            `only agent stages take scripted results; ${quoted(key)} is a ${stage.kind} stage`,
+            `only agent and action stages take scripted results; ${quoted(key)} is a ${stage.kind} stage`,
           )
         continue
       }
@@ -144,15 +165,92 @@ export const checkSuite = Effect.fnUntraced(function* (
         )
       }
       const schema = schemas.get(key)
-      for (const [index, entry] of entries.entries()) {
-        if (entry === undefined) continue
-        const [form] = yield* formErrors(entry, 'you push')
-        const mismatch = form ?? (schema && checkValue(schema, entry))
+      const checkResult = Effect.fnUntraced(function* (
+        at: string,
+        result: Readonly<Record<string, Schema.Json>>,
+        exit_code?: number,
+      ) {
+        const ok = exit_code === undefined || exit_code === 0
+        const submitted =
+          exit_code === undefined ? result : { ...result, ok, exit_code }
+        const [form] = yield* formErrors(submitted, 'you push')
+        const mismatch = form ?? (ok && schema && checkValue(schema, result))
         if (mismatch)
           fault(
-            `${path}/${index}${mismatch.path === '/' ? '' : mismatch.path}`,
+            `${at}${mismatch.path === '/' ? '' : mismatch.path}`,
             'case_result',
             mismatch.message,
+          )
+      })
+      for (const [index, entry] of entries.entries()) {
+        if (entry === undefined) continue
+        const at = `${path}/${index}`
+        if (stage.kind !== 'run') {
+          yield* checkResult(at, entry)
+          continue
+        }
+        const action = actionEntry(entry)
+        if (action._tag === 'Failure') {
+          const issue = new SchemaIssue.Pointer(
+            ['stages', key, index],
+            action.failure.issue,
+          )
+          for (const problem of problemsOf(file, issue))
+            problems.push({ ...problem, ...position(file, problem.path) })
+          continue
+        }
+        const { exit_code, result = {} } = action.success
+        if (exit_code === stage.could_not_run)
+          fault(
+            `${at}/exit_code`,
+            'case_result',
+            'this exit code asks the engine to retry the action',
+          )
+        for (const name of ['ok', 'exit_code']) {
+          if (Object.hasOwn(result, name))
+            fault(
+              `${at}/result/${name}`,
+              'case_result',
+              `the runner sets ${name}`,
+            )
+        }
+        yield* checkResult(`${at}/result`, result, exit_code)
+      }
+    }
+    const gates = new Map<string, Answer[]>()
+    for (const [key, script] of Object.entries(value.gates ?? {})) {
+      const path = pointer(['gates', key])
+      const kind = stageAt(key, path)?.kind
+      if (kind === undefined) continue
+      if (kind !== 'approval' && kind !== 'signal') {
+        fault(path, 'case_kind', `${quoted(key)} is not a gate`)
+        continue
+      }
+      const answers: Answer[] = []
+      gates.set(key, answers)
+      const decode = Schema.decodeUnknownResult(answerForms[kind], {
+        errors: 'all',
+        onExcessProperty: 'error',
+        reportInput: true,
+      })
+      const list = Array.isArray(script) ? script : [script]
+      for (const [index, item] of list.entries()) {
+        const at = ['gates', key]
+        if (Array.isArray(script)) at.push(String(index))
+        const result = decode(item)
+        if (result._tag === 'Failure') {
+          report(new SchemaIssue.Pointer(at, result.failure.issue))
+          continue
+        }
+        const answer = result.success
+        answers.push(answer)
+        if (typeof answer === 'string') continue
+        const [form] = yield* formErrors(answer.payload, 'you push')
+        if (form)
+          fault(
+            `${pointer(at)}/payload${form.path === '/' ? '' : form.path}`,
+            'case_answer',
+            form.message,
           )
       }
     }
@@ -193,7 +291,11 @@ export const checkSuite = Effect.fnUntraced(function* (
         )
       }
     }
-    cases.push({ name, ...(decoded.value as typeof CaseFile.Type) })
+    cases.push({
+      name,
+      ...(decoded.value as typeof CaseFile.Type),
+      gates: Object.fromEntries(gates),
+    })
   }
   cases.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   const suite =

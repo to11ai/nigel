@@ -1,10 +1,15 @@
 import { assert, it } from '@effect/vitest'
 import { Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
-import { agentScript, startCase } from '../../src/cases/agent.ts'
+import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
-import { applyProcess, withProcess } from '../helpers/engine.ts'
+import {
+  applyProcess,
+  readOpenGate,
+  succeed,
+  withProcess,
+} from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { withStore } from '../helpers/store.ts'
@@ -35,11 +40,120 @@ const example = {
   name: 'revision',
   task: { title: 'Review the draft', body: '', labels: [] },
   stages: { check: [{ ready: false }, { ready: true }] },
+  gates: {},
   expect: { state: 'finished', path: ['review', 'check', 'check'] },
 } as const
 
+it.effect(
+  'one rejection leaves the revision waiting; a second answer approves it',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: review
+  stages:
+    review:
+      loop:
+        max: 2
+        stages:
+          draft:
+            agent: planner
+            prompt: Draft a plan.
+            result: { type: object, properties: { draft: { type: string } } }
+          accept:
+            needs: draft
+            approval: { who: approver }
+`)
+        const path = ['review', 'draft', 'accept', 'draft', 'accept']
+        for (const accept of [['reject'], ['reject', 'approve']] as const) {
+          const expect =
+            accept.length === 1
+              ? ({ state: 'waiting', stage: 'accept', path } as const)
+              : ({ state: 'finished', path } as const)
+          const run = yield* startCase(project, {
+            ...example,
+            stages: {},
+            gates: { accept },
+            expect,
+          })
+          yield* succeed(run.id, { draft: 'first' })
+          assert.isUndefined(yield* run.observe())
+          yield* succeed(run.id, { draft: 'revised' })
+          assert.deepStrictEqual(yield* run.observe(), {
+            expected: expect,
+            actual: expect,
+            problems: [],
+          })
+          assert.deepStrictEqual((yield* run.observe())?.problems, [])
+          if (accept.length === 1)
+            assert.deepStrictEqual(
+              (yield* readOpenGate(run.id, 'accept')).subject,
+              { draft: 'revised' },
+            )
+        }
+      }),
+    ),
+)
+
+it.effect(
+  'a typed signal finishes even when the expected approval was skipped',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: draft
+  stages:
+    draft:
+      agent: planner
+      prompt: Draft a plan.
+    accept:
+      needs: draft
+      when: "'review' in task.labels"
+      approval: { who: approver }
+    publish:
+      needs: accept
+      signal: {}
+      passes: result.payload.revision == 2
+`)
+        const checked = {
+          ...example,
+          stages: {},
+          gates: {
+            accept: ['approve'],
+            publish: [{ payload: { revision: 2 } }],
+          },
+          expect: { state: 'finished', path: ['draft', 'accept', 'publish'] },
+        } as const
+        const reviewed = yield* startCase(project, {
+          ...checked,
+          task: { ...example.task, labels: ['review'] },
+        })
+        yield* succeed(reviewed.id, {})
+        assert.deepStrictEqual((yield* reviewed.observe())?.problems, [])
+        const run = yield* startCase(project, {
+          ...checked,
+          gates: {
+            ...checked.gates,
+            publish: [...checked.gates.publish, { payload: null }],
+          },
+        })
+        yield* succeed(run.id, {})
+        const report = yield* run.observe()
+        assert.deepStrictEqual(report?.actual, {
+          state: 'finished',
+          path: ['draft', 'publish'],
+        })
+        assert.deepStrictEqual(report?.problems, [
+          { kind: 'path', position: 2 },
+          { kind: 'unused', gate: 'accept', opening: 1 },
+          { kind: 'unused', gate: 'publish', opening: 2 },
+        ])
+      }),
+    ),
+)
+
 it('sessions share an entry only within the same stage', () => {
-  const { script, problems } = agentScript({
+  const { script, problems } = stageScript({
     edit: [{ text: 'one' }, { text: 'two' }],
   })
   const session = (stage: string, key: string) =>

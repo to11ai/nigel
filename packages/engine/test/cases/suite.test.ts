@@ -48,8 +48,20 @@ const waiting = {
   path: ['write', 'review'],
 } as const
 const cases = [
-  { name: 'z', task, stages: { write: [{ ready: false }] }, expect: finished },
-  { name: 'a', task, stages: { write: [{ ready: true }] }, expect: finished },
+  {
+    name: 'z',
+    task,
+    gates: {},
+    stages: { write: [{ ready: false }] },
+    expect: finished,
+  },
+  {
+    name: 'a',
+    task,
+    gates: {},
+    stages: { write: [{ ready: true }] },
+    expect: finished,
+  },
 ]
 
 const temporary = Effect.acquireRelease(
@@ -131,6 +143,56 @@ it.effect(
           yield* db.owner.query('select * from projects'),
           [],
         )
+      assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
+    }),
+  20000,
+)
+
+it.effect(
+  'a scripted gate releases the action and its negative verdict repeats the check',
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* temporary
+      const expected = {
+        state: 'finished',
+        path: ['write', 'review', 'publish', 'check', 'check'],
+      } as const
+      const result = yield* runSuite({
+        files: {
+          ...files,
+          'project.yaml': `${files['project.yaml']}    publish:
+      needs: review
+      loop:
+        max: 2
+        stages:
+          check:
+            run: exit 1
+            environment: paper
+            repeatable: true
+            result:
+              type: object
+              required: [count]
+              properties:
+                count: { type: integer }
+`,
+        },
+        cases: [
+          {
+            name: 'publish',
+            task,
+            stages: {
+              write: [{ ready: true }],
+              check: [{ exit_code: 7 }, { exit_code: 0, result: { count: 3 } }],
+            },
+            gates: { review: [{ payload: { revision: 2 } }] },
+            expect: expected,
+          },
+        ],
+      })
+      assert.deepStrictEqual(result, {
+        complete: true,
+        cases: [{ name: 'publish', expected, actual: expected, problems: [] }],
+      })
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
   20000,

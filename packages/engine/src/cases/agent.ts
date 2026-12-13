@@ -1,25 +1,25 @@
 import { Effect } from 'effect'
 import type { DefinitionCase } from '../definition/cases.ts'
+import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
+import { TaskRefusedError } from '../engine/errors.ts'
 import type { SessionRecord, Step } from '../harness/fake.ts'
+import type { Command, CommandAnswer } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { readThread } from '../store/thread.ts'
 
 type Problem =
   | { kind: 'missing' | 'unused'; stage: string; entry: number }
+  | { kind: 'unused'; gate: string; opening: number }
   | { kind: 'path'; position: number }
   | { kind: 'state' | 'stage' | 'reason' }
 
-/** Share one script across all fake adapters and replacement sessions of a task. */
-export function agentScript(stages: DefinitionCase['stages']) {
+/** Share one script across harnesses, sandboxes and replacement attempts. */
+export function stageScript(stages: DefinitionCase['stages']) {
   const values = new Map(Object.entries(stages))
   const entries = new Map<string, Map<string, number>>()
-  const script = (
-    _turn: number,
-    _message: string,
-    { env }: Pick<SessionRecord, 'env'>,
-  ): Step[] => {
+  function take(env: SessionRecord['env']) {
     const stage = env.NIGEL_STAGE
     const key = env.NIGEL_IDEMPOTENCY_KEY
     if (!stage || !key) throw new Error('Missing stage or idempotency key')
@@ -27,12 +27,30 @@ export function agentScript(stages: DefinitionCase['stages']) {
     entries.set(stage, keys)
     const entry = keys.get(key) ?? keys.size + 1
     keys.set(key, entry)
-    const result = values.get(stage)?.[entry - 1]
+    return { stage, entry, value: values.get(stage)?.[entry - 1] }
+  }
+  const script = (
+    _turn: number,
+    _message: string,
+    { env }: Pick<SessionRecord, 'env'>,
+  ): Step[] => {
+    const { stage, entry, value: result } = take(env)
     if (result === undefined)
       return [
         { type: 'fail', text: `Missing result for ${stage} entry ${entry}` },
       ]
     return [{ type: 'call', name: 'submit_result', args: { result } }]
+  }
+  function answer({ env }: Command): CommandAnswer {
+    // Setup and start can inherit a result variable from the definition.
+    if (env.NIGEL_RESULT_FILE !== `${env.TMPDIR}/result.json`) return {}
+    const { value } = take(env)
+    if (!value) return { end: { kind: 'signaled', signal: 'SIGKILL' } }
+    if (typeof value.exit_code !== 'number') throw new Error('Unchecked action')
+    return {
+      end: { kind: 'exited', code: value.exit_code },
+      ...(value.result !== undefined && { result: value.result }),
+    }
   }
   function problems() {
     const issues: Problem[] = []
@@ -46,7 +64,7 @@ export function agentScript(stages: DefinitionCase['stages']) {
     }
     return issues
   }
-  return { script, problems }
+  return { script, answer, problems }
 }
 
 /** Start a checked case. The caller runs the fakes and polls until the task stops. */
@@ -54,13 +72,22 @@ export const startCase = Effect.fn('startCase')(function* (
   project: string,
   example: DefinitionCase,
 ) {
+  const person = {
+    writer: 'person',
+    actor: { kind: 'user', id: 'test', name: 'test' },
+  } as const
   const { id } = yield* createTask({
     ...example.task,
     project,
-    writer: 'person',
-    actor: { kind: 'user', id: 'test', name: 'test' },
+    ...person,
   })
-  const agents = agentScript(example.stages)
+  const stages = stageScript(example.stages)
+  const gates = new Map(
+    Object.entries(example.gates).map(([gate, answers]) => [
+      gate,
+      { answers, used: 0 },
+    ]),
+  )
   const expected = example.expect
   const db = yield* Database
   const path: string[] = []
@@ -76,8 +103,33 @@ export const startCase = Effect.fn('startCase')(function* (
           path.push((event.payload as PayloadOf<'stage.entered'>).stage)
         if (event.type === 'task.finished') actual = { state: 'finished', path }
         if (event.type === 'gate.opened') {
-          const { gate } = event.payload as PayloadOf<'gate.opened'>
-          actual = { state: 'waiting', path, stage: gate }
+          const { gate, digest } = event.payload as PayloadOf<'gate.opened'>
+          const script = gates.get(gate)
+          const answer = script?.answers[script.used]
+          if (!script || answer === undefined) {
+            actual = { state: 'waiting', path, stage: gate }
+            break
+          }
+          const input = {
+            ...person,
+            task: id,
+            gate,
+            digest,
+            board: 'api',
+            shown: 'none',
+          } as const
+          const reply = yield* typeof answer === 'string'
+            ? decideGate({
+                ...input,
+                decision: answer === 'approve' ? 'approved' : 'rejected',
+              })
+            : signalGate({ ...input, payload: answer.payload })
+          if ('refused' in reply)
+            return yield* new TaskRefusedError({
+              input: 'gate',
+              message: `${gate} opening ${script.used + 1}: ${reply.refused}`,
+            })
+          script.used++
         }
         if (event.type === 'task.needs_decision') {
           const { stage, reason } =
@@ -102,7 +154,11 @@ export const startCase = Effect.fn('startCase')(function* (
       if (expected[kind] !== undefined && expected[kind] !== actual[kind])
         problems.push({ kind })
     }
-    return { expected, actual, problems: problems.concat(agents.problems()) }
+    for (const [gate, { answers, used }] of gates) {
+      for (let opening = used + 1; opening <= answers.length; opening++)
+        problems.push({ kind: 'unused', gate, opening })
+    }
+    return { expected, actual, problems: problems.concat(stages.problems()) }
   })
-  return { id, script: agents.script, observe }
+  return { id, script: stages.script, answer: stages.answer, observe }
 })

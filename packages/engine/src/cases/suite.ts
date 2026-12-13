@@ -50,7 +50,7 @@ const runCase = Effect.fnUntraced(function* (
     fakeHarnessAdapter({ name, script: run.script }),
   )
   const sandboxes = yield* Effect.forEach(providers, (name) =>
-    fakeSandboxProvider({ name }),
+    fakeSandboxProvider({ name, answer: run.answer }),
   )
   const runner = yield* startRunner(
     'test',

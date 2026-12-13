@@ -21,7 +21,7 @@ import {
   type SandboxProvider,
 } from './types.ts'
 
-interface Command {
+export interface Command {
   readonly command: ReadonlyArray<string>
   readonly env: Readonly<Record<string, string>>
   readonly cwd: string
