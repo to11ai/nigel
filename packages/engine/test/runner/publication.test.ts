@@ -7,6 +7,7 @@ import { cancelTask } from '../../src/engine/move.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { BlobError } from '../../src/runner/blobs.ts'
 import {
+  SandboxError,
   SandboxFileError,
   type SandboxProvider,
 } from '../../src/sandbox/types.ts'
@@ -252,6 +253,45 @@ const action = `process:
       artifacts: [{file: voice.wav}]
 `
 
+it.effect(
+  'shutdown during publication keeps the completed action instead of queuing it again',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(action)
+        const { id } = yield* createTask(newTask(project))
+        const started = yield* Deferred.make<void>()
+        const { stop } = yield* runWithFakes([], {
+          provider,
+          blobs: {
+            ...memoryBlobs(),
+            checkSpace: () =>
+              Effect.andThen(
+                Deferred.succeed(started, undefined),
+                Effect.never,
+              ),
+          },
+        })
+        yield* untilTask(id, () => Deferred.isDoneUnsafe(started))
+        yield* stop
+        const events = yield* eventsOf(id)
+        assert.isFalse(
+          events.some(
+            (e) => e.type === 'run.released' || e.type === 'artifact.added',
+          ),
+        )
+        assert.deepStrictEqual(events.at(-1), {
+          type: 'task.needs_decision',
+          payload: {
+            stage: 'record',
+            reason: 'file_fault',
+            files: [{ fault: 'unreported', paths: ['voice.wav'] }],
+          },
+        })
+      }),
+    ),
+)
+
 for (const end of ['cancel', 'deadline'] as const)
   it.effect(
     `heartbeats and a second task pass a held publication until ${end}`,
@@ -398,6 +438,44 @@ it.effect(
           (yield* eventsOf(id)).some((e) => e.type === 'artifact.added'),
         )
         assert.isUndefined(yield* blobs.read(id, hash('sha256', audio)))
+      }),
+    ),
+)
+
+it.effect(
+  'a sandbox failure leaves a declared file unreported rather than missing',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(action)
+        const { id } = yield* createTask(newTask(project))
+        yield* runWithFakes([], {
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(provider(fake).create(spec), (sandbox) => ({
+                ...sandbox,
+                readTaskFile: () =>
+                  Stream.fail(
+                    new SandboxError({
+                      reason: 'ended',
+                      message: 'private detail',
+                      cause: undefined,
+                    }),
+                  ),
+              })),
+          }),
+        })
+        yield* untilTask(id, (t) => t.state === 'needs_decision')
+        const events = yield* eventsOf(id)
+        assert.deepInclude(events.at(-1)?.payload, {
+          files: [{ fault: 'unreported', paths: ['voice.wav'] }],
+        })
+        assert.include(
+          JSON.stringify(events),
+          'Sandbox failed while publishing declared files.',
+        )
+        assert.notInclude(JSON.stringify(events), 'private detail')
       }),
     ),
 )

@@ -52,6 +52,7 @@ export const publication = Effect.fnUntraced(function* (
         Effect.mapError((error) => {
           if (typeof error === 'string') return error
           if (error._tag === 'BlobError') return 'storage' as const
+          if (error._tag === 'SandboxError') return 'sandbox' as const
           if (error.reason === 'too_large') return 'too_large' as const
           if (error.reason === 'outside' || error.reason === 'not_a_file')
             return 'not_regular' as const
@@ -87,14 +88,17 @@ export const publication = Effect.fnUntraced(function* (
   const declared = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
     const store = yield* publish
     const files = []
-    let storage = false
+    const notices = new Set<string>()
     for (const path of paths) {
       const file = yield* Effect.result(store(path))
       if (Result.isSuccess(file)) files.push({ path, ...file.success })
-      else if (file.failure === 'storage') storage = true
+      else if (file.failure === 'storage')
+        notices.add('Storage failed while publishing declared files.')
+      else if (file.failure === 'sandbox')
+        notices.add('Sandbox failed while publishing declared files.')
       else files.push({ path, fault: file.failure })
     }
-    return { files, storage }
+    return { files, notices }
   })
   return { callTool, declared }
 })

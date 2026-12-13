@@ -1341,12 +1341,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             )
       if (!report) {
-        if (Deferred.isDoneUnsafe(held.stop))
-          return { state: 'giveBack' } as const
+        // Giving back a completed action would run its command again.
+        if (Deferred.isDoneUnsafe(held.stop)) return success
         return failed(claim.kind === 'action' ? 'timeout' : 'budget_time')
       }
-      if (report.storage)
-        yield* notice('Storage failed while publishing declared files.')
+      for (const message of report.notices) yield* notice(message)
       return { ...success, files: report.files }
     }
     if ('_tag' in result) {
