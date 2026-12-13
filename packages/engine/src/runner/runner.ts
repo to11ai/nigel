@@ -872,6 +872,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         timings.interrupt()
         return Effect.andThen(session.interrupt(), Effect.never)
       })
+      // The reader can still see idle while the losing fiber finalizes.
+      // End the samples in the timer, before cancellation starts.
+      const interruptWithin =
+        (ms: number) =>
+        <A, E, R>(work: Effect.Effect<A, E, R>) =>
+          Effect.raceFirst(
+            Effect.asSome(work),
+            Effect.as(
+              Effect.andThen(Effect.sleep(ms), timings.interruptDeadline),
+              Option.none(),
+            ),
+          )
       const send = (text: string) => {
         const receipt = timings.send(expected)
         return Effect.tap(
@@ -1039,7 +1051,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const stopBeforeDeadline = Effect.fnUntraced(function* (id: number) {
         const left = redirectTimeLeft(id)
         if (!left) return false
-        const ended = yield* Effect.timeoutOption(stopTurn, left)
+        const ended = yield* stopTurn.pipe(interruptWithin(left))
         return Option.isSome(ended) && ended.value
       })
       const waitForRedirect = Effect.gen(function* () {
@@ -1283,7 +1295,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 if (!foreground.isOpen()) clock.idle()
                 return outcome
               }).pipe(
-                Effect.timeoutOption(
+                interruptWithin(
                   next?.kind === 'redirect'
                     ? redirectTimeLeft(next.id)
                     : defaults.runner.interruptMs,
@@ -1678,7 +1690,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           // Keep the event reader running. Its turn end wins the race even
           // when the adapter has not acknowledged the interrupt yet.
           yield* interruptSession.pipe(
-            Effect.timeoutOption(defaults.runner.interruptMs),
+            interruptWithin(defaults.runner.interruptMs),
           )
           forced = true
         }

@@ -139,6 +139,9 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     interrupt() {
       interrupted ??= time.monotonicTimeNanosUnsafe()
     },
+    interruptDeadline() {
+      return interrupted === undefined ? Effect.void : finish('forced')
+    },
     finish,
   }
 }

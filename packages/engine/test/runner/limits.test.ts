@@ -955,6 +955,40 @@ it.effect('silence cuts short a redirect interrupt before its deadline', () =>
   ),
 )
 
+it.effect('idle during interrupt cancellation cannot replace the timeout', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { end } = yield* plan()
+      const { sessions } = yield* runWithFakes(
+        [{ type: 'wait', duration: 21_000 }],
+        {
+          adapter: (base) => ({
+            ...base,
+            start: (spec) =>
+              Effect.map(base.start(spec), (session) => ({
+                ...session,
+                interrupt: () =>
+                  Effect.onInterrupt(Effect.never, () => Effect.sleep(2000)),
+              })),
+          }),
+        },
+      )
+      yield* waitFor('prompt', () => !!sessions[0]?.messages.length)
+      yield* TestClock.adjust(22_000)
+      yield* end
+      const metrics = yield* Metric.snapshot
+      const interrupt = metrics.find(
+        (m) => m.attributes?.operation === 'interrupt',
+      )
+      assert.strictEqual(interrupt?.attributes?.outcome, 'timeout')
+      assert.deepInclude(interrupt?.state, { count: 1, sum: 15_000 })
+      const turn = metrics.find((m) => m.attributes?.operation === 'turn')
+      assert.strictEqual(turn?.attributes?.outcome, 'forced')
+      assert.deepInclude(turn?.state, { count: 1, sum: 20_000 })
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  ),
+)
+
 it.effect('the first event timeout cannot cut short the interrupt wait', () =>
   withStore(() =>
     Effect.gen(function* () {
