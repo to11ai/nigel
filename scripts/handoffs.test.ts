@@ -173,3 +173,17 @@ test('Markdown evidence links are content but the untouched Design instruction i
   )
   check(input, 0)
 })
+
+test('references can introduce explanations but must match the whole issue number', () => {
+  const input = sample()
+  input.pr.body = input.pr.body.replace(
+    'Closes #12. Part of #10.',
+    'Closes #12 to restore replay. Part of #10 for recovery.',
+  )
+  check(input, 0)
+  input.pr.body = input.pr.body.replace('#12', '#120').replace('#10', '#101')
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+})

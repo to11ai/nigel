@@ -178,10 +178,10 @@ function check({
     .split(/\n|[.!?] +/)
     .map((line) => line.replace(/^[-*+] +/, ''))
   const closes = new RegExp(
-    `^(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):? +#${pr.ticket}(?:[.,;]|$)`,
+    `^(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):? +#${pr.ticket}(?:[.,;\\s]|$)`,
     'i',
   )
-  const partOf = new RegExp(`^Part of +#${parent.number}(?:[.,;]|$)`, 'i')
+  const partOf = new RegExp(`^Part of +#${parent.number}(?:[.,;\\s]|$)`, 'i')
   if (!declarations.some((line) => closes.test(line)))
     findings.push(`/pr: declare Closes #${pr.ticket}`)
   if (!declarations.some((line) => partOf.test(line)))
