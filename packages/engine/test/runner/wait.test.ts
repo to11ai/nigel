@@ -1060,6 +1060,62 @@ it.effect(
     ),
 )
 
+it.effect.each([ask, submit])(
+  'a redirect takes over a pending comment after $name',
+  (tool) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, waiting } = yield* asking('4s')
+        const reply = yield* Deferred.make<void>()
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [{ type: 'wait', duration: 4000 }, tool]
+              : [{ type: 'hang' }],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { reply } : {},
+            },
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'Pending.')
+        yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+        if (tool === ask) yield* waiting
+        else yield* untilTask(id, (t) => !!t.runs[run]?.result)
+        yield* TestClock.adjust(500)
+        yield* redirectTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Change.',
+        })
+        yield* untilTask(id, () =>
+          beats.some((b) => b.steering.some((m) => m.kind === 'redirect')),
+        )
+        const active = beats.at(-1)?.attempts[0]?.activeMs ?? 0
+        yield* TestClock.adjust(5000)
+        const count = beats.length
+        yield* untilTask(id, () => beats.length >= count + 2)
+        assert.isFalse(sessions[0]?.ended)
+        assert.isAtLeast(
+          beats.at(-1)?.attempts[0]?.activeMs ?? 0,
+          active + 4000,
+        )
+        yield* Deferred.succeed(reply, undefined)
+        yield* TestClock.adjust(2000)
+        assert.strictEqual(
+          sessions[0]?.messages[2],
+          'Redirect from alice:\n\nChange.',
+        )
+        assert.strictEqual(sessions[0]?.interrupts, 0)
+        assert.isFalse(sessions[0]?.ended)
+      }),
+    ),
+)
+
 it.effect('a redirect bounds retrieval of a withdrawn comment receipt', () =>
   withStore(() =>
     Effect.gen(function* () {

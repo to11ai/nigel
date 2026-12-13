@@ -587,6 +587,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
         if (input.tool === 'submit_result') submission = undefined
+        // A reply from the old turn cannot restore a redirected result or wait.
+        if (commentState === 'redirect') return reply
         if (input.tool === 'submit_result' && reply.ok) {
           kept = true
           resultUntil =
@@ -810,6 +812,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       // a silent turn. Only the current idle interval can end the attempt.
       const waits = yield* Queue.sliding<number>(1)
       let activeAtWait: number | undefined
+      const takeRedirect = (now: number) => {
+        kept = false
+        resultUntil = Infinity
+        reminder = undefined
+        asked = undefined
+        activeAtWait = undefined
+        resume(now)
+      }
       let warmUntil = 0
       let refusedComment = false
       let delivery:
@@ -817,7 +827,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             question: number | undefined
             startsTurn: boolean
             ended: Deferred.Deferred<'accepted' | 'withdraw'>
-            received: Deferred.Deferred<void>
+            received: Deferred.Deferred<'settled' | 'redirect'>
           }
         | undefined
       const expiry = Effect.gen(function* () {
@@ -1012,12 +1022,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const last = messages[count - 1]
           if (!last) continue
           if (last.kind === 'redirect') {
-            kept = false
-            resultUntil = Infinity
-            reminder = undefined
-            asked = undefined
-            activeAtWait = undefined
-            resume(time.currentTimeMillisUnsafe())
+            takeRedirect(time.currentTimeMillisUnsafe())
             working()
             clock.sent(time.currentTimeMillisUnsafe())
           }
@@ -1039,7 +1044,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             question: asked,
             startsTurn: first || idle || last.kind === 'redirect',
             ended: Deferred.makeUnsafe<'accepted' | 'withdraw'>(),
-            received: Deferred.makeUnsafe<void>(),
+            received: Deferred.makeUnsafe<'settled' | 'redirect'>(),
           }
           const question = delivery.question
           const sending = send(texts.join('\n\n'))
@@ -1110,8 +1115,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               held.steering.at(-1)?.kind === 'redirect'
             ) {
               commentState = 'redirect'
-              redirectDeadline =
-                time.currentTimeMillisUnsafe() + defaults.runner.interruptMs
+              const now = time.currentTimeMillisUnsafe()
+              redirectDeadline = now + defaults.runner.interruptMs
+              takeRedirect(now)
+              // A reader waiting on the old result must keep reading ends
+              // while the redirect takes responsibility for the receipt.
+              Deferred.doneUnsafe(delivery.received, Effect.succeed('redirect'))
               const settled = yield* Effect.gen(function* () {
                 while (!pending.pollUnsafe() || foreground.isOpen()) {
                   if (foreground.isOpen()) {
@@ -1162,7 +1171,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           if (way === 'not_delivered' && delivery.startsTurn && !expired)
             return failed('could_not_run')
-          yield* Deferred.succeed(delivery.received, undefined)
+          if (commentState !== 'redirect')
+            yield* Deferred.succeed(delivery.received, 'settled')
           delivery = undefined
           if (commentState === 'redirect') continue
           // Warm expiry can close the attempt while the receipt is in flight.
@@ -1276,8 +1286,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             }
             if (kept || event.reason !== 'end') {
               const pending = delivery
-              if (pending && (yield* Deferred.isDone(pending.ended)))
-                yield* Deferred.await(pending.received)
+              if (pending && (yield* Deferred.isDone(pending.ended))) {
+                const owner = yield* Deferred.await(pending.received)
+                if (owner === 'redirect' && event.reason === 'end') return true
+              }
               reason =
                 event.reason === 'end' ? 'no_result' : stopped[event.reason]
               return false
@@ -1303,7 +1315,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 event.background.length > 0
               const steering = held.steering.length > 0
               if (!background && !steering && reminder !== undefined) {
-                if (delivery) yield* Deferred.await(delivery.received)
+                if (
+                  delivery &&
+                  (yield* Deferred.await(delivery.received)) === 'redirect'
+                )
+                  return true
                 reason = 'no_result'
                 return false
               }
