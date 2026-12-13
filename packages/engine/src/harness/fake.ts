@@ -11,6 +11,7 @@ import {
   Stream,
 } from 'effect'
 import type { AttemptRefusedError } from '../runs/errors.ts'
+import { writeOutput } from '../sandbox/fake.ts'
 import type {
   HarnessAdapter,
   HarnessEvent,
@@ -56,6 +57,7 @@ export type Step =
   | { readonly type: 'compact'; readonly summary?: string }
   | ({ readonly type: 'stop' } & Omit<TurnEnd, 'type' | 'background'>)
   | { readonly type: 'say'; readonly text: string }
+  | { readonly type: 'write'; readonly path: string; readonly text: string }
   | { readonly type: 'call'; readonly name: string; readonly args: unknown }
   | (Omit<Extract<HarnessEvent, { type: 'tool_call' }>, 'status'> & {
       readonly startOnly?: boolean
@@ -285,6 +287,18 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 return { ...step, type: 'turn_end', background: [] }
               case 'say':
                 emit({ type: 'message', text: step.text })
+                break
+              case 'write':
+                yield* writeOutput(spec.sandbox, step.path, step.text).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new HarnessError({
+                        reason: 'protocol',
+                        message: cause.message,
+                        cause,
+                      }),
+                  ),
+                )
                 break
               case 'call':
                 // A call must not overtake events still in the adapter queue.
