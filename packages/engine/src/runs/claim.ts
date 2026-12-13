@@ -14,6 +14,7 @@ import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
 import { Text, TextMap } from '../store/input.ts'
 import { withTask } from '../store/with-task.ts'
+import { Admission } from './admission.ts'
 import { RunnerInputError } from './errors.ts'
 import { lockRun, wantsRun } from './fence.ts'
 import { runnerInput } from './input.ts'
@@ -127,6 +128,7 @@ export const claimRun = runnerInput(
         }
       }
       const subAgents = new Set(claim.subAgents)
+      const admission = yield* Admission
       const candidates = yield* (yield* Database).query(
         `select id, task from runs
         where state = 'queued' and provider = any($1)
@@ -240,6 +242,9 @@ export const claimRun = runnerInput(
               run: run.id,
               attempt,
             })
+            // Only the committed reply can dispatch. Opening on receipt would
+            // revive a generation that lost its lease in transit.
+            admission.open(run.id, attempt)
             return {
               run: run.id,
               attempt,

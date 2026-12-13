@@ -26,6 +26,7 @@ import {
   type HarnessEvent,
   type StopReason,
 } from '../harness/types.ts'
+import { Admission } from '../runs/admission.ts'
 import { counted } from '../runs/append.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { AttemptOver } from '../runs/confirm.ts'
@@ -357,9 +358,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       claim.environment.provider,
     )
     const { image } = claim.environment
+    // A plug-in can translate a refused spawn into a sandbox or harness fault.
+    // Notify the runner directly before the fault reaches the plug-in.
+    const launch = (yield* Admission).forAttempt(run, attempt, () => {
+      Deferred.doneUnsafe(held.ended, Effect.void)
+    })
     const sandbox = yield* Effect.raceFirst(
       stop,
       provider.create(
+        launch,
         {
           id: `${run}-${attempt}`,
           ...(image !== undefined && { image }),
@@ -758,6 +765,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               : undefined
           const session = yield* restore(
             adapter.start(
+              launch,
               {
                 sandbox,
                 instructions: spec.instructions,
@@ -1895,6 +1903,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
 ) {
   const api = yield* RunnerApi
   const transcripts = yield* Transcripts
+  const admission = yield* Admission
   const { providers } = yield* SandboxProviders
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
@@ -2017,6 +2026,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
         Effect.andThen(start, attemptWork(one, spec, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
+      if (Deferred.isDoneUnsafe(one.ended)) outcome = undefined
       one.stopped ??= yield* Clock.currentTimeMillis
       // Only a success report after cleanup may overlap the next run.
       if (
@@ -2080,6 +2090,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       ),
       Effect.ensuring(
         Effect.sync(() => {
+          admission.close(run, attempt)
           // Count the replacement before removing the attempt it replaces.
           Deferred.doneUnsafe(one.released, Effect.void)
           held.delete(one)
