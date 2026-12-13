@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Metric, Sink, Stream } from 'effect'
+import { Deferred, Effect, Metric, Scheduler, Sink, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
@@ -838,6 +838,39 @@ for (const first of ['startup', 'readiness'])
       }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
   )
+
+it.effect('a metric write cannot change the other endpoint', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, ended } = yield* queued
+      const ready = yield* Deferred.make<void>()
+      const registry = yield* Metric.MetricRegistry
+      const set = registry.set.bind(registry)
+      registry.set = (key, value) => {
+        if (value.attributes?.operation === 'startup')
+          Deferred.doneUnsafe(ready, Effect.void)
+        return set(key, value)
+      }
+      const { sandboxes } = yield* runWithFakes([], {
+        places: 1,
+        adapter: (fake) => ({
+          ...fake,
+          engineTools: 'http',
+          start: () => Effect.never,
+        }),
+        connected: Deferred.await(ready),
+      }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 5))
+      yield* untilTask(id, () => sandboxes.length === 1)
+      yield* TestClock.adjust('5 minutes')
+      yield* ended('could_not_run')
+      const metrics = yield* Metric.snapshot
+      assert.deepStrictEqual(
+        metrics.map((m) => m.attributes?.outcome),
+        ['timeout', 'timeout'],
+      )
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  ),
+)
 
 it.effect(
   'discovery during interrupted startup cleanup misses the deadline',

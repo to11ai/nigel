@@ -822,28 +822,30 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Fiber.join(starting),
           startMs,
         ).pipe(
-          Effect.onExit((exit) =>
-            Effect.gen(function* () {
-              if (began === undefined) return
-              const end = time.monotonicTimeNanosUnsafe()
-              const missing =
-                Option.getOrUndefined(Exit.findErrorOption(exit))?._tag ===
-                'TimeoutError'
-                  ? 'timeout'
-                  : 'incomplete'
-              yield* recordDuration(
-                'startup',
-                started === undefined ? missing : 'success',
-                (started ?? end) - began,
-              )
-              if (adapter.engineTools === 'http')
-                yield* recordDuration(
-                  'readiness',
-                  connected === undefined ? missing : 'success',
-                  (connected ?? end) - began,
-                )
-            }),
-          ),
+          Effect.onExit((exit) => {
+            if (began === undefined) return Effect.void
+            // Capture both endpoints before either metric update can yield.
+            const end = time.monotonicTimeNanosUnsafe()
+            const missing =
+              Option.getOrUndefined(Exit.findErrorOption(exit))?._tag ===
+              'TimeoutError'
+                ? 'timeout'
+                : 'incomplete'
+            const startup = recordDuration(
+              'startup',
+              started === undefined ? missing : 'success',
+              (started ?? end) - began,
+            )
+            if (adapter.engineTools !== 'http') return startup
+            return Effect.andThen(
+              startup,
+              recordDuration(
+                'readiness',
+                connected === undefined ? missing : 'success',
+                (connected ?? end) - began,
+              ),
+            )
+          }),
           Effect.ensuring(Fiber.interrupt(starting)),
         )
         yield* append([yield* listedTools(masker, tools)])
