@@ -936,9 +936,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               redirecting.closeUnsafe()
               redirected = undefined
               if (!ended || Option.isNone(ended)) {
-                forced = true
-                kept = false
-                return failed('interrupt_timeout')
+                return {
+                  state: 'redirectFailed',
+                  interrupted: adapter.capabilities.interrupt,
+                } as const
               }
               // Settle old replies before clearing the result and question.
               yield* clock.drained.await
@@ -1387,8 +1388,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
-    if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
-    yield* finishOutput
+    if (closeBeforeDrain || forced) {
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* finishOutput
+    } else if ('state' in result && result.state === 'redirectFailed') {
+      // Send held events first, but do not wait for a receipt to end the turn.
+      const sending = yield* Effect.forkChild(finishOutput, {
+        startImmediately: true,
+      })
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* Fiber.join(sending)
+    } else yield* finishOutput
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
     if (interrupting() && submission && (yield* api.callTool(submission)).ok)
@@ -1399,6 +1409,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if (resultNotice !== undefined) yield* notice(resultNotice)
+    // The redirect dropped the kept result, so its files cannot be published.
+    if ('state' in result && result.state === 'redirectFailed') return result
     const paths = claim.declaredFiles
     const success = kept
       ? { state: 'succeeded' as const }
@@ -1479,12 +1491,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   )
   if (afterResult)
     yield* notice('The agent worked on after its result and was stopped.')
-  if (forced)
+  const forcedEnd =
+    'The turn did not end after the interrupt. The runner ended the harness process.'
+  // The redirect can win the race before the limit fiber records expiry.
+  const budgetExpired =
+    outcome.state === 'redirectFailed' &&
+    beat(held, yield* Clock.currentTimeMillis).activeMs >= claim.timeLimitMs
+  if (outcome.state === 'redirectFailed') {
+    const reason = outcome.interrupted
+      ? forcedEnd
+      : 'The harness cannot be interrupted.'
     yield* notice(
-      'The turn did not end after the interrupt. The runner ended the harness process.',
+      budgetExpired
+        ? reason
+        : `${reason} The run starts again with the redirect unless it has reached a limit.`,
     )
+  } else if (forced) yield* notice(forcedEnd)
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
+  if (outcome.state === 'redirectFailed')
+    return budgetExpired ? failed('budget_time') : ('giveBack' as const)
   if (kept)
     return outcome.state === 'succeeded'
       ? outcome
