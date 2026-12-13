@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { stageScript } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
 import { definitionLimits } from '../../src/definition/limits.ts'
 import { parseDefinition } from '../../src/definition/parse.ts'
@@ -52,6 +53,36 @@ expect: { path: [planning, plan, plan_approval], state: waiting, stage: plan_app
 
 describe('checking all cases before running any', () => {
   it.effect(
+    'writes a numeric path after its child when the case lists the child first',
+    () =>
+      Effect.gen(function* () {
+        const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+          'project.yaml'
+        ]
+        assert.isDefined(project)
+        const { definition } = yield* example({
+          'project.yaml': project.replace(
+            'agent: planner',
+            `agent: planner\n            artifacts: [{ file: '2' }, { file: 2/file }]`,
+          ),
+          'tests/write.yaml': `${exampleCase}outputs:\n  plan: [{ 2/file: child, '2': parent }]`,
+        })
+        const checked = (yield* checkSuite(definition)).suite?.cases[0]
+        assert.isDefined(checked)
+        const { script } = stageScript(checked.stages, checked.outputs)
+        assert.deepStrictEqual(
+          script(1, '', {
+            env: { NIGEL_STAGE: 'plan', NIGEL_IDEMPOTENCY_KEY: 'a' },
+          }).slice(0, 2),
+          [
+            { type: 'write', path: '2/file', text: 'child' },
+            { type: 'write', path: '2', text: 'parent' },
+          ],
+        )
+      }),
+  )
+
+  it.effect(
     'checks every output map against its producer and entry count',
     () =>
       Effect.gen(function* () {
@@ -70,7 +101,7 @@ describe('checking all cases before running any', () => {
         const valid = yield* example(files)
         assert.deepStrictEqual(
           (yield* checkSuite(valid.definition)).suite?.cases[1]?.outputs,
-          { plan: [{ 'out/plan.md': 'draft' }] },
+          { plan: [[['out/plan.md', 'draft']]] },
         )
         const { definition } = yield* example({
           ...files,

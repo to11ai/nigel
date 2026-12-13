@@ -54,8 +54,14 @@ for (const kind of ['agent', 'action'])
           outputs: {
             write: [
               kind === 'agent'
-                ? { out: 'one', 'out/report.txt': 'two' }
-                : { 'out/report.txt': 'two', out: 'one' },
+                ? [
+                    ['out', 'one'],
+                    ['out/report.txt', 'two'],
+                  ]
+                : [
+                    ['out/report.txt', 'two'],
+                    ['out', 'one'],
+                  ],
             ],
           },
           expect: {
@@ -150,7 +156,7 @@ it.effect(
         const run = yield* startCase(project, {
           ...example,
           stages: { check: [{ exit_code: 0, result: { count: 3 } }] },
-          outputs: { check: [{}] },
+          outputs: { check: [[]] },
           expect: {
             state: 'needs_decision',
             path: ['build', 'check'],
@@ -187,8 +193,8 @@ it.effect(
           ...example,
           outputs: {
             check: [
-              { 'out/report.txt': 'échec' },
-              { 'out/report.txt': 'passed' },
+              [['out/report.txt', 'échec']],
+              [['out/report.txt', 'passed']],
             ],
           },
         })
@@ -230,7 +236,7 @@ it.effect(
         }
         assert.deepStrictEqual(first, {
           end: { kind: 'exited', code: 7 },
-          output: { 'out/report.txt': 'échec' },
+          output: [['out/report.txt', 'échec']],
         })
         assert.isEmpty([...runner.sessions, ...replay.sessions])
         assert.deepStrictEqual(

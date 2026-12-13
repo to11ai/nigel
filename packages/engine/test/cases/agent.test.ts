@@ -86,7 +86,7 @@ it.effect(
           ...example,
           stages: { check: [{ ready: true }, { ready: false }] },
           outputs: {
-            check: [{ 'draft.md': 'draft' }, { 'draft.md': 'unused' }],
+            check: [[['draft.md', 'draft']], [['draft.md', 'unused']]],
           },
           expect: { state: 'finished', path: ['review', 'check'] },
         })

@@ -53,7 +53,7 @@ export function stageScript(
         { type: 'fail', text: `Missing result for ${stage} entry ${entry}` },
       ]
     const steps: Step[] = []
-    for (const [path, text] of Object.entries(output ?? {}))
+    for (const [path, text] of output ?? [])
       steps.push({ type: 'write', path, text })
     steps.push(
       typeof result === 'string'

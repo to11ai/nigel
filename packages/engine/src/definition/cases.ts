@@ -67,8 +67,10 @@ const answerForms = {
   }),
 }
 type Answer = (typeof answerForms)[keyof typeof answerForms]['Type']
-export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates'> & {
+type Output = readonly (readonly [path: string, text: string])[]
+export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates' | 'outputs'> & {
   readonly name: string
+  readonly outputs?: Readonly<Record<string, readonly Output[]>>
   readonly gates: Readonly<Record<string, readonly Answer[]>>
 }
 
@@ -157,6 +159,7 @@ export const checkSuite = Effect.fnUntraced(function* (
     const names = value.stages ? keys(file, '/stages') : []
     const producers = new Set(value.outputs ? keys(file, '/outputs') : [])
     const outputs = new Map(Object.entries(value.outputs ?? {}))
+    const ordered = new Map<string, Output[]>()
     const scripts = new Map(Object.entries(value.stages ?? {}))
     const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
     for (const key of new Set([...producers, ...names])) {
@@ -185,8 +188,11 @@ export const checkSuite = Effect.fnUntraced(function* (
           'case_outputs',
           `${quoted(key)} needs one output map per entry; expected ${count}, got ${entries?.length ?? 0}`,
         )
-      entries?.forEach((entry, index) => {
-        if (!entry) return
+      if (!entries) continue
+      const maps = entries.map((entry, index) => {
+        const writes: [string, string][] = []
+        if (!entry) return writes
+        // Why use the source order: object enumeration puts integer keys first.
         for (const name of keys(file, `${path}/${index}`)) {
           const at = pointer(['outputs', key, String(index), name])
           const problem = pathFault(name)
@@ -197,8 +203,12 @@ export const checkSuite = Effect.fnUntraced(function* (
               'case_outputs',
               `${quoted(key)} does not declare ${quoted(name)}`,
             )
+          const text = entry[name]
+          if (typeof text === 'string') writes.push([name, text])
         }
+        return writes
       })
+      ordered.set(key, maps)
     }
     for (const key of names) {
       const path = pointer(['stages', key])
@@ -362,6 +372,7 @@ export const checkSuite = Effect.fnUntraced(function* (
     cases.push({
       name,
       ...(decoded.value as typeof CaseFile.Type),
+      outputs: Object.fromEntries(ordered),
       gates: Object.fromEntries(gates),
     })
   }
