@@ -1,0 +1,250 @@
+import { assert, it } from '@effect/vitest'
+import { Effect, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
+import { agentScript, startCase } from '../../src/cases/agent.ts'
+import { Database } from '../../src/store/database.ts'
+import { readThread } from '../../src/store/thread.ts'
+import { applyProcess, withProcess } from '../helpers/engine.ts'
+import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { withStore } from '../helpers/store.ts'
+
+const process = `process:
+  start: review
+  stages:
+    review:
+      loop:
+        max: 2
+        stages:
+          check:
+            agent: planner
+            prompt: Check the draft.
+            result:
+              type: object
+              required: [ready]
+              properties:
+                ready: { type: boolean }
+            passes: result.ready
+    edit:
+      agent: planner
+      prompt: Edit the draft.
+      when: "'edit' in task.labels"
+`
+
+const example = {
+  name: 'revision',
+  task: { title: 'Review the draft', body: '', labels: [] },
+  stages: { check: [{ ready: false }, { ready: true }] },
+  expect: { state: 'finished', path: ['review', 'check', 'check'] },
+} as const
+
+it('sessions share an entry only within the same stage', () => {
+  const { script, problems } = agentScript({
+    edit: [{ text: 'one' }, { text: 'two' }],
+  })
+  const session = (stage: string, key: string) =>
+    script(1, '', {
+      env: { NIGEL_STAGE: stage, NIGEL_IDEMPOTENCY_KEY: key },
+    })
+  const first = session('edit', 'a')
+  session('constructor', 'a')
+  assert.notDeepEqual(session('edit', 'b'), first)
+  assert.deepStrictEqual(session('edit', 'a'), first)
+  assert.deepStrictEqual(problems(), [
+    { kind: 'missing', stage: 'constructor', entry: 1 },
+  ])
+})
+
+it.effect(
+  'the default start repeats only the check and submits both typed results',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(process)
+        const run = yield* startCase(project, example)
+        assert.isUndefined(yield* run.observe())
+        yield* runWithFakes(run.script)
+        const task = yield* untilTask(run.id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(
+          Object.values(task.runs).map((r) => r.result),
+          [{ ready: false }, { ready: true }],
+        )
+        assert.deepStrictEqual((yield* run.observe())?.actual, example.expect)
+        assert.deepStrictEqual((yield* run.observe())?.problems, [])
+        const [created] = yield* readThread(yield* Database, run.id)
+        assert.deepInclude(created?.actor, { kind: 'user', id: 'test' })
+        assert.deepInclude(created?.payload, {
+          title: 'Review the draft',
+          body: '',
+          labels: [],
+          start: 'review',
+        })
+      }),
+    ),
+)
+
+it.effect(
+  'a replacement attempt replays the interrupted entry before the next round',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(process)
+        const run = yield* startCase(project, example)
+        let first: unknown
+        const runner = yield* runWithFakes((...args) => {
+          first = run.script(...args)
+          return [{ type: 'hang' }]
+        })
+        yield* untilTask(run.id, () => first !== undefined)
+        const stopping = yield* Effect.forkChild(runner.stop)
+        yield* TestClock.adjust(16000)
+        yield* Fiber.join(stopping)
+        const replay = yield* runWithFakes(run.script)
+        const task = yield* untilTask(run.id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(first, [
+          {
+            type: 'call',
+            name: 'submit_result',
+            args: { result: { ready: false } },
+          },
+        ])
+        assert.lengthOf(replay.sessions, 2)
+        assert.strictEqual(Object.values(task.runs)[0]?.attempt, 2)
+        assert.deepStrictEqual((yield* run.observe())?.problems, [])
+      }),
+    ),
+)
+
+it.effect(
+  'a skipped alternate start has an empty path and leaves its inputs unused',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(process)
+        const task = { ...example.task, start: 'edit' }
+        const expect = { state: 'finished', path: [] } as const
+        const skipped = yield* startCase(project, {
+          ...example,
+          task,
+          stages: {},
+          expect,
+        })
+        assert.deepStrictEqual((yield* skipped.observe())?.problems, [])
+        const wrong = yield* startCase(project, {
+          ...example,
+          task,
+          stages: { edit: [{}] },
+          expect: { ...expect, path: ['edit'] },
+        })
+        assert.deepStrictEqual(yield* wrong.observe(), {
+          expected: { state: 'finished', path: ['edit'] },
+          actual: expect,
+          problems: [
+            { kind: 'path', position: 1 },
+            { kind: 'unused', stage: 'edit', entry: 1 },
+          ],
+        })
+        const refused = yield* Effect.flip(
+          startCase(project, { ...example, task: { ...task, start: 'check' } }),
+        )
+        assert.match(refused.message, /no start/)
+      }),
+    ),
+)
+
+it.effect(
+  'an alternate start runs on the declared harness and waits at an unanswered gate',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const files = yield* fixtureFiles
+        const { project } = yield* applyFiles(
+          withProcess(
+            {
+              ...files,
+              'agents/planner.md': (files['agents/planner.md'] ?? '').replace(
+                'claude-code',
+                'editor',
+              ),
+            },
+            `${process}    publish:
+      needs: edit
+      signal: {}
+`,
+          ),
+        )
+        const expect = {
+          state: 'waiting',
+          stage: 'publish',
+          path: ['edit', 'publish'],
+        } as const
+        const run = yield* startCase(project, {
+          ...example,
+          task: { ...example.task, start: 'edit', labels: ['edit'] },
+          stages: { edit: [{}] },
+          expect,
+        })
+        yield* runWithFakes(run.script, { harness: { name: 'editor' } })
+        yield* untilTask(run.id, (t) => t.state === 'waiting')
+        assert.deepStrictEqual(yield* run.observe(), {
+          expected: expect,
+          actual: expect,
+          problems: [],
+        })
+      }),
+    ),
+)
+
+it.effect(
+  'the loop owns the decision even though the path ends at its check',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(process)
+        const run = yield* startCase(project, {
+          ...example,
+          stages: { check: [{ ready: false }, { ready: false }] },
+          expect: {
+            state: 'needs_decision',
+            stage: 'check',
+            reason: 'stopped',
+            path: ['review', 'check'],
+          },
+        })
+        yield* runWithFakes(run.script)
+        yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+        const result = yield* run.observe()
+        assert.deepStrictEqual(result?.actual, {
+          state: 'needs_decision',
+          stage: 'review',
+          reason: 'not_passed',
+          path: example.expect.path,
+        })
+        assert.deepStrictEqual(result?.problems, [
+          { kind: 'path', position: 3 },
+          { kind: 'stage' },
+          { kind: 'reason' },
+        ])
+      }),
+    ),
+)
+
+it.effect(
+  'a missing result names its entry and fails independently of the state',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(process)
+        const run = yield* startCase(project, {
+          ...example,
+          stages: { check: [{ ready: false }] },
+        })
+        yield* runWithFakes(run.script)
+        yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+        assert.deepStrictEqual((yield* run.observe())?.problems, [
+          { kind: 'state' },
+          { kind: 'missing', stage: 'check', entry: 2 },
+        ])
+      }),
+    ),
+)
