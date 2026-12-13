@@ -368,6 +368,8 @@ test('the whole paragraph determines whether a line starts a block comment', () 
   for (const example of [
     `Show \`a literal\n<!--\n${refs}\nend\` here.`,
     `Unmatched \` here\n<!--\n${refs}\n\nend\` here.\n-->`,
+    `Overview\n<!-- note -->\n    ${refs}`,
+    `Overview\n<!-- note\n-->\n\t${refs}`,
   ]) {
     input.pr.body = sample().pr.body.replace(refs, example)
     assert.deepEqual(check(input).findings, [

@@ -39,40 +39,50 @@ function spanOpeners(paragraph: string) {
   return openers
 }
 
-function inline(raw: string) {
+function inline(lines: string[]) {
   let comment = false
   let blockComment = false
   let ticks = ''
-  const openers = spanOpeners(raw)
-  let line = ''
-  let start = 0
-  for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
-    if (index < start) continue
-    if (comment) {
-      if (token === '-->') {
-        comment = false
-        start = index + token.length
-        if (blockComment) {
-          const newline = raw.indexOf('\n', start)
-          start = newline < 0 ? raw.length : newline
-          blockComment = false
-        }
-      }
-    } else if (ticks) {
-      if (token === ticks) {
-        ticks = ''
-        start = index + token.length
-      }
-    } else if (token === '<!--') {
-      line += raw.slice(start, index)
-      comment = true
-      blockComment = index === 0 || raw[index - 1] === '\n'
-    } else {
-      ticks = openers.get(index) ?? ''
-      if (ticks) line += `${raw.slice(start, index)}[code]`
+  const openers = spanOpeners(lines.join('\n'))
+  const visible: string[] = []
+  let offset = 0
+  let continuation = false
+  for (const raw of lines) {
+    const base = offset
+    offset += raw.length + 1
+    if (blockComment || (!ticks && /^ {0,3}<!--/.test(raw))) {
+      blockComment = !raw.includes('-->')
+      continuation = false
+      comment = false
+      continue
     }
+    if (!continuation && indented.test(raw)) continue
+    continuation = true
+    let line = ''
+    let start = 0
+    for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
+      if (comment) {
+        if (token === '-->') {
+          comment = false
+          start = index + token.length
+        }
+      } else if (ticks) {
+        if (token === ticks) {
+          ticks = ''
+          start = index + token.length
+        }
+      } else if (token === '<!--') {
+        line += raw.slice(start, index)
+        comment = true
+      } else {
+        ticks = openers.get(base + index) ?? ''
+        if (ticks) line += `${raw.slice(start, index)}[code]`
+      }
+    }
+    if (!comment && !ticks) line += raw.slice(start)
+    visible.push(line.trim())
   }
-  return { text: comment ? line : line + raw.slice(start), blockComment }
+  return { text: visible.join('\n'), blockComment }
 }
 
 function closesFence(line: string, fence: string) {
@@ -93,7 +103,7 @@ function sections(body: string | null) {
   function flush() {
     quoted = false
     if (!paragraph.length) return
-    const content = inline(paragraph.join('\n'))
+    const content = inline(paragraph)
     blockComment = content.blockComment
     result.set(section, `${result.get(section) ?? ''}${content.text}\n`)
     paragraph.length = 0
@@ -148,7 +158,7 @@ function sections(body: string | null) {
       !quoted &&
       (paragraph.length || !indented.test(raw))
     ) {
-      paragraph.push(raw.trim())
+      paragraph.push(raw)
     }
   }
   flush()
