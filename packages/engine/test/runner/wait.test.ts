@@ -2092,6 +2092,76 @@ it.effect('a refusal ahead of the queued turn end also retries', () =>
   ),
 )
 
+it.effect('two turns can start before the reader sees the first idle', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id } = yield* asking()
+      const release = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        (turn) => (turn === 3 ? [{ type: 'stop', reason: 'quota' }] : []),
+        {
+          injectMidTurn: true,
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                events: Stream.tap(session.events, () =>
+                  Deferred.await(release),
+                ),
+              })),
+          }),
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* comment(id, 'First.')
+      yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+      yield* comment(id, 'Second.')
+      yield* untilTask(id, () => sessions[0]?.messages.length === 3)
+      assert.deepStrictEqual(sessions[0]?.joined, [])
+      yield* Deferred.succeed(release, undefined)
+      yield* untilTask(id, (task) => task.reason === 'run_failed:quota')
+      const turns = (yield* Metric.snapshot).filter(
+        (m) => m.attributes?.operation === 'turn',
+      )
+      assert.lengthOf(turns, 1)
+      assert.strictEqual(turns[0]?.attributes?.outcome, 'success')
+      assert.deepInclude(turns[0]?.state, { count: 3 })
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  ),
+)
+
+it.effect('a refused mid-turn comment adds no turn or output sample', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id } = yield* asking()
+      const refused = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        [{ type: 'wait', duration: 3000 }, submit],
+        {
+          injectMidTurn: true,
+          secondSend: Effect.as(
+            Deferred.succeed(refused, undefined),
+            'not_delivered' as const,
+          ),
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+      yield* comment(id, 'Refused.')
+      yield* untilTask(id, () => Deferred.isDoneUnsafe(refused))
+      yield* untilTask(id, (t) => t.state === 'finished')
+      const metrics = yield* Metric.snapshot
+      for (const operation of ['turn', 'first_output']) {
+        const samples = metrics.filter(
+          (m) => m.attributes?.operation === operation,
+        )
+        assert.lengthOf(samples, 1)
+        assert.deepInclude(samples[0]?.state, { count: 1 })
+      }
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  ),
+)
+
 it.effect('a refused comment gets no confirmation with the next one', () =>
   withStore(() =>
     Effect.gen(function* () {

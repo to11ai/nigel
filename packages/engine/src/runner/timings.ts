@@ -33,8 +33,8 @@ export function recordDuration(
 }
 
 export function turnTimings(time: Clock.Clock) {
-  let turn: { start: bigint; number: number; output?: bigint } | undefined
-  let pending: typeof turn
+  // Several sends can precede the idle reports that separate their turns.
+  const starts = new Map<number, { start: bigint; output?: bigint }>()
   let interrupted: bigint | undefined
 
   const finish = (
@@ -53,15 +53,13 @@ export function turnTimings(time: Clock.Clock) {
             end - since,
           )
     // A repeated idle can settle an interrupt without taking a queued send.
-    if (!turn || (delivered !== undefined && delivered < turn.number))
-      return wait
-    const { start, output } = turn
-    // The next send can precede the idle report that separates the turns.
-    turn =
-      pending && delivered !== undefined && delivered < pending.number
-        ? pending
-        : undefined
-    pending = undefined
+    const first = starts.entries().next().value
+    if (!first || (delivered !== undefined && delivered < first[0])) return wait
+    const [, { start, output }] = first
+    for (const number of starts.keys()) {
+      if (delivered !== undefined && number > delivered) break
+      starts.delete(number)
+    }
     const missing = outcome === 'timeout' ? 'timeout' : 'incomplete'
     return Effect.all(
       [
@@ -85,11 +83,16 @@ export function turnTimings(time: Clock.Clock) {
 
   return {
     send(number: number) {
-      const sent = { start: time.monotonicTimeNanosUnsafe(), number }
-      if (!turn || turn.number === number) turn = sent
-      else pending = sent
+      if (starts.size >= defaults.runner.timedTurns) return () => {}
+      const sent = { start: time.monotonicTimeNanosUnsafe() }
+      starts.set(number, sent)
+      // A later send can reuse the number of a refused message.
+      return () => {
+        if (starts.get(number) === sent) starts.delete(number)
+      }
     },
     output() {
+      const turn = starts.values().next().value
       if (turn) turn.output ??= time.monotonicTimeNanosUnsafe()
     },
     interrupt() {

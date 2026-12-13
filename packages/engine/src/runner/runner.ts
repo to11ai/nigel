@@ -873,10 +873,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         return Effect.andThen(session.interrupt(), Effect.never)
       })
       const send = (text: string) => {
-        timings.send(expected)
+        const discard = timings.send(expected)
         return Effect.map(
           session.send(text, `${key}:message:${++sends}`),
           (way) => {
+            if (way !== 'next_turn') discard()
             if (way !== 'not_delivered') prompted = true
             return way
           },
@@ -926,7 +927,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       const remind = Effect.fnUntraced(function* (number: number) {
-        timings.send(number)
+        const discard = timings.send(number)
         const message = resultReminder(spec.result)
         const id = `${key}:message:${++sends}`
         // A comment must not overtake a queued reminder. Interrupt the
@@ -963,6 +964,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* Deferred.fail(receiptFault, receipt.failure)
             return
           }
+          if (
+            receipt.success === 'not_delivered' ||
+            receipt.success === 'during_turn'
+          )
+            discard()
           if (receipt.success === 'not_delivered' && held.steering.length > 0) {
             reminder = 'due'
             return

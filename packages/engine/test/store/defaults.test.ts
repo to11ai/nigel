@@ -228,6 +228,9 @@ test('the runner uses the places and intervals of the table', () => {
       'Wait for harness startup including its connection to the engine tool server',
     ),
   ).toBe(`${startMs / 60000} min`)
+  expect(
+    defaultOf('Turn starts the runner holds per session until it sees idle'),
+  ).toContain(`${defaults.runner.timedTurns}.`)
   expect(defaultOf('Wait for the first event after the first send')).toBe(
     `${firstEventMs / 60000} min`,
   )

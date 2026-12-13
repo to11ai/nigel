@@ -98,6 +98,7 @@ export const defaults = {
     batchEvents: 50,
     transcriptBytes: 64 * 1024 ** 2,
     startMs: 300_000,
+    timedTurns: 256,
     firstEventMs: 300_000,
     silenceNoticeMs: 300_000,
     silenceFailureMs: 1_800_000,
