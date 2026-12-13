@@ -3,6 +3,7 @@
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
+import type { AgentStage } from '../definition/stage.ts'
 import { skipRunQuestions } from '../engine/end-questions.ts'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
@@ -14,12 +15,7 @@ import type { PayloadOf } from '../store/event-types.ts'
 import { Name, Text } from '../store/input.ts'
 import { isObject, isRemovalMark } from '../store/structure.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
-import {
-  declaredStage,
-  formErrors,
-  type ResultError,
-  schemaErrors,
-} from './end.ts'
+import { declaredStage, schemaErrors } from './end.ts'
 import { RunnerInputError } from './errors.ts'
 import {
   checkAttempt,
@@ -28,6 +24,7 @@ import {
   taskOfRun,
 } from './fence.ts'
 import { ReadFile, runnerInput, validFile } from './input.ts'
+import { formErrors, type ResultError } from './result-form.ts'
 
 // Why the id first: a call whose id holds a zero character is refused by
 // its id, also when it names a run that is not there.
@@ -148,6 +145,8 @@ export const callTool = runnerInput(ToolCall, (call) =>
               stage: run.stage,
               attempt: call.attempt,
               actor: { kind: 'agent', id: String(declared?.agent) },
+              selectors: declared?.files as AgentStage['files'],
+              resultSources: run.resultSources,
               result: run.result,
               people,
               ...(file === undefined ? {} : { file }),

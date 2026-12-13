@@ -81,14 +81,24 @@ export interface TaskFile {
   readonly size: number
 }
 
+export interface CatalogueEntry {
+  readonly cursor: string
+  readonly path: string
+  readonly size: number
+  readonly stage: string
+  readonly trust: Variable['trust']
+  readonly available: boolean
+}
+
 /**
  * What a runner gets to start a run. The lists of names are sorted.
- * `files` gives the files of the task in thread order.
+ * `catalogue` gives all visible files and `files` only those to copy, both in thread order.
  * `declaredFiles` gives the paths to report on success, in declaration order.
  */
 export type RunSpec =
   | ({
       readonly kind: 'agent'
+      readonly catalogue: ReadonlyArray<CatalogueEntry>
       readonly files: ReadonlyArray<TaskFile>
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
@@ -97,6 +107,7 @@ export type RunSpec =
       TimeLimit)
   | ({
       readonly kind: 'action'
+      readonly catalogue: ReadonlyArray<CatalogueEntry>
       readonly files: ReadonlyArray<TaskFile>
       readonly command: string
       readonly repeatable: boolean
@@ -217,7 +228,7 @@ export function specOf(
   environment: EnvironmentKeys,
   identity?: RunIdentity,
   given: ReadonlyArray<Variable> = [],
-  files: ReadonlyArray<TaskFile> = [],
+  inputs: Pick<RunSpec, 'files' | 'catalogue'> = { files: [], catalogue: [] },
 ): RunSpec {
   // Why `person` for a value of `env` and for a variable of nigel: the one is
   // the text of a definition that a member applied, and nigel sets the other.
@@ -243,7 +254,7 @@ export function specOf(
     artifact.kind === 'file' ? [artifact.file] : [],
   )
   const common = {
-    files,
+    ...inputs,
     ...(declaredFiles.length === 0 ? {} : { declaredFiles }),
     environment: {
       name: environmentName,

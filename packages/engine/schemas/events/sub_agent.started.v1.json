@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "execution": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "The execution number within the attempt, assigned by the adapter."
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The execution number within the attempt, assigned by the adapter."
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The parent execution, or null for a direct child of the root."
+    },
+    "name": {
+      "type": "string",
+      "description": "The display name of the helper."
+    },
+    "model": {
+      "type": "string",
+      "description": "The model when known."
+    }
+  },
+  "required": [
+    "execution",
+    "parent",
+    "name"
+  ],
+  "additionalProperties": false
+}
