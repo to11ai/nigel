@@ -1,5 +1,12 @@
 import { Context, Effect, Layer } from 'effect'
+import type {
+  Database,
+  DatabaseError,
+  NoAnswerError,
+} from '../store/database.ts'
+import { detachedRisk, type Recovery } from '../store/event-types.ts'
 import { AttemptRefusedError } from './errors.ts'
+import { outstandingExecutions } from './executions.ts'
 
 interface Launch {
   readonly run: string
@@ -12,23 +19,77 @@ export type Dispatch = <A, E, R>(
   start: () => Effect.Effect<A, E, R>,
 ) => Effect.Effect<A, E | AttemptRefusedError, R>
 
-/** One controller. The committed attempt number is the generation of its run. */
+/** One controller. All tasks share the same execution boundary. */
 export class Admission extends Context.Service<
   Admission,
   {
-    open(run: string, attempt: number): void
+    readonly recovery: typeof Recovery.Type
+    /** Close before commit. The returned function retires this writer only. */
+    hold(): () => void
+    /** Take a generation before reading candidates and check it at claim. */
+    readonly select: Effect.Effect<
+      ((run: string, attempt: number) => boolean) | undefined,
+      DatabaseError | NoAnswerError,
+      Database
+    >
     close(run: string, attempt: number): void
     forAttempt(run: string, attempt: number, onRefused: () => void): Dispatch
     readonly starting: Effect.Effect<readonly Launch[]>
   }
 >()('@nigel/engine/runs/Admission') {
-  static readonly layer = Layer.sync(Admission, () => {
+  static readonly layer = Layer.sync(Admission, () =>
+    Admission.makeController({ policy: 'verified' }),
+  )
+  static readonly trustedLocal = Layer.effect(
+    Admission,
+    Effect.gen(function* () {
+      yield* Effect.logWarning(
+        `Trusted-local best effort: ${detachedRisk} Uncertain termination requires a person.`,
+      )
+      return Admission.makeController({
+        policy: 'trusted_local',
+        risk: detachedRisk,
+      })
+    }),
+  )
+
+  private static makeController(
+    recovery: typeof Recovery.Type,
+  ): Admission['Service'] {
     const current = new Map<string, number>()
     const starting = new Set<Launch>()
+    let writers = 0
+    let generation = 0
+    let open = false
     return Admission.of({
-      open(run, attempt) {
-        current.set(run, attempt)
+      recovery,
+      hold() {
+        generation++
+        open = false
+        current.clear()
+        writers++
+        return () => {
+          writers--
+        }
       },
+      select: Effect.gen(function* () {
+        const selected = generation
+        if (!open) {
+          if (writers || starting.size) return
+          const executions = yield* outstandingExecutions
+          if (
+            selected !== generation ||
+            executions.some((e) => e.terminationPending)
+          )
+            return
+          open = true
+        }
+        return (run: string, attempt: number) => {
+          if (selected !== generation) return false
+          current.set(run, attempt)
+          return true
+        }
+      }),
       close(run, attempt) {
         if (current.get(run) === attempt) current.delete(run)
       },
@@ -51,5 +112,5 @@ export class Admission extends Context.Service<
           (launch) => Effect.sync(() => starting.delete(launch)),
         ),
     })
-  })
+  }
 }

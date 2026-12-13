@@ -13,6 +13,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
+import type { TestDatabase } from '../helpers/database.ts'
 import {
   applyProcess,
   chain,
@@ -417,7 +418,7 @@ describe('a comment whose attempt ended before the runner carried it out', () =>
     }) => Effect.Effect<
       unknown,
       unknown,
-      Database | TransactionClock | Admission
+      Database | TransactionClock | Admission | TestDatabase
     >,
   ) =>
     withStore(({ owner }) =>

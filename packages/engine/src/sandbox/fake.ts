@@ -495,6 +495,7 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
 
   return {
     name: options.name,
+    recoveryCoverage: 'complete' as const,
     capabilities: {
       suspend: false,
       snapshot: false,

@@ -20,6 +20,7 @@ import {
   report,
   runner,
   submit,
+  verifyStopped,
 } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -204,7 +205,7 @@ describe('an answer', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          const { task } = yield* asking('Which port?')
+          const { task, attempt } = yield* asking('Which port?')
           const before = yield* countOf(task)
           for (const number of [0, 2, -1, 1.5, 2 ** 31]) {
             assert.deepInclude(
@@ -257,6 +258,7 @@ describe('an answer', () => {
             { _tag: 'TaskRefusedError', input: 'state' },
           )
           assert.strictEqual(yield* countOf(task), cancelled)
+          yield* confirmOver({ ...attempt, activeMs: 0 })
           assert.deepStrictEqual(
             yield* answerQuestion({
               task: (yield* asking('Which port?')).task,
@@ -705,8 +707,10 @@ describe('the last open question of a waiting run', () => {
             yield* report(attempt, { state: 'failed', reason: 'could_not_run' })
             yield* TestClock.adjust(defaults.couldNotRun.firstPauseMs)
             for (let i = 0; i < defaults.lease.lostAttempts; i++) {
-              assert.strictEqual((yield* claimed).run, attempt.run)
+              const current = yield* claimed
+              assert.strictEqual(current.run, attempt.run)
               yield* runnerGone(runner.runner)
+              yield* verifyStopped(current)
             }
           } else {
             yield* report(attempt, { state: 'failed', reason })

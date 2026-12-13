@@ -12,6 +12,7 @@ import { redirectTask } from '../../src/engine/redirect.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
 import { readSteering } from '../../src/engine/steering.ts'
 import { walkTask } from '../../src/engine/walk.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
@@ -24,7 +25,12 @@ import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
-import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
+import {
+  readFileVersions,
+  readThread,
+  threadHead,
+  verifyThread,
+} from '../../src/store/thread.ts'
 import {
   deletedTranscripts,
   transcriptDeleted,
@@ -613,7 +619,7 @@ describe('a zero character in text that enters the engine', () => {
           query: () => Effect.die(new Error('a statement ran')),
           transaction: () => Effect.die(new Error('a transaction began')),
         }),
-        Effect.provide(testTransactionClock),
+        Effect.provide([testTransactionClock, Admission.layer]),
       ),
   )
 
@@ -680,7 +686,7 @@ describe('a zero character in text that enters the engine', () => {
           query: () => Effect.die(new Error('a statement ran')),
           transaction: () => Effect.die(new Error('a transaction began')),
         }),
-        Effect.provide(testTransactionClock),
+        Effect.provide([testTransactionClock, Admission.layer]),
       ),
   )
 
@@ -1018,6 +1024,18 @@ describe('a zero character in text that enters the engine', () => {
             {},
           ],
           [
+            'file versions',
+            readFileVersions(none, zero, []),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'file versions: cursor',
+            readFileVersions(none, task, [zero]),
+            'CursorError',
+            {},
+          ],
+          [
             'head',
             threadHead(none, zero),
             'NotFoundError',
@@ -1063,7 +1081,7 @@ describe('a zero character in text that enters the engine', () => {
         )
       }).pipe(
         Effect.provideService(Database, nothing),
-        Effect.provide(testTransactionClock),
+        Effect.provide([testTransactionClock, Admission.layer]),
       )
     },
   )

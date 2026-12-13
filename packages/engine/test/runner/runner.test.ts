@@ -1830,14 +1830,60 @@ it.effect(
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { batches } = yield* runWithFakes([
-          ...Array.from({ length: 51 }, (_, i) => ({
-            type: 'say' as const,
-            text: String(i),
-          })),
-          { type: 'wait', duration: 2000 },
-          submit,
-        ])
+        const form = yield* inProcess
+        const ready = yield* Deferred.make<void>()
+        const quiet = yield* Deferred.make<void>()
+        const calls: string[] = []
+        const { batches } = yield* runWithFakes(
+          [
+            ...Array.from({ length: 51 }, (_, i) => ({
+              type: 'say' as const,
+              text: String(i),
+            })),
+            submit,
+          ],
+          {
+            overrides: {
+              append: (batch) =>
+                Effect.gen(function* () {
+                  calls.push(batch.key)
+                  const reply = yield* form.append(batch)
+                  if (batch.events.length === 50) {
+                    yield* Deferred.succeed(ready, undefined)
+                    yield* Effect.sleep(500)
+                  }
+                  return reply
+                }),
+            },
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                base.start({
+                  ...spec,
+                  tools: {
+                    ...spec.tools,
+                    call: (name, args) =>
+                      Effect.gen(function* () {
+                        // The fake waits for the runner to read every message
+                        // before calling a tool. Stay quiet before forwarding it.
+                        yield* Deferred.succeed(quiet, undefined)
+                        yield* Effect.sleep(2000)
+                        return yield* spec.tools.call(name, args)
+                      }),
+                  },
+                }),
+            }),
+          },
+        )
+        // The full batch must arrive without a tick. Return its receipt on
+        // the first tick and hold time still through the handoff of message 51.
+        yield* Deferred.await(ready)
+        yield* TestClock.adjust(500)
+        yield* Deferred.await(quiet)
+        yield* TestClock.adjust(499)
+        assert.lengthOf(calls, 2)
+        yield* TestClock.adjust(1)
+        assert.strictEqual(calls[2], `${run}:1:batch:3`)
         const task = yield* untilTask(id, (t) => t.state === 'finished')
         assert.deepStrictEqual(
           batches.map((b) => [b.key, b.events.length]),

@@ -5,6 +5,7 @@
 // docs/design/tasks-and-process.md#the-event-contract).
 
 import { DateTime, Effect } from 'effect'
+import type { Admission } from '../runs/admission.ts'
 import type { CanonicalError } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import {
@@ -31,7 +32,7 @@ const engine: Actor = { kind: 'engine', id: 'engine' }
 export const applyRetention = Effect.fnUntraced(function* (): Effect.fn.Return<
   number,
   CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
-  Database | TransactionClock
+  Database | TransactionClock | Admission
 > {
   const database = yield* Database
   const clock = yield* TransactionClock

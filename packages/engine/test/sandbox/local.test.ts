@@ -260,7 +260,8 @@ for (const [phase, groups] of [
             groups,
             coverage: 'group_only',
           })
-          yield* localSandboxProvider({ root })
+          const provider = yield* localSandboxProvider({ root })
+          assert.strictEqual(provider.recoveryCoverage, 'group_only')
           assert.isTrue(process.kill(survivor, 0))
           assert.strictEqual(readFileSync(file, 'utf8'), evidence)
         } finally {

@@ -213,7 +213,7 @@ describe('an upgrade to the table of gates', () => {
         })
         yield* test.pipe(
           Effect.provideService(Database, database.app),
-          Effect.provide(testTransactionClock),
+          Effect.provide([testTransactionClock, Admission.layer]),
         )
       }),
   )
@@ -241,7 +241,10 @@ describe('the end of a run', () => {
                 kind: stage === 'check' ? 'action' : 'agent',
               },
             },
-            { type: 'run.started', payload: { runner: 'runner-1' } },
+            {
+              type: 'run.started',
+              payload: { runner: 'runner-1', recovery: { policy: 'verified' } },
+            },
           ]
           // An agent hands in its result before the runner reports the end.
           const submitted = (stage: string, result: unknown) => ({

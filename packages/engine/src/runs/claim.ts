@@ -129,6 +129,8 @@ export const claimRun = runnerInput(
       }
       const subAgents = new Set(claim.subAgents)
       const admission = yield* Admission
+      const admit = yield* admission.select
+      if (!admit) return undefined
       const candidates = yield* (yield* Database).query(
         `select id, task from runs
         where state = 'queued' and provider = any($1)
@@ -199,6 +201,9 @@ export const claimRun = runnerInput(
               ),
             )
             if (built === undefined) return undefined
+            // A writer may have invalidated the selection while the claim
+            // waited for the task. Only a committed reply can dispatch.
+            if (!admit(run.id, attempt)) return undefined
             const { leaseMs, heartbeatMs } = defaults.lease
             yield* tx.query(
               `update runs set state = 'running', holder = $2, deadline = $3,
@@ -220,6 +225,7 @@ export const claimRun = runnerInput(
               type: 'run.started',
               payload: {
                 runner: claim.runner,
+                recovery: admission.recovery,
                 ...(built.spec.catalogue.length === 0
                   ? {}
                   : {
@@ -242,9 +248,6 @@ export const claimRun = runnerInput(
               run: run.id,
               attempt,
             })
-            // Only the committed reply can dispatch. Opening on receipt would
-            // revive a generation that lost its lease in transit.
-            admission.open(run.id, attempt)
             return {
               run: run.id,
               attempt,

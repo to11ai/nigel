@@ -15,6 +15,7 @@ import type { EventType } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
+import type { TestDatabase } from '../helpers/database.ts'
 import { applyProcess, chain, claimOf, newTask } from '../helpers/engine.ts'
 import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -719,7 +720,7 @@ describe('a run queued again after a redirect', () => {
     }) => Effect.Effect<
       unknown,
       unknown,
-      Database | TransactionClock | Admission
+      Database | TransactionClock | Admission | TestDatabase
     >,
     type: 'run.released' | 'run.retried',
   ) =>
