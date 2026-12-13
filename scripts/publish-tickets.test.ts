@@ -22,14 +22,19 @@ function ticket(id: string, ...blockedBy: string[]) {
   }
 }
 
-function destination(t: TestContext) {
+function destination(
+  t: TestContext,
+  split = {
+    parent: { blockedBy: ['#9'] },
+    existing: [{ id: '#9', kind: 'implementation', blockedBy: [] as string[] }],
+    tickets: [ticket('ship', '#9', 'read'), ticket('read', '#9')],
+  },
+) {
   const cwd = mkdtempSync(join(tmpdir(), 'tickets-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const approved = JSON.stringify({
     version: 1,
-    parent: { blockedBy: ['#9'] },
-    existing: [{ id: '#9', kind: 'implementation', blockedBy: [] }],
-    tickets: [ticket('ship', '#9', 'read'), ticket('read', '#9')],
+    ...split,
   })
   const check = JSON.parse(
     execFileSync(process.execPath, ['scripts/handoffs.ts', '--proposal'], {
@@ -148,6 +153,30 @@ test('resume the checked split after losing an issue reply and a native link rep
     'read',
     'read',
   ])
+})
+
+test('an existing issue can depend on a new ticket and block another', (t) => {
+  const { start, run, read } = destination(t, {
+    parent: { blockedBy: [] },
+    existing: [{ id: '#9', kind: 'implementation', blockedBy: ['read'] }],
+    tickets: [ticket('ship', '#9'), ticket('read')],
+  })
+  assert.equal(start('block i9 i11').status, 'needs_decision')
+  assert.deepEqual(run(), {
+    status: 'published',
+    tickets: { read: 11, ship: 12 },
+  })
+  assert.deepEqual(
+    read().calls.filter((call: string) => call !== 'read'),
+    [
+      'create read',
+      'create ship',
+      'parent i11 i10',
+      'parent i12 i10',
+      'block i9 i11',
+      'block i12 i9',
+    ],
+  )
 })
 
 test('a lost or emptied directory cannot resume publication after an uncertain create', (t) => {

@@ -14,7 +14,7 @@ type Issue = Ref & {
   subIssues: { totalCount: number }
   blockedBy: { totalCount: number; nodes: Ref[] }
 }
-type Ticket = Proposal['tickets'][number]
+type Requirement = Pick<Proposal['tickets'][number], 'id' | 'blockedBy'>
 type Page = Ref & {
   nameWithOwner: string
   issues: {
@@ -97,12 +97,17 @@ function snapshot(repository: string) {
   return { issues, repositoryId, ids }
 }
 
-function dependencyOrder(tickets: Ticket[]) {
-  const waiting = new Map<string, Ticket[]>()
+function dependencyOrder({ tickets, existing }: Proposal) {
+  const graph = [
+    ...existing,
+    ...tickets,
+    { id: 'parent', blockedBy: tickets.map((t) => t.id) },
+  ]
+  const waiting = new Map<string, Requirement[]>()
   const remaining = new Map<string, number>()
-  const ordered: Ticket[] = []
-  for (const ticket of tickets) {
-    const needs = ticket.blockedBy.filter((id) => !id.startsWith('#'))
+  const ordered: Requirement[] = []
+  for (const ticket of graph) {
+    const needs = ticket.blockedBy
     if (!needs.length) ordered.push(ticket)
     remaining.set(ticket.id, needs.length)
     for (const need of needs) {
@@ -117,7 +122,7 @@ function dependencyOrder(tickets: Ticket[]) {
       remaining.set(next.id, left)
       if (!left) ordered.push(next)
     }
-  assert(ordered.length === tickets.length, 'Cannot order tickets')
+  assert(ordered.length === graph.length, 'Cannot order tickets')
   return ordered
 }
 
@@ -154,7 +159,9 @@ function publicationInput() {
 function publish() {
   const { repository, parentNumber, directory, start, bytes, split } =
     publicationInput()
-  const ordered = dependencyOrder(split.tickets)
+  const graph = dependencyOrder(split)
+  const tickets = new Map(split.tickets.map((ticket) => [ticket.id, ticket]))
+  const ordered = graph.flatMap(({ id }) => tickets.get(id) ?? [])
   const { issues, repositoryId, ids } = snapshot(repository)
   const parent = issues.get(parentNumber)
   assert(parent, 'Missing parent')
@@ -174,7 +181,6 @@ function publish() {
       return [id, `${body}\n\n<!-- ${scope}${id} -->`]
     }),
   )
-  const titles = new Map(ordered.map((t) => [t.id, t.title]))
   let matchedChildren = 0
   for (const issue of issues.values()) {
     const marker = `<!-- ${scope}`
@@ -189,7 +195,7 @@ function publish() {
     assert(
       id &&
         bodies.get(id) === issue.body &&
-        titles.get(id) === issue.title &&
+        tickets.get(id)?.title === issue.title &&
         !found.has(id) &&
         issue !== parent &&
         !found.has(`#${issue.number}`),
@@ -210,21 +216,20 @@ function publish() {
   const shared = new Set(split.parent.blockedBy)
   const links = [
     { id: 'parent', blockedBy: split.parent.blockedBy },
-    ...ordered.map(({ id, blockedBy }) => ({
-      id,
-      blockedBy: blockedBy.filter((b) => !shared.has(b)),
-    })),
+    ...graph
+      .filter((item) => item.id !== 'parent')
+      .map(({ id, blockedBy }) => ({
+        id,
+        blockedBy: id.startsWith('#')
+          ? blockedBy
+          : blockedBy.filter((b) => !shared.has(b)),
+      })),
   ]
   const present = new Set<string>()
-  for (const { id, blockedBy } of [...split.existing, ...links]) {
+  for (const { id, blockedBy } of links) {
     const issue = found.get(id)
     if (!issue) continue
-    if (id.startsWith('#')) {
-      assert(
-        issue.blockedBy.totalCount === blockedBy.length,
-        `Changed prerequisites for ${id}`,
-      )
-    } else if (id !== 'parent') {
+    if (tickets.has(id)) {
       present.add(`create:${id}`)
       if (issue.parent) present.add(`parent:${id}`)
     }
@@ -237,6 +242,15 @@ function publish() {
       const key = `block:${id}:${blocker}`
       assert(blocker && !present.has(key), `Unexpected blocker for ${id}`)
       present.add(key)
+    }
+    if (id.startsWith('#')) {
+      for (const blocker of blockedBy) {
+        if (!tickets.has(blocker))
+          assert(
+            present.has(`block:${id}:${blocker}`),
+            `Changed prerequisites for ${id}`,
+          )
+      }
     }
   }
 
