@@ -5,6 +5,7 @@
 // issue that first writes it, in the order of the names.
 
 import { Schema } from 'effect'
+import { DecisionReason } from '../definition/values.ts'
 import { ContentReference } from './content.ts'
 import { Actor, Trust } from './event.ts'
 
@@ -258,9 +259,10 @@ export type Usage = typeof Usage.Type
 // Names of secrets, sorted. A secret is named and never given a value.
 const secretNames = Schema.Array(Schema.String)
 
-const specEvents = Schema.Array(
+const eventCursors = Schema.Array(
   Schema.String.check(Schema.isPattern(/^e[0-9a-z]+\.[0-9a-f]{8}$/u)),
-).annotate({
+)
+const specEvents = eventCursors.annotate({
   description:
     'The cursors of the events of the prompt and the files, in the order of the thread.',
 })
@@ -271,7 +273,7 @@ const runSpecCommon = {
   files: Schema.optionalKey(
     ContentReference.annotate({
       description:
-        'The list of task files as salted stored content, omitted when empty.',
+        'The visible catalogue and selected task files as salted stored content, omitted when no files are visible.',
     }),
   ),
   environment: Schema.Struct({
@@ -1288,6 +1290,18 @@ export const eventTypes = {
       runner: Schema.String.check(Schema.isMinLength(1)).annotate({
         description: 'The id of the runner that holds the attempt.',
       }),
+      handoff: Schema.optionalKey(
+        eventCursors.annotate({
+          description:
+            'The attachment cursors selected for the workspace in catalogue order, empty for metadata alone. This does not prove the process opened a file.',
+        }),
+      ),
+      omittedFiles: Schema.optionalKey(
+        eventCursors.annotate({
+          description:
+            'The catalogue cursors whose file lines the agent prompt omitted.',
+        }),
+      ),
     }),
     content: [],
     endsAttempt: false,
@@ -1520,11 +1534,7 @@ export const eventTypes = {
     class: 'process',
     v: 1,
     payload: Schema.Struct({
-      reason: Schema.String.check(
-        Schema.isPattern(
-          /^(?:not_passed|stopped|max_visits|expression_error|file_fault|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$/u,
-        ),
-      ).annotate({
+      reason: DecisionReason.annotate({
         description:
           'Why the task needs a decision; run_failed names the reason of the run after a colon.',
       }),
@@ -1542,19 +1552,20 @@ export const eventTypes = {
               'task_size',
             ]).annotate({
               description:
-                'What the runner found, a missing report, or the task limit exceeded.',
+                'A missing input at claim, or the fault of a declared output at the end of the run.',
             }),
             paths: Schema.Array(Schema.String)
               .check(Schema.isMinLength(1))
               .annotate({
-                description: 'The paths with this fault, in declaration order.',
+                description:
+                  'The first unmatched required selector at claim, or the output paths with this fault in declaration order.',
               }),
           }),
         )
           .check(Schema.isMinLength(1))
           .annotate({
             description:
-              'The declared files the stage could not keep, grouped by fault, with file_fault.',
+              'With file_fault, the missing input selector or the declared outputs the stage could not keep, grouped by fault.',
           }),
       ),
       subject: Schema.optionalKey(

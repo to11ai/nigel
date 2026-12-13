@@ -9,10 +9,9 @@ import {
   actionErrors,
   actionResult,
   declaredStage,
-  formErrors,
-  type ResultError,
   schemaErrors,
 } from '../runs/end.ts'
+import { formErrors, type ResultError } from '../runs/result-form.ts'
 import { noFields } from '../runs/tool-call.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { newId } from '../store/ids.ts'

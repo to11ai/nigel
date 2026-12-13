@@ -50,8 +50,9 @@ it.effect('an interrupt waits for promotion of the synchronized file', () =>
       await resume.promise
       await link(...args)
     })
+    const promoted: string[] = []
     const writer = yield* Effect.forkChild(
-      blobs.put(task, Stream.succeed(bytes)),
+      blobs.put(task, Stream.succeed(bytes), (digest) => promoted.push(digest)),
     )
     yield* Effect.promise(() => started.promise)
     try {
@@ -65,6 +66,7 @@ it.effect('an interrupt waits for promotion of the synchronized file', () =>
       resume.resolve()
     }
     yield* Fiber.await(writer)
+    assert.deepStrictEqual(promoted, [digest])
     assert.deepStrictEqual(
       yield* Effect.promise(() => fs.readdir(join(root, task))),
       [digest],

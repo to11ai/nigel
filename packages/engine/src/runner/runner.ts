@@ -1,4 +1,5 @@
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
@@ -6,8 +7,10 @@ import {
   Exit,
   Fiber,
   Latch,
+  Metric,
   MutableList,
   Option,
+  Predicate,
   Pull,
   Queue,
   Result,
@@ -23,6 +26,7 @@ import {
   type HarnessEvent,
   type StopReason,
 } from '../harness/types.ts'
+import { Admission } from '../runs/admission.ts'
 import { counted } from '../runs/append.ts'
 import type { Claimed } from '../runs/claim.ts'
 import type { AttemptOver } from '../runs/confirm.ts'
@@ -32,9 +36,12 @@ import type { FailureReason } from '../runs/reasons.ts'
 import type { ToolCall } from '../runs/tool-call.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
+import { Blobs } from './blobs.ts'
 import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
+import { FileActions, publication } from './publication.ts'
+import { handoffConflict, restoreFiles } from './restore.ts'
 import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
@@ -47,7 +54,7 @@ import {
   subAgentEvent,
   toolArguments,
 } from './step.ts'
-import { listedTools, ToolServer } from './tools.ts'
+import { listedTools, markedTask, ToolServer } from './tools.ts'
 import { Transcripts } from './transcripts.ts'
 
 const stopped = {
@@ -72,6 +79,21 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
+function recordDuration(
+  operation: 'startup' | 'readiness',
+  outcome: 'success' | 'timeout' | 'incomplete',
+  nanos: bigint,
+) {
+  const duration = Metric.histogram('nigel.runner.duration_ms', {
+    attributes: { operation, outcome },
+    boundaries: [10, 100, 1000, 5000, 10000, 30000, 60000, startMs],
+  })
+  return Metric.update(duration, Number(nanos) / 1e6).pipe(
+    Effect.provideService(Metric.CurrentMetricAttributes, {}),
+    Effect.ignoreCause,
+  )
+}
+
 const resumesWork = (event: HarnessEvent) =>
   event.type !== 'sub_agent' &&
   event.type !== 'notice' &&
@@ -94,12 +116,12 @@ function turnClock(held: Held) {
     warnAt = now + silenceNoticeMs
     failAt = now + silenceFailureMs
   }
-  const tool = Effect.sync(() => {
+  const tool = () => {
     if (held.busy === 'closing') return false
     drained.closeUnsafe()
     waiting++
     return true
-  })
+  }
   const replied = Effect.gen(function* () {
     // A reply can outlive its interrupted turn. Only activity starts work again.
     if (failAt !== Infinity) reset(yield* Clock.currentTimeMillis)
@@ -153,6 +175,7 @@ function turnClock(held: Held) {
 }
 
 interface Held {
+  task: string
   run: string
   attempt: number
   stop: Deferred.Deferred<void>
@@ -163,7 +186,9 @@ interface Held {
     missing: ReturnType<RunnerApi['Service']['append']>
   }
   ready?: number
+  restoredMs: number
   stopped?: number
+  cleanupTimedOut?: boolean
   idle?: number
   busy?: 'claim' | 'send' | 'closing'
   place: Deferred.Deferred<void>
@@ -177,11 +202,16 @@ interface Held {
   confirming?: Deferred.Deferred<void>
 }
 
-const beat = ({ run, attempt, ready, idle, stopped }: Held, now: number) => ({
+const beat = (
+  { run, attempt, ready, idle, stopped, restoredMs }: Held,
+  now: number,
+) => ({
   run,
   attempt,
   activeMs:
-    ready === undefined ? 0 : Math.max(0, (idle ?? stopped ?? now) - ready),
+    ready === undefined
+      ? restoredMs
+      : Math.max(0, (idle ?? stopped ?? now) - ready),
 })
 
 // Anchor the ends and find the intervening literals in order. Nothing
@@ -292,6 +322,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     Effect.as(notice(text), failed(reason))
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
+  const conflict = handoffConflict(claim.files)
+  if (conflict) return yield* fault(conflict, 'setup_failed')
   let kept = false
   let expired: 'warm' | 'limit' | 'stop' | undefined
   const interrupting = () => expired === 'limit' || expired === 'stop'
@@ -300,6 +332,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const cleanup: string[] = []
   const abandoned = (resource: string) =>
     Effect.gen(function* () {
+      held.cleanupTimedOut = true
       cleanup.push(resource)
       yield* Effect.logError('Attempt cleanup timed out', {
         run,
@@ -325,9 +358,15 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       claim.environment.provider,
     )
     const { image } = claim.environment
+    // A plug-in can translate a refused spawn into a sandbox or harness fault.
+    // Notify the runner directly before the fault reaches the plug-in.
+    const launch = (yield* Admission).forAttempt(run, attempt, () => {
+      Deferred.doneUnsafe(held.ended, Effect.void)
+    })
     const sandbox = yield* Effect.raceFirst(
       stop,
       provider.create(
+        launch,
         {
           id: `${run}-${attempt}`,
           ...(image !== undefined && { image }),
@@ -336,6 +375,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       ),
     )
     if (!sandbox) return { state: 'giveBack' } as const
+    const { callTool, declared } = yield* publication(
+      held.task,
+      sandbox,
+      values.values(),
+    )
     let asked: number | undefined
     const changed = yield* Queue.sliding<void>(1)
     const resume = (now: number) => {
@@ -347,12 +391,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const variables = Object.fromEntries(
       claim.variables.map(({ name, value }) => [name, value]),
     )
+    let fileVariables: Record<string, string> = {}
     const env = (names: ReadonlySet<string>) => ({
       PATH,
       LANG,
       TERM,
       ...variables,
       ...Object.fromEntries([...values].filter(([name]) => names.has(name))),
+      ...fileVariables,
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
@@ -389,9 +435,59 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     }, lock.withPermit)
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
+    let commentState: 'pending' | 'redirect' | undefined
+    let sendingRedirect = false
+    const unsettledRedirect = {
+      state: 'redirectFailed',
+      reason: 'redirect',
+    } as const
+    const unsettledComment = {
+      state: 'redirectFailed',
+      reason: 'comment',
+    } as const
     let actionEnd: ReportedOutcome | undefined
+    let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
+        if (phase === 'start') {
+          held.ready = yield* Clock.currentTimeMillis
+          const restored = yield* Effect.raceFirst(
+            stop,
+            Effect.result(
+              Effect.timeout(
+                restoreFiles(sandbox, held.task, claim),
+                claim.timeLimitMs,
+              ),
+            ),
+          )
+          // Count the handoff, but pause the active clock for start commands.
+          held.restoredMs = beat(held, yield* Clock.currentTimeMillis).activeMs
+          delete held.ready
+          if (!restored) return { state: 'giveBack' } as const
+          if (
+            Result.isFailure(restored) ||
+            held.restoredMs >= claim.timeLimitMs
+          ) {
+            yield* finishOutput
+            if (
+              Result.isFailure(restored) &&
+              !Cause.isTimeoutError(restored.failure)
+            )
+              return yield* fault(
+                `Could not restore task files: ${restored.failure.message}`,
+                restored.failure._tag === 'SandboxFileError' &&
+                  (restored.failure.reason === 'already_exists' ||
+                    restored.failure.reason === 'not_a_file')
+                  ? 'setup_failed'
+                  : 'could_not_run',
+              )
+            return yield* fault(
+              'Task file restoration reached the time limit.',
+              claim.kind === 'action' ? 'timeout' : 'budget_time',
+            )
+          }
+          fileVariables = restored.success
+        }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),
         )
@@ -406,13 +502,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             masker,
             writeOutput,
           )
-          if (end === 'stopped') return { state: 'giveBack' } as const
+          if (end === 'stopped' || end === 'interrupted')
+            return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
-          if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
+          if (end === 'lost' || end.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
         }
       }
-      held.ready = yield* Clock.currentTimeMillis
+      held.ready = (yield* Clock.currentTimeMillis) - held.restoredMs
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
       const created = yield* Effect.raceFirst(
@@ -438,25 +535,55 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         { ...env(runSecrets), NIGEL_RESULT_FILE: path },
         'action',
         target.command,
-        target.timeLimitMs,
+        target.timeLimitMs - held.restoredMs,
         held.stop,
         masker,
         writeOutput,
       )
       if (end === 'stopped') return { state: 'giveBack' } as const
+      if (end === 'interrupted') {
+        yield* finishOutput
+        yield* notice(
+          target.repeatable
+            ? 'The runner stopped and ended the command. It gave the run back.'
+            : 'The runner stopped and ended the command. It did not give the run back.',
+        )
+        return target.repeatable
+          ? ({ state: 'giveBack' } as const)
+          : failed('outcome_unknown')
+      }
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
-      if (end?.kind === 'signaled') return failed('outcome_unknown')
-      if (end?.kind !== 'exited') return failed('could_not_run')
+      if (end.kind === 'signaled') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command ended by ${end.signal}.`).slice(0, 1),
+        )
+        return failed('command_killed')
+      }
+      if (end.kind === 'not_started') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command could not start: ${end.detail}`).slice(
+            0,
+            1,
+          ),
+        )
+        return failed('could_not_run')
+      }
+      if (end.code === target.couldNotRun)
+        return failed('reported_could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
-      const read = yield* readResult(sandbox, path, masker)
-      actionEnd =
-        read === 'invalid' && result.ok
+      const read = yield* readResult(sandbox, path, masker, result.ok)
+      if (typeof read === 'string') {
+        actionEnd = result.ok
           ? failed('result_invalid')
-          : {
-              state: 'succeeded',
-              result: read === 'invalid' ? result : { ...read, ...result },
-            }
+          : { state: 'succeeded', result }
+        // A sandbox loss can interrupt a wait for the output batch to finish.
+        resultNotice = read
+      } else {
+        actionEnd = { state: 'succeeded', result: { ...read, ...result } }
+      }
       return actionEnd
     })
     const drive = Effect.gen(function* () {
@@ -477,8 +604,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const paths: string[] = []
       const time = yield* Clock.Clock
       let resultUntil = Infinity
-      // Admit one submission even when an earlier batch holds the append lock.
-      const resultSlot = yield* Semaphore.make(1)
+      // Keep one queue across tools, separate from the append lock so the
+      // first submission can still be recovered if a batch blocks until expiry.
+      const callSlot = yield* Semaphore.make(1)
+      let callsPaused = false
       const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
         // Only the event reader can pass a blocked receipt during a redirect.
         if (!events.empty)
@@ -486,10 +615,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
         const reply = yield* Effect.raceFirst(
-          api.callTool(input),
+          callTool(input),
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
+        if ('task' in reply) return { ...reply, task: markedTask(reply.task) }
         if (input.tool === 'submit_result') submission = undefined
+        // A reply from the old turn cannot restore a redirected result or wait.
+        if (callsPaused) return reply
         if (input.tool === 'submit_result' && reply.ok) {
           kept = true
           resultUntil =
@@ -505,8 +637,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       let receiptFault = Deferred.makeUnsafe<'not_delivered', HarnessError>()
       let receivedAt: number | undefined
       let delivered = 0
+      let lastIdle: Extract<HarnessEvent, { type: 'turn_end' }> | undefined
       let stopReminder: Effect.Effect<void> = Effect.void
       let prompted = false
+      // The silence clock starts before insertion and includes outstanding
+      // tool replies. Neither proves there is foreground work to interrupt.
+      const foreground = Latch.makeUnsafe(false)
       const working = () => {
         prompted = true
         idleUntil = undefined
@@ -515,7 +651,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const open = server.open(
         Effect.fnUntraced(
           function* (tool, args) {
-            if (expired) return yield* Effect.interrupt
+            if (expired || (yield* Deferred.isDone(closing)))
+              return yield* Effect.interrupt
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -523,6 +660,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 ok: false,
                 fault: 'arguments',
                 message: safe.failure.message,
+              } as const
+            if (
+              tool === 'add_artifact' &&
+              Predicate.hasProperty(args, 'path') &&
+              Predicate.hasProperty(safe.success.arguments, 'path') &&
+              args.path !== safe.success.arguments.path
+            )
+              return {
+                ok: false,
+                fault: 'arguments',
+                message:
+                  'The workspace path must not contain a secret or invalid text.',
               } as const
             const input = {
               run,
@@ -541,31 +690,43 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             )
           },
-          (call, tool) =>
-            tool === 'submit_result' ? resultSlot.withPermit(call) : call,
           (call) =>
             Effect.tap(call, () =>
               asked || kept ? stopReminder : Effect.void,
             ),
+          callSlot.withPermit,
           // Admit the call before it queues behind a flush. A later handoff
           // waits for that queue and must not discard an admitted result.
           (call) =>
             Effect.acquireUseRelease(
-              clock.tool,
+              Effect.sync(() => {
+                // Even a refused call proves the first prompt started. Later
+                // calls can outlive their turn and cannot prove a restart.
+                if (delivered === 0) foreground.openUnsafe()
+                return callsPaused ? ('paused' as const) : clock.tool()
+              }),
               (admitted) => {
+                if (admitted === 'paused')
+                  return Effect.succeed({
+                    ok: false,
+                    fault: 'redirect_pending',
+                    message: 'An owner redirected you. End your turn now.',
+                  } as const)
                 // Interrupting a late call can end the turn as cancelled.
                 if (!admitted)
                   return Effect.andThen(
                     Deferred.await(closing),
                     Effect.interrupt,
                   )
+                if (callsPaused) return call
                 const now = time.currentTimeMillisUnsafe()
+                lastIdle = undefined
                 resume(now)
                 clock.sent(now)
                 working()
                 return call
               },
-              (admitted) => (admitted ? clock.replied : Effect.void),
+              (admitted) => (admitted === true ? clock.replied : Effect.void),
             ),
           Effect.catch((fault) => {
             if (fault._tag !== 'AttemptRefusedError') return Effect.die(fault)
@@ -574,17 +735,37 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               Effect.fail(fault),
             )
           }),
+          // The caller owns only the wait for the reply.
+          Effect.forkIn(sessionScope, { startImmediately: true }),
+          Effect.flatMap(Fiber.join),
         ),
       )
       const { model } = spec.harness
       const abandonedSession = yield* Deferred.make<void>()
+      let began: bigint | undefined
+      let started: bigint | undefined
+      let connected: bigint | undefined
       // A timeout or engine end can interrupt startup and connection, but
       // must not lose the reader once the adapter has returned a session.
       const start = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const tools = yield* restore(open)
+          began = time.monotonicTimeNanosUnsafe()
+          // Discovery can finish while the adapter is still starting.
+          const discovery =
+            adapter.engineTools === 'http'
+              ? yield* Effect.forkChild(
+                  restore(
+                    Effect.map(tools.connected, () => {
+                      connected = time.monotonicTimeNanosUnsafe()
+                    }),
+                  ),
+                  { startImmediately: true },
+                )
+              : undefined
           const session = yield* restore(
             adapter.start(
+              launch,
               {
                 sandbox,
                 instructions: spec.instructions,
@@ -599,6 +780,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             ),
           )
+          started = time.monotonicTimeNanosUnsafe()
           const raw = Stream.interruptWhen(
             session.raw,
             Deferred.await(abandonedSession),
@@ -613,7 +795,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               notice('Could not store the raw transcript of this attempt.'),
             ),
           }
-          if (adapter.engineTools === 'http') yield* restore(tools.connected)
+          if (discovery) yield* restore(Fiber.join(discovery))
           return { session, tools }
         }),
       )
@@ -640,9 +822,41 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
-        const { session, tools } = yield* Effect.timeout(
+        // Time the wait, not the cleanup. Discovery can still finish while
+        // the interrupted adapter is releasing its resources.
+        const starting = yield* Effect.forkChild(
           Scope.provide(sessionScope)(start),
+          { startImmediately: true },
+        )
+        const { session, tools } = yield* Effect.timeout(
+          Fiber.join(starting),
           startMs,
+        ).pipe(
+          Effect.onExit((exit) => {
+            if (began === undefined) return Effect.void
+            // Capture both endpoints before either metric update can yield.
+            const end = time.monotonicTimeNanosUnsafe()
+            const missing =
+              Option.getOrUndefined(Exit.findErrorOption(exit))?._tag ===
+              'TimeoutError'
+                ? 'timeout'
+                : 'incomplete'
+            const startup = recordDuration(
+              'startup',
+              started === undefined ? missing : 'success',
+              (started ?? end) - began,
+            )
+            if (adapter.engineTools !== 'http') return startup
+            return Effect.andThen(
+              startup,
+              recordDuration(
+                'readiness',
+                connected === undefined ? missing : 'success',
+                (connected ?? end) - began,
+              ),
+            )
+          }),
+          Effect.ensuring(Fiber.interrupt(starting)),
         )
         yield* append([yield* listedTools(masker, tools)])
         return session
@@ -694,6 +908,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       // a silent turn. Only the current idle interval can end the attempt.
       const waits = yield* Queue.sliding<number>(1)
       let activeAtWait: number | undefined
+      const takeRedirect = (now: number) => {
+        kept = false
+        resultUntil = Infinity
+        reminder = undefined
+        asked = undefined
+        activeAtWait = undefined
+        resume(now)
+      }
       let warmUntil = 0
       let refusedComment = false
       let delivery:
@@ -701,7 +923,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             question: number | undefined
             startsTurn: boolean
             ended: Deferred.Deferred<'accepted' | 'withdraw'>
-            received: Deferred.Deferred<void>
+            received: Deferred.Deferred<'settled' | 'redirect'>
           }
         | undefined
       const expiry = Effect.gen(function* () {
@@ -770,15 +992,78 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       let redirected: Deferred.Deferred<void> | undefined
+      let redirectWait: { id: number; deadline: number } | undefined
+      const redirectTimeLeft = (id: number) => {
+        const now = time.currentTimeMillisUnsafe()
+        if (redirectWait?.id !== id)
+          redirectWait = { id, deadline: now + defaults.runner.interruptMs }
+        return Math.max(0, redirectWait.deadline - now)
+      }
+      // Once the harness is idle, only the engine may still owe a tool reply.
+      const drainCalls = Effect.gen(function* () {
+        if (clock.drained.isOpen()) return
+        const start = time.currentTimeMillisUnsafe()
+        while (!clock.drained.isOpen() && !foreground.isOpen())
+          yield* Effect.raceFirst(clock.drained.await, foreground.await)
+        if (redirectWait)
+          redirectWait.deadline += time.currentTimeMillisUnsafe() - start
+      })
+      const failedStop = {
+        state: 'redirectFailed',
+        reason: adapter.capabilities.interrupt ? 'timeout' : 'unsupported',
+      } as const
+      let idleDuringDrain = false
+      const stopTurn = Effect.gen(function* () {
+        // The reader may already hold the end while it waits for a tool.
+        const idle = idleDuringDrain
+        if (!idle && !adapter.capabilities.interrupt) return false
+        redirected = Deferred.makeUnsafe()
+        redirecting.openUnsafe()
+        if (idle) yield* Deferred.await(redirected)
+        else
+          yield* Effect.raceFirst(
+            Deferred.await(redirected),
+            Effect.andThen(session.interrupt(), Effect.never),
+          )
+        redirecting.closeUnsafe()
+        redirected = undefined
+        return true
+      })
+      const stopBeforeDeadline = Effect.fnUntraced(function* (id: number) {
+        const left = redirectTimeLeft(id)
+        if (!left) return false
+        const ended = yield* Effect.timeoutOption(stopTurn, left)
+        return Option.isSome(ended) && ended.value
+      })
+      const waitForRedirect = Effect.gen(function* () {
+        // Give a comment in the same offer its dispatch before the interrupt.
+        if (held.steering.at(-1)?.kind === 'redirect') yield* Effect.yieldNow
+        while (held.steering.at(-1)?.kind !== 'redirect')
+          yield* Queue.take(held.wake)
+        return 'redirect' as const
+      })
       // A send can wait for the session. Keep reading events and renewing leases.
       const steer = Effect.gen(function* () {
         while (true) {
           const first = sends === 0
-          if (!first) yield* Queue.take(held.wake)
+          if (commentState === 'redirect') {
+            // Keep the send reservation while draining so a claim cannot
+            // take the place between the comment and its replacement.
+            yield* drainCalls
+            // A restart during drain must not take any of the held comments.
+            const next = held.steering.at(-1)
+            if (foreground.isOpen() && next?.kind === 'redirect') {
+              if (!(yield* stopBeforeDeadline(next.id))) return failedStop
+              continue
+            }
+            if (held.busy === 'send') delete held.busy
+            commentState = undefined
+          } else if (!first) yield* Queue.take(held.wake)
           if (expired) return yield* Effect.never
           if (held.busy) continue
           const messages = held.steering
-          const redirect = messages.at(-1)?.kind === 'redirect'
+          const tail = messages.at(-1)
+          const redirect = tail?.kind === 'redirect'
           // Hold comments while a tool may have committed a question or result.
           // Keep listening: a later redirect must interrupt before the reply.
           const hold = kept || !clock.drained.isOpen()
@@ -822,23 +1107,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
               continue
             if (clock.working()) {
-              redirected = Deferred.makeUnsafe()
-              redirecting.openUnsafe()
-              const ended =
-                adapter.capabilities.interrupt &&
-                (yield* Effect.raceFirst(
-                  Deferred.await(redirected),
-                  Effect.andThen(session.interrupt(), Effect.never),
-                ).pipe(Effect.timeoutOption(defaults.runner.interruptMs)))
-              redirecting.closeUnsafe()
-              redirected = undefined
-              if (!ended || Option.isNone(ended)) {
-                forced = true
-                kept = false
-                return failed('interrupt_timeout')
-              }
-              // Settle old replies before clearing the result and question.
-              yield* clock.drained.await
+              callsPaused = true
+              if (!(yield* stopBeforeDeadline(tail.id))) return failedStop
+              yield* drainCalls
               // A heartbeat may have replaced the offer during the interrupt.
               yield* Queue.offer(held.wake, undefined)
               continue
@@ -863,12 +1134,23 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const last = messages[count - 1]
           if (!last) continue
           if (last.kind === 'redirect') {
-            kept = false
-            resultUntil = Infinity
-            reminder = undefined
-            asked = undefined
-            activeAtWait = undefined
-            resume(time.currentTimeMillisUnsafe())
+            if (
+              lastIdle &&
+              (lastIdle.background.length ||
+                !adapter.capabilities.backgroundList)
+            ) {
+              MutableList.appendAll(
+                pending,
+                harnessNotice(
+                  masker,
+                  adapter.capabilities.backgroundList
+                    ? `Still running after the redirect: ${lastIdle.background.join(', ')}.`
+                    : 'The harness cannot list what is still running after the redirect.',
+                ),
+              )
+            }
+            sendingRedirect = true
+            takeRedirect(time.currentTimeMillisUnsafe())
             working()
             clock.sent(time.currentTimeMillisUnsafe())
           }
@@ -890,18 +1172,19 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             question: asked,
             startsTurn: first || idle || last.kind === 'redirect',
             ended: Deferred.makeUnsafe<'accepted' | 'withdraw'>(),
-            received: Deferred.makeUnsafe<void>(),
+            received: Deferred.makeUnsafe<'settled' | 'redirect'>(),
           }
           const question = delivery.question
           const sending = send(texts.join('\n\n'))
           const confirm = (way: 'next_turn' | 'during_turn') => {
+            sendingRedirect = false
             for (const { id, kind } of batch) {
               if (kind === 'redirect') held.redirects.add(id)
               held.confirmed.push({ id, way })
             }
           }
           refusedComment = false
-          const way = yield* Effect.raceFirst(
+          const initial = Effect.raceFirst(
             Effect.map(sending, (way) => {
               // Record acceptance before the race interrupts its timer.
               if (way === 'not_delivered') {
@@ -910,12 +1193,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 return way
               }
               confirm(way)
-              if (question === undefined || asked !== question) return
+              if (question === undefined || asked !== question) return way
               const now = time.currentTimeMillisUnsafe()
               if (held.idle !== undefined) clock.sent(now)
               resume(now)
               asked = undefined
               activeAtWait = undefined
+              return way
             }),
             Effect.flatMap(Deferred.await(delivery.ended), (end) =>
               end === 'withdraw'
@@ -926,48 +1210,179 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                   ),
             ),
           )
-          if (way === 'missing' && !expired) return failed('could_not_run')
-          if (way === 'withdraw') {
-            // The older turn end cannot prove withdrawal. Repeating the same
-            // key retrieves the receipt even if insertion won the race.
-            const receipt = yield* Effect.timeoutOption(
+          const receipt = Effect.gen(function* () {
+            const result = yield* initial
+            if (result !== 'withdraw') return result
+            // Withdrawal requests cancellation. The original key still owns
+            // the decision, and retrieval is part of the pending send.
+            const answer = yield* Effect.timeoutOption(
               sending,
               defaults.runner.reminderMs,
             )
-            if (Option.isNone(receipt)) {
-              if (!expired) return failed('could_not_run')
-            } else if (receipt.value === 'not_delivered') {
-              expected = previous
-              held.sent = priorId
-              held.steering.unshift(...batch)
-            } else confirm(receipt.value)
+            if (Option.isNone(answer)) return 'missing' as const
+            if (answer.value === 'not_delivered') return 'withdrawn' as const
+            confirm(answer.value)
+            return answer.value
+          })
+          let way: Effect.Success<typeof receipt>
+          if (last.kind === 'comment') {
+            commentState = 'pending'
+            if (idle) foreground.closeUnsafe()
+            // Dispatch alone does not prove the first turn has started.
+            else if (!first) foreground.openUnsafe()
+            // Race only the join. Cancelling the send would withdraw a comment
+            // whose insertion the harness has not yet decided.
+            const pending = yield* Effect.forkChild(receipt, {
+              startImmediately: true,
+            })
+            const result = yield* Effect.raceFirst(
+              Fiber.join(pending),
+              waitForRedirect,
+            )
+            const next = held.steering.at(-1)
+            if (result === 'redirect' || next?.kind === 'redirect') {
+              commentState = 'redirect'
+              callsPaused = true
+              const now = time.currentTimeMillisUnsafe()
+              takeRedirect(now)
+              // A reader waiting on the old result must keep reading ends
+              // while the redirect takes responsibility for the receipt.
+              Deferred.doneUnsafe(delivery.received, Effect.succeed('redirect'))
+              const settled = yield* Effect.gen(function* () {
+                while (!pending.pollUnsafe() || foreground.isOpen()) {
+                  if (foreground.isOpen()) {
+                    // A tool can call back inline as the adapter starts the
+                    // first turn. Let it register the turn before stopping it.
+                    if (first) {
+                      yield* Effect.yieldNow
+                      if (!foreground.isOpen()) continue
+                    }
+                    if (!(yield* stopTurn)) return 'uncertain' as const
+                  } else {
+                    yield* Effect.raceFirst(
+                      Fiber.await(pending),
+                      foreground.await,
+                    )
+                  }
+                }
+                const outcome = yield* Fiber.join(pending)
+                // A receipt can precede activity even for a silent restart.
+                // Only an end counting that insertion proves it stopped.
+                if (outcome === 'next_turn' || outcome === 'during_turn') {
+                  yield* Effect.yieldNow
+                  if (delivered < expected && !(yield* stopTurn))
+                    return 'uncertain' as const
+                }
+                if (!foreground.isOpen()) clock.idle()
+                return outcome
+              }).pipe(
+                Effect.timeoutOption(
+                  next?.kind === 'redirect'
+                    ? redirectTimeLeft(next.id)
+                    : defaults.runner.interruptMs,
+                ),
+              )
+              if (Option.isNone(settled))
+                return redirected ? failedStop : unsettledComment
+              if (settled.value === 'uncertain') return failedStop
+              if (settled.value === 'missing') return unsettledComment
+              way =
+                !first && settled.value === 'not_delivered'
+                  ? 'withdrawn'
+                  : settled.value
+            } else {
+              commentState = undefined
+              way = result
+            }
+          } else if (last.kind === 'redirect') {
+            const left = redirectTimeLeft(last.id)
+            if (!left) return unsettledRedirect
+            callsPaused = false
+            const answer = yield* Effect.timeoutOption(receipt, left)
+            if (Option.isNone(answer)) return unsettledRedirect
+            way = answer.value
+          } else way = yield* receipt
+          if (way === 'missing' && !expired) return failed('could_not_run')
+          if (way === 'withdrawn') {
+            refusedComment = false
+            expected = previous
+            held.sent = priorId
+            held.steering.unshift(...batch)
           }
           if (way === 'not_delivered' && delivery.startsTurn && !expired)
             return failed('could_not_run')
-          yield* Deferred.succeed(delivery.received, undefined)
+          if (commentState !== 'redirect')
+            yield* Deferred.succeed(delivery.received, 'settled')
           delivery = undefined
+          if (commentState === 'redirect') continue
           // Warm expiry can close the attempt while the receipt is in flight.
           if (held.busy === 'send') delete held.busy
-          if (held.steering.length) yield* Queue.offer(held.wake, undefined)
+          if (held.steering.length || reminder === 'due')
+            yield* Queue.offer(held.wake, undefined)
         }
       })
       // Keep closed executions too: a repeated start cannot reopen one.
       const children = new Map<number, number | null>()
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
-          if (interrupting() && event.type === 'turn_end') {
-            reason = 'budget_time'
-            return false
-          }
-          if (
-            redirected &&
+          const stoppedForRedirect =
             event.type === 'turn_end' &&
             (event.reason === 'cancelled' || event.reason === 'end')
-          ) {
-            clock.idle()
+          if (event.type === 'turn_end') {
+            // Publish the end and its insertion count together before yielding.
             delivered = event.delivered
-            yield* Deferred.succeed(redirected, undefined)
-            return true
+            foreground.closeUnsafe()
+            const previous = lastIdle
+            lastIdle = event
+            // An idle harness may have stopped listening for a tool reply.
+            // Keep the end available to a concurrent interrupt or redirect.
+            idleDuringDrain = stoppedForRedirect && delivered >= expected
+            while (
+              !clock.drained.isOpen() &&
+              !interrupting() &&
+              !redirected &&
+              commentState !== 'redirect'
+            )
+              yield* Effect.raceAllFirst([
+                clock.drained.await,
+                Deferred.await(closing),
+                redirecting.await,
+              ])
+            idleDuringDrain = false
+            if (interrupting()) {
+              reason = 'budget_time'
+              return false
+            }
+            if (
+              (redirected || commentState === 'redirect') &&
+              stoppedForRedirect
+            ) {
+              clock.idle()
+              if (redirected) Deferred.doneUnsafe(redirected, Effect.void)
+              return true
+            }
+            // A send can still be waiting for insertion when idle repeats.
+            if (
+              previous?.delivered === event.delivered &&
+              previous.reason === event.reason
+            ) {
+              // A pending send still has a silence clock, unlike an idle wait.
+              if (clock.working() && !(yield* clock.activity(event))) {
+                reason = 'harness_silent'
+                return false
+              }
+              // An empty list can release the reminder, but ends no new turn.
+              if (
+                idleUntil !== undefined &&
+                adapter.capabilities.backgroundList &&
+                !event.background.length
+              )
+                idleUntil = time.currentTimeMillisUnsafe()
+              return true
+            }
+          } else if (resumesWork(event)) {
+            lastIdle = undefined
+            foreground.openUnsafe()
           }
           if (
             event.type === 'turn_end' &&
@@ -1017,7 +1432,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           if (event.type === 'turn_end') {
             clock.idle()
-            delivered = event.delivered
             if (delivered > 0) Deferred.doneUnsafe(promptEnded, Effect.void)
             if (typeof reminder === 'number' && event.delivered >= reminder) {
               yield* recordReminder(reminder)
@@ -1053,8 +1467,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             }
             if (kept || event.reason !== 'end') {
               const pending = delivery
-              if (pending && (yield* Deferred.isDone(pending.ended)))
-                yield* Deferred.await(pending.received)
+              if (pending && (yield* Deferred.isDone(pending.ended))) {
+                const owner = yield* Deferred.await(pending.received)
+                if (owner === 'redirect' && stoppedForRedirect) return true
+              }
               reason =
                 event.reason === 'end' ? 'no_result' : stopped[event.reason]
               return false
@@ -1080,7 +1496,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 event.background.length > 0
               const steering = held.steering.length > 0
               if (!background && !steering && reminder !== undefined) {
-                if (delivery) yield* Deferred.await(delivery.received)
+                if (
+                  delivery &&
+                  (yield* Deferred.await(delivery.received)) === 'redirect'
+                )
+                  return true
                 reason = 'no_result'
                 return false
               }
@@ -1114,7 +1534,13 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 ...(index >= 0 && { rule: index + 1 }),
               }),
             ])
-            yield* session.decidePermission(event.id, decision)
+            // Keep reading through the cancelled turn even if its reply stalls.
+            if (!interrupting() && !redirecting.isOpen())
+              yield* Effect.raceAllFirst([
+                session.decidePermission(event.id, decision),
+                redirecting.await,
+                Deferred.await(closing),
+              ])
           } else yield* enqueue(sessionEvents(masker, event))
           return true
         })
@@ -1277,15 +1703,38 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     ).pipe(
       Effect.catchTag(
         ['HarnessError', 'SandboxError', 'SandboxFileError'],
-        (error) => Effect.succeed(error),
+        (error) =>
+          Effect.sync(() => {
+            // Either the send or the event reader can report a lost session first.
+            if (error._tag === 'HarnessError' && !expired) {
+              if (
+                commentState === 'redirect' ||
+                (commentState === 'pending' &&
+                  held.steering.at(-1)?.kind === 'redirect')
+              )
+                return unsettledComment
+              if (sendingRedirect || held.steering.at(-1)?.kind === 'redirect')
+                return unsettledRedirect
+            }
+            return error
+          }),
       ),
     )
     held.busy = 'closing'
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
-    if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
-    yield* finishOutput
+    if (closeBeforeDrain || forced) {
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* finishOutput
+    } else if ('state' in result && result.state === 'redirectFailed') {
+      // Send held events first, but do not wait for a receipt to end the turn.
+      const sending = yield* Effect.forkChild(finishOutput, {
+        startImmediately: true,
+      })
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* Fiber.join(sending)
+    } else yield* finishOutput
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
     if (interrupting() && submission && (yield* api.callTool(submission)).ok)
@@ -1295,6 +1744,42 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       yield* notice(
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
+    if (resultNotice !== undefined) yield* notice(resultNotice)
+    // The redirect dropped the kept result, so its files cannot be published.
+    if ('state' in result && result.state === 'redirectFailed') return result
+    const paths = claim.declaredFiles
+    const success = kept
+      ? { state: 'succeeded' as const }
+      : 'state' in result && result.state === 'succeeded'
+        ? result
+        : undefined
+    if (paths && success) {
+      // Stop the writer before reading its files. The attempt owns the
+      // publication permit through the report, beyond sandbox cleanup.
+      yield* Scope.close(sessionScope, Exit.void)
+      const remaining =
+        claim.timeLimitMs - beat(held, yield* Clock.currentTimeMillis).activeMs
+      const transfer = Scope.provide(attemptScope)(declared(paths))
+      const report =
+        remaining <= 0
+          ? undefined
+          : yield* Effect.raceFirst(
+              stop,
+              transfer.pipe(
+                Effect.timeoutOrElse({
+                  duration: remaining,
+                  orElse: () => Effect.undefined,
+                }),
+              ),
+            )
+      if (!report) {
+        // Giving back a completed action would run its command again.
+        if (Deferred.isDoneUnsafe(held.stop)) return success
+        return failed(claim.kind === 'action' ? 'timeout' : 'budget_time')
+      }
+      for (const message of report.notices) yield* notice(message)
+      return { ...success, files: report.files }
+    }
     if ('_tag' in result) {
       if (
         result._tag === 'SandboxFileError' ||
@@ -1340,15 +1825,43 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       },
     }),
   )
+  // A forced close can still leave files to publish. Only notices remain now.
+  if (
+    forced ||
+    (outcome.state === 'redirectFailed' && outcome.reason === 'timeout')
+  )
+    held.stopped = yield* Clock.currentTimeMillis
   if (afterResult)
     yield* notice('The agent worked on after its result and was stopped.')
-  if (forced)
+  const forcedEnd =
+    'The turn did not end after the interrupt. The runner ended the harness process.'
+  // The redirect can win the race before the limit fiber records expiry.
+  const budgetExpired =
+    outcome.state === 'redirectFailed' &&
+    beat(held, yield* Clock.currentTimeMillis).activeMs >= claim.timeLimitMs
+  if (outcome.state === 'redirectFailed') {
+    const reason =
+      outcome.reason === 'comment'
+        ? 'The runner could not settle the pending comment and interrupt.'
+        : outcome.reason === 'redirect'
+          ? 'The harness did not confirm the redirect.'
+          : outcome.reason === 'timeout'
+            ? forcedEnd
+            : 'The harness cannot be interrupted.'
     yield* notice(
-      'The turn did not end after the interrupt. The runner ended the harness process.',
+      budgetExpired
+        ? reason
+        : `${reason} The run starts again with the redirect unless it has reached a limit.`,
     )
+  } else if (forced) yield* notice(forcedEnd)
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
-  if (kept) return { state: 'succeeded' } as const
+  if (outcome.state === 'redirectFailed')
+    return budgetExpired ? failed('budget_time') : ('giveBack' as const)
+  if (kept)
+    return outcome.state === 'succeeded'
+      ? outcome
+      : ({ state: 'succeeded' } as const)
   if (expired === 'stop' && forced) return failed('interrupt_timeout')
   if (expired === 'stop' || outcome.state === 'giveBack')
     return 'giveBack' as const
@@ -1390,6 +1903,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
 ) {
   const api = yield* RunnerApi
   const transcripts = yield* Transcripts
+  const admission = yield* Admission
   const { providers } = yield* SandboxProviders
   const { harnesses, subAgents } = yield* HarnessAdapters
   const held = new Set<Held>()
@@ -1479,8 +1993,10 @@ export const startRunner = Effect.fn('startRunner')(function* (
     const { run, attempt, spec } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
+      task: claimed.task,
       run,
       attempt,
+      restoredMs: 0,
       stop: stopping,
       done: yield* Deferred.make<void>(),
       ended: yield* Deferred.make<void>(),
@@ -1510,9 +2026,11 @@ export const startRunner = Effect.fn('startRunner')(function* (
         Effect.andThen(start, attemptWork(one, spec, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
-      one.stopped = yield* Clock.currentTimeMillis
-      // Cleanup has finished. Only a success report may overlap the next run.
+      if (Deferred.isDoneUnsafe(one.ended)) outcome = undefined
+      one.stopped ??= yield* Clock.currentTimeMillis
+      // Only a success report after cleanup may overlap the next run.
       if (
+        !one.cleanupTimedOut &&
         outcome &&
         typeof outcome !== 'string' &&
         outcome.state === 'succeeded'
@@ -1556,7 +2074,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       const reply = yield* reportAttempt(
         api,
-        report,
+        one.cleanupTimedOut ? { ...report, pending: 'both' } : report,
         outcome ?? 'confirm',
         events,
       )
@@ -1572,6 +2090,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       ),
       Effect.ensuring(
         Effect.sync(() => {
+          admission.close(run, attempt)
           // Count the replacement before removing the attempt it replaces.
           Deferred.doneUnsafe(one.released, Effect.void)
           held.delete(one)
@@ -1581,6 +2100,13 @@ export const startRunner = Effect.fn('startRunner')(function* (
       Effect.forkChild,
     )
   })
+  const blobs = yield* Blobs
+  const recovery = yield* Effect.forkScoped(
+    Effect.repeat(
+      blobs.recover(yield* FileActions),
+      Schedule.spaced(defaults.runner.recoverMs),
+    ),
+  )
   const beats = yield* Effect.forkScoped(
     Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
   )
@@ -1597,6 +2123,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
     for (const one of held) yield* Deferred.await(one.done)
     yield* Fiber.interrupt(claims)
     yield* Fiber.interrupt(beats)
+    yield* Fiber.interrupt(recovery)
   })
   return { stop }
 })

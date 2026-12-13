@@ -135,7 +135,7 @@
             "size"
           ],
           "additionalProperties": false,
-          "description": "The list of task files as salted stored content, omitted when empty."
+          "description": "The visible catalogue and selected task files as salted stored content, omitted when no files are visible."
         },
         "environment": {
           "type": "object",
@@ -339,7 +339,7 @@
             "size"
           ],
           "additionalProperties": false,
-          "description": "The list of task files as salted stored content, omitted when empty."
+          "description": "The visible catalogue and selected task files as salted stored content, omitted when no files are visible."
         },
         "environment": {
           "type": "object",

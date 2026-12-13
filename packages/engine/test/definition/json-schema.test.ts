@@ -5,7 +5,7 @@ import { stageKinds } from '../../src/definition/stage.ts'
 // The JSON Schemas that an editor reads are committed under schemas/v1. Run
 // the tests in update mode (`pnpm --filter @nigel/engine test -u`) to write
 // them again from the code.
-const names = ['project', 'agent', 'environment', 'signal'] as const
+const names = ['project', 'agent', 'environment', 'signal', 'case'] as const
 
 describe('the published JSON Schemas', () => {
   test.each(names)(
@@ -87,7 +87,7 @@ describe('the published JSON Schemas', () => {
     )
     const common = ['description', 'needs', 'when']
     const outcome = ['passes', 'stops']
-    const variables = ['with', 'env', 'artifacts']
+    const variables = ['with', 'env', 'files', 'artifacts']
     expect(kindsOf(project, stage, stageKinds)).toEqual({
       agent: [
         ...common,

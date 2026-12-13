@@ -1,0 +1,372 @@
+import { ok } from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { assert, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { readDefinitionDir } from '../../src/definition/read.ts'
+import { decideGate } from '../../src/engine/answer.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { moveTask } from '../../src/engine/move.ts'
+import { appendEvents } from '../../src/runs/append.ts'
+import {
+  approve,
+  eventsOf,
+  newTask,
+  readOpenGate,
+  reject,
+} from '../helpers/engine.ts'
+import { claim, report, submit } from '../helpers/runner.ts'
+import { applyFiles } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const root = resolve(import.meta.dirname, '../../../..')
+const base = 'abcdef0123456789abcdef0123456789abcdef01'
+const factory = readDefinitionDir(resolve(root, '.nigel'), { root }).pipe(
+  Effect.flatMap((files) => applyFiles(files)),
+)
+
+it.effect(
+  'a small bug still needs a reproduction and security assessment',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* factory
+        yield* createTask(
+          newTask(project, { title: 'Fix the default timeout' }),
+        )
+        const attempt = yield* claim({ providers: ['local'] })
+        assert.isDefined(attempt)
+        const bug = { kind: 'bug', small: true, base }
+        const reproduction =
+          'With no timeout set, the timer fires after 5s instead of 10s.'
+        for (const incomplete of [
+          { ...bug, security: false },
+          { ...bug, reproduction },
+        ]) {
+          assert.deepInclude(yield* submit(attempt, incomplete), {
+            ok: false,
+            fault: 'result_invalid',
+          })
+        }
+        assert.isTrue(
+          (yield* submit(attempt, { ...bug, reproduction, security: false }))
+            .ok,
+        )
+        yield* report(attempt, { state: 'succeeded' })
+      }),
+    ),
+)
+
+const next = Effect.fnUntraced(function* (stage: string) {
+  const attempt = yield* claim({ providers: ['local'] })
+  assert.isDefined(attempt)
+  assert.strictEqual(attempt.stage, stage)
+  return attempt
+})
+
+const handIn = Effect.fnUntraced(function* (
+  stage: string,
+  result: unknown,
+  revision = base,
+) {
+  const attempt = yield* next(stage)
+  if (stage === 'plan' || stage === 'plan_review') {
+    assert.strictEqual(
+      attempt.spec.variables.find(({ name }) => name === 'BASE_COMMIT')?.value,
+      revision,
+    )
+  }
+  assert.isTrue((yield* submit(attempt, result)).ok)
+  yield* report(attempt, { state: 'succeeded' })
+})
+
+it.effect('only the current reviewed plan can be approved', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* factory
+      const { id: task } = yield* createTask(newTask(project))
+      yield* handIn('triage', {
+        kind: 'change',
+        small: false,
+        security: false,
+        base,
+      })
+      const plan = {
+        steps: ['Add GET /health'],
+        files: ['routes.ts'],
+        tests: ['Expect 200'],
+        risks: ['Conflicting route'],
+      }
+      const gate = 'plan_approval'
+      yield* handIn('plan', plan)
+      yield* handIn('plan_review', { findings: [] })
+      const first = yield* readOpenGate(task, gate)
+      assert.deepStrictEqual(first.subject, plan)
+      yield* reject(task, gate, 'Check the body too.')
+      const revised = { ...plan, tests: ['Expect 200 and an empty body'] }
+      yield* handIn('plan', revised)
+      yield* handIn('plan_review', { findings: [] })
+      const current = yield* readOpenGate(task, gate)
+      assert.deepStrictEqual(current.subject, revised)
+      assert.deepStrictEqual(
+        yield* decideGate({
+          task,
+          gate,
+          decision: 'approved',
+          digest: first.digest,
+          writer: 'person',
+          actor: alice,
+          board: 'api',
+          shown: 'client',
+        }),
+        { refused: 'digest_mismatch' },
+      )
+      assert.deepStrictEqual(yield* readOpenGate(task, gate), current)
+    }),
+  ),
+)
+
+it.effect(
+  'a regression reaches the builder and each new head gets its own measurement',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const repo = mkdtempSync(join(tmpdir(), 'factory-'))
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => rmSync(repo, { recursive: true, force: true })),
+        )
+        const env = {
+          PATH: process.env.PATH,
+          HOME: repo,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_ALLOW_PROTOCOL: 'file',
+        }
+        const git = (...args: string[]) =>
+          execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim()
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.name', 'Alice')
+        git('config', 'user.email', 'alice@example.org')
+        const commit = (path: string, text: string) => {
+          writeFileSync(join(repo, path), text)
+          git('add', path)
+          git('commit', '-qm', 'change')
+          return git('rev-parse', 'HEAD')
+        }
+        mkdirSync(join(repo, 'scripts'))
+        for (const file of ['scripts/measure.ts', 'scripts/measure.json']) {
+          copyFileSync(join(root, file), join(repo, file))
+          git('add', file)
+        }
+        // Stand in for the nested check suite, with a tail beyond the prompt's result preview.
+        const revision = commit(
+          'scripts/check-integration.ts',
+          `
+      const [base, head, flag] = process.argv.slice(2)
+      if (flag !== '--json') throw Error('expected JSON')
+      const git = require('node:child_process').execFileSync
+      const tree = git('git', ['rev-parse', head + '^{tree}']).toString().trim()
+      const failed = git('git', ['show', head + ':README.md']).toString() === 'broken'
+      const reports = failed ? {head: {tail: 'x'.repeat(3000) + 'FAIL spelling'}} : {}
+      console.log(JSON.stringify({base, head, tree, reports, classification: failed ? 'regression' : 'passed'}))
+      process.exitCode = failed ? 1 : 0
+    `,
+        )
+        const { project } = yield* factory
+        const { id: task } = yield* createTask(newTask(project))
+        yield* handIn('triage', {
+          kind: 'change',
+          small: true,
+          security: false,
+          base: revision,
+        })
+        git('checkout', '-qb', `task/${task}`)
+        const action = Effect.fnUntraced(function* (
+          stage: string,
+          head: string,
+          unavailable = false,
+        ) {
+          const attempt = yield* next(stage)
+          const { spec } = attempt
+          ok(spec.kind === 'action')
+          assert.isEmpty(spec.secrets)
+          const cwd = mkdtempSync(join(repo, 'workspace-'))
+          const result = join(cwd, 'result.json')
+          const options = {
+            cwd,
+            encoding: 'utf8' as const,
+            env: {
+              ...env,
+              ...Object.fromEntries(
+                spec.variables.map(({ name, value }) => [name, value]),
+              ),
+              GIT_CONFIG_COUNT: '1',
+              GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
+              GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
+              NIGEL_RESULT_FILE: result,
+            },
+          }
+          const start = spawnSync(
+            'sh',
+            [
+              '-ec',
+              [...spec.environment.setup, ...spec.environment.start].join('\n'),
+            ],
+            options,
+          )
+          if (unavailable) {
+            assert.notStrictEqual(start.status, 0)
+            return
+          }
+          assert.strictEqual(start.status, 0, start.stderr)
+          const run = spawnSync('sh', ['-c', spec.command], options)
+          ok(run.status !== null)
+          const file = JSON.parse(readFileSync(result, 'utf8'))
+          assert.deepInclude(file, { base: revision, head })
+          if (file.classification === 'regression')
+            assert.include(run.stdout, 'FAIL spelling')
+          if (run.stdout)
+            yield* appendEvents({
+              run: attempt.run,
+              attempt: attempt.attempt,
+              key: 'output',
+              events: [
+                {
+                  type: 'action.output',
+                  payload: {
+                    command: spec.command,
+                    stream: 'out',
+                    text: run.stdout,
+                  },
+                },
+              ],
+            })
+          yield* report(attempt, {
+            state: 'succeeded',
+            result: { ok: run.status === 0, exit_code: run.status, file },
+          })
+          return file
+        })
+        const first = yield* next('implement')
+        ok(first.spec.kind === 'agent')
+        assert.deepStrictEqual(
+          first.spec.skills.map((skill) => skill.name),
+          ['implement', 'tdd'],
+        )
+        const permissions = first.spec.permissions
+        assert.deepStrictEqual(permissions.at(-1), {
+          kind: '*',
+          match: '*',
+          decision: 'deny',
+        })
+        const edits = permissions.filter(
+          (rule) => rule.kind === 'edit' || rule.kind === '*',
+        )
+        assert.deepStrictEqual(edits.slice(0, 3), [
+          { kind: '*', match: '*.git/*', decision: 'deny' },
+          { kind: '*', match: '*../*', decision: 'deny' },
+          { kind: 'edit', match: '/*', decision: 'deny' },
+        ])
+        const commands = first.spec.permissions.filter(
+          (rule) => rule.kind === 'execute' || rule.kind === '*',
+        )
+        const allowed = commands
+          .filter((rule) => rule.decision === 'allow')
+          .map((rule) => rule.match)
+        assert.isFalse(allowed.some((command) => command.includes('*')))
+        const clean = 'env -u FACTORY_PUSH_TOKEN -u ANTHROPIC_API_KEY'
+        for (const command of allowed) {
+          if (command.includes('pnpm'))
+            assert.isTrue(command.startsWith(`${clean} pnpm `))
+        }
+        assert.includeMembers(allowed, [
+          `${clean} pnpm check`,
+          `${clean} pnpm check && ${clean} git commit -F .amp/in/nigel-message`,
+          'env -u ANTHROPIC_API_KEY git push origin HEAD:refs/heads/task/$NIGEL_TASK_ID',
+        ])
+        assert.isFalse((yield* submit(first, { head: 'main' })).ok)
+        const broken = commit('README.md', 'broken')
+        assert.isTrue((yield* submit(first, { head: broken })).ok)
+        yield* report(first, { state: 'succeeded' })
+        yield* action('check', broken)
+        const second = yield* next('implement')
+        ok(second.spec.kind === 'agent')
+        assert.include(second.spec.prompt, 'FAIL spelling')
+        const small = commit('README.md', 'Correct spelling')
+        assert.isTrue((yield* submit(second, { head: small })).ok)
+        yield* report(second, { state: 'succeeded' })
+        yield* action('check', small)
+        assert.deepInclude(yield* action('measure', small), {
+          small: true,
+          additions: 1,
+        })
+        const reenter = Effect.gen(function* () {
+          const stop = yield* next('standards_review')
+          yield* report(stop, {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0 },
+          })
+          yield* moveTask({
+            task,
+            stage: 'implement',
+            writer: 'person',
+            actor: alice,
+          })
+        })
+        yield* reenter
+        const large = commit('README.md', 'line\n'.repeat(41))
+        yield* handIn('implement', { head: large })
+        yield* action('check', large)
+        const measured = yield* action('measure', large)
+        assert.deepInclude(measured, {
+          small: false,
+          security: false,
+          additions: 41,
+        })
+        assert.deepStrictEqual((yield* readOpenGate(task, 'no_plan')).subject, {
+          ...measured,
+          ok: true,
+          exit_code: 0,
+        })
+        yield* reject(task, 'no_plan')
+        assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
+          type: 'task.needs_decision',
+          payload: { stage: 'no_plan', reason: 'stopped' },
+        })
+        assert.isUndefined(yield* claim({ providers: ['local'] }))
+        yield* moveTask({ task, stage: 'plan', writer: 'person', actor: alice })
+        yield* handIn(
+          'plan',
+          {
+            steps: ['Revise guidance'],
+            files: ['AGENTS.md'],
+            tests: ['Check links'],
+            risks: ['Broken links'],
+          },
+          revision,
+        )
+        yield* handIn('plan_review', { findings: [] }, revision)
+        yield* approve(task, 'plan_approval')
+        git('checkout', small, '--', 'README.md')
+        const sensitive = commit('AGENTS.md', 'Check links')
+        yield* handIn('implement', { head: sensitive })
+        yield* action('check', sensitive)
+        assert.deepInclude(yield* action('measure', sensitive), {
+          small: false,
+          security: true,
+        })
+        yield* reenter
+        yield* handIn('implement', { head: large })
+        yield* action('check', large, true)
+      }).pipe(Effect.scoped),
+    ),
+  20_000,
+)

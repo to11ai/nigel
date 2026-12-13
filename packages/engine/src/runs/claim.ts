@@ -8,12 +8,13 @@ import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
 import type { PromptLimits } from '../engine/prompt.ts'
-import { buildSpec, recordSpec } from '../engine/spec.ts'
+import { type BuiltSpec, buildSpec, recordSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
 import { Text, TextMap } from '../store/input.ts'
 import { withTask } from '../store/with-task.ts'
+import { Admission } from './admission.ts'
 import { RunnerInputError } from './errors.ts'
 import { lockRun, wantsRun } from './fence.ts'
 import { runnerInput } from './input.ts'
@@ -35,10 +36,12 @@ const Claim = Schema.Struct({
 /** What a runner claims with. */
 export type Claim = typeof Claim.Type
 
-/** What a claim takes in the place of a default number. A test sets it. */
+/** Internal settings for claim tests, never part of a runner's request. */
 export interface ClaimOptions {
   /** The limits of the prompt of an agent run. */
   readonly prompt?: PromptLimits
+  /** The producers visible in an agent's prompt, task tool and file handoff. */
+  readonly reads?: ReadonlyArray<string>
 }
 
 /** What the runner gets for the attempt that its claim started. */
@@ -125,6 +128,7 @@ export const claimRun = runnerInput(
         }
       }
       const subAgents = new Set(claim.subAgents)
+      const admission = yield* Admission
       const candidates = yield* (yield* Database).query(
         `select id, task from runs
         where state = 'queued' and provider = any($1)
@@ -155,9 +159,10 @@ export const claimRun = runnerInput(
               claim.harnesses,
               subAgents,
               options.prompt,
+              options.reads,
             ).pipe(
               Effect.flatMap(
-                Effect.fnUntraced(function* (spec) {
+                Effect.fnUntraced(function* (spec: BuiltSpec | undefined) {
                   if (spec === undefined) return undefined
                   const record = yield* recordSpec(
                     context,
@@ -177,7 +182,18 @@ export const claimRun = runnerInput(
                       actor: engine,
                     })
                   }
-                  yield* needDecision(context, refused.reason, refused.stage)
+                  yield* needDecision(
+                    context,
+                    refused.reason,
+                    refused.stage,
+                    refused.missing === undefined
+                      ? {}
+                      : {
+                          files: [
+                            { fault: 'missing', paths: [refused.missing] },
+                          ],
+                        },
+                  )
                   return undefined
                 }),
               ),
@@ -187,7 +203,8 @@ export const claimRun = runnerInput(
             yield* tx.query(
               `update runs set state = 'running', holder = $2, deadline = $3,
                     usage = $4, reported_ms = 0, graces = 0, next_try = null,
-                    messages = 0, time_limit_of = $5, thread_lines = $6
+                    messages = 0, time_limit_of = $5, thread_lines = $6,
+                    result_sources = $7
               where id = $1`,
               [
                 run.id,
@@ -196,11 +213,24 @@ export const claimRun = runnerInput(
                 JSON.stringify(noUsage),
                 built.spec.timeLimitOf,
                 built.threadLines,
+                run.kind === 'agent' ? (options.reads ?? null) : null,
               ],
             )
             yield* append({
               type: 'run.started',
-              payload: { runner: claim.runner },
+              payload: {
+                runner: claim.runner,
+                ...(built.spec.catalogue.length === 0
+                  ? {}
+                  : {
+                      handoff: built.spec.catalogue.flatMap(
+                        ({ available, cursor }) => (available ? [cursor] : []),
+                      ),
+                    }),
+                ...(built.omittedFiles?.length
+                  ? { omittedFiles: built.omittedFiles }
+                  : {}),
+              },
               actor: { kind: 'runner', id: claim.runner },
               run: run.id,
               attempt,
@@ -212,6 +242,9 @@ export const claimRun = runnerInput(
               run: run.id,
               attempt,
             })
+            // Only the committed reply can dispatch. Opening on receipt would
+            // revive a generation that lost its lease in transit.
+            admission.open(run.id, attempt)
             return {
               run: run.id,
               attempt,
