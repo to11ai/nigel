@@ -5,6 +5,7 @@ import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
 import { TaskRefusedError } from '../engine/errors.ts'
 import type { SessionRecord, Step } from '../harness/fake.ts'
+import { inProcess, type RunnerForm } from '../runner/api.ts'
 import type { Command, CommandAnswer } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
@@ -16,15 +17,24 @@ type Actual = Omit<DefinitionCase['expect'], 'state'> & { state: TaskState }
 
 type Problem =
   | { kind: 'stall'; event: string }
-  | { kind: 'missing' | 'unused'; stage: string; entry: number }
+  | {
+      kind: 'missing' | 'unused' | 'unused_output'
+      stage: string
+      entry: number
+    }
   | { kind: 'unused'; gate: string; opening: number }
   | { kind: 'path'; position: number }
   | { kind: 'state' | 'stage' | 'reason' }
 
 /** Share one script across harnesses, sandboxes and replacement attempts. */
-export function stageScript(stages: DefinitionCase['stages']) {
+export function stageScript(
+  stages: DefinitionCase['stages'],
+  outputs: DefinitionCase['outputs'] = {},
+) {
   const values = new Map(Object.entries(stages))
+  const files = new Map(Object.entries(outputs))
   const entries = new Map<string, Map<string, number>>()
+  const failures = new Map<string, string>()
   function take(env: SessionRecord['env']) {
     const stage = env.NIGEL_STAGE
     const key = env.NIGEL_IDEMPOTENCY_KEY
@@ -33,44 +43,67 @@ export function stageScript(stages: DefinitionCase['stages']) {
     entries.set(stage, keys)
     const entry = keys.get(key) ?? keys.size + 1
     keys.set(key, entry)
-    return { stage, entry, value: values.get(stage)?.[entry - 1] }
+    const value = values.get(stage)?.[entry - 1]
+    if (typeof value === 'string')
+      failures.set(`${env.NIGEL_RUN_ID}:${env.NIGEL_ATTEMPT}`, value)
+    return { stage, entry, value, output: files.get(stage)?.[entry - 1] }
   }
   const script = (
     _turn: number,
     _message: string,
     { env }: Pick<SessionRecord, 'env'>,
   ): Step[] => {
-    const { stage, entry, value: result } = take(env)
+    const { stage, entry, value: result, output } = take(env)
     if (result === undefined)
       return [
         { type: 'fail', text: `Missing result for ${stage} entry ${entry}` },
       ]
-    return [{ type: 'call', name: 'submit_result', args: { result } }]
+    const steps: Step[] = []
+    for (const [path, text] of output ?? [])
+      steps.push({ type: 'write', path, text })
+    steps.push(
+      typeof result === 'string'
+        ? { type: 'fail', text: result }
+        : { type: 'call', name: 'submit_result', args: { result } },
+    )
+    return steps
   }
   function answer({ env }: Command): CommandAnswer {
     // Setup and start can inherit a result variable from the definition.
     if (env.NIGEL_RESULT_FILE !== `${env.TMPDIR}/result.json`) return {}
-    const { value } = take(env)
-    if (!value) return { end: { kind: 'signaled', signal: 'SIGKILL' } }
+    const { value, output } = take(env)
+    if (value === undefined || typeof value === 'string')
+      return {
+        end: { kind: 'signaled', signal: 'SIGKILL' },
+        ...(output && { output }),
+      }
     if (typeof value.exit_code !== 'number') throw new Error('Unchecked action')
     return {
       end: { kind: 'exited', code: value.exit_code },
+      ...(output && { output }),
       ...(value.result !== undefined && { result: value.result }),
     }
   }
   function problems() {
     const issues: Problem[] = []
-    for (const stage of new Set([...entries.keys(), ...values.keys()])) {
+    for (const stage of new Set([
+      ...entries.keys(),
+      ...values.keys(),
+      ...files.keys(),
+    ])) {
       const supplied = values.get(stage)?.length ?? 0
       const used = entries.get(stage)?.size ?? 0
       for (let entry = supplied + 1; entry <= used; entry++)
         issues.push({ kind: 'missing', stage, entry })
       for (let entry = used + 1; entry <= supplied; entry++)
         issues.push({ kind: 'unused', stage, entry })
+      const outputs = files.get(stage)?.length ?? 0
+      for (let entry = used + 1; entry <= outputs; entry++)
+        issues.push({ kind: 'unused_output', stage, entry })
     }
     return issues
   }
-  return { script, answer, problems }
+  return { script, answer, problems, failures }
 }
 
 /** Start a checked case. The caller runs the fakes and polls until the task stops. */
@@ -87,7 +120,21 @@ export const startCase = Effect.fn('startCase')(function* (
     project,
     ...person,
   })
-  const stages = stageScript(example.stages)
+  const stages = stageScript(example.stages, example.outputs)
+  // The fakes stop without a result. Report the scripted reason on the same
+  // attempt, so even a repeated end goes through the ordinary fence.
+  const api = yield* inProcess
+  const form: RunnerForm = {
+    ...api,
+    end: (input) => {
+      const reason = stages.failures.get(`${input.run}:${input.attempt}`)
+      return api.end(
+        reason === undefined
+          ? input
+          : { ...input, outcome: { state: 'failed', reason } },
+      )
+    },
+  }
   const gates = new Map(
     Object.entries(example.gates).map(([gate, answers]) => [
       gate,
@@ -217,6 +264,7 @@ export const startCase = Effect.fn('startCase')(function* (
     id,
     script: stages.script,
     answer: stages.answer,
+    form,
     observe,
     inactivity,
   }

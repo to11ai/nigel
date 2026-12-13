@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaIssue } from 'effect'
+import { failureReasons } from '../runs/reasons.ts'
 import { formErrors } from '../runs/result-form.ts'
 import { isStart, processGraph } from './checks/graph.ts'
 import {
@@ -7,6 +8,7 @@ import {
   type DeclaredSchema,
 } from './declared-schema.ts'
 import { decodeKeyByKey } from './decode.ts'
+import { pathFault } from './file-path.ts'
 import { fileNameForm } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { type Partly, parseDefinition, unstorableFile } from './parse.ts'
@@ -18,6 +20,13 @@ import { DecisionReason, listOf, mapOf, Text } from './values.ts'
 import { quoted } from './words.ts'
 import { readYaml } from './yaml.ts'
 
+const terminalFailure = Schema.Literals(
+  failureReasons.filter(
+    (reason) =>
+      reason !== 'could_not_run' && reason !== 'reported_could_not_run',
+  ),
+)
+
 const CaseFile = Schema.Struct({
   task: Schema.Struct({
     title: Text,
@@ -25,7 +34,14 @@ const CaseFile = Schema.Struct({
     labels: listOf(Text),
     start: Schema.optionalKey(Text),
   }),
-  stages: mapOf(Schema.Array(Schema.Record(Text, Schema.Json))),
+  stages: mapOf(
+    Schema.Array(
+      Schema.Union([Schema.Record(Text, Schema.Json), terminalFailure]),
+    ),
+  ),
+  outputs: Schema.optionalKey(
+    Schema.Record(Text, Schema.Array(Schema.Record(Text, Text))),
+  ),
   // The definition selects the schema for each answer.
   gates: mapOf(Schema.Unknown),
   expect: Schema.Struct({
@@ -51,8 +67,10 @@ const answerForms = {
   }),
 }
 type Answer = (typeof answerForms)[keyof typeof answerForms]['Type']
-export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates'> & {
+type Output = readonly (readonly [path: string, text: string])[]
+export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates' | 'outputs'> & {
   readonly name: string
+  readonly outputs?: Readonly<Record<string, readonly Output[]>>
   readonly gates: Readonly<Record<string, readonly Answer[]>>
 }
 
@@ -137,9 +155,61 @@ export const checkSuite = Effect.fnUntraced(function* (
       return stage
     }
     // A script that is not a list still has a name to check.
-    const names = value.stages
-      ? keysIn(source.files, documents)(file, '/stages')
-      : []
+    const keys = keysIn(source.files, documents)
+    const names = value.stages ? keys(file, '/stages') : []
+    const producers = new Set(value.outputs ? keys(file, '/outputs') : [])
+    const outputs = new Map(Object.entries(value.outputs ?? {}))
+    const ordered = new Map<string, Output[]>()
+    const scripts = new Map(Object.entries(value.stages ?? {}))
+    const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
+    for (const key of new Set([...producers, ...names])) {
+      const path = pointer(['outputs', key])
+      const stage = producers.has(key)
+        ? stageAt(key, path)
+        : graph?.stage(key)?.stage
+      const declared = new Set<string>()
+      if (stage?.kind === 'agent' || stage?.kind === 'run') {
+        for (const item of stage.artifacts ?? [])
+          if (item?.kind === 'file' && item.file !== undefined)
+            declared.add(item.file)
+      }
+      if (producers.has(key) && stage?.kind && !declared.size)
+        fault(path, 'case_kind', `${quoted(key)} declares no file artifacts`)
+      const entries = outputs.get(key)
+      const script = pointer(['stages', key])
+      const count = scripts.get(key)?.length ?? 0
+      if (
+        declared.size &&
+        (entries?.length ?? 0) !== count &&
+        !['/outputs', path, '/stages', script].some((at) => unread.has(at))
+      )
+        fault(
+          entries ? path : script,
+          'case_outputs',
+          `${quoted(key)} needs one output map per entry; expected ${count}, got ${entries?.length ?? 0}`,
+        )
+      if (!entries) continue
+      const maps = entries.map((entry, index) => {
+        const writes: [string, string][] = []
+        if (!entry) return writes
+        // Why use the source order: object enumeration puts integer keys first.
+        for (const name of keys(file, `${path}/${index}`)) {
+          const at = pointer(['outputs', key, String(index), name])
+          const problem = pathFault(name)
+          if (problem) fault(at, 'file_path', problem.message)
+          else if (declared.size && !declared.has(name))
+            fault(
+              at,
+              'case_outputs',
+              `${quoted(key)} does not declare ${quoted(name)}`,
+            )
+          const text = entry[name]
+          if (typeof text === 'string') writes.push([name, text])
+        }
+        return writes
+      })
+      ordered.set(key, maps)
+    }
     for (const key of names) {
       const path = pointer(['stages', key])
       const stage = stageAt(key, path)
@@ -153,7 +223,7 @@ export const checkSuite = Effect.fnUntraced(function* (
           )
         continue
       }
-      const entries = value.stages?.[key]
+      const entries = scripts.get(key)
       if (!Array.isArray(entries)) continue
       if (stage.result && !schemas.has(key)) {
         // A schema can compile even when it exceeds a limit. The definition
@@ -183,7 +253,7 @@ export const checkSuite = Effect.fnUntraced(function* (
           )
       })
       for (const [index, entry] of entries.entries()) {
-        if (entry === undefined) continue
+        if (entry === undefined || typeof entry === 'string') continue
         const at = `${path}/${index}`
         if (stage.kind !== 'run') {
           yield* checkResult(at, entry)
@@ -255,8 +325,16 @@ export const checkSuite = Effect.fnUntraced(function* (
       }
     }
     const expect = value.expect
+    if (
+      expect?.reason?.startsWith('run_failed:') &&
+      !Schema.is(terminalFailure)(expect.reason.slice('run_failed:'.length))
+    )
+      fault(
+        '/expect/reason',
+        'case_expect',
+        `${quoted(expect.reason)} does not name a terminal run failure`,
+      )
     if (expect?.state !== undefined) {
-      const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
       for (const key of ['stage', 'reason'] as const) {
         const path = `/expect/${key}`
         if (unread.has(path)) continue
@@ -294,6 +372,7 @@ export const checkSuite = Effect.fnUntraced(function* (
     cases.push({
       name,
       ...(decoded.value as typeof CaseFile.Type),
+      outputs: Object.fromEntries(ordered),
       gates: Object.fromEntries(gates),
     })
   }

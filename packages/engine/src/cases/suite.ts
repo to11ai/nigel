@@ -11,7 +11,7 @@ import { cancelTask } from '../engine/move.ts'
 import { AskablePeople } from '../engine/people.ts'
 import { fakeHarnessAdapter } from '../harness/fake.ts'
 import { startPostgres } from '../local/postgres.ts'
-import { inProcess, RunnerApi } from '../runner/api.ts'
+import { RunnerApi } from '../runner/api.ts'
 import { Blobs, localBlobs } from '../runner/blobs.ts'
 import { HarnessAdapters, SandboxProviders } from '../runner/plugins.ts'
 import { FileActions } from '../runner/publication.ts'
@@ -63,7 +63,7 @@ const runCase = Effect.fnUntraced(function* (
     }),
     Effect.provideService(FileActions, yield* fileActions),
     Effect.provideService(Transcripts, memoryTranscripts()),
-    Effect.provideService(RunnerApi, RunnerApi.make(yield* inProcess)),
+    Effect.provideService(RunnerApi, RunnerApi.make(run.form)),
     Effect.provideService(
       HarnessAdapters,
       yield* HarnessAdapters.fromList(adapters),

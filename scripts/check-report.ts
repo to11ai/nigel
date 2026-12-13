@@ -338,7 +338,15 @@ async function check() {
   process.on('SIGHUP', interrupt)
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', interrupt)
-  const [code, signal] = await once(child, 'close').finally(() => closeSync(fd))
+  function cancel(message: unknown) {
+    if (message === 'SIGHUP' || message === 'SIGINT' || message === 'SIGTERM')
+      interrupt(message)
+  }
+  if (process.channel) process.on('message', cancel)
+  const [code, signal] = await once(child, 'close').finally(() => {
+    process.off('message', cancel)
+    closeSync(fd)
+  })
   if (interrupted || signal || interruptedExit(code))
     return {
       status: 'incomplete',

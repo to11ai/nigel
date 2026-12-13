@@ -152,10 +152,22 @@ it.effect(
 )
 
 it.effect(
-  'a scripted gate releases the action and its negative verdict repeats the check',
+  'failed runs stop at the agent or action, while a negative verdict repeats the check',
   () =>
     Effect.gen(function* () {
       const dir = yield* temporary
+      const agentFailure = {
+        state: 'needs_decision',
+        path: ['write'],
+        stage: 'write',
+        reason: 'run_failed:timeout',
+      } as const
+      const actionFailure = {
+        state: 'needs_decision',
+        path: ['write', 'review', 'publish', 'check'],
+        stage: 'check',
+        reason: 'run_failed:setup_failed',
+      } as const
       const expected = {
         state: 'finished',
         path: ['write', 'review', 'publish', 'check', 'check'],
@@ -163,7 +175,7 @@ it.effect(
       const result = yield* runSuite({
         files: {
           ...files,
-          'project.yaml': `${files['project.yaml']}    publish:
+          'project.yaml': `${files['project.yaml'].replace('agent: author', 'agent: author\n      artifacts: [{ file: draft.md }]')}    publish:
       needs: review
       loop:
         max: 2
@@ -172,6 +184,7 @@ it.effect(
             run: exit 1
             environment: paper
             repeatable: true
+            artifacts: [{ file: report.txt }]
             result:
               type: object
               required: [count]
@@ -181,11 +194,31 @@ it.effect(
         },
         cases: [
           {
+            name: 'draft',
+            task,
+            stages: { write: ['timeout'] },
+            outputs: { write: [[]] },
+            gates: {},
+            expect: agentFailure,
+          },
+          {
+            name: 'prepare',
+            task,
+            stages: { write: [{ ready: true }], check: ['setup_failed'] },
+            outputs: { write: [[['draft.md', 'draft']]], check: [[]] },
+            gates: { review: [{ payload: { revision: 2 } }] },
+            expect: actionFailure,
+          },
+          {
             name: 'publish',
             task,
             stages: {
               write: [{ ready: true }],
               check: [{ exit_code: 7 }, { exit_code: 0, result: { count: 3 } }],
+            },
+            outputs: {
+              write: [[['draft.md', 'draft']]],
+              check: [[['report.txt', 'first']], [['report.txt', 'second']]],
             },
             gates: { review: [{ payload: { revision: 2 } }] },
             expect: expected,
@@ -194,7 +227,21 @@ it.effect(
       })
       assert.deepStrictEqual(result, {
         complete: true,
-        cases: [{ name: 'publish', expected, actual: expected, problems: [] }],
+        cases: [
+          {
+            name: 'draft',
+            expected: agentFailure,
+            actual: agentFailure,
+            problems: [],
+          },
+          {
+            name: 'prepare',
+            expected: actionFailure,
+            actual: actionFailure,
+            problems: [],
+          },
+          { name: 'publish', expected, actual: expected, problems: [] },
+        ],
       })
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
