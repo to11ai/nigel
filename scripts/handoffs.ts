@@ -19,10 +19,10 @@ function assertIssueNumber(n: number) {
 const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
 const commentStart = /^ {0,3}<!--/
 const quote = /^ {0,3}>/
+const quotePrefix = /^(?: {0,3}> ?)+/
 const indented = /^(?: {4}| {0,3}\t)/
 const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
-const orderedItem = /^ {0,3}(\d{1,9})([.)])\s+(?=\S)/
-const bulletItem = /^ {0,3}[-+*]\s+(?=\S)/
+const listItem = /^ {0,3}(?:(\d{1,9})[.)]|[-+*])[ \t]+(?=\S)/
 const thematicBreak =
   /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
 
@@ -106,9 +106,14 @@ function continuationLine(raw: string, itemIndent: number) {
 
 function listPrefix(raw: string, itemIndent: number, paragraph: boolean) {
   if (itemIndent || thematicBreak.test(raw)) return null
-  const item = orderedItem.exec(raw)
-  if (!item) return bulletItem.exec(raw)
-  return !paragraph || item[1] === '1' ? item : null
+  const item = listItem.exec(raw)
+  if (!item || (paragraph && item[1] && item[1] !== '1')) return null
+  const marker = item[0].trimEnd().length
+  const width = columns(item[0])
+  const content = raw.slice(item[0].length)
+  return width - marker > 4
+    ? { indent: marker + 1, line: `    ${content}` }
+    : { indent: width, line: content }
 }
 
 function afterComment(line: string) {
@@ -121,8 +126,7 @@ function afterComment(line: string) {
   return tail
 }
 
-function quoteLine(line: string, block: string, continuation: boolean) {
-  const content = line.replace(/^(?: {0,3}> ?)+/, '')
+function quoteLine(content: string, block: string, continuation: boolean) {
   if (block && block !== '<!--') {
     const closed = closesFence(content, block)
     return {
@@ -163,9 +167,13 @@ function completeComments(lines: string[]) {
   let quoted = false
   let quotedBlock = ''
   let open = ''
+  let quotation: number | undefined
+  let commentScope: number | null = null
   const markers = lines.map((raw, index) => {
     let line = continuationLine(raw, itemIndent)
     if (line === undefined) {
+      if (commentScope === itemStart) commentScope = null
+      quotation = undefined
       quoted = false
       quotedBlock = ''
       paragraph = false
@@ -176,14 +184,32 @@ function completeComments(lines: string[]) {
     const prefix = open ? null : listPrefix(raw, itemIndent, paragraph)
     if (prefix) {
       itemStart = index
-      itemIndent = columns(prefix[0])
-      line = raw.slice(prefix[0].length)
+      itemIndent = prefix.indent
+      line = prefix.line
     }
+    const item = itemIndent ? itemStart : -1
     const marker = fenceStart.exec(line)?.[1]
+    const isQuote = !open && quote.test(line)
+    if (!isQuote) quotation = undefined
+    else if (quotation === undefined || prefix) quotation = index
+    const candidate = isQuote ? line.replace(quotePrefix, '') : line
+    if (!open && commentStart.test(line)) commentScope ??= item
     if (!open) open = marker ?? ''
     else if (closesFence(line, open)) open = ''
-    if (!open && quote.test(line)) {
-      const next = quoteLine(line, prefix ? '' : quotedBlock, !prefix && quoted)
+    // Keep candidate markers for the reverse scan, but a fence in a
+    // comment cannot own lines beyond the first terminator.
+    if (commentScope !== null && line.includes('-->')) {
+      commentScope = null
+      open = ''
+      quoted = false
+      quotedBlock = ''
+      paragraph = !!afterComment(line)
+    } else if (isQuote) {
+      const next = quoteLine(
+        candidate,
+        prefix ? '' : quotedBlock,
+        !prefix && quoted,
+      )
       quotedBlock = next.block
       quoted = next.paragraph
       paragraph = quoted
@@ -193,22 +219,23 @@ function completeComments(lines: string[]) {
         !open &&
         !marker &&
         !!raw.trim() &&
-        (paragraph || !!prefix || !indented.test(line)) &&
+        ((!prefix && paragraph) || !indented.test(line)) &&
         (!!prefix || !headingStart.test(line)) &&
         !thematicBreak.test(line)
       if (!paragraph || prefix) quoted = false
     }
     return {
-      marker,
-      item: itemIndent ? itemStart : -1,
+      marker: isQuote ? fenceStart.exec(candidate)?.[1] : marker,
+      candidate,
+      owner: quotation === undefined ? item : `quote:${quotation}`,
+      item,
       comment: commentStart.test(line),
     }
   })
   function scan(start: number, end: number, scope: number) {
     type Suffix = { paired: boolean; closer: boolean }
-    type End = { item: number; suffix: Suffix }
-    const ticks: End[] = []
-    const tildes: End[] = []
+    const ticks = new Map<number | string, Suffix[]>()
+    const tildes = new Map<number | string, Suffix[]>()
     let suffix: Suffix = { paired: true, closer: false }
     let anyCloser = false
     let preferBlock = false
@@ -227,17 +254,22 @@ function completeComments(lines: string[]) {
       }
       // An opening fence can also carry the terminator in its info string.
       if (fence?.marker) {
-        const { marker, item } = fence
-        const ends = marker.startsWith('`') ? ticks : tildes
-        const after = ends[marker.length]
-        if (line.trim() === marker) {
-          for (let width = 3; width <= marker.length; width++)
-            ends[width] = { item, suffix }
+        const { marker, owner } = fence
+        const owners = marker.startsWith('`') ? ticks : tildes
+        const after = owners.get(owner)?.[marker.length]
+        if (fence.candidate.trim() === marker) {
+          // A bullet after a literal terminator can still be example text.
+          // A closer within three raw spaces can close that outer fence too.
+          const contexts =
+            owner !== -1 && closesFence(line, marker) ? [owner, -1] : [owner]
+          for (const context of contexts) {
+            const ends = owners.get(context) ?? []
+            owners.set(context, ends)
+            for (let width = 3; width <= marker.length; width++)
+              ends[width] = suffix
+          }
         }
-        suffix =
-          after?.item === item
-            ? after.suffix
-            : { paired: false, closer: anyCloser }
+        suffix = after ?? { paired: false, closer: anyCloser }
       }
       if (
         (preferBlock || suffix.closer) &&
@@ -309,8 +341,8 @@ function sections(body: string | null) {
     const prefix = listPrefix(raw, itemIndent, quoted || !!paragraph.length)
     if (prefix) flush()
     if (prefix && !blockComment) {
-      itemIndent = columns(prefix[0])
-      line = raw.slice(prefix[0].length)
+      itemIndent = prefix.indent
+      line = prefix.line
     }
     const separator = !line.trim() || thematicBreak.test(line)
     const marker = fenceStart.exec(line)?.[1]
@@ -330,9 +362,9 @@ function sections(body: string | null) {
     } else if (isHeading) {
       const heading = line.trimStart()
       if (/^#{1,2}\s/.test(heading))
-        section = heading.startsWith('## ') ? heading.slice(3).trim() : ''
+        section = heading.startsWith('##') ? heading.slice(3).trim() : ''
     } else if (isQuote) {
-      const next = quoteLine(line, quotedBlock, quoted)
+      const next = quoteLine(line.replace(quotePrefix, ''), quotedBlock, quoted)
       flush()
       example(next.text)
       quotedBlock = next.block

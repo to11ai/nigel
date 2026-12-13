@@ -301,6 +301,15 @@ test('list block comments stop at their item and keep visible tails', () => {
   }
 })
 
+test('tabs separate template headings but a missing separator does not', () => {
+  const input = sample()
+  input.pr.body = input.pr.body.replaceAll('## ', '##\t')
+  input.parent.body = input.parent.body.replaceAll('## ', '##\t')
+  check(input, 0)
+  input.pr.body = input.pr.body.replace('##\tSummary', '##Summary')
+  assert.deepEqual(check(input).findings, ['/pr: fill in Summary'])
+})
+
 test('lazy quote continuations cannot supply references or evidence', () => {
   const input = sample()
   input.pr.body = input.pr.body
@@ -703,6 +712,27 @@ test('successive ordered items separate spans but a number in prose does not', (
   }
 })
 
+test('five columns after a list marker start code instead of template text', () => {
+  const refs = 'Closes #12. Part of #10.'
+  for (const marker of ['-', '1.', '1)']) {
+    const input = sample()
+    for (const padding of [' ', '    ', '\t ']) {
+      input.pr.body = sample().pr.body.replace(refs, marker + padding + refs)
+      check(input, 0)
+    }
+    for (const padding of ['     ', '\t   ']) {
+      input.pr.body = sample()
+        .pr.body.replace(refs, marker + padding + refs)
+        .replace('- **Before:', `${marker}${padding}**Before:`)
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+        '/pr: fill in Before',
+      ])
+    }
+  }
+})
+
 test('only actual ordered item starts introduce declarations', () => {
   const refs = 'Closes #12. Part of #10.'
   const input = sample()
@@ -805,6 +835,23 @@ test('a complete block comment cannot close a span around real references', () =
   }
 })
 
+test('a fence inside a closed comment cannot hide a later item comment tail', () => {
+  const refs = 'Closes #12. Part of #10.'
+  for (const fence of ['~~~', '```']) {
+    const input = sample()
+    for (const start of ['<!--\n', 'Overview\n<!--\n']) {
+      const prefix = `${start}${fence}\n-->\n10. Example\n    <!-- note `
+      input.pr.body = sample().pr.body.replace(refs, `${prefix}--> ${refs}`)
+      check(input, 0)
+      input.pr.body = sample().pr.body.replace(refs, `${prefix}${refs} -->`)
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+    }
+  }
+})
+
 test('fence markers inside a comment do not hide its first terminator', () => {
   const input = sample()
   for (const end of ['~~~ -->', '~~~\n-->']) {
@@ -889,6 +936,44 @@ test('a complete fence includes its info string in the matched-span tie-break', 
   }
 })
 
+test('only a fence pair in the same quotation protects a sole terminator', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const start = `Show \`a literal\n<!--\nend\` here.\n${refs}`
+  const input = sample()
+  for (const fence of ['~~~', '```']) {
+    const body = (example: string) =>
+      sample().pr.body.replace(refs, `${start}\n${example}`)
+    for (const example of [
+      `> ${fence}\n> -->\n> ${fence}`,
+      `> ${fence} -->\n> ${fence}`,
+      `${fence}\n-->\n> ${fence}\n${fence}`,
+    ]) {
+      input.pr.body = body(example)
+      check(input, 0)
+    }
+    for (const example of [
+      `> ${fence}\n> -->\n\n> ${fence}`,
+      `> ${fence}\n> -->\n> ${fence}\n> ${fence}`,
+      `> ${fence}\n> -->\n> ${refs}`,
+    ]) {
+      input.pr.body = body(example)
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+    }
+    input.pr.body = sample()
+      .pr.body.replace(refs, `> ${fence}\n> ${refs}\n> ${fence}`)
+      .replace('## Evidence', '> ## Evidence')
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+      '/pr: fill in Before',
+      '/pr: fill in After',
+    ])
+  }
+})
+
 test('a sole comment terminator in a list example stays literal', () => {
   const refs = 'Closes #12. Part of #10.'
   for (const fence of ['~~~', '```']) {
@@ -911,11 +996,16 @@ test('a sole comment terminator in a list example stays literal', () => {
 test('an ordinary fence owns bullet text inside it', () => {
   const refs = 'Closes #12. Part of #10.'
   const input = sample()
-  input.pr.body = input.pr.body.replace(
-    refs,
-    `Show \`a literal\n<!--\nend\` here.\n${refs}\n~~~\n- example\n  -->\n  ~~~`,
-  )
-  check(input, 0)
+  // The sample's three-tick diagram cannot close a four-tick fence.
+  for (const fence of ['~~~', '````']) {
+    for (const content of ['- example\n  -->', '-->\n- example']) {
+      input.pr.body = sample().pr.body.replace(
+        refs,
+        `Show \`a literal\n<!--\nend\` here.\n${refs}\n${fence}\n${content}\n  ${fence}`,
+      )
+      check(input, 0)
+    }
+  }
 })
 
 test('a noninitial number cannot interrupt prose to hide a comment end', () => {

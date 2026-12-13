@@ -27,9 +27,13 @@
 
 ## What counts as section content
 
+Separate `##` from the section name with spaces or tabs. `##Summary` does not start a section.
+
 Nonempty quotations and fenced or indented code blocks can fill a section. They cannot supply template headings, issue declarations or evidence fields. Empty quotations and quotations containing only HTML comments leave a section empty.
 
 The checker recognizes one list level. A declaration can follow a bullet or an ordered marker (`1.` or `1)`) that starts an item. Only `1.` or `1)` can interrupt ordinary prose to start a numbered list. A number inside a paragraph does not introduce a declaration.
+
+One to four columns after a marker are padding. With five or more, only the first column is padding and the rest starts indented code. Tabs advance to the next four-column stop.
 
 Measure indentation from the item's first content column. A continuation heading, thematic break, fence, block comment or new paragraph after a blank line can start there or up to three spaces farther in. Four extra columns after a blank line start indented code. A fence or block comment can also start immediately after the list marker.
 
@@ -40,6 +44,8 @@ An inline `<!--` needs a matching `-->` in the same paragraph to hide text. Once
 For the `/pr` template, a complete HTML comment starting a line after zero to three spaces ends the preceding paragraph. Backticks inside or after that block cannot match a backtick before it. The checker ignores comment markers in fenced examples. If a line starts with `<!--` without a closing `-->`, the marker stays literal inside an otherwise matched multiline code span. A structural match still requires human review, including when the Markdown is ambiguous.
 
 ### When a fence could belong to a comment
+
+Fence markers inside a complete comment have no effect on later items. A quoted example needs both fences in the same uninterrupted run of quoted lines in the same item or outside lists. An unquoted line ends that run.
 
 Keep the matched span only when the sole `-->` belongs to a complete fenced example and ending the comment there would leave a fence unmatched. The example includes the info string on its opening line, for both tilde and backtick fences. Here `Closes #12` counts. The last `~~~` closes the example around `-->`. Moving the arrow onto the opening line (`~~~ a --> b`) gives the same result.
 
