@@ -1,20 +1,25 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
+import { inProcess } from '../../src/runner/api.ts'
 import type { CommandAnswer } from '../../src/sandbox/fake.ts'
 import { SandboxFileError } from '../../src/sandbox/types.ts'
+import { Database } from '../../src/store/database.ts'
 import {
   applyProcess,
   eventsOf,
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { runWithFakes } from '../helpers/execution.ts'
 import { withStore } from '../helpers/store.ts'
 
 const action = Effect.fnUntraced(function* (
   answer: CommandAnswer | SandboxFileError,
   options = '',
+  deadlineMs?: number,
 ) {
   const { project } = yield* applyProcess(`process:
   start: check
@@ -27,7 +32,17 @@ const action = Effect.fnUntraced(function* (
   const { id } = yield* createTask(newTask(project))
   const run = yield* queuedRun(id)
   const reads: string[] = []
+  const form = yield* inProcess
+  const started = yield* Deferred.make<void>()
+  const closed = yield* Deferred.make<void>()
+  const reported = yield* Deferred.make<void>()
   const { sandboxes } = yield* runWithFakes([], {
+    overrides: {
+      end: (input) =>
+        Effect.tap(form.end(input), () =>
+          Deferred.succeed(reported, undefined),
+        ),
+    },
     answer: (command) =>
       command === 'npm test' && !(answer instanceof SandboxFileError)
         ? { stdout: 'checking', ...answer }
@@ -37,10 +52,17 @@ const action = Effect.fnUntraced(function* (
       create: (spec) =>
         Effect.map(fake.create(spec), (sandbox) => ({
           ...sandbox,
-          spawn: (command, options) =>
-            command[2] === 'npm test' && answer instanceof SandboxFileError
-              ? Effect.fail(answer)
-              : sandbox.spawn(command, options),
+          spawn: Effect.fnUntraced(function* (command, options) {
+            if (command[2] !== 'npm test')
+              return yield* sandbox.spawn(command, options)
+            if (answer instanceof SandboxFileError) return yield* answer
+            const process = yield* sandbox.spawn(command, options)
+            yield* Effect.addFinalizer(() =>
+              Deferred.succeed(closed, undefined),
+            )
+            yield* Deferred.succeed(started, undefined)
+            return process
+          }),
           readFile: (path, limit) => {
             reads.push(path)
             return sandbox.readFile(path, limit)
@@ -48,10 +70,16 @@ const action = Effect.fnUntraced(function* (
         })),
     }),
   })
-  const task = yield* untilTask(
-    id,
-    (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
-  )
+  if (deadlineMs !== undefined) {
+    yield* Deferred.await(started)
+    yield* TestClock.adjust(deadlineMs - 1)
+    assert.isFalse(yield* Deferred.isDone(closed))
+    yield* TestClock.adjust(1)
+    assert.isTrue(yield* Deferred.isDone(closed))
+  }
+  // Polling the database would advance the attempt clock while output commits.
+  yield* Deferred.await(reported)
+  const task = yield* foldTask(yield* Database, id)
   assert.isTrue(sandboxes[0]?.ended)
   const events = (yield* eventsOf(id)).filter((e) =>
     ['action.output', 'harness.notice', 'run.ended', 'run.retried'].includes(
@@ -173,6 +201,7 @@ it.effect(
         const { task, run, reads, events } = yield* action(
           { takes: '5 seconds', result: { late: true } },
           'timeout: 2s',
+          2000,
         )
         assert.strictEqual(task.state, 'needs_decision')
         assert.deepInclude(run, {
