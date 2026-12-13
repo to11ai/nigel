@@ -306,6 +306,37 @@ for (const source of ['interrupt', 'stream'] as const)
         ),
     )
 
+it.effect(
+  'a repeated idle report can settle a budget interrupt during a queued send',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const { sessions } = yield* runWithFakes(
+          [
+            { type: 'idle', background: ['build'], after: 6000 },
+            { type: 'idle', background: ['build'] },
+          ],
+          { secondSend: Effect.never },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* commentTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Continue.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* TestClock.adjust(15000)
+        assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
+        assert.notInclude(
+          (yield* eventsOf(id)).map((e) => e.type),
+          'harness.notice',
+        )
+      }),
+    ),
+)
+
 it.effect.each(['reminder', 'comment'])(
   'a late %s refusal cannot replace a budget stop',
   (kind) =>

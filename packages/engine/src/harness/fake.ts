@@ -45,7 +45,8 @@ export type Step =
       readonly after?: Duration.Input
     }
   | { readonly type: 'wait'; readonly duration: Duration.Input }
-  | { readonly type: 'hang' | 'stuck' }
+  | { readonly type: 'hang'; readonly background?: ReadonlyArray<string> }
+  | { readonly type: 'stuck' }
   | (Extract<HarnessEvent, { type: 'permission' }> & {
       readonly allow: ReadonlyArray<Step>
       readonly deny: ReadonlyArray<Step>
@@ -201,6 +202,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       let turn = 0
       let broken: Effect.Effect<never, HarnessError> | undefined
       let stuck = false
+      let survivors: ReadonlyArray<string> = []
       let requestNumber = 0
       let permission:
         | { id: string; reply: Deferred.Deferred<'allow' | 'deny'> }
@@ -243,8 +245,10 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                   background: step.background,
                 }
               case 'hang':
+                survivors = step.background ?? []
+                return yield* Effect.never
               case 'stuck':
-                stuck = step.type === 'stuck'
+                stuck = true
                 return yield* Effect.never
               case 'permission': {
                 const { allow, deny, ...request } = step
@@ -322,8 +326,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 type: 'turn_end',
                 reason: 'cancelled',
                 delivered: keys.length,
-                background: [],
+                background: survivors,
               })
+              survivors = []
             }
           }),
         ),
