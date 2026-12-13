@@ -15,12 +15,12 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
     nameWithOwner defaultBranchRef { name } viewerPermission
     pullRequest(number:$number) {
       number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid
-      baseRef { target { oid } } headRef { target { oid } }
+      baseRef { target { oid } }
       potentialMergeCommit { oid tree { oid } parents(first:2) { totalCount nodes { oid } } }
       closingIssuesReferences(first:100) { totalCount nodes {
         ...Dependencies parent { ...Dependencies parent { url } }
       } }
-      commits(last:1) { nodes { commit { oid statusCheckRollup {
+      headRef { target { oid ... on Commit { statusCheckRollup {
         contexts(first:100) { totalCount nodes {
           ... on CheckRun { id name status conclusion isRequired(pullRequestNumber:$number)
             checkSuite { checkRuns(first:100, filterBy:{checkType:ALL}) {
@@ -74,7 +74,13 @@ type Page = {
       pullRequest: {
         number: number
         updatedAt: string
-        headRef: { target: Commit } | null
+        headRef: {
+          target:
+            | (Commit & {
+                statusCheckRollup: { contexts: Connection<Check> } | null
+              })
+            | null
+        } | null
         baseRef: { target: Commit } | null
         url: string
         state: string
@@ -91,13 +97,6 @@ type Page = {
             parent: (Issue & { parent: { url: string } | null }) | null
           }
         >
-        commits: {
-          nodes: {
-            commit: Commit & {
-              statusCheckRollup: { contexts: Connection<Check> } | null
-            }
-          }[]
-        }
         dismissals: {
           filteredCount: number
           nodes: {
@@ -177,11 +176,8 @@ function observe(page: Page, number: number) {
   if (pr.state !== 'OPEN') block('PR is not open')
   if (pr.isDraft) block('Draft PR')
   else if (pr.isDraft !== false) unknown('Missing draft state')
-  if (
-    pr.headRef?.target?.oid !== revision.head ||
-    pr.baseRef?.target?.oid !== revision.base
-  )
-    unknown('Missing or stale branch tip')
+  if (pr.baseRef?.target?.oid !== revision.base)
+    unknown('Missing or stale base branch tip')
   if (pr.baseRefName !== repo.defaultBranchRef?.name)
     block('Target is not the default base')
   const issues = read('closing issues', pr.closingIssuesReferences)
@@ -203,7 +199,7 @@ function observe(page: Page, number: number) {
       unknown('Incomplete issue ancestry')
   }
   let pending = false
-  const commit = pr.commits?.nodes?.[0]?.commit
+  const commit = pr.headRef?.target
   if (!commit || commit.oid !== revision.head)
     unknown('Checks do not identify the current head')
   else {

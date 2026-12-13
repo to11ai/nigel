@@ -117,7 +117,9 @@ function page(
           url,
           number: 7,
           updatedAt: revision.updatedAt,
-          headRef: { target: { oid: revision.head } },
+          headRef: {
+            target: { oid: revision.head, statusCheckRollup: { contexts } },
+          },
           baseRef: { target: { oid: revision.base } },
           state: 'OPEN',
           isDraft: false,
@@ -126,13 +128,6 @@ function page(
           baseRefOid: revision.base,
           headRefOid: revision.head,
           potentialMergeCommit: merge,
-          commits: {
-            nodes: [
-              {
-                commit: { oid: revision.head, statusCheckRollup: { contexts } },
-              },
-            ],
-          },
           closingIssuesReferences: connection(issue),
           reviewDecision: null,
           dismissals: { filteredCount: 0, nodes: [] },
@@ -343,6 +338,21 @@ exec /bin/cat "$PATH/response"
   }
   const clean = page()
   assert.equal(live(clean).status, 'eligible')
+  const greenNonHead = {
+    ...clean.data.repository.pullRequest.headRef.target,
+    oid: revision.base,
+  }
+  const retargeted = { commits: { nodes: [{ commit: greenNonHead }] } }
+  assert.equal(live(page(retargeted)).status, 'eligible')
+  assert.equal(
+    live(page(retargeted, connection({ ...check, conclusion: 'FAILURE' })))
+      .status,
+    'blocked',
+  )
+  assert.equal(
+    live(page({ headRef: { target: greenNonHead } })).status,
+    'unknown',
+  )
   const first = {
     ...attempt,
     id: 'old',
@@ -378,7 +388,7 @@ exec /bin/cat "$PATH/response"
   assert.equal(live(clean, '0'.repeat(64)).status, 'unknown')
   for (const partial of [
     { reviews: connection(null) },
-    { commits: { nodes: null } },
+    { headRef: { target: null } },
     {
       reviewThreads: connection({
         isResolved: false,
