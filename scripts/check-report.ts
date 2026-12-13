@@ -152,6 +152,14 @@ function diagnosis(task: Task, log: string) {
     /^❯ .*\.test\.ts \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m.test(
       detail,
     )
+  // Vitest repeats the summary path with line and column in stack frames.
+  const oneVitestFile =
+    vitest &&
+    new Set(
+      files.map((match) =>
+        location(task.directory, (match[1] ?? '').replace(/:\d+:\d+$/, '')),
+      ),
+    ).size === 1
   return {
     timedTitleLength:
       vitest || (nodeSummary && liveName !== paired)
@@ -159,7 +167,7 @@ function diagnosis(task: Task, log: string) {
         : undefined,
     untimedNodeTitle: nodeSummary && liveName === paired,
     specific:
-      (named !== undefined || files.length === 1) &&
+      (named !== undefined || files.length === 1 || oneVitestFile) &&
       uniqueTitle &&
       errors.length === 1 &&
       /:\s*\S/.test(errors[0] ?? ''),

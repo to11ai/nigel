@@ -99,11 +99,16 @@ if (!existsSync('.turbo/pass')) {
   console.log('❯ test/api.test.ts (1 test | 1 failed) 10ms')
   console.log('× waits 30ms ' + duration + 'ms')
   console.log('AssertionError: expected 20ms')
+  console.log('❯ test/api.test.ts:12:5')
+  if (existsSync('another')) console.log('❯ other/api.test.ts:12:5')
   process.exitCode = 1
 }`,
   )
   const failure = report(1)
+  assert.equal(failure.location, 'test/api.test.ts')
   assert.equal(compare(failure, passing), 'regression')
+  commit('another', 'different file with the same name')
+  assert.equal(compare(report(1), passing), 'inconclusive')
   commit(
     'lint.js',
     `console.log('❯ test/api.test.ts\\n× saves changes\\nprogress\\nError: first\\nError: second'); process.exitCode = 1`,
