@@ -32,3 +32,30 @@ Nonempty quotations and fenced or indented code blocks can fill a section. They 
 An inline `<!--` needs a matching `-->` in the same paragraph to hide text. Once a block comment starts, its first `-->` ends it, even on a line that looks like a code fence. Visible text after the closer counts as content, including in a quotation. It cannot start a template heading on that line. The untouched `/pr` Summary instruction, `<diagram, diff-sketch, or tree>`, does not fill the section.
 
 For the `/pr` template, a complete HTML comment starting a line after zero to three spaces ends the preceding paragraph. Backticks inside or after that block cannot match a backtick before it. The checker ignores comment markers in fenced examples. If a line starts with `<!--` without a closing `-->`, the marker stays literal inside an otherwise matched multiline code span. A structural match still requires human review, including when the Markdown is ambiguous.
+
+### When a fence could belong to a comment
+
+Keep the matched span only when the sole `-->` belongs to a complete fenced example and ending the comment there would leave a fence unmatched. Here `Closes #12` counts. The last `~~~` closes the example around `-->`.
+
+```text
+Show `a literal
+<!--
+end` here.
+Closes #12
+~~~
+-->
+~~~
+```
+
+With one more fence line, the two fences after `-->` pair independently. The comment ends at `-->`, so the first `~~~` is comment text and `Closes #12` is hidden.
+
+```text
+Show `a literal
+<!--
+end` here.
+Closes #12
+~~~
+-->
+~~~
+~~~
+```

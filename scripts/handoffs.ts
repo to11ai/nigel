@@ -95,31 +95,39 @@ function closesFence(line: string, fence: string) {
   return marker?.startsWith(fence) && line.trim() === marker
 }
 
-// Walk backwards so comment starts share one scan. Each possible closing
-// fence records whether a terminator follows it for every width it can close.
+// Each closing fence saves the state of the lines after it for every width
+// it can close. Reading backwards lets all comment starts share one scan.
 function completeComments(lines: string[]) {
   const complete = new Set<number>()
-  const ticks: boolean[] = []
-  const tildes: boolean[] = []
-  let closer = false
+  type Suffix = { paired: boolean; closer: boolean }
+  const ticks: Suffix[] = []
+  const tildes: Suffix[] = []
+  let suffix: Suffix = { paired: true, closer: false }
   let anyCloser = false
+  let preferBlock = false
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i] ?? ''
     const marker = fenceStart.exec(line)?.[1]
     if (line.includes('-->')) {
+      // A sole terminator in an example stays literal only if treating it
+      // as a comment end would leave a fence unmatched.
+      preferBlock =
+        anyCloser ||
+        suffix.paired ||
+        line.indexOf('-->') !== line.lastIndexOf('-->')
       anyCloser = true
-      closer = true
+      suffix = { paired: suffix.paired, closer: true }
     } else if (marker) {
       const ends = marker.startsWith('`') ? ticks : tildes
       const after = ends[marker.length]
       if (line.trim() === marker) {
         for (let width = 3; width <= marker.length; width++)
-          ends[width] = closer
+          ends[width] = suffix
       }
-      // Only a complete example hides its terminators from this lookahead.
-      closer = after ?? anyCloser
+      suffix = after ?? { paired: false, closer: anyCloser }
     }
-    if (closer && commentStart.test(line)) complete.add(i)
+    if ((preferBlock || suffix.closer) && commentStart.test(line))
+      complete.add(i)
   }
   return complete
 }

@@ -578,6 +578,35 @@ test('fence markers inside a comment do not hide its first terminator', () => {
   }
 })
 
+test('independent fence pairs after the terminator favor the complete comment', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  const start = 'Show `a literal\n<!--\nend` here.'
+  for (const fence of ['~~~', '```']) {
+    const example = `${fence}\n${refs}\n${fence}`
+    input.pr.body =
+      sample().pr.body.replace(refs, 'Overview') +
+      `\n${start}\n${refs}\n${fence}\n--> -->\n${fence}`
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `${start}\n${refs}\n${fence}\n-->\n${example}`,
+    )
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `${start}\n${fence}\n-->\n${refs}\n${example}`,
+    )
+    assert.equal(check(input, 0).semanticReview, 'required')
+  }
+})
+
 test('a backtick inside a block comment cannot expose its references', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
