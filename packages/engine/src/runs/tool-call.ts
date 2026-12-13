@@ -3,6 +3,7 @@
 // docs/design/tasks-and-process.md#what-an-agent-can-do).
 
 import { Effect, Schema } from 'effect'
+import type { AgentStage } from '../definition/stage.ts'
 import { skipRunQuestions } from '../engine/end-questions.ts'
 import { recordEnd } from '../engine/end-run.ts'
 import { engine } from '../engine/enter.ts'
@@ -144,6 +145,7 @@ export const callTool = runnerInput(ToolCall, (call) =>
               stage: run.stage,
               attempt: call.attempt,
               actor: { kind: 'agent', id: String(declared?.agent) },
+              selectors: declared?.files as AgentStage['files'],
               result: run.result,
               people,
               ...(file === undefined ? {} : { file }),

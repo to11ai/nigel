@@ -1,10 +1,13 @@
 import { Clock, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
+import { fileActions } from '../../src/engine/background.ts'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { fakeHarnessAdapter, type Step } from '../../src/harness/fake.ts'
 import type { HarnessAdapter } from '../../src/harness/types.ts'
 import { inProcess, RunnerApi, type RunnerForm } from '../../src/runner/api.ts'
+import { type BlobStore, Blobs } from '../../src/runner/blobs.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
+import { FileActions } from '../../src/runner/publication.ts'
 import { startRunner } from '../../src/runner/runner.ts'
 import { Secrets } from '../../src/runner/secrets.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
@@ -17,6 +20,7 @@ import {
 } from '../../src/sandbox/fake.ts'
 import type { SandboxProvider } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
+import { memoryBlobs } from './blobs.ts'
 import { withProcess } from './engine.ts'
 import { applyFiles, fixtureFiles } from './snapshots.ts'
 
@@ -70,6 +74,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     replyAfter?: Effect.Effect<void>
     places?: number
     overrides?: Partial<RunnerForm>
+    blobs?: BlobStore
     transcripts?: Transcripts['Service']
     cleanup?: Effect.Effect<void>
     answer?: (command: string) => CommandAnswer
@@ -99,6 +104,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
     places,
   ).pipe(
     Effect.provideService(Secrets, Secrets.fromList(secrets)),
+    Effect.provideService(Blobs, options.blobs ?? memoryBlobs()),
+    Effect.provideService(FileActions, yield* fileActions),
     Effect.provideService(Transcripts, transcripts),
     Effect.provideService(
       RunnerApi,

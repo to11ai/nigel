@@ -812,6 +812,7 @@ describe('a zero character in text that enters the engine', () => {
             reason: 'It fails one run in ten.',
           }
           const calls = [
+            ['get_task', 'files.after', { files: { after: zero } }],
             ['post_update', 'text', { text: zero }],
             [
               'ask',

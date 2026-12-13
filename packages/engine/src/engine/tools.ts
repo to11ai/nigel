@@ -5,12 +5,14 @@
 
 import { Effect, Schema } from 'effect'
 import { pathFault } from '../definition/file-path.ts'
+import type { AgentStage } from '../definition/stage.ts'
 import type { ReadFile } from '../runs/input.ts'
 import {
   type CanonicalError,
   canonical,
   canonicalExceeds,
 } from '../store/canonical.ts'
+import { cursorOf, positionOf } from '../store/cursor.ts'
 import type { DatabaseError, NoAnswerError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
@@ -25,6 +27,7 @@ import {
   structured,
   threadOfAttempt,
 } from './prompt.ts'
+import { matchesPath } from './spec.ts'
 import { byStage, readState } from './state.ts'
 import { toolArguments } from './tool-arguments.ts'
 import { textTrust } from './trust.ts'
@@ -38,6 +41,7 @@ export interface ToolRun {
   readonly actor: Actor
   /** The valid result that the run keeps, or null. */
   readonly result: unknown
+  readonly selectors: AgentStage['files']
   /** The people whom `ask` can name, read before the lock. */
   readonly people: ReadonlySet<string> | undefined
   /** The file that the runner read for the path of the call, if it read one. */
@@ -55,12 +59,16 @@ export interface TaskView {
   /** The stage at which the task stands, or nothing before its first. */
   readonly stage: string | null
   readonly thread: {
+    readonly filesAfter?: string
     readonly files: ReadonlyArray<
       {
         readonly stage: string
         readonly trust: Trust
         readonly size: number
-      } & ({ readonly path: string } | { readonly removed: true })
+      } & (
+        | { readonly path: string; readonly available: boolean }
+        | { readonly removed: true }
+      )
     >
     readonly memories: ReadonlyArray<
       { readonly stage: string; readonly trust: Trust } & (
@@ -157,53 +165,113 @@ const countOfRun = Effect.fnUntraced(function* (
   return Number(row?.n)
 })
 
+// Removals keep their slots and new attachments only append. The original
+// length therefore fixes the traversal without retaining a copy of any path.
+const filePage = Effect.fnUntraced(function* (
+  run: ToolRun,
+  all: TaskView['thread']['files'],
+  after: string | undefined,
+) {
+  const end = after === undefined ? all.length : Number(after.split(':', 1)[0])
+  const scope = `${run.id}:${run.attempt}:${end}`
+  let start = 0
+  if (after !== undefined) {
+    const prefix = `${end}:`
+    if (!after.startsWith(prefix) || !Number.isInteger(end) || end > all.length)
+      return undefined
+    start = yield* positionOf(scope, after.slice(prefix.length)).pipe(
+      Effect.orElseSucceed(() => 0),
+    )
+    if (start < 1 || start >= end) return undefined
+  }
+  const { filePageEntries, filePageBytes } = defaults.tools
+  const files = all.slice(start, Math.min(start + filePageEntries, end))
+  // Count each encoded entry once, including its comma, then fit the envelope.
+  const sizes = files.map(
+    (file, i) => bytes(JSON.stringify(file)) + Number(i > 0),
+  )
+  let used = sizes.reduce((sum, size) => sum + size, 0)
+  while (files.length > 0) {
+    const next = start + files.length
+    const filesAfter =
+      next === end ? undefined : `${end}:${cursorOf(scope, next)}`
+    if (
+      used + bytes(JSON.stringify({ files: [], filesAfter })) <=
+      filePageBytes
+    ) {
+      return filesAfter === undefined ? { files } : { files, filesAfter }
+    }
+    files.pop()
+    used -= sizes.pop() ?? 0
+  }
+  return { files }
+})
+
 /**
  * Answers the title, the body, the labels, the stage, the latest result of
  * each stage, the thread the attempt got and what a removal emptied. It
  * adds no marks and records no read.
  */
-const getTask: Tool = Effect.fnUntraced(function* (context, run, args) {
-  if (!isObject(args) || Object.keys(args).length > 0) {
-    return refused('arguments', 'get_task takes no argument')
-  }
-  const { tx, task } = context
-  const state = yield* readState(tx, task.id)
-  const trust = yield* textTrust(tx, task.id)
-  const results = Object.fromEntries(
-    Object.entries(state.results).map(([stage, value]) => [
-      stage,
-      // Why the lowest level for a result without one: a reader trusts it
-      // the least.
-      { value, trust: byStage(trust.results, stage) ?? 'external' },
-    ]),
-  )
-  const emptied = state.emptied
-  return {
-    reply: {
-      ok: true,
-      task: {
-        title: { text: task.title, trust: trust.title },
-        body: { text: task.inputs.body, trust: trust.body },
-        labels: { values: task.labels, trust: trust.labels },
-        stage: state.stage ?? null,
-        thread: yield* threadOfAttempt(tx, task.id, run.id, run.attempt),
-        results,
-        removed: {
-          title: emptied.some((copy) => copy.what === 'title'),
-          body: emptied.some((copy) => copy.what === 'body'),
-          results: [
-            ...new Set(
-              emptied.flatMap((copy) =>
-                copy.what === 'result' ? [copy.stage] : [],
+const getTask = toolArguments(
+  Schema.Struct({ files: Schema.optionalKey(Schema.Struct({ after: Text })) }),
+  'get_task takes {} or a continuation cursor in files.after',
+  Effect.fnUntraced(function* (context, run, args) {
+    const { tx, task } = context
+    const state = yield* readState(tx, task.id)
+    const trust = yield* textTrust(tx, task.id)
+    const results = Object.fromEntries(
+      Object.entries(state.results).map(([stage, value]) => [
+        stage,
+        // Why the lowest level for a result without one: a reader trusts it
+        // the least.
+        { value, trust: byStage(trust.results, stage) ?? 'external' },
+      ]),
+    )
+    const emptied = state.emptied
+    // The pinned stage still determines the handoff after a removal deletes the stored list.
+    const matches = run.selectors?.map((item) =>
+      matchesPath(typeof item === 'string' ? item : item.path),
+    )
+    const thread = yield* threadOfAttempt(
+      tx,
+      task.id,
+      run.id,
+      run.attempt,
+      (path) => matches === undefined || matches.some((test) => test(path)),
+    )
+    const page = yield* filePage(run, thread.files, args.files?.after)
+    if (!page)
+      return refused(
+        'arguments',
+        'Use the files.after cursor returned by get_task for this attempt.',
+      )
+    return {
+      reply: {
+        ok: true,
+        task: {
+          title: { text: task.title, trust: trust.title },
+          body: { text: task.inputs.body, trust: trust.body },
+          labels: { values: task.labels, trust: trust.labels },
+          stage: state.stage ?? null,
+          thread: { ...thread, ...page },
+          results,
+          removed: {
+            title: emptied.some((copy) => copy.what === 'title'),
+            body: emptied.some((copy) => copy.what === 'body'),
+            results: [
+              ...new Set(
+                emptied.flatMap((copy) =>
+                  copy.what === 'result' ? [copy.stage] : [],
+                ),
               ),
-            ),
-          ],
+            ],
+          },
         },
       },
-    },
-    appended: false,
-  } satisfies ToolOutcome
-})
+      appended: false,
+    } satisfies ToolOutcome
+  }),
+)
 
 /** Appends `update.posted` with the text, up to the limits of a run. */
 const postUpdate = toolArguments(
@@ -246,6 +314,12 @@ const fileLimit = {
 const artifactSentence =
   'add_artifact takes url, which holds a link, or path, which names a file that you made in the workspace, and an optional title'
 
+export const artifactArguments = Schema.Struct({
+  url: Schema.optionalKey(Text),
+  path: Schema.optionalKey(Text),
+  title: Schema.optionalKey(Text),
+})
+
 /**
  * Appends `artifact.added` with a link or a file and an optional title, up
  * to the artifacts that the tool attaches for a run. The artifacts that a
@@ -253,11 +327,7 @@ const artifactSentence =
  * the runner read for its path, with the stage of the run.
  */
 const addArtifact = toolArguments(
-  Schema.Struct({
-    url: Schema.optionalKey(Text),
-    path: Schema.optionalKey(Text),
-    title: Schema.optionalKey(Text),
-  }),
+  artifactArguments,
   artifactSentence,
   Effect.fnUntraced(function* (context, run, args) {
     const { url, path, title } = mended(args)
