@@ -10,7 +10,7 @@ import { localBlobs } from '../../src/runner/blobs.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { toolCaller } from '../helpers/mcp.ts'
+import { marks, toolCaller } from '../helpers/mcp.ts'
 import { withStore } from '../helpers/store.ts'
 
 const url = 'https://media.example.org/clip.mp4'
@@ -100,10 +100,14 @@ for (const transport of ['call', 'http'] as const) {
             assert.isTrue(sandboxes[0]?.ended)
             const task = yield* review.call('get_task', {})
             if (!('task' in task)) return assert.fail('expected the task')
+            const first = task.task.thread.files[0]
+            if (!first || !('path' in first))
+              return assert.fail('expected files')
+            const mark = marks(first.path)
             assert.deepStrictEqual(
               task.task.thread.files,
               files.map(({ args, bytes }) => ({
-                path: args.path,
+                path: mark(args.path),
                 available: true,
                 size: bytes.length,
                 stage: 'record',

@@ -52,7 +52,7 @@ import {
   subAgentEvent,
   toolArguments,
 } from './step.ts'
-import { listedTools, ToolServer } from './tools.ts'
+import { listedTools, markedTask, ToolServer } from './tools.ts'
 import { Transcripts } from './transcripts.ts'
 
 const stopped = {
@@ -592,6 +592,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           callTool(input),
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
+        if ('task' in reply) return { ...reply, task: markedTask(reply.task) }
         if (input.tool === 'submit_result') submission = undefined
         // A reply from the old turn cannot restore a redirected result or wait.
         if (commentState === 'redirect') return reply

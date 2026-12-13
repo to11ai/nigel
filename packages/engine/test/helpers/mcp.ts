@@ -23,6 +23,17 @@ export const connect = Effect.fnUntraced(function* (
   return client
 })
 
+// Build the expected marks with the fresh token of this reply.
+export const marks = (sample: string) => {
+  const token =
+    /^<data level="(?:agent|external)" token="([a-f0-9]{32})">/.exec(
+      sample,
+    )?.[1]
+  assert.isDefined(token)
+  return (text: string, level = 'agent') =>
+    `<data level="${level}" token="${token}">\n${text}\n</data token="${token}">`
+}
+
 export const toolCaller = Effect.fnUntraced(function* (
   path: 'call' | 'http',
   tools: EngineTools,
