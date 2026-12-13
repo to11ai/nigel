@@ -142,6 +142,10 @@ test('waits 30ms', () => helper())`,
     'inconclusive',
   )
   assert.equal(compare(replay(`${full}\n`), original), 'pre_existing')
+  const absolute = replay(
+    '❯ /test/api.test.ts (1 test | 1 failed) 7ms\nFAIL /test/api.test.ts > saves\nError: first',
+  )
+  assert.equal(compare(absolute, passing), 'inconclusive')
   if (process.platform !== 'win32') {
     const mixed = replay(
       '❯ test/api.test.ts (1 test | 1 failed) 7ms\nFAIL test\\api.test.ts > saves\nError: first',

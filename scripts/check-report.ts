@@ -193,16 +193,15 @@ function diagnosis(task: Task, log: string) {
   const source = heading
     ? progress?.match(/^FAIL +(?:\|[^|]+\| )?(.+?\.test\.ts)(?: > |$)/)?.[1]
     : summary?.[1]
-  const testPath = (path: string) =>
-    process.platform === 'win32'
+  const testPath = (path: string) => {
+    if (/^(?:[\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes('..'))
+      return undefined
+    return process.platform === 'win32'
       ? location(task.directory, path)
       : posix.join(task.directory, path)
-  const vitestFile =
-    source && !source.split(/[\\/]/).includes('..')
-      ? testPath(source)
-      : undefined
-  const samePath = (path: string) =>
-    !path.split(/[\\/]/).includes('..') && testPath(path) === vitestFile
+  }
+  const vitestFile = source ? testPath(source) : undefined
+  const samePath = (path: string) => testPath(path) === vitestFile
   const references = new Set<string>()
   const oneVitestFile =
     vitestFile !== undefined &&
