@@ -25,14 +25,17 @@ export class Admission extends Context.Service<
   {
     readonly recovery: typeof Recovery.Type
     /** Close before commit. The returned function retires this writer only. */
-    hold(): () => void
+    hold(task: string): () => void
     /** Take a generation before reading candidates and check it at claim. */
     readonly select: Effect.Effect<
-      ((run: string, attempt: number) => boolean) | undefined,
+      | ((run: string, attempt: number, recoveryTask?: string) => boolean)
+      | undefined,
       DatabaseError | NoAnswerError,
       Database
     >
     close(run: string, attempt: number): void
+    invalidateRecovery(task: string): void
+    canRecover(run: string, attempt: number): boolean
     forAttempt(run: string, attempt: number, onRefused: () => void): Dispatch
     readonly starting: Effect.Effect<readonly Launch[]>
   }
@@ -56,17 +59,25 @@ export class Admission extends Context.Service<
   private static makeController(
     recovery: typeof Recovery.Type,
   ): Admission['Service'] {
-    const current = new Map<string, number>()
+    const current = new Map<
+      string,
+      { attempt: number; generation: number; recoveryTask: string | undefined }
+    >()
     const starting = new Set<Launch>()
     let writers = 0
     let generation = 0
     let open = false
     return Admission.of({
       recovery,
-      hold() {
+      hold(task) {
         generation++
         open = false
-        current.clear()
+        // All launch permissions expire, but an already open session on
+        // another task can still receive its first prompt.
+        for (const [run, entry] of current) {
+          if (!entry.recoveryTask || entry.recoveryTask === task)
+            current.delete(run)
+        }
         writers++
         return () => {
           writers--
@@ -84,20 +95,30 @@ export class Admission extends Context.Service<
             return
           open = true
         }
-        return (run: string, attempt: number) => {
+        return (run: string, attempt: number, recoveryTask?: string) => {
           if (selected !== generation) return false
-          current.set(run, attempt)
+          current.set(run, { attempt, generation, recoveryTask })
           return true
         }
       }),
       close(run, attempt) {
-        if (current.get(run) === attempt) current.delete(run)
+        if (current.get(run)?.attempt === attempt) current.delete(run)
+      },
+      invalidateRecovery(task) {
+        for (const entry of current.values()) {
+          if (entry.recoveryTask === task) entry.recoveryTask = undefined
+        }
+      },
+      canRecover(run, attempt) {
+        const entry = current.get(run)
+        return entry?.attempt === attempt && entry.recoveryTask !== undefined
       },
       starting: Effect.sync(() => Array.from(starting)),
       forAttempt: (run, attempt, onRefused) => (kind, start) =>
         Effect.acquireUseRelease(
           Effect.gen(function* () {
-            if (current.get(run) !== attempt) {
+            const entry = current.get(run)
+            if (entry?.attempt !== attempt || entry.generation !== generation) {
               onRefused()
               return yield* new AttemptRefusedError({
                 why: 'ended',

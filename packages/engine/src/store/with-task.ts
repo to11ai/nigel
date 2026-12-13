@@ -180,7 +180,7 @@ export function withTask<A, E>(
     let finish: (() => void) | undefined
     const endExecution: TaskContext['endExecution'] = (stopped) => {
       if (stopped) admission.close(stopped.run, stopped.attempt)
-      else finish ??= admission.hold()
+      else finish ??= admission.hold(task)
     }
     const transaction = database.transaction((tx) =>
       Effect.gen(function* () {

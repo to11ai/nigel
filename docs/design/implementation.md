@@ -282,6 +282,7 @@ type DecisionReason =
   | 'not_passed'             // a stage outside a loop did not pass, or a loop used up its rounds
   | 'stopped'                // `stops` was true
   | 'file_fault'             // a required input is missing or the stage could not keep a declared file
+  | 'recovery_blocked'       // the controller cannot establish that the assignment can continue automatically
   | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'   // expression_error: also a value of `with` that a claim cannot work out
   | 'engine_fault'           // a background action failed every time
   | 'removed_content'        // the prompt of a run would hold a title, a body or a result that a removal emptied and no move has decided

@@ -78,6 +78,11 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
   reason,
 })
 
+class RecoveryBlocked extends Schema.TaggedError<RecoveryBlocked>()(
+  'RecoveryBlocked',
+  {},
+) {}
+
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
@@ -304,7 +309,7 @@ export function attemptEvents(
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
-  claim: Claimed['spec'],
+  { spec: claim, recheck }: Claimed,
   { PATH, LANG, TERM }: BaseEnvironment,
   events: ReturnType<typeof attemptEvents>,
 ) {
@@ -499,6 +504,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
           }
           fileVariables = restored.success
+          if (recheck && !recheck())
+            return yield* fault(
+              'Recovery could not be confirmed after file restoration.',
+              'setup_failed',
+            )
         }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),
@@ -834,6 +844,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
+        if (recheck && !recheck()) return new RecoveryBlocked()
         // Time the wait, not the cleanup. Discovery can still finish while
         // the interrupted adapter is releasing its resources.
         const starting = yield* Effect.forkChild(
@@ -883,6 +894,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         return { state: 'giveBack' } as const
       if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
         return failed('budget_time')
+      if (session instanceof RecoveryBlocked)
+        return yield* fault(
+          'Recovery could not be confirmed before session startup.',
+          'setup_failed',
+        )
       if (typeof session === 'string') return yield* fault(session)
       let sends = 0
       let recorded = 0
@@ -902,11 +918,22 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             if (pending.length >= defaults.runner.batchEvents) yield* flush
           }),
         )
-      const send = (text: string) =>
-        Effect.map(session.send(text, `${key}:message:${++sends}`), (way) => {
+      const send = (text: string) => {
+        const number = ++sends
+        const deliver = () => session.send(text, `${key}:message:${number}`)
+        // Check at dispatch, including a first prompt bundled with steering.
+        const sending =
+          number === 1 && recheck
+            ? Effect.gen(function* () {
+                if (!recheck()) return yield* new RecoveryBlocked()
+                return yield* deliver()
+              })
+            : deliver()
+        return Effect.map(sending, (way) => {
           if (way !== 'not_delivered') prompted = true
           return way
         })
+      }
       const prompt = spec.prompt + skillsSection(paths)
       const promptEnded = yield* Deferred.make<void>()
       let expected = 0
@@ -1355,7 +1382,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (held.steering.length || reminder === 'due')
             yield* Queue.offer(held.wake, undefined)
         }
-      })
+      }).pipe(
+        Effect.catchTag('RecoveryBlocked', () =>
+          fault(
+            'Recovery could not be confirmed before the first prompt.',
+            'setup_failed',
+          ),
+        ),
+      )
       // Keep closed executions too: a repeated start cannot reopen one.
       const children = new Map<number, number | null>()
       const handle = (event: HarnessEvent) =>
@@ -2073,7 +2107,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       return
     }
-    const { run, attempt, spec } = claimed
+    const { run, attempt } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
       task: claimed.task,
@@ -2106,7 +2140,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
           )
         : Effect.void
       let outcome = yield* Effect.raceFirst(
-        Effect.andThen(start, attemptWork(one, spec, environment, events)),
+        Effect.andThen(start, attemptWork(one, claimed, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       if (Deferred.isDoneUnsafe(one.ended)) outcome = undefined

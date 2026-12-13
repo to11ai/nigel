@@ -1,19 +1,30 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Stream } from 'effect'
+import { commentTask } from '../../src/engine/comment.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { cancelTask } from '../../src/engine/move.ts'
+import { answerQuestion } from '../../src/engine/questions.ts'
+import { redirectTask } from '../../src/engine/redirect.ts'
 import { BlobError } from '../../src/runner/blobs.ts'
-import { checkContinuation } from '../../src/runner/continuation.ts'
+import {
+  checkContinuation,
+  recoveryClaims,
+} from '../../src/runner/continuation.ts'
+import { Admission } from '../../src/runs/admission.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, DatabaseError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
-import { createProjectAndTask } from '../helpers/engine.ts'
-import { call, claimed } from '../helpers/runner.ts'
+import { createProjectAndTask, newTask } from '../helpers/engine.ts'
+import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
-const assignment = Effect.gen(function* () {
-  const { task } = yield* createProjectAndTask
+const takeAssignment = Effect.gen(function* () {
   const attempt = yield* claimed
+  const { task } = attempt
   const blobs = memoryBlobs()
   const attach = Effect.fnUntraced(function* (path: string, text: string) {
     const bytes = Buffer.from(text)
@@ -33,6 +44,375 @@ const assignment = Effect.gen(function* () {
   })
   return { task, attempt, blobs, attach, producers: new Set(['plan']) }
 })
+
+const assignment = Effect.andThen(createProjectAndTask, takeAssignment)
+
+it.effect(
+  'a fresh session gets the submitted draft and the decisions since submission',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt, blobs, attach, producers } = yield* assignment
+        const draft = yield* attach('draft', 'first')
+        const contract = {
+          mode: 'automatic',
+          required: ['draft'],
+          submitted: new Map([['draft', draft.cursor]]),
+        } as const
+        assert.strictEqual(
+          (yield* checkContinuation(task, contract, producers, blobs)).outcome,
+          'automatic',
+        )
+        yield* attach('draft', 'later revision')
+        const person = { task, writer: 'person', actor: alice } as const
+        yield* call(attempt, 'ask', {
+          questions: [{ text: 'Which language?' }],
+        })
+        yield* answerQuestion({ ...person, question: 1, text: 'French.' })
+        yield* redirectTask({ ...person, text: 'Keep the title.' })
+        yield* giveBack({ ...attempt, activeMs: 1000 })
+        const overrides = yield* recoveryClaims(blobs, () => ({
+          contract,
+          producers,
+          authorized: true,
+          versions: ['1.2.3'],
+        }))
+        const { sessions, sandboxes } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          { blobs, overrides },
+        )
+        yield* untilTask(
+          task,
+          (t) => !!sessions[0]?.messages.length || t.state === 'needs_decision',
+        )
+        const session = sessions[0]
+        assert.isDefined(session)
+        assert.strictEqual(
+          new TextDecoder().decode(
+            sandboxes[0]?.files.get(`${session.env.NIGEL_FILES}/draft`),
+          ),
+          'first',
+        )
+        for (const text of [
+          'Which language?',
+          'French.',
+          'Keep the title.',
+          '# Earlier attempts',
+          'outside the workspace may still be in place',
+        ])
+          assert.include(session.messages[0], text)
+      }),
+    ),
+)
+
+it.effect(
+  'the same entry keeps accepted work and only the remaining task time',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt, blobs, producers } = yield* assignment
+        yield* submit(attempt, { plan: 'Keep the service stateless.' })
+        yield* report(attempt, { state: 'succeeded' }, 5 * 60 * 60_000)
+        const work = yield* claimed
+        yield* giveBack({ ...work, activeMs: 40 * 60_000 })
+        const { claim } = yield* recoveryClaims(blobs, (entry) => {
+          assert.deepStrictEqual(entry, { task, stage: 'implement', entry: 1 })
+          return {
+            contract: { mode: 'automatic', required: [], submitted: new Map() },
+            producers,
+            authorized: true,
+            versions: ['1.0.0'],
+          }
+        })
+        const fresh = yield* claim(runner)
+        assert.isDefined(fresh)
+        assert.strictEqual(fresh.run, work.run)
+        assert.strictEqual(fresh.attempt, 2)
+        assert.strictEqual(fresh.spec.timeLimitMs, 20 * 60_000)
+        if (fresh.spec.kind !== 'agent') return assert.fail('expected an agent')
+        assert.include(fresh.spec.prompt, 'Keep the service stateless.')
+      }),
+    ),
+)
+
+for (const change of [
+  'missing policy',
+  'permissions',
+  'producer',
+  'version',
+  'removal',
+  'bytes',
+  'binding',
+] as const) {
+  it.effect(
+    `a change of ${change} after release stops recovery without losing observation`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt, blobs, attach, producers } = yield* assignment
+          const draft = yield* attach('draft', 'submitted')
+          const later = yield* attach('draft', 'replacement')
+          const submitted = new Map([['draft', draft.cursor]])
+          const contract = {
+            mode: 'automatic',
+            required: ['draft'],
+            submitted,
+          } as const
+          assert.strictEqual(
+            (yield* checkContinuation(task, contract, producers, blobs))
+              .outcome,
+            'automatic',
+          )
+          yield* giveBack({ ...attempt, activeMs: 100 })
+          if (change === 'removal')
+            yield* removePayload(task, draft.cursor, 'Private.', alice)
+          if (change === 'bytes') yield* blobs.delete(task, draft.digest)
+          const { claim } = yield* recoveryClaims(
+            {
+              ...blobs,
+              read: (id, digest) =>
+                blobs.read(id, digest).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      if (change === 'producer') producers.clear()
+                      if (change === 'binding')
+                        submitted.set('draft', later.cursor)
+                    }),
+                  ),
+                ),
+            },
+            () =>
+              change === 'missing policy'
+                ? undefined
+                : {
+                    contract,
+                    producers,
+                    authorized: change !== 'permissions',
+                    versions: change === 'version' ? ['2.0.0'] : ['1.0.0'],
+                  },
+          )
+          assert.isUndefined(yield* claim(runner))
+          const events = yield* readThread(yield* Database, task)
+          assert.lengthOf(
+            events.filter((e) => e.type === 'run.started'),
+            1,
+          )
+          assert.deepInclude(events.at(-1)?.payload, {
+            reason: 'recovery_blocked',
+          })
+          assert.strictEqual(
+            (yield* checkContinuation(
+              task,
+              { mode: 'observation_only' },
+              producers,
+              blobs,
+            )).outcome,
+            'observation_only',
+          )
+        }),
+      ),
+  )
+}
+
+it.effect(
+  'removal while the new sandbox reads the file stops the session',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt, blobs, attach, producers } = yield* assignment
+        const draft = yield* attach('draft', 'submitted')
+        yield* giveBack({ ...attempt, activeMs: 100 })
+        const overrides = yield* recoveryClaims(blobs, () => ({
+          contract: {
+            mode: 'automatic',
+            required: ['draft'],
+            submitted: new Map([['draft', draft.cursor]]),
+          },
+          producers,
+          authorized: true,
+          versions: ['1.2.3'],
+        }))
+        const context =
+          yield* Effect.context<
+            Effect.Services<ReturnType<typeof removePayload>>
+          >()
+        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+          overrides,
+          blobs: {
+            ...blobs,
+            read: (id, digest) =>
+              blobs
+                .read(id, digest)
+                .pipe(
+                  Effect.tap(() =>
+                    Effect.provideContext(
+                      removePayload(task, draft.cursor, 'Private.', alice),
+                      context,
+                    ).pipe(Effect.orDie),
+                  ),
+                ),
+          },
+        })
+        yield* untilTask(
+          task,
+          (t) => sessions.length > 0 || t.state === 'needs_decision',
+        )
+        assert.isEmpty(sessions)
+      }),
+    ),
+)
+
+it.effect.each([false, true])(
+  'revocation after startup stops the first handover (with steering: %s)',
+  (steering) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt, blobs, producers } = yield* assignment
+        yield* giveBack({ ...attempt, activeMs: 100 })
+        let authorized = true
+        let started = false
+        const overrides = yield* recoveryClaims(blobs, () => ({
+          contract: { mode: 'automatic', required: [], submitted: new Map() },
+          producers,
+          authorized,
+          versions: ['1.2.3'],
+        }))
+        const { sessions, sandboxes, beats } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          {
+            overrides,
+            blobs,
+            answer: () => ({ takes: steering ? 3000 : 0 }),
+            adapter: (base) => ({
+              ...base,
+              capabilities: {
+                ...base.capabilities,
+                // The runner prepares interrupt handling after opening the session.
+                get interrupt() {
+                  if (started) authorized = false
+                  return base.capabilities.interrupt
+                },
+              },
+              start: (spec) =>
+                Effect.tap(base.start(spec), () =>
+                  Effect.sync(() => {
+                    started = true
+                  }),
+                ),
+            }),
+          },
+        )
+        if (steering) {
+          yield* untilTask(task, () => sandboxes.length > 0)
+          yield* commentTask({
+            task,
+            actor: alice,
+            writer: 'person',
+            text: 'Check spacing.',
+          })
+        }
+        yield* untilTask(
+          task,
+          (t) => !!sessions[0]?.messages.length || t.state === 'needs_decision',
+        )
+        assert.isFalse(authorized)
+        if (steering)
+          assert.isTrue(beats.some((beat) => beat.steering.length > 0))
+        assert.isEmpty(sessions[0]?.attempts)
+        assert.isEmpty(sessions[0]?.messages)
+      }),
+    ),
+)
+
+it.effect(
+  'ending another task holds launches without revoking this handover',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt, blobs, producers } = yield* assignment
+        const other = yield* createTask(newTask(attempt.project))
+        assert.strictEqual((yield* claimed).task, other.id)
+        yield* giveBack({ ...attempt, activeMs: 100 })
+        const { claim } = yield* recoveryClaims(blobs, () => ({
+          contract: { mode: 'automatic', required: [], submitted: new Map() },
+          producers,
+          authorized: true,
+          versions: ['1.0.0'],
+        }))
+        const fresh = yield* claim(runner)
+        assert.isDefined(fresh)
+        assert.isTrue(fresh.recheck?.())
+        yield* cancelTask({ task: other.id, writer: 'person', actor: alice })
+        assert.isTrue(fresh.recheck?.())
+        const launch = (yield* Admission).forAttempt(
+          fresh.run,
+          fresh.attempt,
+          () => {},
+        )
+        assert.strictEqual(
+          (yield* Effect.flip(launch('session', () => Effect.void))).why,
+          'ended',
+        )
+        yield* cancelTask({ task, writer: 'person', actor: alice })
+        assert.isFalse(fresh.recheck?.())
+      }),
+    ),
+)
+
+it.effect(
+  'an attachment lookup timeout leaves the assignment queued and claims the next task',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const first = yield* createProjectAndTask
+        const second = yield* createTask(newTask(first.project))
+        const { task, attempt, blobs, attach, producers } =
+          yield* takeAssignment
+        const other = task === first.task ? second.id : first.task
+        const draft = yield* attach('draft', 'submitted')
+        yield* giveBack({ ...attempt, activeMs: 100 })
+        let timeout = true
+        const { claim } = yield* recoveryClaims(blobs, (entry) =>
+          entry.task !== task
+            ? 'ordinary'
+            : {
+                contract: {
+                  mode: 'automatic',
+                  required: ['draft'],
+                  submitted: new Map([['draft', draft.cursor]]),
+                },
+                producers,
+                authorized: true,
+                versions: ['1.0.0'],
+              },
+        ).pipe(
+          Effect.provideService(Database, {
+            ...app,
+            query: (sql, args) => {
+              if (
+                timeout &&
+                args?.[0] === task &&
+                sql.includes('artifact.added')
+              ) {
+                timeout = false
+                return Effect.fail(
+                  new DatabaseError({
+                    code: '57014',
+                    message: 'statement timeout',
+                    cause: undefined,
+                  }),
+                )
+              }
+              return app.query(sql, args)
+            },
+          }),
+        )
+        assert.strictEqual((yield* claim(runner))?.task, other)
+        assert.isFalse(timeout)
+        assert.strictEqual((yield* claim(runner))?.run, attempt.run)
+      }),
+    ),
+)
 
 it.effect('a link never counts as a file, even after removal', () =>
   withStore(() =>

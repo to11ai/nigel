@@ -356,6 +356,7 @@ const isFile = ({ event }: Placed) =>
 export const filesOf = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
+  pinned?: ReadonlySet<string>,
 ) {
   const read = yield* structured(
     tx,
@@ -363,7 +364,23 @@ export const filesOf = Effect.fnUntraced(function* (
     `e.type = 'artifact.added' and (e.removed or e.payload ? 'path')`,
     [],
   )
-  return unreplaced(read.filter(isFile)).map((placed) => {
+  const files = read.filter(isFile)
+  let selected = unreplaced(files)
+  if (pinned?.size) {
+    // Keep the submitted version in thread order, even across replacements.
+    const paths = new Set(
+      files
+        .filter(({ event }) => pinned.has(event.cursor) && !wasRemoved(event))
+        .map(({ event }) => membersOf(event).path),
+    )
+    const latest = new Set(selected)
+    selected = files.filter(
+      (placed) =>
+        pinned.has(placed.event.cursor) ||
+        (latest.has(placed) && !paths.has(membersOf(placed.event).path)),
+    )
+  }
+  return selected.map((placed) => {
     const { path, digest, size, stage } = membersOf(placed.event)
     return {
       file: wasRemoved(placed.event)
