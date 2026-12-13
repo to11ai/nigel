@@ -58,8 +58,155 @@ function checkout(t: TestContext) {
       encoding: 'utf8',
       env,
     })
-  return { cwd, env, run, revision: git('rev-parse', 'HEAD') }
+  return { cwd, env, git, run, revision: git('rev-parse', 'HEAD') }
 }
+
+test('compare the first failure with checks of clean revisions', (t) => {
+  const { cwd, env, git, run } = checkout(t)
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(cwd, file), text)
+    git('add', file)
+    git(
+      '-c',
+      'user.name=alice',
+      '-c',
+      'user.email=alice@example.org',
+      'commit',
+      '--no-gpg-sign',
+      '-qm',
+      file,
+    )
+  }
+  const report = (status: number) => {
+    const result = run('--json')
+    assert.equal(result.status, status, result.stdout + result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const compare = (initial: unknown, base: unknown, ...options: string[]) => {
+    writeFileSync(join(cwd, '.turbo/initial'), JSON.stringify(initial))
+    writeFileSync(join(cwd, '.turbo/base'), JSON.stringify(base))
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve('scripts/classify.ts'),
+        '.turbo/initial',
+        '.turbo/base',
+        '--json',
+        ...options,
+      ],
+      { cwd, env, encoding: 'utf8' },
+    )
+    assert.equal(result.status, 1)
+    assert.ok(result.stdout, result.stderr)
+    const row = JSON.parse(result.stdout)
+    assert.deepEqual(row.initial, initial)
+    assert.deepEqual(row.base, JSON.parse(JSON.stringify(base)))
+    return row.classification
+  }
+  const passing = report(0)
+  commit(
+    'lint.js',
+    `if (!require('node:fs').existsSync('.turbo/pass')) { console.log('src/api.ts(1,3): error TS2322: wrong type'); process.exitCode = 1 }`,
+  )
+  const failure = report(1)
+  assert.equal(compare(failure, passing), 'regression')
+  assert.deepEqual(passing.tasks, ['//#lint'])
+  assert.equal(passing.conditions.node, process.version)
+  assert.equal(
+    compare(failure, {
+      ...passing,
+      conditions: { ...passing.conditions, node: 'v24.12.1-test' },
+    }),
+    'environment_difference',
+  )
+  for (const change of [
+    { conditions: undefined },
+    { conditions: {} },
+    { tasks: ['//#test'] },
+    { tasks: [] },
+    { revision: `${passing.revision}-dirty` },
+    { revision: 'a'.repeat(40) },
+    { status: 'incomplete' },
+    { reproducer: 'different selection' },
+  ])
+    assert.equal(compare(failure, { ...passing, ...change }), 'inconclusive')
+  commit('readme', 'another change')
+  const later = report(1)
+  assert.equal(compare(later, failure), 'pre_existing')
+  for (const change of [
+    { location: 'other.ts:1:3' },
+    { rule: 'TS1234' },
+    { observed: 'another error' },
+    { location: null },
+    { failedTasks: [] },
+  ])
+    assert.equal(compare(later, { ...failure, ...change }), 'inconclusive')
+  assert.equal(compare(failure, later), 'inconclusive')
+  assert.equal(
+    compare(later, failure, '--rerun=.turbo/missing'),
+    'inconclusive',
+  )
+  assert.equal(
+    compare({ ...later, failedTasks: ['//#lint', '//#test'] }, passing),
+    'inconclusive',
+  )
+  writeFileSync(join(cwd, '.turbo/pass'), '')
+  const retry = report(0)
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(retry))
+  assert.equal(
+    compare(later, passing, '--rerun=.turbo/retry'),
+    'inconsistent_rerun',
+  )
+  assert.equal(
+    compare(failure, passing, '--rerun=.turbo/retry'),
+    'inconclusive',
+  )
+
+  git('checkout', '-qb', 'left', passing.revision)
+  commit(
+    'lint.js',
+    `if (require('node:fs').existsSync('right')) { console.log('src/api.ts(1,3): error TS2322: both changes'); process.exitCode = 1 }`,
+  )
+  const left = report(0)
+  git('checkout', '-qb', 'right', passing.revision)
+  commit('right', 'enabled')
+  const right = report(0)
+  git(
+    '-c',
+    'user.name=alice',
+    '-c',
+    'user.email=alice@example.org',
+    'merge',
+    '--no-gpg-sign',
+    '-qm',
+    'combine',
+    'left',
+  )
+  const merged = report(1)
+  assert.equal(compare(merged, right), 'inconclusive')
+  const other = '--other=.turbo/left'
+  writeFileSync(join(cwd, '.turbo/left'), JSON.stringify(left))
+  assert.equal(compare(merged, passing, other), 'inconclusive')
+  assert.equal(compare(merged, left, other), 'inconclusive')
+  assert.equal(
+    compare(merged, { ...failure, revision: right.revision }, other),
+    'inconclusive',
+  )
+  assert.equal(
+    compare(merged, { ...right, tasks: ['//#test'] }, other),
+    'inconclusive',
+  )
+  assert.equal(compare(merged, right, other), 'integration_conflict')
+  const human = spawnSync(
+    process.execPath,
+    [resolve('scripts/classify.ts'), '.turbo/initial', '.turbo/base', other],
+    { cwd, env, encoding: 'utf8' },
+  )
+  assert.equal(human.status, 1)
+  assert.match(human.stdout, /integration_conflict/)
+  for (const row of [merged, right, left])
+    assert.ok(human.stdout.includes(`Reproduce at ${row.revision}: pnpm check`))
+})
 
 test('a passing check gives both readers the same revision, verdict and local evidence', (t) => {
   const { cwd, env, run, revision } = checkout(t)

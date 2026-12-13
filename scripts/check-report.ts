@@ -21,6 +21,16 @@ const reproducer = filter
   : 'pnpm check'
 let revision = 'unknown'
 let evidence: string | null = null
+let selected: string[] = []
+const failedTasks: string[] = []
+const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions()
+const conditions = {
+  node: process.version,
+  platform: process.platform,
+  arch: process.arch,
+  locale,
+  timeZone,
+}
 
 type Task = {
   taskId: string
@@ -219,6 +229,7 @@ async function check() {
         'Missing Turbo run summary',
     )
   const { tasks }: { tasks: Task[] } = JSON.parse(readFileSync(summary, 'utf8'))
+  selected = tasks.map((task) => task.taskId).sort()
   let failed: ReturnType<typeof diagnosis> | undefined
   for (const task of tasks) {
     const exit = task.execution?.exitCode
@@ -228,6 +239,7 @@ async function check() {
         observed: `${task.taskId} did not complete`,
       }
     if (exit !== 0) {
+      failedTasks.push(task.taskId)
       const problem = diagnosis(task, log)
       if (!failed || problem.status === 'infrastructure_error') failed = problem
     }
@@ -256,8 +268,12 @@ const row = {
   durationMs: Math.round(performance.now() - start),
   reproducer,
   evidence,
+  conditions,
+  tasks: selected,
+  failedTasks,
   ...result,
 }
+export type CheckReport = typeof row
 if (args.includes('--json')) console.log(JSON.stringify(row))
 else
   console.log(
