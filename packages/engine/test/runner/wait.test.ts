@@ -1060,9 +1060,15 @@ it.effect(
     ),
 )
 
-it.effect.each([ask, submit])(
-  'a redirect takes over a pending comment after $name',
-  (tool) =>
+const cancelled = { type: 'stop', reason: 'cancelled' } as const
+it.effect.each([
+  { step: ask, redirect: true },
+  { step: submit, redirect: true },
+  { step: cancelled, redirect: true },
+  { step: cancelled, redirect: false },
+])(
+  'a pending comment after $step (redirect: $redirect)',
+  ({ step, redirect }) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting } = yield* asking('4s')
@@ -1070,7 +1076,7 @@ it.effect.each([ask, submit])(
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn === 1
-              ? [{ type: 'wait', duration: 4000 }, tool]
+              ? [{ type: 'wait', duration: 4000 }, step]
               : [{ type: 'hang' }],
           {
             injectMidTurn: true,
@@ -1083,9 +1089,23 @@ it.effect.each([ask, submit])(
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment(id, 'Pending.')
         yield* untilTask(id, () => sessions[0]?.joined.length === 1)
-        if (tool === ask) yield* waiting
-        else yield* untilTask(id, (t) => !!t.runs[run]?.result)
+        if (step === ask) yield* waiting
+        else if (step === submit)
+          yield* untilTask(id, (t) => !!t.runs[run]?.result)
+        else yield* TestClock.adjust(4000)
         yield* TestClock.adjust(500)
+        assert.isFalse(sessions[0]?.ended)
+        if (!redirect) {
+          yield* Deferred.succeed(reply, undefined)
+          const task = yield* untilTask(
+            id,
+            (t) => t.runs[run]?.state === 'failed',
+          )
+          assert.strictEqual(task.reason, 'run_failed:harness_error')
+          assert.lengthOf(sessions[0]?.messages ?? [], 2)
+          assert.strictEqual(sessions[0]?.interrupts, 0)
+          return
+        }
         yield* redirectTask({
           task: id,
           actor: alice,

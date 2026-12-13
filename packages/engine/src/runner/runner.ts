@@ -1194,10 +1194,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             reason = 'budget_time'
             return false
           }
-          if (
-            (redirected || commentState === 'redirect') &&
+          const stoppedForRedirect =
             event.type === 'turn_end' &&
             (event.reason === 'cancelled' || event.reason === 'end')
+          if (
+            (redirected || commentState === 'redirect') &&
+            stoppedForRedirect
           ) {
             clock.idle()
             if (redirected) Deferred.doneUnsafe(redirected, Effect.void)
@@ -1288,7 +1290,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               const pending = delivery
               if (pending && (yield* Deferred.isDone(pending.ended))) {
                 const owner = yield* Deferred.await(pending.received)
-                if (owner === 'redirect' && event.reason === 'end') return true
+                if (owner === 'redirect' && stoppedForRedirect) return true
               }
               reason =
                 event.reason === 'end' ? 'no_result' : stopped[event.reason]
