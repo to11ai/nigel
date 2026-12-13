@@ -10,7 +10,13 @@ type OwnerInput = TaskRefusedError['input']
 
 // The members of an input of an owner that are refused nowhere. None of
 // them is a text.
-type Unrefused = 'writer' | 'board' | 'shown' | 'decision' | 'durationMs'
+type Unrefused =
+  | 'writer'
+  | 'board'
+  | 'shown'
+  | 'decision'
+  | 'durationMs'
+  | 'attempt'
 
 // What a message calls an input that it refuses, where `the <input>` does
 // not say it.
