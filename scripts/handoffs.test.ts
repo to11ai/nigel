@@ -331,6 +331,8 @@ test('indented code and quotes populate sections without supplying template synt
     '    ',
     '>',
     '>   ',
+    '> >',
+    '>> <!-- example -->',
     '> <!-- note -->',
     '> <!--\n> hidden\n> -->',
   ]) {
@@ -456,7 +458,7 @@ test('fence markers inside a comment do not hide its first terminator', () => {
 test('a backtick inside a block comment cannot expose its references', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
-  for (const end of ['-->', '> end -->']) {
+  for (const end of ['-->', '> end -->', '~~~ -->', '~~~\n-->']) {
     input.pr.body = sample().pr.body.replace(
       refs,
       `Show \`a literal\n<!-- note \`\n${refs}\n${end}`,

@@ -98,17 +98,21 @@ function closesFence(line: string, fence: string) {
 // marker can still be literal code, so don't borrow a closer from an example.
 function interruptsParagraph(lines: string[], start: number) {
   let fence = ''
+  let pendingClose = false
   for (let i = start; i < lines.length; i++) {
     const line = lines[i] ?? ''
     if (fence) {
-      if (closesFence(line, fence)) fence = ''
+      if (closesFence(line, fence)) {
+        fence = ''
+        pendingClose = false
+      } else if (line.includes('-->')) pendingClose = true
       continue
     }
     if (i !== start && commentStart.test(line)) break
+    if (line.includes('-->')) return true
     fence = fenceStart.exec(line)?.[1] ?? ''
-    if (!fence && line.includes('-->')) return true
   }
-  return false
+  return pendingClose
 }
 
 // Decide block boundaries on the source before reading inline comments and code.
@@ -165,7 +169,7 @@ function sections(body: string | null) {
     } else if (quote.test(raw)) {
       const continuation: boolean = quoted
       flush()
-      const content = raw.replace(/^ {0,3}> ?/, '')
+      const content = raw.replace(/^(?: {0,3}> ?)+/, '')
       if (quotedBlock) {
         if (
           quotedBlock === '<!--'
