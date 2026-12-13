@@ -15,7 +15,6 @@ import { Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
-import { Admission } from './admission.ts'
 import { recordOver } from './confirm.ts'
 import { retainExecution } from './executions.ts'
 import { liveAttempt, lockRun } from './fence.ts'
@@ -111,18 +110,11 @@ const endEach = Effect.fnUntraced(function* (
   runs: ReadonlyArray<Record<string, unknown>>,
   ending: Ending,
 ) {
-  const admission = yield* Admission
   yield* Effect.forEach(
     runs,
     (row) =>
       withTask(String(row.task), (context) =>
-        endLease(
-          context,
-          String(row.id),
-          Number(row.attempt),
-          ending,
-          admission,
-        ),
+        endLease(context, String(row.id), Number(row.attempt), ending),
       ),
     { discard: true },
   )
@@ -146,13 +138,9 @@ const endLease = Effect.fnUntraced(function* (
   id: string,
   attempt: number,
   ending: Ending,
-  admission: Admission['Service'],
 ) {
   const { tx, task, at, save, append } = context
-  const lose = () => {
-    admission.close(id, attempt)
-    return retainExecution(tx, id, attempt, 'both')
-  }
+  const lose = () => retainExecution(context, id, attempt, 'both')
   const run = yield* lockRun(tx, task.id, id)
   if (run === undefined) return
   // Why a check again under the lock: a heartbeat that came first moved the

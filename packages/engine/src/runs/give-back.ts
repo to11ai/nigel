@@ -38,7 +38,7 @@ export const giveBack = runnerInput(AttemptReport, (back) =>
     }
     yield* withAttempt(back.run, back.attempt, (context, run) =>
       Effect.andThen(
-        retainExecution(context.tx, back.run, back.attempt, back.pending),
+        retainExecution(context, back.run, back.attempt, back.pending),
         recordGiveBack(context, run, back),
       ),
     )

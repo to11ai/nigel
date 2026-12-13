@@ -1,6 +1,7 @@
 import { Effect, Schema } from 'effect'
-import { Database, type Statements } from '../store/database.ts'
+import { Database } from '../store/database.ts'
 import { Name } from '../store/input.ts'
+import type { TaskContext } from '../store/with-task.ts'
 
 export const AttemptReport = Schema.Struct({
   run: Name.run,
@@ -40,16 +41,21 @@ export const outstandingExecutions = Effect.gen(function* () {
 
 /** Called under the task and run locks when the attempt loses its holder. */
 export const retainExecution = (
-  tx: Statements,
+  context: TaskContext,
   run: string,
   attempt: number,
   pending: typeof AttemptReport.Type.pending,
-) =>
-  pending === undefined
-    ? Effect.void
-    : tx.query(
-        `insert into unresolved_executions
+) => {
+  context.endExecution(
+    pending === undefined || pending === 'cleanup'
+      ? { run, attempt }
+      : undefined,
+  )
+  if (pending === undefined) return Effect.void
+  return context.tx.query(
+    `insert into unresolved_executions
            (run, attempt, termination_pending, cleanup_pending)
          values ($1, $2, $3, $4)`,
-        [run, attempt, pending !== 'cleanup', pending !== 'termination'],
-      )
+    [run, attempt, pending !== 'cleanup', pending !== 'termination'],
+  )
+}
