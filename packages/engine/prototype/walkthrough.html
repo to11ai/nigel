@@ -18,11 +18,29 @@ const guides=[
  ['Busy endpoint','A render is first in line. An image can use the second account place while another render is running.',[0,0,1,0]],
  ['Expired grant','Wait past the deadline. Only a committed withdrawal frees the place. Try using the old grant after replacement.',[2,3,4,5,3,6]],
  ['Late bill','The $40 maximum covers $39 of work and a $1 investigation. A provisional amount cannot release funds.',[3,7,8,9,10,11,11]],
- ['Broken bound','Record the whole bill even when it exceeds the promised maximum. Further paid work must stop.',[3,9,12]]
+ ['Broken bound','Record the whole bill even when it exceeds the promised maximum. Further paid work must stop.',[3,9,12]],
+ ['CS29f · Turnover','Can one ordinary request get through eight busy recovery endpoints when all eight requests change every pass? Illustrative 2:1 rule: after two recovery grants, ordinary is due.',[13,13,14,15,16,17,18,15,16,17,18,15,16,17]]
 ];
 const labels=['Grant next','Finish prior render','Pass deadline','Use first grant','Withdraw expired grant','Replace grant','Use replacement','Cancel locally','Investigate · $1','Confirm job ended','Report $15 provisional','Confirm $28 total','Confirm $45 total'];
+labels.push('Scan first eight','Reach alert deadline','Probe both classes','Reopen one recovery endpoint','Allocate last place','Finish recovery');
 function change(s,a){
  const next=(fields,text)=>[{...s,...fields},text];
+ if(a>=13){
+  if(a===18&&s.owner==='Recovery')return next({owner:null,open:false,pass:s.pass+1,probed:false},'Recovery finished. Eight new requests face busy endpoints. The same ordinary request waits.');
+  if(a===18)return [s,'No recovery grant to finish.'];
+  if(a===14)return next({alert:true},'Deadline reached. Raise an alert, not a grant. The turn stays the same.');
+  if(s.owner)return [s,'The last place is already taken.'];
+  if(a===16)return next({open:true},'One recovery endpoint is free. Allocation must check both classes again.');
+  if(a===13||a===15){
+   const seesOrdinary=a===15||s.streak===2;
+   if(!seesOrdinary&&!s.open)return next({pass:s.pass+1,misses:s.misses+1,probed:false},'Baseline stalled. Eight fresh recovery requests replace the eight just scanned. Ordinary was never checked.');
+   return next({probed:true},seesOrdinary?'Ordinary fits. Allocate now or reopen recovery first.':'The scan found an open recovery endpoint.');
+  }
+  if(!s.probed)return [s,'Scan or probe first.'];
+  if(s.streak===2)return next({owner:'Ordinary',streak:0},'Ordinary is due after two recovery grants, even with recovery open.');
+  if(s.open)return next({owner:'Recovery',streak:s.streak+1},'Recovery now fits and takes the last place. Ordinary still waits.');
+  return next({owner:'Ordinary',streak:0},'Recovery is still blocked. Ordinary takes the last place.');
+ }
  if(a===0 && s.prior+s.image+s.render<2){
   if(!s.prior&&!s.render)return next({render:1},'The queued render now fits both limits.');
   if(!s.image)return next({image:1},'The image takes one account place without using a render place.');
@@ -44,17 +62,24 @@ function change(s,a){
 }
 const q=x=>document.querySelector(`#lab ${x}`);
 let tab,step,s;
-function reset(i){tab=i;step=0;s={prior:1,image:0,render:0,phase:'First grant'};paint('Choose the next guided action or try your own.')}
+function reset(i){tab=i;step=0;s=i===4?{pass:1,misses:0,streak:0}:{prior:1,image:0,render:0,phase:'First grant'};paint('Choose the next guided action or try your own.')}
 function act(a){const [result,text]=change(s,a);s=result;step=guides[tab][2][step]===a?step+1:-1;paint(text)}
 function paint(text){
  const [,intro,path]=guides[tab];q('#intro').textContent=intro;
  q('#advance').textContent=path[step]===undefined?'Replay guide':`${step+1} / ${path.length} · ${labels[path[step]]}`;
  q('output').textContent=text;
  Array.from(q('#guides').children).forEach((b,i)=>{b.setAttribute('aria-pressed',i===tab)});
- const rows=tab===0?{'Account places':`${s.prior+s.image+s.render} / 2`,'Render places':`${s.prior+s.render} / 1`,'Queued render':s.render?'Granted':'Waiting','Queued image':s.image?'Granted':'Waiting'}:
+ const rows=tab===4?{
+  'Recovery requests':`Batch ${s.pass} · ${s.owner==='Recovery'?'1 granted':s.open?'1 open':'0 open'} of 8`,
+  'Ordinary request':s.owner==='Ordinary'?'Granted':'Open · waiting',
+  'First-eight stalls':s.misses,
+  'Recovery streak':`${s.streak} / 2${s.streak===2?' · ordinary due':''}`,
+  'Last account place':s.owner|| (s.probed?'Free · checked':'Free'),
+  'Deadline alert':s.alert?'Raised':'Not raised'
+ }:tab===0?{'Account places':`${s.prior+s.image+s.render} / 2`,'Render places':`${s.prior+s.render} / 1`,'Queued render':s.render?'Granted':'Waiting','Queued image':s.image?'Granted':'Waiting'}:
  {'Grant or job':s.phase+(s.cancelled?' · cancelled locally':''),'Provider place':s.ended||s.phase==='Withdrawn'?'Free':'Held','Recovery':s.recovered?'$1 used':s.sent&&!s.ended&&!s.bill?'$1 included':'—','Bill':s.bill?`$${s.bill} final`:s.partial?'$15 provisional':'Unknown','Of $40 available':s.bill>40?'On hold':`$${40-(s.bill||(s.sent?40:0))}`};
  q('dl').innerHTML=Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('');
- Array.from(q('#choices').children).forEach((b,i)=>{b.hidden=(tab===0)!==(i<2)});
+ Array.from(q('#choices').children).forEach((b,i)=>{b.hidden=tab===4?i<13:i>=13||(tab===0)!==(i<2)});
 }
 function add(where,title,fn){const b=document.createElement('button');b.textContent=title;b.onclick=fn;q(where).append(b)}
 guides.forEach(([title],i)=>{add('#guides',title,()=>reset(i))});labels.forEach((label,i)=>{add('#choices',label,()=>act(i))});

@@ -500,17 +500,34 @@ async function measure(projects, tasks) {
     p95: times[56].toFixed(2),
   })
 }
-try {
-  await pool.query(ddl)
-  await reset()
-  await scenarios()
-  await replay()
-  await repair()
-  await contention()
-  await ninthEndpoint()
-  for (const n of [4, 400, 4000]) await measure(1, n)
-  await measure(400, 4000)
-} finally {
-  await pool.end()
-  await server.stop()
+
+export {
+  cold,
+  ddl,
+  hot,
+  item,
+  lock,
+  pick,
+  poll,
+  pool,
+  produce,
+  refresh,
+  reset,
+  server,
 }
+
+if (import.meta.main)
+  try {
+    await pool.query(ddl)
+    await reset()
+    await scenarios()
+    await replay()
+    await repair()
+    await contention()
+    await ninthEndpoint()
+    for (const n of [4, 400, 4000]) await measure(1, n)
+    await measure(400, 4000)
+  } finally {
+    await pool.end()
+    await server.stop()
+  }
