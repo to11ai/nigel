@@ -225,6 +225,14 @@ test('lazy quote continuations cannot supply references or evidence', () => {
     .replace('Example\n', 'Example\n\n')
     .replace('More\n', 'More\n\n')
   check(input, 0)
+  input.pr.body = sample().pr.body.replace(
+    'Closes',
+    '10. Overview\n\n    > Example\n    Closes',
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
   for (const block of [
     '> <!-- example -->',
     '> <!--\n> note -->',

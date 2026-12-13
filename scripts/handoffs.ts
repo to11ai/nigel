@@ -148,7 +148,7 @@ function completeComments(lines: string[]) {
       !open &&
       !marker &&
       !!raw.trim() &&
-      !quote.test(raw) &&
+      !quote.test(line) &&
       (paragraph || !!prefix || !indented.test(line)) &&
       !headingStart.test(raw) &&
       !thematicBreak.test(raw)
@@ -238,15 +238,14 @@ function sections(body: string | null) {
   const lines = body.split(/\r?\n/)
   const comments = completeComments(lines)
   for (const [i, raw] of lines.entries()) {
-    if (!quote.test(raw)) quotedBlock = ''
-    let fenceLine = continuationLine(raw, itemIndent)
-    if (fenceLine === undefined) {
+    let line = continuationLine(raw, itemIndent)
+    if (line === undefined) {
       itemIndent = 0
       fence = ''
-      fenceLine = raw
+      line = raw
     }
     if (fence) {
-      if (closesFence(fenceLine, fence)) fence = ''
+      if (closesFence(line, fence)) fence = ''
       else example(raw)
       continue
     }
@@ -255,11 +254,13 @@ function sections(body: string | null) {
     const prefix = listPrefix(raw, !!paragraph.length, list)
     if (prefix && !blockComment) {
       itemIndent = columns(prefix[0])
-      fenceLine = raw.slice(prefix[0].length)
+      line = raw.slice(prefix[0].length)
     }
-    const marker = fenceStart.exec(fenceLine)?.[1]
+    const marker = fenceStart.exec(line)?.[1]
+    const isQuote = quote.test(line)
+    if (!isQuote || prefix) quotedBlock = ''
     if (marker || headingStart.test(raw) || prefix || separator) flush()
-    if (quote.test(raw) && paragraph.length) flush()
+    if (isQuote && paragraph.length) flush()
     if (comments.has(i)) flush()
     if (blockComment || (!paragraph.length && commentStart.test(raw))) {
       flush()
@@ -272,10 +273,10 @@ function sections(body: string | null) {
       const heading = raw.trimStart()
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('## ') ? heading.slice(3).trim() : ''
-    } else if (quote.test(raw)) {
+    } else if (isQuote) {
       const continuation: boolean = quoted
       flush()
-      const content = raw.replace(/^(?: {0,3}> ?)+/, '')
+      const content = line.replace(/^(?: {0,3}> ?)+/, '')
       if (quotedBlock && quotedBlock !== '<!--') {
         if (closesFence(content, quotedBlock)) quotedBlock = ''
         else example(content)
@@ -294,7 +295,7 @@ function sections(body: string | null) {
           !thematicBreak.test(content)
       }
     } else if (!separator && !quoted) {
-      const content = prefix ? raw : fenceLine
+      const content = prefix ? raw : line
       if (!paragraph.length && indented.test(content)) example(raw)
       else {
         if (!paragraph.length) list = prefix
