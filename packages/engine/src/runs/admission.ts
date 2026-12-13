@@ -25,7 +25,7 @@ export class Admission extends Context.Service<
   {
     readonly recovery: typeof Recovery.Type
     /** Close before commit. The returned function retires this writer only. */
-    hold(): () => void
+    hold(task: string): () => void
     /** Take a generation before reading candidates and check it at claim. */
     readonly select: Effect.Effect<
       | ((run: string, attempt: number, recoveryTask?: string) => boolean)
@@ -61,7 +61,7 @@ export class Admission extends Context.Service<
   ): Admission['Service'] {
     const current = new Map<
       string,
-      { attempt: number; recoveryTask: string | undefined }
+      { attempt: number; generation: number; recoveryTask: string | undefined }
     >()
     const starting = new Set<Launch>()
     let writers = 0
@@ -69,10 +69,15 @@ export class Admission extends Context.Service<
     let open = false
     return Admission.of({
       recovery,
-      hold() {
+      hold(task) {
         generation++
         open = false
-        current.clear()
+        // All launch permissions expire, but an already open session on
+        // another task can still receive its first prompt.
+        for (const [run, entry] of current) {
+          if (!entry.recoveryTask || entry.recoveryTask === task)
+            current.delete(run)
+        }
         writers++
         return () => {
           writers--
@@ -92,7 +97,7 @@ export class Admission extends Context.Service<
         }
         return (run: string, attempt: number, recoveryTask?: string) => {
           if (selected !== generation) return false
-          current.set(run, { attempt, recoveryTask })
+          current.set(run, { attempt, generation, recoveryTask })
           return true
         }
       }),
@@ -112,7 +117,8 @@ export class Admission extends Context.Service<
       forAttempt: (run, attempt, onRefused) => (kind, start) =>
         Effect.acquireUseRelease(
           Effect.gen(function* () {
-            if (current.get(run)?.attempt !== attempt) {
+            const entry = current.get(run)
+            if (entry?.attempt !== attempt || entry.generation !== generation) {
               onRefused()
               return yield* new AttemptRefusedError({
                 why: 'ended',

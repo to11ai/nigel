@@ -1,6 +1,8 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Stream } from 'effect'
 import { commentTask } from '../../src/engine/comment.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { BlobError } from '../../src/runner/blobs.ts'
@@ -8,20 +10,21 @@ import {
   checkContinuation,
   recoveryClaims,
 } from '../../src/runner/continuation.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, DatabaseError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
-import { createProjectAndTask } from '../helpers/engine.ts'
+import { createProjectAndTask, newTask } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
-const assignment = Effect.gen(function* () {
-  const { task } = yield* createProjectAndTask
+const takeAssignment = Effect.gen(function* () {
   const attempt = yield* claimed
+  const { task } = attempt
   const blobs = memoryBlobs()
   const attach = Effect.fnUntraced(function* (path: string, text: string) {
     const bytes = Buffer.from(text)
@@ -41,6 +44,8 @@ const assignment = Effect.gen(function* () {
   })
   return { task, attempt, blobs, attach, producers: new Set(['plan']) }
 })
+
+const assignment = Effect.andThen(createProjectAndTask, takeAssignment)
 
 it.effect(
   'a fresh session gets the submitted draft and the decisions since submission',
@@ -315,6 +320,96 @@ it.effect.each([false, true])(
           assert.isTrue(beats.some((beat) => beat.steering.length > 0))
         assert.isEmpty(sessions[0]?.attempts)
         assert.isEmpty(sessions[0]?.messages)
+      }),
+    ),
+)
+
+it.effect(
+  'ending another task holds launches without revoking this handover',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt, blobs, producers } = yield* assignment
+        const other = yield* createTask(newTask(attempt.project))
+        assert.strictEqual((yield* claimed).task, other.id)
+        yield* giveBack({ ...attempt, activeMs: 100 })
+        const { claim } = yield* recoveryClaims(blobs, () => ({
+          contract: { mode: 'automatic', required: [], submitted: new Map() },
+          producers,
+          authorized: true,
+          versions: ['1.0.0'],
+        }))
+        const fresh = yield* claim(runner)
+        assert.isDefined(fresh)
+        assert.isTrue(fresh.recheck?.())
+        yield* cancelTask({ task: other.id, writer: 'person', actor: alice })
+        assert.isTrue(fresh.recheck?.())
+        const launch = (yield* Admission).forAttempt(
+          fresh.run,
+          fresh.attempt,
+          () => {},
+        )
+        assert.strictEqual(
+          (yield* Effect.flip(launch('session', () => Effect.void))).why,
+          'ended',
+        )
+        yield* cancelTask({ task, writer: 'person', actor: alice })
+        assert.isFalse(fresh.recheck?.())
+      }),
+    ),
+)
+
+it.effect(
+  'an attachment lookup timeout leaves the assignment queued and claims the next task',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const first = yield* createProjectAndTask
+        const second = yield* createTask(newTask(first.project))
+        const { task, attempt, blobs, attach, producers } =
+          yield* takeAssignment
+        const other = task === first.task ? second.id : first.task
+        const draft = yield* attach('draft', 'submitted')
+        yield* giveBack({ ...attempt, activeMs: 100 })
+        let timeout = true
+        const { claim } = yield* recoveryClaims(blobs, (entry) =>
+          entry.task !== task
+            ? 'ordinary'
+            : {
+                contract: {
+                  mode: 'automatic',
+                  required: ['draft'],
+                  submitted: new Map([['draft', draft.cursor]]),
+                },
+                producers,
+                authorized: true,
+                versions: ['1.0.0'],
+              },
+        ).pipe(
+          Effect.provideService(Database, {
+            ...app,
+            query: (sql, args) => {
+              if (
+                timeout &&
+                args?.[0] === task &&
+                sql.includes('artifact.added')
+              ) {
+                timeout = false
+                return Effect.fail(
+                  new DatabaseError({
+                    code: '57014',
+                    message: 'statement timeout',
+                    cause: undefined,
+                  }),
+                )
+              }
+              return app.query(sql, args)
+            },
+          }),
+        )
+        assert.strictEqual((yield* claim(runner))?.task, other)
+        assert.isFalse(timeout)
+        assert.strictEqual((yield* claim(runner))?.run, attempt.run)
       }),
     ),
 )

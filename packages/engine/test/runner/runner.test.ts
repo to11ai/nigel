@@ -10,6 +10,7 @@ import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
+import { recoveryClaims } from '../../src/runner/continuation.ts'
 import {
   memoryTranscripts,
   TranscriptError,
@@ -23,6 +24,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { sha256 } from '../../src/store/hash.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { memoryBlobs } from '../helpers/blobs.ts'
 import {
   applyProcess,
   chain,
@@ -246,38 +248,52 @@ it.effect('the active budget bounds a stalled skill write', () =>
   ),
 )
 
-it.effect('rejects an invalid relative skill path before writing it', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { project } = yield* applyFiles({
-        ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
-        'skills/lint/SKILL.md': 'Check style.',
-        'skills/lint/docs/../notes.md': 'Notes.',
-      })
-      const { id } = yield* createTask(newTask(project))
-      const run = yield* queuedRun(id)
-      const { sessions, sandboxes } = yield* runWithFakes([submit], {
-        answer: (command) =>
-          command === 'npm ci'
-            ? { stdout: `${'a'.repeat(768 * 1024)}Installed.` }
+it.effect.each([false, true])(
+  'rejects an invalid relative skill path before writing it (recovery: %s)',
+  (recovery) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles({
+          ...withProcess(yield* fixtureFiles, `${plan}      skills: [lint]\n`),
+          'skills/lint/SKILL.md': 'Check style.',
+          'skills/lint/docs/../notes.md': 'Notes.',
+        })
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions, sandboxes } = yield* runWithFakes([submit], {
+          overrides: recovery
+            ? yield* recoveryClaims(memoryBlobs(), () => ({
+                contract: {
+                  mode: 'automatic',
+                  required: [],
+                  submitted: new Map(),
+                },
+                producers: new Set(['plan']),
+                authorized: true,
+                versions: ['1.2.3'],
+              }))
             : {},
-      })
-      const task = yield* untilTask(
-        id,
-        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
-      )
-      assert.strictEqual(task.runs[run]?.state, 'queued')
-      assert.isEmpty(sessions)
-      assert.deepStrictEqual(Array.from(sandboxes[0]?.files.keys() ?? []), [
-        `/fake/${run}-1/temp/file-catalogue.json`,
-      ])
-      const events = (yield* eventsOf(id)).filter(
-        (e) => e.type === 'setup.output' || e.type === 'harness.notice',
-      )
-      assert.deepInclude(events.at(-2)?.payload, { text: 'Installed.' })
-      assert.strictEqual(events.at(-1)?.type, 'harness.notice')
-    }),
-  ),
+          answer: (command) =>
+            command === 'npm ci'
+              ? { stdout: `${'a'.repeat(768 * 1024)}Installed.` }
+              : {},
+        })
+        const task = yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        assert.strictEqual(task.runs[run]?.state, 'queued')
+        assert.isEmpty(sessions)
+        assert.deepStrictEqual(Array.from(sandboxes[0]?.files.keys() ?? []), [
+          `/fake/${run}-1/temp/file-catalogue.json`,
+        ])
+        const events = (yield* eventsOf(id)).filter(
+          (e) => e.type === 'setup.output' || e.type === 'harness.notice',
+        )
+        assert.deepInclude(events.at(-2)?.payload, { text: 'Installed.' })
+        assert.strictEqual(events.at(-1)?.type, 'harness.notice')
+      }),
+    ),
 )
 
 for (const error of [

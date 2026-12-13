@@ -844,8 +844,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
-        if (recheck && !recheck())
-          return 'Recovery could not be confirmed before session startup.'
+        if (recheck && !recheck()) return new RecoveryBlocked()
         // Time the wait, not the cleanup. Discovery can still finish while
         // the interrupted adapter is releasing its resources.
         const starting = yield* Effect.forkChild(
@@ -895,8 +894,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         return { state: 'giveBack' } as const
       if (!session || remaining(time.currentTimeMillisUnsafe()) <= 0)
         return failed('budget_time')
-      if (typeof session === 'string')
-        return yield* fault(session, recheck ? 'setup_failed' : 'could_not_run')
+      if (session instanceof RecoveryBlocked)
+        return yield* fault(
+          'Recovery could not be confirmed before session startup.',
+          'setup_failed',
+        )
+      if (typeof session === 'string') return yield* fault(session)
       let sends = 0
       let recorded = 0
       // Either the receipt or the end of the delivered turn can arrive first.
