@@ -1,0 +1,572 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { resolve } from 'node:path'
+import { test } from 'node:test'
+import { decide } from './merge-decision.ts'
+
+const url = 'https://github.com/acme/api/pull/7'
+const revision = {
+  url,
+  updatedAt: '2026-12-13T00:00:00Z',
+  branch: 'main',
+  base: 'a'.repeat(40),
+  head: 'b'.repeat(40),
+  merge: 'c'.repeat(40),
+  tree: 'd'.repeat(40),
+}
+
+const evidence = {
+  revision,
+  dependencies: 'passed',
+  checks: 'passed',
+  confirmations: 'passed',
+  reviews: 'passed',
+} as const
+test('a complete decision never transfers merge authority to the caller', () => {
+  const current = { revision, reasons: [], authority: 'denied' } as const
+  assert.equal(decide(current, evidence).status, 'eligible')
+  assert.equal(decide(current, evidence).authority, 'denied')
+  for (const field of Object.keys(revision)) {
+    const moved = { ...revision, [field]: 'e'.repeat(40) }
+    const result = decide({ ...current, revision: moved }, evidence)
+    assert.equal(result.status, 'unknown')
+    assert.match(JSON.stringify(result.reasons), new RegExp(field))
+  }
+  assert.equal(decide(current).status, 'unknown')
+  assert.equal(
+    decide(current, { ...evidence, dependencies: 'unknown' }).status,
+    'unknown',
+  )
+  const invalid = { ...revision, tree: 'not-a-tree' }
+  assert.equal(
+    decide(
+      { ...current, revision: invalid },
+      { ...evidence, revision: invalid },
+    ).status,
+    'unknown',
+  )
+  assert.equal(
+    decide(
+      { ...current, revision: { ...revision, head: 'e'.repeat(40) } },
+      { ...evidence, checks: 'failed' },
+    ).status,
+    'unknown',
+  )
+  assert.equal(
+    decide(current, { ...evidence, confirmations: 'failed' }).status,
+    'blocked',
+  )
+  assert.equal(
+    decide(
+      {
+        ...current,
+        reasons: [{ status: 'blocked', reason: 'objection', url }],
+      },
+      evidence,
+    ).status,
+    'blocked',
+  )
+})
+
+function connection(...nodes: unknown[]) {
+  return { nodes, totalCount: nodes.length }
+}
+const attempt = {
+  id: 'new',
+  name: 'check',
+  conclusion: 'SUCCESS',
+  url: `${url}/checks/2`,
+}
+const check = {
+  id: attempt.id,
+  checkSuite: { checkRuns: connection(attempt) },
+  name: 'check',
+  isRequired: true,
+  status: 'COMPLETED',
+  conclusion: 'SUCCESS',
+}
+const merge = {
+  oid: revision.merge,
+  tree: { oid: revision.tree },
+  parents: connection({ oid: revision.base }, { oid: revision.head }),
+}
+const issue = {
+  url: 'https://github.com/acme/api/issues/2',
+  parent: null,
+  blockedBy: connection(),
+}
+function page(
+  overrides: Record<string, unknown> = {},
+  contexts = connection(check),
+) {
+  return {
+    data: {
+      repository: {
+        nameWithOwner: 'acme/api',
+        defaultBranchRef: { name: 'main' },
+        viewerPermission: 'ADMIN',
+        pullRequest: {
+          url,
+          number: 7,
+          updatedAt: revision.updatedAt,
+          headRef: {
+            target: { oid: revision.head, statusCheckRollup: { contexts } },
+          },
+          baseRef: { target: { oid: revision.base } },
+          state: 'OPEN',
+          isDraft: false,
+          mergeStateStatus: 'CLEAN',
+          baseRefName: 'main',
+          baseRefOid: revision.base,
+          headRefOid: revision.head,
+          potentialMergeCommit: merge,
+          closingIssuesReferences: connection(issue),
+          reviewDecision: null,
+          dismissals: { filteredCount: 0, nodes: [] },
+          reviews: connection(),
+          reviewThreads: connection(),
+          reviewRequests: connection(),
+          ...overrides,
+        },
+      },
+    },
+  }
+}
+function replay(input: unknown, ...args: string[]) {
+  return spawnSync(
+    process.execPath,
+    ['scripts/eligibility.ts', '7', '--replay', ...args],
+    { input: JSON.stringify(input), encoding: 'utf8', env: { PATH: '' } },
+  )
+}
+
+test('clean GitHub observations alone cannot establish integration, confirmations or authority', () => {
+  const result = replay(
+    {
+      ...page(),
+      authority: 'allowed',
+      evidence,
+    },
+    '--json',
+  )
+  assert.equal(result.status, 1)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.status, 'unknown')
+  assert.deepEqual(report.revision, revision)
+  assert.equal(report.authority, 'unknown')
+  assert.match(result.stdout, /confirmations/)
+  assert.match(result.stdout, /Integration checks/)
+  const human = replay(page()).stdout
+  for (const value of Object.values(revision)) assert.ok(human.includes(value))
+  const rejected = JSON.parse(replay({ errors: [{}] }, '--json').stdout)
+  assert.equal(rejected.reasons[0].status, 'unknown')
+  assert.match(rejected.reasons[0].url, /merge-eligibility/)
+  for (const key of ['baseRefOid', 'headRefOid']) {
+    assert.match(
+      replay(page({ [key]: 'e'.repeat(40) })).stdout,
+      /stale.*parents/i,
+    )
+  }
+  assert.match(
+    replay(page({ reviews: { nodes: [], totalCount: 1 } })).stdout,
+    /incomplete.*reviews/i,
+  )
+  assert.match(replay({ ...page(), errors: [{}] }).stdout, /unknown.*GitHub/i)
+})
+
+test('a resolved conversation and another reviewer cannot lift a change request', () => {
+  const objection = {
+    state: 'CHANGES_REQUESTED',
+    author: { id: 'alice' },
+    url: `${url}#pullrequestreview-1`,
+  }
+  const approval = {
+    state: 'APPROVED',
+    author: { id: 'agent' },
+    url: `${url}#pullrequestreview-2`,
+  }
+  const input = page({
+    reviewDecision: 'APPROVED',
+    reviews: connection(objection, approval),
+    reviewThreads: connection({ isResolved: true }),
+  })
+  const report = JSON.parse(replay(input, '--json').stdout)
+  assert.equal(report.status, 'blocked')
+  assert.equal(
+    report.reasons.find((r: { status: string }) => r.status === 'blocked').url,
+    objection.url,
+  )
+  assert.match(
+    replay(input).stdout,
+    /blocked: .*objection.*pullrequestreview-1/,
+  )
+  const reviews = { nodes: [objection], totalCount: 2 }
+  assert.equal(
+    JSON.parse(replay(page({ reviews }), '--json').stdout).status,
+    'unknown',
+  )
+  assert.match(
+    replay(page({ reviews, reviewDecision: 'CHANGES_REQUESTED' })).stdout,
+    /^blocked: .*\n[\s\S]*Changes requested/,
+  )
+  assert.match(
+    replay(
+      page({
+        reviewThreads: connection({
+          isResolved: false,
+          comments: { nodes: [{ url: `${url}#discussion_r1` }] },
+        }),
+      }),
+    ).stdout,
+    /blocked: .*unresolved.*discussion_r1/i,
+  )
+  assert.match(
+    replay(page({ reviewDecision: 'REVIEW_REQUIRED' })).stdout,
+    /blocked: .*requested review/i,
+  )
+})
+
+test('unfinished runs and pending statuses do not prove failure', () => {
+  for (const pending of [
+    { ...check, status: 'IN_PROGRESS', conclusion: null },
+    ...['PENDING', 'EXPECTED'].map((state) => ({
+      isRequired: true,
+      context: 'build',
+      state,
+    })),
+  ]) {
+    const report = JSON.parse(
+      replay(
+        page({ mergeStateStatus: 'BLOCKED' }, connection(check, pending)),
+        '--json',
+      ).stdout,
+    )
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), /Incomplete check/)
+    const failed = page(
+      { mergeStateStatus: 'BLOCKED' },
+      connection({ ...check, conclusion: 'FAILURE' }, pending),
+    )
+    assert.equal(JSON.parse(replay(failed, '--json').stdout).status, 'blocked')
+  }
+})
+
+test('report contradictory checks and native blockers even when the merge state is clean', () => {
+  const dependency = {
+    state: 'OPEN',
+    url: 'https://github.com/acme/api/issues/1',
+  }
+  const input = page(
+    {
+      closingIssuesReferences: connection({
+        ...issue,
+        blockedBy: connection(dependency),
+      }),
+    },
+    connection(check, { ...check, conclusion: 'FAILURE' }),
+  )
+  const result = replay(input)
+  assert.match(result.stdout, /blocked: .*issues\/1/)
+  assert.match(result.stdout, /blocked: .*check.*FAILURE.*pull\/7\/checks/)
+  assert.match(replay(page({}, connection())).stdout, /missing.*check/i)
+  assert.match(
+    replay(page({ mergeStateStatus: 'BEHIND' })).stdout,
+    /blocked: .*BEHIND/,
+  )
+  assert.match(
+    replay(page({ baseRefName: 'other' })).stdout,
+    /blocked: .*base/i,
+  )
+  assert.match(replay(page({ isDraft: true })).stdout, /blocked: .*draft/i)
+})
+
+test('live mode asks gh only for a query and agrees with offline replay without credentials', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = resolve(mkdtempSync('.amp/in/orb-backup/eligibility-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const input = page({ isDraft: true })
+  input.data.repository.viewerPermission = 'READ'
+  writeFileSync(`${dir}/response`, JSON.stringify(input))
+  writeFileSync(
+    `${dir}/gh`,
+    `#!/bin/sh
+printf '%s\\n' "$@" >> "$PATH/calls"
+exec /bin/cat "$PATH/response"
+`,
+    { mode: 0o755 },
+  )
+  const result = spawnSync(
+    process.execPath,
+    ['scripts/eligibility.ts', '7', '--json'],
+    { encoding: 'utf8', env: { PATH: dir } },
+  )
+  assert.equal(result.stdout, replay(input, '--json').stdout)
+  assert.equal(JSON.parse(result.stdout).authority, 'denied')
+  const calls = readFileSync(`${dir}/calls`, 'utf8')
+  assert.match(calls, /^api\ngraphql\n.*number=7.*query=query/s)
+  assert.doesNotMatch(calls, /mutation|\napi\n/i)
+
+  const file = `${dir}/evidence.json`
+  function supply(value: unknown) {
+    const bytes = JSON.stringify(value)
+    writeFileSync(file, bytes)
+    return createHash('sha256').update(bytes).digest('hex')
+  }
+  const digest = supply(evidence)
+  function live(snapshot: unknown, hash = digest) {
+    const args = ['scripts/eligibility.ts', '7', '--json', '--evidence', file]
+    if (hash) args.push('--trusted-sha256', hash)
+    writeFileSync(
+      `${dir}/response`,
+      typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot),
+    )
+    const run = spawnSync(process.execPath, args, {
+      encoding: 'utf8',
+      env: { PATH: dir },
+    })
+    const report = JSON.parse(run.stdout)
+    assert.equal(run.status, report.status === 'eligible' ? 0 : 1)
+    return report
+  }
+  const clean = page()
+  assert.equal(live(clean).status, 'eligible')
+  const unstable = { mergeStateStatus: 'UNSTABLE' }
+  for (const state of ['FAILURE', 'PENDING']) {
+    const checks = connection(check, {
+      context: 'preview',
+      isRequired: false,
+      state,
+    })
+    assert.equal(live(page({}, checks)).status, 'eligible')
+    const report = live(page(unstable, checks))
+    assert.equal(report.status, 'unknown')
+    assert.match(report.reasons[0].reason, /UNSTABLE/)
+    assert.equal(
+      live(page({ ...unstable, isDraft: true }, checks)).status,
+      'blocked',
+    )
+  }
+  const greenNonHead = {
+    ...clean.data.repository.pullRequest.headRef.target,
+    oid: revision.base,
+  }
+  const retargeted = { commits: { nodes: [{ commit: greenNonHead }] } }
+  assert.equal(live(page(retargeted)).status, 'eligible')
+  assert.equal(
+    live(page(retargeted, connection({ ...check, conclusion: 'FAILURE' })))
+      .status,
+    'blocked',
+  )
+  assert.equal(
+    live(page({ headRef: { target: greenNonHead } })).status,
+    'unknown',
+  )
+  const first = {
+    ...attempt,
+    id: 'old',
+    url: `${url}/checks/1`,
+    conclusion: 'FAILURE',
+  }
+  const retry = live(
+    page(
+      {},
+      connection({
+        ...check,
+        checkSuite: { checkRuns: connection(attempt, first) },
+      }),
+    ),
+  )
+  assert.equal(retry.status, 'blocked')
+  assert.equal(retry.reasons[0].url, first.url)
+  assert.equal(
+    live(page({}, connection({ ...check, checkSuite: null }))).status,
+    'unknown',
+  )
+  for (const conclusion of ['SKIPPED', 'NEUTRAL']) {
+    assert.equal(
+      live(page({}, connection({ ...check, conclusion }))).status,
+      'blocked',
+    )
+  }
+  const large = JSON.stringify(clean).padStart(2 * 1024 * 1024)
+  assert.equal(live(large).status, 'eligible')
+  assert.equal(live(large.slice(0, -1)).status, 'unknown')
+  assert.equal(live(clean).authority, 'unknown')
+  assert.equal(live(clean, '').status, 'unknown')
+  assert.equal(live(clean, '0'.repeat(64)).status, 'unknown')
+  for (const partial of [
+    { reviews: connection(null) },
+    { headRef: { target: null } },
+    {
+      reviewThreads: connection({
+        isResolved: false,
+        comments: { nodes: null },
+      }),
+    },
+  ]) {
+    assert.equal(live(page({ isDraft: true, ...partial })).status, 'blocked')
+  }
+  assert.equal(
+    live(page({ reviewRequests: connection({}) })).status,
+    'eligible',
+  )
+  const objection = {
+    state: 'CHANGES_REQUESTED',
+    url,
+    author: { __typename: 'User', id: 'alice' },
+    submittedAt: '2026-12-12T10:00:00Z',
+  }
+  const approval = {
+    ...objection,
+    state: 'APPROVED',
+    commit: { oid: revision.head },
+    submittedAt: '2026-12-12T11:00:00Z',
+    url: `${url}#approval`,
+  }
+  assert.equal(
+    live(page({ reviews: connection(objection, approval) })).status,
+    'eligible',
+  )
+  const bot = { __typename: 'Bot', id: 'alice' }
+  assert.equal(
+    live(
+      page({
+        reviews: connection(
+          { ...objection, author: bot },
+          { ...approval, author: bot },
+        ),
+      }),
+    ).status,
+    'eligible',
+  )
+  const dismissed = { ...objection, state: 'DISMISSED' }
+  const event = {
+    review: { url },
+    createdAt: '2026-12-12T10:30:00Z',
+    previousReviewState: 'APPROVED',
+  }
+  const dismissals = { filteredCount: 1, nodes: [event] }
+  const reviewed = { reviews: connection(dismissed, approval), dismissals }
+  assert.equal(live(page(reviewed)).status, 'eligible')
+  assert.equal(
+    live(page({ ...reviewed, dismissals: { ...dismissals, filteredCount: 2 } }))
+      .status,
+    'unknown',
+  )
+  assert.equal(
+    live(page({ ...reviewed, dismissals: { filteredCount: 0, nodes: [] } }))
+      .status,
+    'unknown',
+  )
+  const removedObjection = {
+    filteredCount: 1,
+    nodes: [{ ...event, previousReviewState: 'CHANGES_REQUESTED' }],
+  }
+  assert.equal(
+    live(
+      page({
+        dismissals: removedObjection,
+        reviews: connection(dismissed, { ...approval, author: bot }),
+      }),
+    ).status,
+    'blocked',
+  )
+  for (const change of [
+    { author: bot },
+    { author: { id: 'agent' } },
+    { submittedAt: objection.submittedAt },
+    { commit: { oid: revision.base } },
+  ]) {
+    assert.equal(
+      live(page({ reviews: connection(objection, { ...approval, ...change }) }))
+        .status,
+      'blocked',
+    )
+  }
+  for (const overrides of [
+    { updatedAt: '2026-12-14T00:00:00Z' },
+    { isDraft: undefined },
+    { headRef: null },
+    { reviewDecision: undefined },
+    { reviewRequests: {} },
+    { reviewThreads: connection({}) },
+    { reviews: connection({ state: 'OTHER' }) },
+    { reviews: connection({ state: 'DISMISSED', url }) },
+  ]) {
+    assert.equal(
+      live(page(overrides)).status,
+      'unknown',
+      JSON.stringify(overrides),
+    )
+  }
+  assert.equal(
+    live(page({}, connection({ ...check, status: 'IN_PROGRESS' }))).status,
+    'unknown',
+  )
+  const ancestor = {
+    ...issue,
+    url: 'https://github.com/acme/api/issues/3',
+    blockedBy: connection({ state: 'OPEN', url: issue.url }),
+  }
+  assert.equal(
+    live(
+      page({
+        closingIssuesReferences: connection({ ...issue, parent: ancestor }),
+      }),
+    ).status,
+    'blocked',
+  )
+  assert.equal(
+    live(page({}, connection({ ...check, conclusion: 'FAILURE' }))).status,
+    'blocked',
+  )
+  assert.equal(
+    live(page({ reviews: connection({ state: 'CHANGES_REQUESTED', url }) }))
+      .status,
+    'blocked',
+  )
+  assert.equal(
+    live(
+      page({
+        closingIssuesReferences: connection({
+          ...issue,
+          blockedBy: connection({ state: 'OPEN', url: issue.url }),
+        }),
+      }),
+    ).status,
+    'blocked',
+  )
+  assert.equal(
+    live(
+      clean,
+      supply({
+        ...evidence,
+        revision: { ...revision, url: 'https://github.com/acme/web/pull/7' },
+      }),
+    ).status,
+    'unknown',
+  )
+  assert.equal(
+    live(clean, supply({ ...evidence, authority: 'allowed', trusted: true }))
+      .status,
+    'unknown',
+  )
+  assert.equal(
+    live(clean, supply({ ...evidence, reviews: undefined })).status,
+    'unknown',
+  )
+  const duplicate = JSON.stringify(evidence).replace('{', '{"checks":"failed",')
+  writeFileSync(file, duplicate)
+  assert.equal(
+    live(clean, createHash('sha256').update(duplicate).digest('hex')).status,
+    'unknown',
+  )
+})

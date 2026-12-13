@@ -1,0 +1,54 @@
+task: { title: Fix a typo }
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement:
+    - head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    - head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    - head: cccccccccccccccccccccccccccccccccccccccc
+    - head: dddddddddddddddddddddddddddddddddddddddd
+  check:
+    - exit_code: 1
+      result:
+        classification: regression
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        reports: { head: { tail: Misspelled word } }
+    - exit_code: 1
+      result:
+        classification: regression
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        reports: { head: { tail: Missing punctuation } }
+    - exit_code: 1
+      result:
+        classification: regression
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: cccccccccccccccccccccccccccccccccccccccc
+        reports: { head: { tail: Broken link } }
+    - exit_code: 1
+      result:
+        classification: regression
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: dddddddddddddddddddddddddddddddddddddddd
+        reports: { head: { tail: Unused anchor } }
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      implement,
+      check,
+      implement,
+      check,
+      implement,
+      check,
+    ]
+  state: needs_decision
+  stage: build
+  reason: not_passed

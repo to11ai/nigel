@@ -9,6 +9,7 @@ import {
   type DefinitionFiles,
   parseDefinition,
   type ReadDefinition,
+  withoutCases,
 } from '../definition/parse.ts'
 import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
@@ -133,13 +134,14 @@ export const applyDefinition = storeInput(
   }),
   Effect.fnUntraced(function* (
     { actor, project, subAgents }: { readonly actor: Actor } & ApplyOptions,
-    files: DefinitionFiles,
+    input: DefinitionFiles,
   ): Effect.fn.Return<
     ApplyReply,
     CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
     Database | TransactionClock
   > {
     // The whole check: every file, and how the files fit together.
+    const files = withoutCases(input)
     const { definition, problems } = validateDefinition(files, { subAgents })
     if (definition === undefined) return { applied: false, problems }
     const name = definition.project.name

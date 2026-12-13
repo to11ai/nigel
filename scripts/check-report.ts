@@ -1,0 +1,421 @@
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
+import { posix } from 'node:path'
+import { createInterface } from 'node:readline'
+import { stripVTControlCharacters } from 'node:util'
+
+const start = performance.now()
+const args = process.argv.slice(2)
+const filter = args.find((arg) => /^--filter=[@a-zA-Z0-9_./*-]+$/.test(arg))
+const optional = args.includes('--optional')
+const reproducer = filter
+  ? `node scripts/check-report.ts "${filter}"${optional ? ' --optional' : ''}`
+  : 'pnpm check'
+let revision = 'unknown'
+let evidence: string | null = null
+let selected: string[] = []
+const failedTasks: string[] = []
+const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions()
+const conditions = {
+  node: process.version,
+  platform: process.platform,
+  arch: process.arch,
+  locale,
+  timeZone,
+}
+
+type Task = {
+  taskId: string
+  directory: string
+  command?: string
+  execution?: { exitCode?: number | null }
+}
+
+function compact(text: string) {
+  return stripVTControlCharacters(text)
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' ')
+    .slice(0, 400)
+}
+
+// cmd.exe reports a missing command as 9009, even when no task started.
+const windowsCommandNotFound = 9009
+
+function interruptedExit(code: number) {
+  // Shell exits for HUP, INT, QUIT, KILL and TERM, plus Windows Ctrl+C.
+  return [129, 130, 131, 137, 143, 0xc000013a].includes(code)
+}
+
+function location(directory: string, file: string) {
+  return posix.join(directory.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
+}
+
+// Walk from the checkout without following links, including dangling ones.
+function fileState(directory: string, file: string) {
+  if (
+    process.platform !== 'win32' &&
+    (directory.includes('\\') || file.includes('\\'))
+  )
+    return 'unknown'
+  const parts = [
+    ...(directory && directory !== '.' ? directory.split(/[\\/]/) : []),
+    ...file.split(/[\\/]/),
+  ]
+  if (
+    parts.some(
+      (part) =>
+        !part || part === '.' || part === '..' || /[:\0]|[. ]$/.test(part),
+    )
+  )
+    return 'unknown'
+  let path = '.'
+  for (const [index, part] of parts.entries()) {
+    path += `/${part}`
+    try {
+      const stat = lstatSync(path)
+      if (index === parts.length - 1 && stat.isFile()) return 'file'
+      if (!stat.isDirectory()) return 'unknown'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'absent'
+        : 'unknown'
+    }
+  }
+  return 'unknown'
+}
+
+function diagnosis(task: Task, log: string) {
+  const prefix = `${task.taskId.replace('#', ':')}: `
+  const lines = log
+    .split('\n')
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length).trim())
+    .filter(Boolean)
+  const detail = lines.join('\n')
+  const command = task.command?.trim().split(/\s+/, 1)[0]
+  const missing = lines.find((line) => {
+    const name =
+      line.match(/^command not found: (\S+)$/)?.[1] ??
+      line.match(
+        /^(?:(?:\/bin\/)?(?:ba)?sh: (?:\d+: )?)?(\S+): (?:command )?not found$/,
+      )?.[1]
+    return name && name === command
+  })
+  if (
+    task.execution?.exitCode === 126 ||
+    task.execution?.exitCode === 127 ||
+    task.execution?.exitCode === windowsCommandNotFound
+  )
+    return {
+      status: 'infrastructure_error',
+      rule: task.taskId,
+      observed: missing ?? `${task.taskId} command unavailable`,
+    }
+  const biome = detail.match(
+    /^(.+?) (lint\/\S+|assist\/\S+|format|parse) .*━.*\n\s*× (.+)/m,
+  )
+  if (biome)
+    return {
+      specific: true,
+      location: biome[1],
+      rule: biome[2],
+      observed: biome[3],
+    }
+  const ts = detail.match(/^(.+)\((\d+),(\d+)\): error (TS\d+): (.+)/m)
+  if (ts)
+    return {
+      specific: true,
+      location: `${location(task.directory, ts[1] ?? '')}:${ts[2]}:${ts[3]}`,
+      rule: ts[4],
+      observed: ts[5],
+    }
+  // Why: a progress line can arrive between the FAIL heading and its assertion.
+  const title = /^FAIL /m.test(detail) ? /^FAIL / : /^[✖×] /
+  const error = /^\w*Error(?: \[\w+\])?:/
+  const titles = lines.filter((line) => title.test(line))
+  const errors = lines.filter((line) => error.test(line))
+  const pair = lines.findIndex(
+    (line, i) => title.test(line) && error.test(lines[i + 1] ?? ''),
+  )
+  let failure = titles[0] ?? errors[0]
+  if (pair >= 0) failure = `${lines[pair]}: ${lines[pair + 1]}`
+  else if (titles.length === 1 && errors.length === 1)
+    failure = `${titles[0]}: ${errors[0]}`
+  if (!failure && missing)
+    return {
+      status: 'infrastructure_error',
+      rule: task.taskId,
+      observed: missing,
+    }
+  const named = failure?.match(/^FAIL .*?([\w.\\/-]+\.test\.ts)/)?.[1]
+  const files = [
+    ...detail.matchAll(
+      /^(?:test at |❯ ).*?([\w.\\/-]+\.test\.ts(?::\d+:\d+)?)/gm,
+    ),
+  ]
+  const file = named ?? files[0]?.[1]
+  const paired = lines[pair]
+  const nodeSummary =
+    paired?.startsWith('✖ ') &&
+    titles.length === 3 &&
+    titles[1] === '✖ failing tests:' &&
+    titles[2] === paired &&
+    files[0]?.[0].startsWith('test at ')
+  const liveName = nodeSummary
+    ? titles[0]?.replace(/ \(\d+(?:\.\d+)?ms\)$/, '')
+    : undefined
+  const uniqueTitle =
+    pair < 0
+      ? titles.length === 1 && titles[0] !== '✖ failing tests:'
+      : paired !== '✖ failing tests:' &&
+        (liveName === paired ||
+          titles.every(
+            (line) => line === paired || line === '✖ failing tests:',
+          ))
+  // Why: a test name can itself end in milliseconds. Require the reporter's summary.
+  const progress = paired ?? titles[0]
+  const heading = progress?.startsWith('FAIL ')
+  const vitest = heading || progress?.startsWith('× ')
+  // Why: the display location may contain only the suffix after a space.
+  const summary = vitest
+    ? detail.match(
+        /^❯ (?:\|[^|]+\| )?(.+\.test\.ts) \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m,
+      )
+    : null
+  const source = heading
+    ? progress?.match(/^FAIL +(?:\|[^|]+\| )?(.+?\.test\.ts)(?: > |$)/)?.[1]
+    : summary?.[1]
+  const testPath = (path: string) => {
+    if (/^(?:[\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes('..'))
+      return undefined
+    return process.platform === 'win32'
+      ? location(task.directory, path)
+      : posix.join(task.directory, path)
+  }
+  const vitestFile = source ? testPath(source) : undefined
+  const samePath = (path: string) => testPath(path) === vitestFile
+  const references = new Set<string>()
+  const oneVitestFile =
+    vitestFile !== undefined &&
+    (!summary?.[1] || samePath(summary[1])) &&
+    lines.every((line) => {
+      if (line === summary?.[0] || !/^(?:❯ |test at ).*\.test\./.test(line))
+        return true
+      const frame = line.match(/^❯ (?:\|[^|]+\| )?(.+\.test\.ts)(:\d+:\d+)?$/)
+      const path = frame?.[1]
+      if (!path || path.split(/[\\/]/).includes('..')) return false
+      if (frame?.[2]) references.add(vitestFile + frame[2])
+      if (samePath(path)) return true
+      // Why: Vitest separates a method and path with a space, also legal in paths.
+      const suffix = path.match(
+        /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)* (.+)$/,
+      )?.[1]
+      if (!frame?.[2] || !suffix || !samePath(suffix)) return false
+      return (
+        fileState(task.directory, suffix) === 'file' &&
+        fileState(task.directory, path) === 'absent'
+      )
+    })
+  // Keep every possible display location alongside the complete frame coordinates.
+  if (oneVitestFile) {
+    if (named) references.add(location(task.directory, named))
+    for (const match of files)
+      references.add(location(task.directory, match[1] ?? ''))
+  }
+  return {
+    vitestFile,
+    vitestLocations: oneVitestFile ? [...references].sort() : undefined,
+    timedTitleLength:
+      (oneVitestFile && !heading) || (nodeSummary && liveName !== paired)
+        ? progress?.length
+        : undefined,
+    untimedNodeTitle: nodeSummary && liveName === paired,
+    specific:
+      (vitest ? oneVitestFile : files.length === 1) &&
+      uniqueTitle &&
+      errors.length === 1 &&
+      /:\s*\S/.test(errors[0] ?? ''),
+    location: file ? location(task.directory, file) : task.directory || null,
+    rule: task.taskId,
+    observed: failure ?? `${task.taskId} exited ${task.execution?.exitCode}`,
+  }
+}
+
+async function check() {
+  const env = { ...process.env }
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { env, encoding: 'utf8' }).trim()
+  // Why: hooks can export another checkout's index and worktree.
+  const local = new Set(git('rev-parse', '--local-env-vars').split(/\r?\n/))
+  for (const key of Object.keys(env))
+    if (local.has(key.toUpperCase())) delete env[key]
+  revision = git('rev-parse', 'HEAD')
+  if (git('status', '--porcelain')) revision += '-dirty'
+  if (
+    (optional && !filter) ||
+    args.some(
+      (arg) => arg !== filter && arg !== '--optional' && arg !== '--json',
+    )
+  )
+    throw Error(
+      'Usage: node scripts/check-report.ts [--json] [--filter=package [--optional]]',
+    )
+  mkdirSync('.turbo', { recursive: true })
+  const path = `.turbo/check-${randomUUID()}.log`
+  const fd = openSync(path, 'wx', 0o600)
+  evidence = path
+  // Why: Windows needs cmd.exe to launch pnpm.cmd. Only the validated filter varies.
+  const windows = process.platform === 'win32'
+  const child = spawn(
+    windows ? 'cmd.exe' : 'pnpm',
+    [
+      ...(windows ? ['/d', '/s', '/c', 'pnpm'] : []),
+      'check',
+      '--summarize',
+      '--log-order=stream',
+      '--continue=dependencies-successful',
+      ...(filter ? [filter] : []),
+    ],
+    {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: !windows,
+    },
+  )
+  let reported = false
+  for (const input of [child.stdout, child.stderr]) {
+    createInterface({ input }).on('line', (line) => {
+      writeFileSync(fd, `${line}\n`)
+      if (reported) return
+      const message = compact(line)
+      if (
+        /:\s+(?:× |✖ |FAIL |ERROR |\[ELIFECYCLE\]|.*: error TS\d+:)/.test(
+          message,
+        )
+      ) {
+        console.error(message)
+        reported = true
+      }
+    })
+  }
+  let interrupted = false
+  function interrupt(signal: NodeJS.Signals) {
+    interrupted = true
+    if (!windows && child.pid) {
+      // Why: a descendant can hold the pipes open after pnpm exits.
+      try {
+        process.kill(-child.pid, signal)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+      return
+    }
+    if (
+      windows &&
+      child.pid &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
+      // Why: ending cmd.exe alone leaves pnpm and Turbo holding the output pipes.
+      const stopped = spawnSync(
+        `${env.SystemRoot}\\System32\\taskkill.exe`,
+        ['/pid', String(child.pid), '/t', '/f'],
+        { stdio: 'ignore', windowsHide: true },
+      )
+      if (stopped.status === 0) return
+    }
+    child.kill(signal)
+  }
+  process.on('SIGHUP', interrupt)
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', interrupt)
+  function cancel(message: unknown) {
+    if (message === 'SIGHUP' || message === 'SIGINT' || message === 'SIGTERM')
+      interrupt(message)
+  }
+  if (process.channel) process.on('message', cancel)
+  const [code, signal] = await once(child, 'close').finally(() => {
+    process.off('message', cancel)
+    closeSync(fd)
+  })
+  if (interrupted || signal || interruptedExit(code))
+    return {
+      status: 'incomplete',
+      observed: `Check interrupted (${signal ?? code})`,
+    }
+  if (code === windowsCommandNotFound) throw Error('pnpm command unavailable')
+  const log = stripVTControlCharacters(readFileSync(path, 'utf8'))
+  const summary = log
+    .replaceAll('\\', '/')
+    .match(/^Summary:\s+.*(\.turbo\/runs\/[\w-]+\.json)\s*$/m)?.[1]
+  if (!summary)
+    throw Error(
+      log.match(/^.*(?:turbo\.json|ERROR|× | x |not found:).*$/m)?.[0] ??
+        'Missing Turbo run summary',
+    )
+  const { tasks }: { tasks: Task[] } = JSON.parse(readFileSync(summary, 'utf8'))
+  selected = tasks.map((task) => task.taskId).sort()
+  let failed: ReturnType<typeof diagnosis> | undefined
+  for (const task of tasks) {
+    const exit = task.execution?.exitCode
+    if (typeof exit !== 'number' || interruptedExit(exit))
+      return {
+        status: 'incomplete',
+        observed: `${task.taskId} did not complete`,
+      }
+    if (exit !== 0) {
+      failedTasks.push(task.taskId)
+      const problem = diagnosis(task, log)
+      if (!failed || problem.status === 'infrastructure_error') failed = problem
+    }
+  }
+  if (failed) return { status: 'failed', ...failed }
+  if (code !== 0)
+    return { status: 'incomplete', observed: 'Check did not complete' }
+  if (!tasks.length)
+    return {
+      status: optional ? 'not_applicable' : 'incomplete',
+      observed: 'No tasks selected',
+    }
+  return { status: 'passed', observed: `${tasks.length} tasks passed` }
+}
+
+const result = await check().catch((error: Error) => ({
+  status: 'infrastructure_error',
+  observed: error.message,
+}))
+const observed = compact(result.observed ?? 'No diagnostic')
+const row = {
+  check: 'check',
+  rule: 'pnpm check',
+  revision,
+  location: null,
+  durationMs: Math.round(performance.now() - start),
+  reproducer,
+  evidence,
+  conditions,
+  tasks: selected,
+  failedTasks,
+  ...result,
+  observed,
+  comparable:
+    'specific' in result &&
+    result.specific === true &&
+    observed === result.observed,
+}
+export type CheckReport = typeof row
+if (args.includes('--json')) console.log(JSON.stringify(row))
+else
+  console.log(
+    `${row.check} ${row.status}: ${row.rule} at ${row.revision} (${row.durationMs} ms)\n${row.location ? `${row.location}: ` : ''}${row.observed}\nReproduce: ${row.reproducer}\nEvidence: ${row.evidence ?? 'unavailable'}`,
+  )
+process.exitCode = row.status === 'passed' ? 0 : 1

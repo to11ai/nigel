@@ -6,17 +6,20 @@
 import { Effect, Schema } from 'effect'
 import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { TimeLimit } from '../definition/run-spec.ts'
-import type { Statements } from '../store/database.ts'
+import { Database, type Statements } from '../store/database.ts'
 import type { Actor, Event } from '../store/event.ts'
-import { eventTypeOf, noUsage, type PayloadOf } from '../store/event-types.ts'
+import { noUsage, type PayloadOf, type Usage } from '../store/event-types.ts'
 import { Name, storeInput } from '../store/input.ts'
+import { NotFoundError } from '../store/not-found.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
+import { ownerInput } from './input.ts'
 import { decideAll, gateKey, gateResult, type Verdict } from './state.ts'
+import { type AttemptUsage, taskUsage } from './usage.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -106,6 +109,18 @@ interface FoldedSubAgent {
   readonly durationMs?: number
 }
 
+interface AttemptHistory {
+  readonly outcome:
+    | PayloadOf<'run.ended'>['state']
+    | 'lost'
+    | 'paused'
+    | 'released'
+    | 'retried'
+  readonly activeMs: number
+  readonly source: AttemptUsage['source']
+  readonly coverage: AttemptUsage['coverage'] | null
+}
+
 /** A task, as the fold gives it. */
 export interface FoldedTask {
   readonly state: TaskState
@@ -122,6 +137,13 @@ export interface FoldedTask {
   /** The copies that removals emptied, in their order. */
   readonly emptied: ReadonlyArray<KeptCopy>
   readonly activeMs: number
+  /** Known amounts and gaps of the agent attempts that ended. */
+  readonly usage: ReturnType<typeof taskUsage>
+  /** Task inspection leaves out the identities in the diagnostic fold. */
+  readonly history: Pick<FoldedTask['usage'], 'tokens' | 'usd'> & {
+    readonly activeMs: number
+    readonly attempts: ReadonlyArray<AttemptHistory>
+  }
   /** The limit of the active time that a raise set, or null. */
   readonly timeLimitMs: number | null
   /** The runs by their id. */
@@ -170,10 +192,11 @@ export function foldEvents(
   const results: Record<string, unknown> = {}
   let emptied: Array<KeptCopy> = []
   let activeMs = 0
+  const attempts: Array<AttemptUsage> = []
   let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
   const subAgents = new Map<string, FoldedSubAgent>()
-  const ended = new Set<string>()
+  const ended = new Map<string, AttemptHistory>()
   const gates: Record<string, FoldedGate> = {}
   const questions: Record<string, FoldedQuestion> = {}
   const closeQuestions = (numbers: unknown, by: Actor) => {
@@ -211,13 +234,7 @@ export function foldEvents(
   for (const event of withStructure(events)) {
     if (event.class !== 'process' || !isObject(event.payload)) continue
     const payload = event.payload
-    if (
-      event.run !== undefined &&
-      event.attempt !== undefined &&
-      eventTypeOf(event.type)?.endsAttempt
-    ) {
-      ended.add(`${event.run}:${event.attempt}`)
-    }
+    let outcome: AttemptHistory['outcome'] | undefined
     switch (event.type) {
       case 'sub_agent.started':
       case 'sub_agent.finished':
@@ -346,6 +363,10 @@ export function foldEvents(
       }
       case 'run.paused':
       case 'run.lease_expired': {
+        const paused =
+          event.type === 'run.paused' || payload.outcome === 'paused'
+        const succeeded = payload.outcome === 'succeeded'
+        outcome = paused ? 'paused' : succeeded ? 'succeeded' : 'lost'
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
@@ -353,7 +374,7 @@ export function foldEvents(
         // A pause ends the attempt and not the run, and sets back the lost
         // attempts, the give-backs and the time for a next try. The run is
         // paused while a question of it is open, and queued otherwise.
-        if (event.type === 'run.paused' || payload.outcome === 'paused') {
+        if (paused) {
           const asks = Object.values(questions).some(
             (question) =>
               question.run === event.run && question.state === 'open',
@@ -375,8 +396,7 @@ export function foldEvents(
           ...run,
           state: payload.outcome === 'queued' ? 'queued' : run.state,
           holder: null,
-          lostAttempts:
-            run.lostAttempts + (payload.outcome === 'succeeded' ? 0 : 1),
+          lostAttempts: run.lostAttempts + (succeeded ? 0 : 1),
           activeMs: run.activeMs + spent,
           usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
         })
@@ -384,6 +404,7 @@ export function foldEvents(
       }
       case 'run.released':
       case 'run.retried': {
+        outcome = event.type === 'run.released' ? 'released' : 'retried'
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
@@ -424,6 +445,7 @@ export function foldEvents(
         break
       }
       case 'run.ended': {
+        outcome = payload.state as PayloadOf<'run.ended'>['state']
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
@@ -493,6 +515,10 @@ export function foldEvents(
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
         if (run === undefined || event.run === undefined) break
+        const key = `${event.run}:${event.attempt}`
+        const prior = ended.get(key)
+        if (prior)
+          ended.set(key, { ...prior, activeMs: prior.activeMs + spent })
         runs.set(event.run, {
           ...run,
           holder: null,
@@ -694,7 +720,38 @@ export function foldEvents(
         break
       }
     }
+    const { run, attempt } = event
+    if (run !== undefined && attempt !== undefined && outcome !== undefined) {
+      const key = `${run}:${attempt}`
+      // Why the first end: a lease expiry or a give-back can also end the run.
+      if (ended.has(key)) continue
+      const current = runs.get(run)
+      let coverage: AttemptHistory['coverage'] = null
+      let source: AttemptHistory['source'] = null
+      if (current?.kind === 'agent' && payload.usage !== undefined) {
+        const usage = payload.usage as Usage
+        const known = usage.tokens.length > 0 || usage.cost !== undefined
+        // Why the holder after the end: the engine also writes run.ended
+        // when a runner reports that it used the last of the task's time.
+        const cut =
+          event.type === 'run.lease_expired' || current.holder !== null
+        source = known ? 'harness' : null
+        coverage = !known
+          ? 'unknown'
+          : cut || usage.partial
+            ? 'partial'
+            : 'complete'
+        attempts.push({ run, attempt, source, coverage, usage })
+      }
+      ended.set(key, {
+        activeMs: Number(payload.active_ms ?? 0),
+        outcome,
+        source,
+        coverage,
+      })
+    }
   }
+  const usage = taskUsage(attempts)
   return {
     state,
     reason,
@@ -707,6 +764,13 @@ export function foldEvents(
     results,
     emptied,
     activeMs,
+    usage,
+    history: {
+      activeMs,
+      tokens: usage.tokens,
+      usd: usage.usd,
+      attempts: [...ended.values()],
+    },
     timeLimitMs,
     runs: Object.fromEntries(
       [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
@@ -721,6 +785,33 @@ export function foldEvents(
   }
 }
 
+const processEvents = (on: Statements, task: string) =>
+  Effect.map(
+    on.query(
+      `select ${eventColumns} from events
+      where task = $1 and class = 'process' order by position`,
+      [task],
+    ),
+    (rows) => rows.map(eventOf),
+  )
+
+/** The process events alone give historical use, without a definition or a live runner. */
+export const inspectUsage = ownerInput(
+  Schema.Struct({ task: Name.task }),
+  ({ task }) =>
+    Effect.gen(function* () {
+      const events = yield* processEvents(yield* Database, task)
+      if (events.length === 0) {
+        return yield* new NotFoundError({
+          what: 'task',
+          id: task,
+          message: `no task has the id ${task}`,
+        })
+      }
+      return foldEvents(events).history
+    }),
+)
+
 /**
  * Folds the process events of a task, as the database holds them. A task
  * that is not there folds to what no event gives, and so does a text with a
@@ -733,11 +824,7 @@ export const foldTask = storeInput(
     { task }: { readonly task: string },
     on: Statements,
   ) {
-    const rows = yield* on.query(
-      `select ${eventColumns} from events
-        where task = $1 and class = 'process' order by position`,
-      [task],
-    )
+    const events = yield* processEvents(on, task)
     const [row] = yield* on.query(
       'select project, definition_version from tasks where id = $1',
       [task],
@@ -751,7 +838,7 @@ export const foldTask = storeInput(
             Number(row.definition_version),
           ).pipe(Effect.orDie)
     return foldEvents(
-      rows.map(eventOf),
+      events,
       snapshot === undefined ? undefined : graphOf(snapshot),
     )
   }),

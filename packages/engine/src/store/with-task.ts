@@ -4,6 +4,7 @@
 // every change appends an event, and the time is read once after the lock.
 
 import { DateTime, Effect, Exit, Schema } from 'effect'
+import { Admission } from '../runs/admission.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
 import {
   type ContentReference,
@@ -104,6 +105,8 @@ const patchColumns = {
 
 /** What the body of a change gets. */
 export interface TaskContext {
+  /** Retire a stopped attempt, or hold all dispatch when it might still act. */
+  readonly endExecution: (stopped?: { run: string; attempt: number }) => void
   /** The connection of the transaction. */
   readonly tx: Statements
   /** The task as it was when the lock was taken. */
@@ -168,12 +171,18 @@ export function withTask<A, E>(
 ): Effect.Effect<
   A,
   E | NotFoundError | DatabaseError | NoAnswerError,
-  Database | TransactionClock
+  Database | TransactionClock | Admission
 > {
   return Effect.gen(function* () {
     const database = yield* Database
     const clock = yield* TransactionClock
-    return yield* database.transaction((tx) =>
+    const admission = yield* Admission
+    let finish: (() => void) | undefined
+    const endExecution: TaskContext['endExecution'] = (stopped) => {
+      if (stopped) admission.close(stopped.run, stopped.attempt)
+      else finish ??= admission.hold()
+    }
+    const transaction = database.transaction((tx) =>
       Effect.gen(function* () {
         const [row] = yield* tx.query(
           `select ${taskColumns}, next_position, process_hash
@@ -189,7 +198,7 @@ export function withTask<A, E>(
         }
         const at = yield* clock.time(tx)
         const change = changeOf(row, at)
-        const result = yield* body(contextOf(tx, change, row))
+        const result = yield* body(contextOf(tx, change, row, endExecution))
         if (change.saved && change.appended === 0) {
           return yield* Effect.die(
             new Error(
@@ -199,6 +208,12 @@ export function withTask<A, E>(
         }
         return result
       }),
+    )
+    // Why outside the body: the writer counts until commit or rollback has
+    // returned, including a lost answer and interruption.
+    return yield* Effect.ensuring(
+      transaction,
+      Effect.sync(() => finish?.()),
     )
   })
 }
@@ -351,7 +366,15 @@ const changeOf = (row: Row, at: DateTime.Utc): Change => ({
 })
 
 // The context of a change to the task of the row.
-const contextOf = (tx: Statements, change: Change, row: Row): TaskContext => ({
+const contextOf = (
+  tx: Statements,
+  change: Change,
+  row: Row,
+  endExecution: TaskContext['endExecution'] = () => {
+    throw new Error('a new task cannot have a running attempt')
+  },
+): TaskContext => ({
+  endExecution,
   tx,
   task: taskOf(row),
   at: change.at,

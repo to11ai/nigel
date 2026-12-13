@@ -181,6 +181,7 @@ for (const folder of ['custom', undefined]) {
               ]),
             ),
             {
+              [String(sessions[0]?.env.NIGEL_FILE_CATALOGUE)]: '[]',
               [`${root}/review/SKILL.md`]: 'Read the notes.',
               [`${root}/review/docs/notes.md`]: 'Résumé\n',
               [`${root}/lint/SKILL.md`]: 'Check style.',
@@ -231,7 +232,10 @@ it.effect('the active budget bounds a stalled skill write', () =>
           create: (spec) =>
             Effect.map(fake.create(spec), (sandbox) => ({
               ...sandbox,
-              writeFile: () => Effect.never,
+              writeFile: (path, bytes) =>
+                path.endsWith('/SKILL.md')
+                  ? Effect.never
+                  : sandbox.writeFile(path, bytes),
             })),
         }),
       })
@@ -264,7 +268,9 @@ it.effect('rejects an invalid relative skill path before writing it', () =>
       )
       assert.strictEqual(task.runs[run]?.state, 'queued')
       assert.isEmpty(sessions)
-      assert.strictEqual(sandboxes[0]?.files.size, 0)
+      assert.deepStrictEqual(Array.from(sandboxes[0]?.files.keys() ?? []), [
+        `/fake/${run}-1/temp/file-catalogue.json`,
+      ])
       const events = (yield* eventsOf(id)).filter(
         (e) => e.type === 'setup.output' || e.type === 'harness.notice',
       )
@@ -306,7 +312,10 @@ for (const error of [
               create: (spec) =>
                 Effect.map(fake.create(spec), (sandbox) => ({
                   ...sandbox,
-                  writeFile: () => Effect.fail(error),
+                  writeFile: (path, bytes) =>
+                    path.endsWith('/SKILL.md')
+                      ? Effect.fail(error)
+                      : sandbox.writeFile(path, bytes),
                 })),
             }),
           })
@@ -988,13 +997,22 @@ start: [fetch, checkout]`,
           sandboxes[0]?.commands,
           ['prepare', 'install', 'fetch', 'checkout'].map((command, i) => ({
             command: ['/bin/sh', '-c', command],
-            env: i < 2 ? { ...base, INSTALL: 'setup-value' } : base,
+            env:
+              i < 2
+                ? { ...base, INSTALL: 'setup-value' }
+                : {
+                    ...base,
+                    NIGEL_FILES: `${root}/workspace/.nigel-files-0`,
+                    NIGEL_FILE_CATALOGUE: `${root}/temp/file-catalogue.json`,
+                  },
             cwd: `${root}/workspace`,
             input: [],
           })),
         )
         assert.deepStrictEqual(sessions[0]?.env, {
           ...base,
+          NIGEL_FILES: `${root}/workspace/.nigel-files-0`,
+          NIGEL_FILE_CATALOGUE: `${root}/temp/file-catalogue.json`,
           ACCESS: 'agent-value',
           AUTH: 'auth-value',
         })
@@ -1740,17 +1758,27 @@ it.effect(
               ],
               { places: 2 },
             )
-            yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
-            assert.strictEqual(
-              (yield* foldTask(db, c.id)).runs[c.run]?.state,
-              'queued',
+            // Each claim takes one place. Let it start before the next tick.
+            yield* untilTask(
+              a.id,
+              () => !!fakes.sessions[0]?.messages.length,
+              'hold',
             )
-            yield* untilTask(a.id, (t) => t.state === 'finished')
-            const shared = fakes.beats.filter(
-              (beat) => beat.attempts.length === 2,
+            yield* TestClock.adjust(1000)
+            yield* fakes.beats.at(-1)?.settled ?? Effect.void
+            yield* untilTask(
+              b.id,
+              () => !!fakes.sessions[1]?.messages.length,
+              'hold',
             )
-            const [first, second] = shared
+            yield* TestClock.adjust(1000)
+            const first = fakes.beats.at(-1)
             assert.isDefined(first)
+            yield* first.settled
+            yield* TestClock.adjust(999)
+            assert.strictEqual(fakes.beats.at(-1), first)
+            yield* TestClock.adjust(1)
+            const second = fakes.beats.at(-1)
             assert.isDefined(second)
             assert.strictEqual(second.at - first.at, 1000)
             assert.deepStrictEqual(
@@ -1767,6 +1795,12 @@ it.effect(
                 activeMs: x.activeMs + 1000,
               })),
             )
+            yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
+            assert.strictEqual(
+              (yield* foldTask(db, c.id)).runs[c.run]?.state,
+              'queued',
+            )
+            yield* untilTask(a.id, (t) => t.state === 'finished')
             yield* untilTask(c.id, (t) => t.runs[c.run]?.result != null)
             yield* untilTask(b.id, (t) => t.state === 'finished')
             return fakes
@@ -1796,14 +1830,60 @@ it.effect(
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { batches } = yield* runWithFakes([
-          ...Array.from({ length: 51 }, (_, i) => ({
-            type: 'say' as const,
-            text: String(i),
-          })),
-          { type: 'wait', duration: 2000 },
-          submit,
-        ])
+        const form = yield* inProcess
+        const ready = yield* Deferred.make<void>()
+        const quiet = yield* Deferred.make<void>()
+        const calls: string[] = []
+        const { batches } = yield* runWithFakes(
+          [
+            ...Array.from({ length: 51 }, (_, i) => ({
+              type: 'say' as const,
+              text: String(i),
+            })),
+            submit,
+          ],
+          {
+            overrides: {
+              append: (batch) =>
+                Effect.gen(function* () {
+                  calls.push(batch.key)
+                  const reply = yield* form.append(batch)
+                  if (batch.events.length === 50) {
+                    yield* Deferred.succeed(ready, undefined)
+                    yield* Effect.sleep(500)
+                  }
+                  return reply
+                }),
+            },
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                base.start({
+                  ...spec,
+                  tools: {
+                    ...spec.tools,
+                    call: (name, args) =>
+                      Effect.gen(function* () {
+                        // The fake waits for the runner to read every message
+                        // before calling a tool. Stay quiet before forwarding it.
+                        yield* Deferred.succeed(quiet, undefined)
+                        yield* Effect.sleep(2000)
+                        return yield* spec.tools.call(name, args)
+                      }),
+                  },
+                }),
+            }),
+          },
+        )
+        // The full batch must arrive without a tick. Return its receipt on
+        // the first tick and hold time still through the handoff of message 51.
+        yield* Deferred.await(ready)
+        yield* TestClock.adjust(500)
+        yield* Deferred.await(quiet)
+        yield* TestClock.adjust(499)
+        assert.lengthOf(calls, 2)
+        yield* TestClock.adjust(1)
+        assert.strictEqual(calls[2], `${run}:1:batch:3`)
         const task = yield* untilTask(id, (t) => t.state === 'finished')
         assert.deepStrictEqual(
           batches.map((b) => [b.key, b.events.length]),
@@ -1839,13 +1919,22 @@ it.effect(
             title: 'file\0',
             subAgent: 'helper\0',
           },
-          { type: 'usage', cost: { usd: 0.2, source: 'price_table' } },
+          {
+            type: 'usage',
+            partial: true,
+            cost: { usd: 0.2, source: 'price_table' },
+          },
           { type: 'usage', tokens: [{ model: 'm\0', kind: 'in', count: 4 }] },
           { type: 'notice', text: 'notice\0' },
           submit,
           { type: 'compact', summary: 'summary\0' },
         ])
-        yield* untilTask(id, (t) => t.state === 'finished')
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepInclude(task.usage.attempts[0], {
+          coverage: 'partial',
+          source: 'harness',
+        })
+        assert.strictEqual(task.usage.usd, 0.2)
         const events = yield* eventsOf(id)
         const turn = events.slice(
           events.findIndex((e) => e.type === 'run.tools') + 1,
@@ -1882,7 +1971,7 @@ it.effect(
             status: 'completed',
             sub_agent: 'helper�',
           },
-          { cost: { usd: 0.2, source: 'harness' } },
+          { partial: true, cost: { usd: 0.2, source: 'harness' } },
           { tokens: [{ model: 'm�', kind: 'in', count: 4 }] },
           { text: 'notice�' },
         ])

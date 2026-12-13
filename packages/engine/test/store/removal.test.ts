@@ -7,9 +7,11 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
+import { readContent } from '../../src/store/content.ts'
 import { CursorError, cursorOf } from '../../src/store/cursor.ts'
 import {
   Database,
@@ -1348,6 +1350,227 @@ describe('a removal of follow_up.added', () => {
 })
 
 describe('a removal of artifact.added with a file', () => {
+  it.effect(
+    'removing an omitted catalogue entry keeps the prompt until a listed file goes',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { task } = yield* createProjectAndTask
+          const first = yield* claimed
+          const { run } = first
+          const original = (yield* newestOf(task, 'run.spec'))
+            ?.payload as PayloadOf<'run.spec'>
+          if (original.kind !== 'agent') assert.fail('Expected an agent spec')
+          yield* giveBack({ run, attempt: first.attempt, activeMs: 0 })
+          const attempt = 2
+          const attach = (path: string) =>
+            withTask(task, ({ append }) =>
+              append({
+                type: 'artifact.added',
+                actor: alice,
+                payload: {
+                  stage: 'plan',
+                  path,
+                  size: 2,
+                  digest: 'c'.repeat(64),
+                },
+              }),
+            )
+          const listed = yield* attach('shown.bin')
+          const omitted = yield* attach('hidden.bin')
+          yield* startAttempt(task, run, attempt, undefined, [omitted.cursor])
+          const { prompt, files } = yield* withTask(task, ({ append, store }) =>
+            Effect.gen(function* () {
+              const prompt = yield* store('shown.bin', { salted: true })
+              const files = yield* store('shown.bin hidden.bin', {
+                salted: true,
+              })
+              yield* append({
+                type: 'run.spec',
+                run,
+                attempt,
+                actor: alice,
+                payload: {
+                  ...original,
+                  prompt,
+                  files,
+                  events: [listed.cursor, omitted.cursor],
+                },
+              })
+              return { prompt, files }
+            }),
+          )
+          yield* remove(task, omitted.cursor)
+          assert.deepInclude(yield* newestPayload(task), {
+            runs: [run],
+            prompts: [],
+            deleted: { contents: 1, transcripts: [{ run, attempt }] },
+          })
+          assert.strictEqual(yield* transcriptOf(owner, first), 'stored')
+          const db = yield* Database
+          assert.isTrue(
+            yield* Effect.isFailure(readContent(db, task, files.digest)),
+          )
+          assert.strictEqual(
+            yield* readContent(db, task, prompt.digest),
+            'shown.bin',
+          )
+          assert.deepStrictEqual(yield* tablesHolding(owner, 'hidden.bin'), [])
+          yield* remove(task, listed.cursor)
+          assert.deepInclude(yield* newestPayload(task), {
+            runs: [run],
+            prompts: [{ run, attempt }],
+            deleted: { contents: 1, transcripts: [] },
+          })
+          assert.deepStrictEqual(yield* tablesHolding(owner, 'shown.bin'), [])
+        }),
+      ),
+  )
+
+  it.effect(
+    'keeps the handoff of each attempt after a shared catalogue is gone',
+    () =>
+      withStore(({ owner }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(`process:
+  start: record
+  stages:
+    record:
+      run: record
+      environment: docker-node
+      artifacts: [{ file: left.bin }, { file: right.bin }]
+    check:
+      needs: record
+      run: check
+      environment: docker-node
+      files: [left.bin]
+    review:
+      needs: check
+      agent: planner
+      prompt: Review the recording.
+      files: [right.bin]
+`)
+          const { id: task } = yield* createTask(newTask(project))
+          const blobs = memoryBlobs()
+          const digest = yield* blobs.put(
+            task,
+            Stream.succeed(Uint8Array.of(42)),
+          )
+          const left = { path: 'left.bin', size: 1, digest }
+          const right = { ...left, path: 'right.bin' }
+          const producer = yield* claimed
+          const success = {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0 },
+          } as const
+          yield* report(producer, { ...success, files: [left, right] })
+          const check = yield* claimed
+          yield* report(check, success)
+          const review = yield* claimed
+          yield* giveBack({
+            run: review.run,
+            attempt: review.attempt,
+            activeMs: 0,
+          })
+          const retry = yield* claimed
+          const db = yield* Database
+          const events = yield* thread(task)
+          const [a, b] = events
+            .filter((e) => e.type === 'artifact.added')
+            .map((e) => e.cursor)
+          assert.isDefined(a)
+          assert.isDefined(b)
+          const specs = events.filter((e) => e.type === 'run.spec').slice(1)
+          const references: string[] = []
+          for (const e of specs) {
+            const spec = e.payload as PayloadOf<'run.spec'>
+            assert.isDefined(spec.files)
+            assert.includeMembers([...(spec.events ?? [])], [a, b])
+            const text = yield* readContent(db, task, spec.files.digest)
+            assert.notStrictEqual(spec.files.digest, sha256(text))
+            const { catalogue, files } = JSON.parse(text)
+            const action = spec.kind === 'action'
+            assert.deepStrictEqual(files, [action ? left : right])
+            assert.deepStrictEqual(
+              catalogue,
+              [left, right].map(({ path, size }, i) => ({
+                path,
+                size,
+                cursor: [a, b][i],
+                stage: 'record',
+                trust: 'external',
+                available: action === (i === 0),
+              })),
+            )
+            references.push(spec.files.digest)
+            if (spec.kind === 'agent') references.push(spec.prompt.digest)
+          }
+          assert.strictEqual(new Set(references).size, 5)
+          const readers = [check.run, review.run].sort()
+          const attempts = [check, review, retry].map(({ run, attempt }) => ({
+            run,
+            attempt,
+          }))
+          yield* remove(task, a)
+          assert.deepInclude(yield* newestPayload(task), {
+            runs: readers,
+            prompts: attempts.slice(1),
+            deleted: {
+              contents: 5,
+              transcripts: [...attempts].sort((x, y) =>
+                x.run < y.run
+                  ? -1
+                  : x.run === y.run
+                    ? x.attempt - y.attempt
+                    : 1,
+              ),
+            },
+          })
+          for (const ref of references)
+            assert.strictEqual(
+              (yield* Effect.flip(readContent(db, task, ref)))._tag,
+              'NotFoundError',
+            )
+          for (const attempt of attempts)
+            assert.strictEqual(yield* transcriptOf(owner, attempt), 'unwanted')
+          assert.strictEqual(yield* transcriptOf(owner, producer), 'stored')
+          const { deleteFileStep } = yield* fileActions
+          assert.isFalse(yield* deleteFileStep(blobs.delete))
+          assert.isDefined(yield* blobs.read(task, digest))
+          yield* remove(task, b)
+          assert.deepInclude(yield* newestPayload(task), {
+            runs: readers,
+            prompts: [],
+            deleted: { contents: 0, transcripts: [] },
+          })
+          const history = withStructure(yield* thread(task))
+          assert.deepStrictEqual(
+            history
+              .filter((e) => e.type === 'run.started')
+              .map((e) => [
+                e.run,
+                e.attempt,
+                (e.payload as PayloadOf<'run.started'>).handoff,
+              ]),
+            [
+              [producer.run, 1, undefined],
+              [check.run, 1, [a]],
+              [review.run, 1, [b]],
+              [review.run, 2, [b]],
+            ],
+          )
+          assert.deepStrictEqual(yield* tablesHolding(owner, digest), [
+            'background',
+          ])
+          assert.isTrue(yield* deleteFileStep(blobs.delete))
+          assert.isUndefined(yield* blobs.read(task, digest))
+          assert.deepStrictEqual(yield* tablesHolding(owner, digest), [])
+          assert.isTrue((yield* verify(task)).fits)
+          assert.deepStrictEqual(yield* driftOfTask(owner, task), [])
+        }),
+      ),
+  )
+
   const keptFile = Effect.gen(function* () {
     const { task } = yield* createProjectAndTask
     const attempt = yield* claimed
@@ -1392,9 +1615,9 @@ describe('a removal of artifact.added with a file', () => {
         )
         yield* Deferred.await(checked)
         const writer = yield* Effect.forkChild(
-          publish(
-            task,
+          Effect.scoped(
             Effect.gen(function* () {
+              yield* publish(task, blobs.delete)
               yield* blobs.put(task, Stream.succeed(Uint8Array.of(1)))
               yield* attach('next')
             }),
@@ -2221,7 +2444,7 @@ describe('the check of a thread after removals', () => {
                   removed = true
                   yield* remove(task, target.cursor).pipe(
                     Effect.provideService(Database, app),
-                    Effect.provide(testTransactionClock),
+                    Effect.provide([testTransactionClock, Admission.layer]),
                     Effect.orDie,
                   )
                 }

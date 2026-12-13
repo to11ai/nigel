@@ -84,8 +84,11 @@ describe('a call of a runner that got no answer', () => {
             const lost = yield* Database.connect(proxy.address)
             yield* lost.query('select 1')
             yield* proxy.end
+            const request = Effect.gen(function* () {
+              yield* call(run)
+            })
             const error = yield* Effect.flip(
-              call(run).pipe(Effect.provideService(Database, lost)),
+              Effect.provideService(request, Database, lost),
             )
             assert.instanceOf(error, NoAnswerError)
           }),

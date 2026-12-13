@@ -2,10 +2,12 @@ import { DateTime, Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { type Claim, claimRun } from '../../src/runs/claim.ts'
 import { type AttemptEnd, endAttempt } from '../../src/runs/end.ts'
+import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { checkLeases } from '../../src/runs/leases.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
+import { TestDatabase } from './database.ts'
 import { byHand } from './fold.ts'
 
 /** A runner that has every provider of the fixtures. */
@@ -85,15 +87,35 @@ export const steer = (owner: Statements, message: HandWrittenSteering) =>
     yield* byHand(owner, task, 'a steering message is written by hand')
   })
 
+/** The simulated runner starts no processes. Stand in for verification of
+ * termination after lease loss, leaving cleanup outstanding. */
+export const verifyStopped = Effect.fnUntraced(function* ({
+  run,
+  attempt,
+}: {
+  run: string
+  attempt: number
+}) {
+  const { owner } = yield* TestDatabase
+  yield* owner.query(
+    `update unresolved_executions set termination_pending = false
+    where run = $1 and attempt = $2 and termination_pending and cleanup_pending`,
+    [run, attempt],
+  )
+})
+
 /**
  * Moves the test clock by `duration` in steps of the interval of the check
  * of the leases, and runs the check after each step. It stands for a
  * control loop that has been checking all along: when no check was made
  * before, it records one at the time now, so that its first check is not
- * late.
+ * late. The simulated controller verifies termination after the checks.
  */
 export const passing = (duration: Duration.Input) =>
   Effect.gen(function* () {
+    const held = (yield* outstandingExecutions).filter(
+      (execution) => execution.held,
+    )
     yield* (yield* Database).query(
       `update lease_check set checked_at = $1 where checked_at is null`,
       [DateTime.toDate(yield* DateTime.now)],
@@ -103,4 +125,5 @@ export const passing = (duration: Duration.Input) =>
       yield* TestClock.adjust(Duration.millis(step))
       yield* checkLeases()
     }
+    for (const attempt of held) yield* verifyStopped(attempt)
   })
