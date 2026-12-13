@@ -39,11 +39,11 @@ nigel does not serve the protocol of another board, and it does not keep its thr
 
 | Level | From | Who | What the engine does |
 | --- | --- | --- | --- |
-| Comment | 0.1 | Commenter | Delivers it to a running or waiting agent, during the turn when the adapter can and at the start of the next turn when it cannot. When no agent is running or waiting, the next prompt holds it. The reply says which: `run` or `thread`. |
-| Answer or skip | 0.1 | Any user in 0.1; from 0.2 the people asked, or an owner | Closes the open question. The last open question of a run gives the agent every answer in one message. |
-| Approve or reject | 0.1 | Approver | Closes an approval gate. Typed text never does. |
-| Redirect | 0.1 | Owner | Drops the result that the run kept, interrupts the current turn or ends a wait for answers, and starts a new turn with the instruction. A paused run is queued again. The run takes no new result until the instruction has reached the agent. |
-| Cancel | 0.1 | Owner | Stops the run and cancels the task. |
+| Comment | 0.1-alpha | Commenter | Delivers it to a running or waiting agent, during the turn when the adapter can and at the start of the next turn when it cannot. When no agent is running or waiting, the next prompt holds it. The reply says which: `run` or `thread`. |
+| Answer or skip | 0.1-alpha | The local user through 0.1; from 0.2 the people asked, or an owner | Closes the open question. The last open question of a run gives the agent every answer in one message. |
+| Approve or reject | 0.1-alpha | Approver | Closes an approval gate. Typed text never does. |
+| Redirect | 0.1-alpha | Owner | Drops the result that the run kept, interrupts the current turn or ends a wait for answers, and starts a new turn with the instruction. A paused run is queued again. The run takes no new result until the instruction has reached the agent. |
+| Cancel | 0.1-alpha | Owner | Stops the run and cancels the task. |
 | Stop | 0.3 | Commenter | Interrupts the run. The task then needs a decision, and the thread names who stopped it. Everyone on the task can use this brake. |
 | Take over | Later | | |
 
@@ -61,7 +61,7 @@ When several people act at once, the engine puts every action into the task's th
   - A waiting run is `running` again. Its one `redirect` message starts with the questions that people answered during this wait and their answers, in the same form as in an answers message, then gives the instruction. It names every event whose text it holds. **Why.** The session goes on and gets no separate answers message.
   - A paused run is queued again. It gets no message. The prompt of its next attempt holds the redirect.
 - **A redirect drops the result that each redirected run kept.** The same change empties the result on the run. `redirect.requested` holds `result_dropped: true` if any run kept a result and leaves it out otherwise. **Why.** The result answers the instruction that the owner just replaced. Neither a confirmation nor a lost lease can make that answer count again.
-- **A result is not taken while a redirect has not reached the agent.** Until the runner confirms the message, the engine refuses `submit_result` and `ask` (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)). A redirect never holds up a reported end (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). A message whose text a removal emptied holds nothing back, because no heartbeat hands it any more. A redirect that is not delivered when its attempt ends is marked as delivered with the end, as every message is, and the prompt of the next attempt holds it under `# Decisions and notes`.
+- **A result is not taken while a redirect has not reached the agent.** Until the runner confirms the message, the engine refuses `submit_result` and `ask` (see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)). A redirect never holds up a reported end (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). A message whose text a removal emptied holds nothing back, because no heartbeat hands it any more. A redirect that lacks confirmation when its attempt ends stays unconfirmed. Unless removed, it appears under `# Decisions and notes` in the prompt of the next attempt.
 
 **A hold on new work** (from 0.3). An owner can hold a project, and an operator can hold the deployment. While a hold stands, no run is queued or claimed. Signals are still stored and triaged, and the thread of each waiting task says that a hold is the reason. An owner lifts the hold of a project, and an operator that of the deployment: `nigel project hold <name>` and `nigel project release <name>`, and `nigel hold` and `nigel release` for the deployment.
 

@@ -1,0 +1,12 @@
+sandbox: local
+setup:
+  - git clone --single-branch --branch main --no-tags https://github.com/to11ai/nigel.git .
+start:
+  - |
+    case "$NIGEL_STAGE" in
+      triage) pnpm install --frozen-lockfile --ignore-scripts ;;
+      plan|plan_review)
+        git merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main &&
+          git checkout --detach "$BASE_COMMIT" ;;
+      *) exit 1 ;;
+    esac

@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
+  "bin": {
+    "nigel": "bin/nigel.mjs"
+  },
   "scripts": {
     "typecheck": "effect-tsgo tsc -p tsconfig.json",
     "test": "vitest run"
@@ -13,6 +16,7 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "ajv": "^8.20.0",
     "effect": "^4.1.7",
+    "embedded-postgres": "18.7.0-beta.19",
     "hono": "^4.13.23",
     "pg": "^8.23.1",
     "re2js": "2.10.0",
@@ -24,7 +28,6 @@
     "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^24.19.4",
     "@types/pg": "^8.23.1",
-    "embedded-postgres": "18.7.0-beta.19",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
