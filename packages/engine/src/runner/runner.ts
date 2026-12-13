@@ -54,6 +54,7 @@ import {
   sessionEvents,
   subAgentEvent,
   toolArguments,
+  toolCall,
 } from './step.ts'
 import { listedTools, markedTask, ToolServer } from './tools.ts'
 import { Transcripts } from './transcripts.ts'
@@ -107,7 +108,7 @@ const resumesWork = (event: HarnessEvent) =>
   event.type !== 'compaction'
 
 function turnClock(held: Held) {
-  const open = new Set<string>()
+  const open = new Map<string, string>()
   const drained = Latch.makeUnsafe(true)
   let waiting = 0
   let warnAt = Infinity
@@ -141,16 +142,13 @@ function turnClock(held: Held) {
     const now = yield* Clock.currentTimeMillis
     // A batch receipt can still hold the permit when a late event arrives.
     if (!waiting && !open.size && now >= failAt) return false
-    if (event.type === 'tool_call') {
-      if (event.status === 'started') open.add(event.id)
-      else open.delete(event.id)
-    }
     if (failAt !== Infinity || resumesWork(event)) reset(now)
     return true
   })
   const wait = Effect.gen(function* () {
     const next = waiting || open.size ? Infinity : Math.min(warnAt, failAt)
-    const delay = Math.min(batchMs, next - (yield* Clock.currentTimeMillis))
+    const deadline = Math.min(next, held.commentAt ?? Infinity)
+    const delay = Math.min(batchMs, deadline - (yield* Clock.currentTimeMillis))
     if (delay > 0) yield* Effect.sleep(delay)
   })
   const check = Effect.gen(function* () {
@@ -161,13 +159,24 @@ function turnClock(held: Held) {
     warnAt = Infinity
     return 'warn' as const
   })
-  const idle = () => {
+  const idle = (reminderAt?: number) => {
     open.clear()
     warnAt = Infinity
     failAt = Infinity
+    // An older end cannot restart the wait behind an accepted reminder.
+    if (reminderAt === undefined) delete held.commentAt
+    else sent(reminderAt)
   }
-  const working = () => failAt !== Infinity || waiting > 0
+  const active = () => failAt !== Infinity
+  const working = () => active() || waiting > 0
   return {
+    active,
+    call(id: string, event: ReturnType<typeof toolCall>) {
+      if (event.payload.status === 'started') open.set(id, event.payload.title)
+      else open.delete(id)
+    },
+    blocker: () =>
+      !waiting && open.size === 1 ? open.values().next().value : undefined,
     sent,
     idle,
     tool,
@@ -202,6 +211,8 @@ interface Held {
   released: Deferred.Deferred<void>
   wake: Queue.Queue<void>
   steering: SteeringMessage[]
+  commentAt?: number
+  offered?: (messages: readonly SteeringMessage[]) => void
   sent: number
   redirects: Set<number>
   confirmed: { id: number; way: 'next_turn' | 'during_turn' }[]
@@ -1017,6 +1028,25 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       let redirected: Deferred.Deferred<void> | undefined
+      let pendingComment: number | undefined
+      held.offered = (messages) => {
+        // The queue omits a send awaiting its receipt. A removal also drops
+        // it from the heartbeat, even if the send has not settled yet.
+        const sending =
+          pendingComment !== undefined &&
+          messages.some((m) => m.id === pendingComment)
+        if (
+          !clock.active() ||
+          asked ||
+          kept ||
+          held.steering.at(-1)?.kind === 'redirect' ||
+          (!sending && held.steering[0]?.kind !== 'comment')
+        )
+          delete held.commentAt
+        else
+          held.commentAt ??=
+            time.currentTimeMillisUnsafe() + defaults.runner.commentNoticeMs
+      }
       let redirectWait: { id: number; deadline: number } | undefined
       const redirectTimeLeft = (id: number) => {
         const now = time.currentTimeMillisUnsafe()
@@ -1200,6 +1230,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             received: Deferred.makeUnsafe<'settled' | 'redirect'>(),
           }
           const question = delivery.question
+          if (!delivery.startsTurn && last.kind === 'comment')
+            pendingComment = last.id
           const sending = send(texts.join('\n\n'))
           const confirm = (way: 'next_turn' | 'during_turn') => {
             sendingRedirect = false
@@ -1212,6 +1244,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const initial = Effect.raceFirst(
             Effect.map(sending, (way) => {
               // Record acceptance before the race interrupts its timer.
+              pendingComment = undefined
+              if (held.steering[0]?.kind !== 'comment') delete held.commentAt
               if (way === 'not_delivered') {
                 refusedComment = question === undefined
                 expected = previous
@@ -1424,8 +1458,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             typeof reminder === 'number' &&
             event.delivered < reminder
           ) {
-            clock.idle()
-            if (receivedAt !== undefined) clock.sent(receivedAt)
+            clock.idle(receivedAt)
             return true
           }
           if (!(yield* clock.activity(event))) {
@@ -1463,6 +1496,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             resume(now)
           }
           if (event.type === 'turn_end') {
+            pendingComment = undefined
             clock.idle()
             if (delivered > 0) Deferred.doneUnsafe(promptEnded, Effect.void)
             if (typeof reminder === 'number' && event.delivered >= reminder) {
@@ -1573,6 +1607,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 redirecting.await,
                 Deferred.await(closing),
               ])
+          } else if (event.type === 'tool_call') {
+            const { id, kind, title, status, subAgent } = event
+            const call = toolCall(masker, {
+              id,
+              kind,
+              title,
+              status,
+              ...(subAgent !== undefined && { sub_agent: subAgent }),
+            })
+            clock.call(id, call)
+            yield* enqueue([call])
           } else yield* enqueue(sessionEvents(masker, event))
           return true
         })
@@ -1580,6 +1625,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         Effect.gen(function* () {
           const state = yield* clock.check
           if (state === 'failed') return true
+          if (
+            held.commentAt !== undefined &&
+            time.currentTimeMillisUnsafe() >= held.commentAt
+          ) {
+            held.commentAt = Infinity
+            if (!expired && !asked && !kept && clock.active()) {
+              const title = clock.blocker()
+              const work =
+                title && title !== '…'
+                  ? ` while the agent works on “${title}”`
+                  : ''
+              MutableList.appendAll(
+                pending,
+                harnessNotice(
+                  masker,
+                  `Comment delivery is pending${work}. An owner can redirect to interrupt the current work.`,
+                ),
+              )
+            }
+          }
           if (state === 'warn') {
             MutableList.appendAll(
               pending,
@@ -2000,6 +2065,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
           one.steering.push(message)
           if (message.kind === 'redirect') break
         }
+        one.offered?.(reply.steering)
         if (one.steering.length) yield* Queue.offer(one.wake, undefined)
       }
     }
