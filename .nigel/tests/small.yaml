@@ -1,0 +1,9 @@
+task: { title: Correct the spelling of approval in the README }
+stages:
+  triage: [{ kind: change, small: true, security: false }]
+  implement: [{ exit_code: 0 }]
+expect:
+  path: [triage, implement]
+  state: needs_decision
+  stage: implement
+  reason: not_passed

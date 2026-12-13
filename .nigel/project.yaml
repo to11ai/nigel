@@ -1,0 +1,47 @@
+schema: v1
+name: nigel
+process:
+  start: triage
+  stages:
+    triage:
+      agent: triager
+      prompt: Classify the issue and assess its size and security relevance.
+      result:
+        type: object
+        additionalProperties: false
+        required: [kind, small, security]
+        properties:
+          kind: { type: string, enum: [bug, change] }
+          small: { type: boolean }
+          security: { type: boolean }
+          reproduction: { type: string, maxLength: 1000, pattern: '\S' }
+        if:
+          properties: { kind: { const: bug } }
+        then:
+          required: [reproduction]
+    planning:
+      needs: triage
+      when: "!task.results.triage.small"
+      loop:
+        max: 4
+        stages:
+          plan:
+            agent: planner
+            prompt: Plan the issue against the base checkout. Revise the full plan for any findings or rejection notes.
+            result: plan
+          plan_review:
+            needs: plan
+            agent: reviewer
+            prompt: Check the latest plan against the issue and code. Report every finding with its severity and evidence.
+            result: review
+            passes: 'result.findings.all(f, f.severity != "critical" && f.severity != "high")'
+          plan_approval:
+            needs: plan_review
+            approval: { who: approver, subject: task.results.plan }
+    implement:
+      needs: planning
+      description: Implementation is unavailable. Leave the task for a person.
+      environment: local
+      run: 'echo "Implementation unavailable"'
+      repeatable: true
+      passes: "false"

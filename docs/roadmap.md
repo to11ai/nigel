@@ -65,6 +65,8 @@ Each published ticket is then started as its own task. A task for an issue that 
 
 **An issue** is the spec for one pull request. Its task starts at `triage`, the default.
 
+The [runnable definition](../.nigel/project.yaml) covers steps 1 to 3. A bug requires reproduction evidence. The review condition reads the severity of each finding, and the approval binds the whole `plan` result, not the review. Both paths reach a placeholder at `implement` that only prints a message and always needs a decision. **Why.** Finishing after triage or approval would release dependent tasks before the change exists.
+
 1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant. It also says whether the task is small: the request shows its whole effect, as with a changed wording or a changed default. A small task goes on to `implement` without a plan.
 2. At `plan`, the agent hands in a plan: the steps with their files, the tests and the risks.
 3. At `plan_review`, the reviewing agent checks the plan against the code. A critical or high finding starts another round at `plan`. Otherwise the person approves or rejects the plan at `plan_approval`. A rejection starts another round as well. The loop `planning` has at most four rounds.

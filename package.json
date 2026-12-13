@@ -12,7 +12,7 @@
     "ready": "node scripts/ready.ts",
     "test:flake": "node scripts/flake.ts",
     "test:review": "node scripts/test-review.ts",
-    "test": "node --test scripts/*.test.ts",
+    "test": "node --test scripts/*.test.ts && node packages/engine/bin/nigel.mjs test .nigel",
     "lint": "biome check ."
   },
   "devDependencies": {
