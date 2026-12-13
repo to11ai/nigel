@@ -39,7 +39,7 @@ export type Claim = typeof Claim.Type
 export interface ClaimOptions {
   /** The limits of the prompt of an agent run. */
   readonly prompt?: PromptLimits
-  /** The producers of earlier work visible in an agent prompt. */
+  /** The producers visible in an agent's prompt and file handoff. */
   readonly reads?: ReadonlyArray<string>
 }
 

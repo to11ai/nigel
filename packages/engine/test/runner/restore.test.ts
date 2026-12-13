@@ -4,6 +4,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { inProcess } from '../../src/runner/api.ts'
+import { claimRun } from '../../src/runs/claim.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
@@ -18,7 +19,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { claim, claimed, passing, report } from '../helpers/runner.ts'
+import { claim, claimed, passing, report, runner } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const path = 'clips/audio.bin'
@@ -55,6 +56,192 @@ const retain = (process: string) =>
     return { id, blobs }
   })
 const retained = retain(recording)
+
+const hidden = 'clips/private.bin'
+const review = Effect.fnUntraced(function* (files: string) {
+  const { id, blobs } = yield* retain(
+    recording
+      .replace(
+        'run: check',
+        `run: check\n      artifacts: [{ file: ${hidden} }]`,
+      )
+      .replace('agent: planner', `agent: planner\n      ${files}`),
+  )
+  const digest = yield* blobs.put(id, Stream.succeed(Uint8Array.of(42)))
+  yield* report(yield* claimed, {
+    state: 'succeeded',
+    result: { ok: true, exit_code: 0 },
+    files: [{ path: hidden, digest, size: 1 }],
+  })
+  return { id, blobs, digest }
+})
+
+it.effect('a wildcard copies only files from selected producers', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, blobs, digest } = yield* review(
+        `files: ['clips/*.bin', '**/*.bin', { path: ${hidden}, optional: true }]`,
+      )
+      const reads: string[] = []
+      const context =
+        yield* Effect.context<Effect.Services<ReturnType<typeof claimRun>>>()
+      const { sandboxes, sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        overrides: {
+          claim: (input) =>
+            Effect.provideContext(
+              claimRun(input, { reads: ['record'] }),
+              context,
+            ),
+        },
+        blobs: {
+          ...blobs,
+          read: (task, key) => {
+            reads.push(key)
+            return blobs.read(task, key)
+          },
+        },
+      })
+      yield* untilTask(id, () => sessions.length > 0)
+      const box = sandboxes[0]
+      const env = sessions[0]?.env
+      assert.isDefined(box)
+      assert.isDefined(env?.NIGEL_FILE_CATALOGUE)
+      assert.deepStrictEqual(
+        JSON.parse(
+          new TextDecoder().decode(box.files.get(env.NIGEL_FILE_CATALOGUE)),
+        ),
+        [
+          {
+            path,
+            size: 5,
+            stage: 'record',
+            trust: 'external',
+            available: true,
+          },
+          {
+            path: 'copy',
+            size: 5,
+            stage: 'record',
+            trust: 'external',
+            available: false,
+          },
+        ],
+      )
+      assert.deepStrictEqual(box.files.get(`${env.NIGEL_FILES}/${path}`), bytes)
+      assert.isFalse(box.files.has(`${env.NIGEL_FILES}/copy`))
+      assert.isFalse(box.files.has(`${env.NIGEL_FILES}/${hidden}`))
+      assert.notInclude(reads, digest)
+      assert.lengthOf(reads, 1)
+    }),
+  ),
+)
+
+for (const selector of [hidden, 'clips/priv*', '**/private.bin']) {
+  it.effect(`a hidden match for ${selector} is an ordinary required miss`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* review(`files: ['${path}', '${selector}']`)
+        assert.isUndefined(yield* claimRun(runner, { reads: ['record'] }))
+        const thread = yield* eventsOf(id)
+        assert.lengthOf(
+          thread.filter((e) => e.type === 'run.started'),
+          2,
+        )
+        assert.deepStrictEqual(thread.at(-1)?.payload, {
+          reason: 'file_fault',
+          stage: 'review',
+          files: [{ fault: 'missing', paths: [selector] }],
+        })
+      }),
+    ),
+  )
+}
+
+for (const { files, reads, visible, selected } of [
+  { files: '', reads: [], visible: [], selected: [] },
+  { files: 'files: []', reads: ['check'], visible: [hidden], selected: [] },
+  {
+    files: `files: [${hidden}]`,
+    reads: ['check'],
+    visible: [hidden],
+    selected: [hidden],
+  },
+]) {
+  it.effect(`reads [${reads}] with ${files || 'files omitted'}`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        yield* review(files)
+        const attempt = yield* claimRun(runner, { reads })
+        assert.isDefined(attempt)
+        assert.deepStrictEqual(
+          attempt.spec.catalogue.map((f) => f.path),
+          visible,
+        )
+        assert.deepStrictEqual(
+          attempt.spec.files.map((f) => f.path),
+          selected,
+        )
+      }),
+    ),
+  )
+}
+
+it.effect('a replacement attempt takes a fresh snapshot of visible files', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, digest } = yield* review('')
+      const options = { reads: ['record'] }
+      const first = yield* claimRun(runner, options)
+      assert.isDefined(first)
+      const audio = first.spec.files[0]
+      assert.isDefined(audio)
+      const copy = first.spec.catalogue.find((f) => f.path === 'copy')
+      assert.isDefined(copy)
+      yield* withTask(id, ({ append }) =>
+        Effect.gen(function* () {
+          yield* append({
+            type: 'artifact.added',
+            actor: engine,
+            trust: 'external',
+            payload: { ...audio, stage: 'record', path: 'late' },
+          })
+          yield* append({
+            type: 'artifact.added',
+            actor: engine,
+            trust: 'external',
+            payload: {
+              stage: 'check',
+              path: 'copy',
+              digest,
+              size: 1,
+              replaces: copy.cursor,
+            },
+          })
+        }),
+      )
+      yield* passing('1 minute')
+      const next = yield* claimRun(runner, options)
+      assert.isDefined(next)
+      assert.strictEqual(next.run, first.run)
+      assert.strictEqual(next.attempt, first.attempt + 1)
+      assert.deepStrictEqual(
+        first.spec.files.map((f) => f.path),
+        [path, 'copy'],
+      )
+      assert.deepStrictEqual(
+        next.spec.files.map((f) => f.path),
+        [path, 'late'],
+      )
+      assert.deepStrictEqual(
+        next.spec.catalogue.map((f) => f.path),
+        [path, 'late'],
+      )
+      assert(next.spec.kind === 'agent')
+      assert.include(next.spec.prompt, '2 visible, 2 selected')
+      assert.notInclude(next.spec.prompt, hidden)
+    }),
+  ),
+)
 
 it.effect(
   'start, action and agent see the catalogue without reading an unselected original',
