@@ -2,10 +2,11 @@
 
 ## Milestones
 
-nigel is built with nigel. The first release is the smallest engine that can take work on its own repository from an idea to a merged pull request. Everything after it is built as nigel tasks.
+nigel is built with nigel. The alpha starts with an existing issue. The full local release also starts with an idea and proves the engine works outside software development.
 
 | Milestone | Who it is for, or what it proves | What it adds |
 | --- | --- | --- |
+| **0.1-alpha** | Maintainers on one trusted machine | [One issue through a human merge](#01-alpha-one-real-issue), with independent reviews, local restart and a verified outcome |
 | **0.1 nigel builds nigel** | One person on one machine, at the command line | Definitions, tasks and threads, the enforced process as a graph of stages with loops and gates, agent stages that declare what they read, runs with leases, the local sandbox, Claude Code through version 2 of ACP, the agent tools, questions in rounds, comments that reach an agent during a turn, redirect, approvals bound to a digest of what was approved, a harness that takes no settings from the person or from the workspace, runs that a stopping runner gives back, actions that are not run twice unless that is safe, tasks that wait for other tasks, skills from the definition folder, results of action stages checked against a schema, names in expressions checked before a task runs, ids that are unique everywhere, events with a class, a version and a published schema, a record of what each run was given, hashes that show a later change to a thread, three trust levels for text, output that is safe to store, results of actions handed in through a file, limits on results and expressions, a database password that `nigel up` creates, a token for the API of `nigel up` and a data folder that only the user can enter, a salt in the hash of each payload, the head of a thread that a person can keep, patterns that run in linear time, tests of a definition that run without a model, a pause before a run that could not run is tried again, a limit on silence inside a turn, a first task that finishes on the fakes with no file edited, a closed list of reasons for a stopped turn that keeps a provider that cannot answer apart from a failure |
 | **0.2 The boundary** | An agent that misbehaves cannot approve where a person was asked, cannot reach a long-lived credential and cannot send data where it likes | The Docker sandbox with safe defaults, a runner in a process of its own and on other machines, a credential for each runner, secrets that are stored encrypted, a relay that holds the model credential and enforces budgets, credentials kept out of the sandbox by a proxy, outbound traffic denied by default, the GitHub App, sources that the runner fetches, publishing by the engine, tools of a connector that write for an agent, users, roles and tokens, [user tools over MCP](design/implementation.md#api-and-cli) for assistants acting as clients, first locally and then remotely, approvals by role, a gate that an agent answers, permission requests to people, permission requests bound to the exact call for a harness that runs split, Codex as the second harness, the conformance kits for harnesses and sandboxes, token budgets, budgets in money from a price table, usage events that count only once, a check inside an agent stage that keeps writing, testing and fixing in one session, the decision on the split placement, secrets that the proxy adds and no command holds, a runner credential that is bound to projects, the operator of a deployment, tokens that end and can be withdrawn, principals that are no person, groups and a second approver at a gate, sign-in through OpenID Connect, the record of the deployment, signed checkpoints and threads that are verified without being asked, a disk limit for a container, a sweep for sandboxes that no run owns, a `publish` that is an intention of its own, health routes, an `apply` that shows what widens the reach of a run, the conformance kit for the Access part of a connector, the engine tools that create and read other tasks within a limit, a stage that goes without `ask`, a limit for the text of a prompt that a definition can set, the decision how Codex is driven |
 | **0.3 Teams** | A team in Slack and GitHub | The board interface with its conformance kit, the Slack and GitHub connectors, connectors that receive by webhook or by polling without an inbound port, signals and triage, deliveries deduplicated on their signed content, tasks that start on a schedule, several people who watch and steer one task together in its Slack thread (comment, answer, approve, stop, redirect), questions put to several people, typed replies that count as answers, a one-click request for access, buttons bound to one approval request, writes that are safe to repeat, a link to the thread in the first message of a task, the skill registry, task inputs declared with a schema and filled from a signal or the command line, a gate that asks a person for a typed answer, with choices that can come from a result, a read-only web page for one thread, limits per project, keys that a task owns, gates that are bound to one object, the status of a stage at the code host, one rule for text that no person wrote on every board, links between accounts with stated conditions, a hold on new work, the list of what waits on a person, questions with choices and a timeout, a private form for a secret, stages that call a tool of a connector, outside events that stop a task, the retention of signal payloads, the conformance kit for the Receive part of a connector |
@@ -21,16 +22,31 @@ nigel is built with nigel. The first release is the smallest engine that can tak
 
 The first version is complete with 0.3. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release. The repository holds no plans: a plan belongs to its issue.
 
+## 0.1-alpha: one real issue
+
+A maintainer can set up one trusted machine by hand. Start with `nigel up`, validate and apply the definition, then create and follow an issue task through the authenticated local API and CLI. The person can answer, steer, cancel, inspect the exact files at a gate, approve or reject, report the merge and verify the thread. Test the [request and file limits](design/implementation.md#api-and-cli) separately. Use [one pinned Claude Code configuration](design/plug-ins.md#plug-in-interfaces). Through 0.1 nigel enables neither native helpers nor external MCP servers.
+
+Run the [shared issue fixture](design/implementation.md#testing) with fakes, then repeat the issue path with real accounts. Require all of the following:
+
+- Ask a question, receive the answer and submit a result. Show reported use separately from missing use, including after a lost attempt.
+- Fail a check, fix it and give Standards and Requirements reviewers independent inputs. Refuse stale approval. If the base changes, stop for renewed review.
+- Run the [Fence check](#01-nigel-builds-nigel) with the agents' account before releasing the alpha. Only a person merges. Verify the revision that landed, the outcome and the thread against the retained head.
+- Restart across a committed intention and a lost acknowledgement. Reconcile the pull request by its stable identity. If an earlier execution could still act, required inputs are missing or the write is uncertain, hold conflicting work for a person.
+
+This proves the workflow on a trusted host. It offers no isolation from hostile code.
+
 ## 0.1: nigel builds nigel
+
+Repeat the alpha checks from a clean installation with `init` and `doctor`. Complete the feature path, recovery after a base change, local administration, delivery diagnostics, definition tests, replay and crash checks at every commit point. Qualify single-agent tool policies against the pinned installation.
 
 The definition is the folder `.nigel/` of this repository. From its first runnable version it holds [cases](design/definitions.md#tests-of-a-definition) under `tests/`, and `pnpm check` runs `nigel test .nigel` on every commit. Everything runs on one machine and is driven from the command line. `nigel up` starts the control plane, a runner and a database with one command, and `nigel apply .nigel` applies the definition.
 
 **Two examples exercise task files in 0.1.** Both use the same fixed [file limits](design/implementation.md#default-numbers), independently of the limits on messages and results.
 
 - `video-converter` takes a recording supplied with the task and runs FFmpeg in a single action. It needs no agent, model or external service.
-- `content-factory` takes a brief and script through clip and voice generation, assembly, technical checks, creative review and approval. The local variant makes a playable video without a vendor login. The opt-in variant replaces the generation actions with Higgsfield and ElevenLabs scripts. Both use FFmpeg and FFprobe in the example environment. A reviewer gets a preview and the catalogue without copying the originals. A revision can reuse the sources and needs a fresh approval. After the source expires and the workspace is gone, a person downloads the exact approved files.
+- `content-factory` takes a brief and script through clip and voice generation, assembly, technical checks, creative review and approval. It makes a playable video with FFmpeg and FFprobe without a vendor login. A reviewer gets a preview and the catalogue without copying the originals. After a rejection the revised cut needs fresh approval. After the source expires and the workspace is gone, the downloaded bytes must match the approved versions.
 
-Release 0.1 only after the [large-file integration test](design/implementation.md#testing) passes on a machine with room for the real transfer.
+Keep the existing file limits through 0.1. Streaming, backpressure, removal and approval of exact versions apply even to small files.
 
 The stages below are files in `.nigel/`. The engine's code names none of them, and another product declares other stages.
 
@@ -48,6 +64,14 @@ The stages below are files in `.nigel/`. The engine's code names none of them, a
 Each published ticket is then started as its own task. A task for an issue that depends on others is created with `--needs` and starts when they are finished. In 0.1 a person creates these tasks. The factory does not start a dependent change on the branch of an open pull request or keep a stack up to date. Contributors can still [stack pull requests locally](../AGENTS.md#commits-and-pull-requests). From 0.3 a label on the issue starts its task.
 
 **An issue** is the spec for one pull request. Its task starts at `triage`, the default.
+
+The [runnable definition](../.nigel/project.yaml) covers steps 1 to 6. A bug requires reproduction evidence. The review condition reads the severity of each finding, and the approval binds the whole `plan` result, not the review. A placeholder at `standards_review` always needs a decision. **Why.** Finishing after measurement would release dependent tasks before review or merge.
+
+Each run except the placeholder gets a fresh clone of public `main`. Triage installs the locked dependencies without install scripts and reports the base commit. Later runs refuse a base outside the history of `main`. Planning and plan review check out that base. The builder starts its branch there or resumes the pushed task branch. The definition links the repository's `implement` and `tdd` skills so that applying it snapshots both.
+
+Only the builder's harness gets `FACTORY_PUSH_TOKEN`. The [builder](../.nigel/agents/builder.md) allows exact commands and edits under listed paths. It denies unmatched requests of every kind. A task that needs a wider edit stops for a decision. Each command drops the model key and only the push keeps the push token. Git uses the credential helper only for this repository. These rules limit ordinary tool calls. The local sandbox cannot isolate hostile code from the harness or its secrets. Use a dedicated factory account with writes restricted to task branches and no merge or bypass rights.
+
+Both actions check out the recorded base, fetch the task branch and require its tip to equal the submitted head. Neither gets the push credential. The [integration check](design/implementation.md#testing) keeps its JSON report, including the proposed tree, and prints the regression tail for the next prompt. Only a regression with that evidence starts another round. There is no allowance for existing failures. The [measurement](design/implementation.md#measuring-a-pushed-change-01) must name the same base and head and at least one changed file. Its whole result is the subject of `no_plan`.
 
 1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant. It also says whether the task is small: the request shows its whole effect, as with a changed wording or a changed default. A small task goes on to `implement` without a plan.
 2. At `plan`, the agent hands in a plan: the steps with their files, the tests and the risks.
@@ -136,6 +160,12 @@ The following checks must also pass:
 - **Slow pattern.** A result schema holds a pattern that takes very long on a common engine, and an agent hands in a text that sets it off. The evaluation ends within its time, and another task moves on meanwhile.
 
 0.1 leaves these out on purpose: connectors and signals, users and roles (one local user holds every role), the stop level, typed replies that count as answers, the Docker sandbox, a second harness, token budgets, kept sandboxes, the skill registry, and the engine tools that create and read other tasks.
+
+## 0.2: the boundary
+
+Qualify harnesses across configurations. Enable native delegation only with evidence of attribution, permission limits, cancellation and usage. External MCP servers and asynchronous operations require recovery for outside effects. Project-specific reconciliation of GitHub writes in earlier releases grants no general authority to repeat a write.
+
+This milestone also adds detailed steering measurements, structured action progress, resumable downloads and opt-in Higgsfield and ElevenLabs examples. Raise the file limits only when the [large-file integration test](design/implementation.md#testing) passes on a machine with room for the real transfer.
 
 ## The first version: acceptance test
 

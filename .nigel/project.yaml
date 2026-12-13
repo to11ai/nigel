@@ -1,0 +1,132 @@
+schema: v1
+name: nigel
+process:
+  start: triage
+  stages:
+    triage:
+      agent: triager
+      prompt: Classify the issue and assess its size and security relevance.
+      result:
+        type: object
+        additionalProperties: false
+        required: [kind, small, security, base]
+        properties:
+          base: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
+          kind: { type: string, enum: [bug, change] }
+          small: { type: boolean }
+          security: { type: boolean }
+          reproduction: { type: string, maxLength: 1000, pattern: '\S' }
+        if:
+          properties: { kind: { const: bug } }
+        then:
+          required: [reproduction]
+    planning:
+      needs: triage
+      when: "!task.results.triage.small"
+      loop:
+        max: 4
+        stages:
+          plan:
+            agent: planner
+            with: { BASE_COMMIT: task.results.triage.base }
+            prompt: Plan the issue against the base checkout. Revise the full plan for any findings or rejection notes.
+            result: plan
+          plan_review:
+            needs: plan
+            agent: reviewer
+            with: { BASE_COMMIT: task.results.triage.base }
+            prompt: Check the latest plan against the issue and code. Report every finding with its severity and evidence.
+            result: review
+            passes: 'result.findings.all(f, f.severity != "critical" && f.severity != "high")'
+          plan_approval:
+            needs: plan_review
+            approval: { who: approver, subject: task.results.plan }
+    build:
+      needs: planning
+      loop:
+        max: 4
+        stages:
+          implement:
+            agent: builder
+            with: { BASE_COMMIT: task.results.triage.base }
+            prompt: Implement the issue and any approved plan. Fix regressions using the latest check report and failed output.
+            result:
+              type: object
+              additionalProperties: false
+              oneOf: [{ required: [head] }, { required: [reason] }]
+              properties:
+                head: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
+                reason: { type: string, maxLength: 1000, pattern: '\S' }
+            stops: has(result.reason)
+          check:
+            needs: implement
+            environment: local
+            with:
+              BASE_COMMIT: task.results.triage.base
+              HEAD_COMMIT: task.results.implement.?head.orValue("")
+            run: |
+              node scripts/check-integration.ts "$BASE_COMMIT" "$HEAD_COMMIT" --json > "$NIGEL_RESULT_FILE" || {
+                status=$?
+                node -e 'const report = JSON.parse(require("node:fs").readFileSync(process.env.NIGEL_RESULT_FILE, "utf8"));
+                  if (report.classification === "regression") console.log(report.reports.head.tail)' || exit 2
+                exit "$status"
+              }
+            repeatable: true
+            result:
+              type: object
+              required: [classification, base, head, tree]
+              properties:
+                classification: { type: string }
+                base: { type: string }
+                head: { type: string }
+                tree: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
+                reports: { type: object }
+            stops: >-
+              !has(result.classification) || !has(result.base) || !has(result.head) ||
+              result.base != task.results.triage.base || result.head != task.results.implement.?head.orValue("") ||
+              !(result.ok && result.classification == "passed" ||
+                result.exit_code == 1 && result.classification == "regression" &&
+                result.?reports.head.tail.orValue("") != "")
+          measure:
+            needs: check
+            environment: local
+            with:
+              BASE_COMMIT: task.results.check.base
+              HEAD_COMMIT: task.results.check.head
+            run: node scripts/measure.ts "$BASE_COMMIT" "$HEAD_COMMIT" > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required:
+                [
+                  base,
+                  head,
+                  mergeBase,
+                  files,
+                  additions,
+                  deletions,
+                  small,
+                  security,
+                ]
+              properties:
+                base: { type: string }
+                head: { type: string }
+                mergeBase: { type: string }
+                files: { type: array, minItems: 1 }
+                additions: { type: integer, minimum: 0 }
+                deletions: { type: integer, minimum: 0 }
+                small: { type: boolean }
+                security: { type: boolean }
+            stops: "!result.ok || result.base != task.results.check.base || result.head != task.results.check.head"
+          no_plan:
+            needs: measure
+            when: "!task.results.measure.small && !(has(task.results.plan_approval) && task.results.plan_approval.approved)"
+            approval: { who: approver, subject: task.results.measure }
+            stops: result.rejected
+    standards_review:
+      needs: build
+      description: Independent review is unavailable. Leave the task for a person.
+      environment: stop
+      run: 'echo "Independent review unavailable"'
+      repeatable: true
+      passes: "false"

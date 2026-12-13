@@ -12,6 +12,9 @@
       "!packages/engine/schemas/events/*.v*.json"
     ]
   },
+  "linter": {
+    "rules": { "suspicious": { "noFocusedTests": "error" } }
+  },
   "formatter": {
     "indentStyle": "space"
   },
