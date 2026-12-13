@@ -76,7 +76,7 @@ function proposal(t: TestContext) {
       [resolve('scripts/check-integration.ts'), base, head, ...args],
       { cwd, env, encoding: 'utf8' },
     )
-  return { cwd, git, revision, commit, check }
+  return { cwd, env, git, revision, commit, check }
 }
 
 test('check the pinned head in a clean checkout and keep its evidence', (t) => {
@@ -149,7 +149,7 @@ test('a regression keeps the failed output and the same failure on base still bl
 })
 
 test('a failure only in combination differs from a Git conflict', (t) => {
-  const { revision, git, commit, check } = proposal(t)
+  const { cwd, env, revision, git, commit, check } = proposal(t)
   const base = commit('flag', 'enabled')
   git('checkout', '-q', '--detach', revision)
   const head = commit(
@@ -164,9 +164,19 @@ test('a failure only in combination differs from a Git conflict', (t) => {
   assert.equal(row.reports.base.status, 'passed')
   assert.equal(row.reports.head.status, 'passed')
   assert.match(row.reports.integration.tail, /TS2322/)
+  // Git may require an explicit path to every bare repository.
+  env.HOME = cwd
+  writeFileSync(
+    join(cwd, '.gitconfig'),
+    '[safe]\n  bareRepository = explicit\n',
+  )
   const conflict = check(base, commit('flag', 'disabled'), '--json')
   assert.equal(conflict.status, 1)
-  assert.equal(JSON.parse(conflict.stdout).classification, 'conflict')
+  assert.equal(
+    JSON.parse(conflict.stdout).classification,
+    'conflict',
+    conflict.stdout,
+  )
   assert.equal(JSON.parse(conflict.stdout).tree, null)
   assert.match(JSON.parse(conflict.stdout).detail, /flag/)
 })

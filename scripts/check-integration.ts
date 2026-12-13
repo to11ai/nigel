@@ -201,7 +201,7 @@ async function verify(base: string, head: string) {
     if (commit.status !== 0 || commit.stdout.trim() !== id)
       return 'inconclusive'
   }
-  git('init', '--quiet', '--bare', format)
+  git('init', '--quiet', format)
   git('fetch', '--quiet', '--no-tags', resolve('.'), base, head)
   const common = spawnSync('git', ['merge-base', base, head], {
     cwd: root,
