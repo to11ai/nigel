@@ -1,0 +1,13 @@
+type: object
+additionalProperties: false
+required: [steps, files, tests, risks]
+properties:
+  steps: { $ref: "#/$defs/list" }
+  files: { $ref: "#/$defs/list" }
+  tests: { $ref: "#/$defs/list" }
+  risks: { $ref: "#/$defs/list" }
+$defs:
+  list:
+    type: array
+    minItems: 1
+    items: { type: string, maxLength: 1000, pattern: '\S' }

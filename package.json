@@ -11,9 +11,10 @@
     "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test",
     "handoffs": "node scripts/handoffs.ts",
     "ready": "node scripts/ready.ts",
+    "eligibility": "node scripts/eligibility.ts",
     "test:flake": "node scripts/flake.ts",
     "test:review": "node scripts/test-review.ts",
-    "test": "node --test scripts/*.test.ts",
+    "test": "node --test scripts/*.test.ts && node packages/engine/bin/nigel.mjs test .nigel",
     "lint": "biome check ."
   },
   "devDependencies": {
