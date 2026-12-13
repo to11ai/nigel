@@ -238,11 +238,12 @@ function fakeFiles(
     const name = yield* destination(path)
     files.set(name, { size: data.length, chunks: [new Uint8Array(data)] })
   })
-  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes) =>
+  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes, beforeRead) =>
     Stream.unwrap(
       Effect.gen(function* () {
         yield* checkTransfer(path, maxBytes)
         const file = yield* openFile(path, maxBytes)
+        if (beforeRead) yield* beforeRead(file.size)
         function* parts() {
           for (const data of file.chunks) {
             for (let i = 0; i < data.length; i += defaults.fileChunkBytes)

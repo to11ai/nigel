@@ -8,6 +8,7 @@ import {
   Latch,
   MutableList,
   Option,
+  Predicate,
   Pull,
   Queue,
   Result,
@@ -35,6 +36,7 @@ import { RunnerApi } from './api.ts'
 import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
+import { publication } from './publication.ts'
 import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
@@ -153,6 +155,7 @@ function turnClock(held: Held) {
 }
 
 interface Held {
+  task: string
   run: string
   attempt: number
   stop: Deferred.Deferred<void>
@@ -336,6 +339,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       ),
     )
     if (!sandbox) return { state: 'giveBack' } as const
+    const { callTool, declared } = yield* publication(
+      held.task,
+      sandbox,
+      values.values(),
+    )
     let asked: number | undefined
     const changed = yield* Queue.sliding<void>(1)
     const resume = (now: number) => {
@@ -518,7 +526,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
         const reply = yield* Effect.raceFirst(
-          api.callTool(input),
+          callTool(input),
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
         if (input.tool === 'submit_result') submission = undefined
@@ -555,6 +563,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 ok: false,
                 fault: 'arguments',
                 message: safe.failure.message,
+              } as const
+            if (
+              tool === 'add_artifact' &&
+              Predicate.hasProperty(args, 'path') &&
+              Predicate.hasProperty(safe.success.arguments, 'path') &&
+              args.path !== safe.success.arguments.path
+            )
+              return {
+                ok: false,
+                fault: 'arguments',
+                message:
+                  'The workspace path must not contain a secret or invalid text.',
               } as const
             const input = {
               run,
@@ -1328,6 +1348,39 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if (resultNotice !== undefined) yield* notice(resultNotice)
+    const paths = claim.declaredFiles
+    const success = kept
+      ? { state: 'succeeded' as const }
+      : 'state' in result && result.state === 'succeeded'
+        ? result
+        : undefined
+    if (paths && success) {
+      // Stop the writer before reading its files. The attempt owns the
+      // publication permit through the report, beyond sandbox cleanup.
+      yield* Scope.close(sessionScope, Exit.void)
+      const remaining =
+        claim.timeLimitMs - beat(held, yield* Clock.currentTimeMillis).activeMs
+      const transfer = Scope.provide(attemptScope)(declared(paths))
+      const report =
+        remaining <= 0
+          ? undefined
+          : yield* Effect.raceFirst(
+              stop,
+              transfer.pipe(
+                Effect.timeoutOrElse({
+                  duration: remaining,
+                  orElse: () => Effect.undefined,
+                }),
+              ),
+            )
+      if (!report) {
+        // Giving back a completed action would run its command again.
+        if (Deferred.isDoneUnsafe(held.stop)) return success
+        return failed(claim.kind === 'action' ? 'timeout' : 'budget_time')
+      }
+      for (const message of report.notices) yield* notice(message)
+      return { ...success, files: report.files }
+    }
     if ('_tag' in result) {
       if (
         result._tag === 'SandboxFileError' ||
@@ -1381,7 +1434,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     )
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
-  if (kept) return { state: 'succeeded' } as const
+  if (kept)
+    return outcome.state === 'succeeded'
+      ? outcome
+      : ({ state: 'succeeded' } as const)
   if (expired === 'stop' && forced) return failed('interrupt_timeout')
   if (expired === 'stop' || outcome.state === 'giveBack')
     return 'giveBack' as const
@@ -1512,6 +1568,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
     const { run, attempt, spec } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
+      task: claimed.task,
       run,
       attempt,
       stop: stopping,

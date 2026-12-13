@@ -1392,9 +1392,9 @@ describe('a removal of artifact.added with a file', () => {
         )
         yield* Deferred.await(checked)
         const writer = yield* Effect.forkChild(
-          publish(
-            task,
+          Effect.scoped(
             Effect.gen(function* () {
+              yield* publish(task, blobs.delete)
               yield* blobs.put(task, Stream.succeed(Uint8Array.of(1)))
               yield* attach('next')
             }),
