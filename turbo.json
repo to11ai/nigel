@@ -22,6 +22,8 @@
         ".pnpmfile.cjs",
         ".pnpmfile.mjs",
         "packages/engine/package.json",
+        "packages/engine/test/guards/source.ts",
+        "packages/engine/test/helpers/affected-reporter.ts",
         "packages/engine/test/helpers/flake-reporter.ts"
       ]
     },
