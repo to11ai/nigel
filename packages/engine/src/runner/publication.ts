@@ -1,12 +1,17 @@
-import { Context, Effect, Predicate, Result, Stream } from 'effect'
+import { Context, Effect, Result, Schema, Stream } from 'effect'
 import { pathFault } from '../definition/file-path.ts'
 import type { fileActions } from '../engine/background.ts'
+import { artifactArguments } from '../engine/tools.ts'
 import type { ToolCall } from '../runs/tool-call.ts'
 import type { Sandbox } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { Blobs } from './blobs.ts'
 import { maskerOf } from './step.ts'
+
+const readArguments = Schema.decodeUnknownResult(artifactArguments, {
+  onExcessProperty: 'error',
+})
 
 export const FileActions = Context.Service<Effect.Success<typeof fileActions>>(
   '@nigel/engine/runner/FileActions',
@@ -63,17 +68,15 @@ export const publication = Effect.fnUntraced(function* (
     })
   })
   const callTool = Effect.fnUntraced(function* (input: ToolCall) {
-    const args = input.arguments
-    if (
-      input.tool !== 'add_artifact' ||
-      !Predicate.hasProperty(args, 'path') ||
-      typeof args.path !== 'string' ||
-      'url' in args ||
-      pathFault(args.path)
-    )
+    if (input.tool !== 'add_artifact') return yield* api.callTool(input)
+    // Let the engine report malformed arguments before a file error can hide them.
+    const args = readArguments(input.arguments)
+    if (Result.isFailure(args)) return yield* api.callTool(input)
+    const { path, url } = args.success
+    if (path === undefined || url !== undefined || pathFault(path))
       return yield* api.callTool(input)
     const store = yield* publish
-    const file = yield* Effect.result(store(args.path))
+    const file = yield* Effect.result(store(path))
     if (Result.isFailure(file))
       return {
         ok: false,
