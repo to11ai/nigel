@@ -1,0 +1,42 @@
+# Review verdict (0.1)
+
+Local contributors and the software factory run `node scripts/review-verdict.ts < evidence.json` from the trusted base. The command prints one JSON result and writes the same result to `NIGEL_RESULT_FILE` when the [action runner](tasks-and-process.md#the-process) sets it. Exit 0 means the command delivered a verdict. Only `verdict: pass` clears review. **Why.** A failed action inside `build` starts another round, even when a person must decide.
+
+## The caller selects the reviews
+
+The input has two objects, `current` and `reports`. The caller supplies `current` independently of the reviewers:
+
+- `entry` and `round` are the positive build entry and round numbers. `head` and `base` are full lowercase commit ids (40 or 64 hexadecimal digits). `approval` identifies the immutable set of approved requirements, including the original criteria and constraints even when there is no plan.
+- `requirements` lists the distinct ids of those requirements and cannot be empty. Optional `deferrals` lists authorized exceptions, each with a requirement `id`, `authority` and `owner`, at most once per requirement.
+- `securityRequired` is a boolean. `reports` always needs `standards_review` and `requirements_review`. It needs `security` only when this flag is true. Otherwise the command never reads that report, since a skipped stage can retain an earlier result.
+
+## Version 1 reports
+
+Each report has `version: 1`, `source` equal to its stage name, `status: complete`, the same `entry`, `round`, `head`, `base` and `approval` as `current`, and a `findings` array. Each finding has an `id` unique within its source, `evidence` explaining the failure, `severity` (`critical`, `high`, `medium` or `low`) and `route` (`correct`, `replan` or `ask`). Two sources can use the same id for distinct findings. Votes, recommendations and supplied counts have no effect.
+
+The `requirements_review` report also has a `coverage` array with exactly one entry per approved `id`. Its `status` determines the evidence:
+
+- `met` gives `evidence` of the behaviour.
+- `unmet` names a `finding` by id in this report. It must be critical or high.
+- `deferred` gives the same `authority` and `owner` as the approved exception.
+- `unverified` leaves the review incomplete.
+
+All text fields must be nonblank and contain no zero character. Missing, stale, malformed, incomplete or unavailable required evidence yields `ask` with a `reason` instead of partial counts.
+
+## Only blockers choose the next step
+
+With complete evidence the result gives `counts` for all four severities and a `verdict`. Only critical and high findings block. Among blockers, `ask` takes precedence over `replan`. Both require a person. Only when every blocker calls for `correct` can the builder try again within the approved approach. Without blockers the verdict is `pass`. Medium and low findings still need answers, without forcing a build.
+
+## Each finding keeps its own answer
+
+Run `node scripts/review-answers.ts < evidence.json` from the same trusted base. It uses the same reports, `current` and output channels as the verdict. The caller supplies `answerHead`, the full commit id the builder answers on. It can equal `current.head` when no code changes. A new head still needs checks and fresh reviews. `status: complete` accounts for answers only. It cannot clear a blocker or lift a person's objection.
+
+The builder's `answers` file has `version: 1`, the original `entry`, `round`, `head`, `base` and `approval`, the matching `answerHead` and an `items` array. Keep each round's files. Each item names a `source` and `id` from the reports. Keep that pair across rounds and repeat it once per finding even when several answers cite the same correction. The report owns the severity and original evidence. The item's `disposition` determines what else it needs:
+
+- `fixed` gives the `correction` and `verification`. The command checks that both are present. The reviewer checks the fix.
+- `follow_up` gives a `reference` for a medium or low finding. The caller supplies `followUps` independently from allowed, recorded follow-ups for this review, each with `source`, `id` and `reference`.
+- `not_applicable` gives `evidence`. The result is `status: review` with the distinct `sources` that must judge disputes. The caller supplies `replies` from the originating reviewers separately. Each names `source`, `id`, the five original build fields, `answerHead`, the exact disputed `evidence` and a `decision` of `accepted` or `unresolved`. An unresolved dispute needs a person (`status: ask`).
+
+The two caller lists default to empty and allow one record per pair each. Missing, duplicate, extra or mismatched answers, unmatched replies and invalid input give `status: ask` without partial evidence.
+
+For [each preparation stage](../roadmap.md#01-nigel-builds-nigel), run the same command separately with one argument: `standards_review`, `requirements_review` or `security` when required. The version 1 output names that source, the original build and `answerHead`. It pairs each of that source's `findings` in report order with its `answer`. It includes no other reports, counts, routing summary or extra fields.

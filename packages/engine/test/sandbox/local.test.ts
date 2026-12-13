@@ -3,6 +3,7 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -372,6 +373,24 @@ it.live('removes a folder a command left unreadable', () =>
     )
     assert.isFalse(existsSync(join(root, 'locked')))
   }),
+)
+
+it.live(
+  'a catalogue write refuses a hard link without changing the other file',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* localSandboxProvider({ root: yield* temporary })
+      const box = yield* provider.create({ id: 'catalogue' })
+      const original = join(box.workspace, 'notes')
+      const catalogue = join(box.temp, 'file-catalogue.json')
+      writeFileSync(original, 'keep')
+      linkSync(original, catalogue)
+      const error = yield* Effect.flip(
+        box.writeFile(catalogue, Buffer.from('[]')),
+      )
+      assert.strictEqual(readFileSync(original, 'utf8'), 'keep')
+      assert.strictEqual(error.reason, 'not_a_file')
+    }),
 )
 
 it.live('rechecks a parent created between lookup and mkdir', () =>

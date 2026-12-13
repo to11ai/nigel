@@ -1,0 +1,97 @@
+# CI and cache measurements
+
+Keep the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything is to report independent failures together.
+
+## The check took 168 of 186 seconds
+
+On 12 December 2026, [main at 2dd674b](https://github.com/to11ai/nigel/actions/runs/49031276043) ran the same four tasks as the local trials. Node 24.22.3 downloaded all 73 packages. Turbo missed four times. The eight root tests and 3,051 engine tests in 135 files passed. Vitest took 165.50 s inside `pnpm check`. Even a free install would leave 180 s before any cache transfer.
+
+Seconds from the Actions jobs API (`gh api repos/to11ai/nigel/actions/runs/RUN/jobs`). Queue runs from job creation to start, setup from start to the check step, including install. Job includes cleanup, excludes queue. Workflow creation to completion adds scheduling overhead. The other pushes show variation only: all include [the fixture change](https://github.com/to11ai/nigel/pull/510), but their suites differ. The [older baseline](reference-checkout.md) predates template copies and the pure project.
+
+| Main push | Queue | Setup | Install within setup | Check | Job |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [2dd674b](https://github.com/to11ai/nigel/actions/runs/49031276043) | 3 | 12 | 6 | 168 | 182 |
+| [9e51f9e](https://github.com/to11ai/nigel/actions/runs/49020025424) | 3 | 13 | 6 | 169 | 186 |
+| [0b3a83e](https://github.com/to11ai/nigel/actions/runs/49018322818) | 2 | 16 | 8 | 190 | 209 |
+| [549a985](https://github.com/to11ai/nigel/actions/runs/49016517288) | 3 | 26 | 9 | 177 | 205 |
+| [f441308](https://github.com/to11ai/nigel/actions/runs/48993860245) | 3 | 17 | 9 | 176 | 196 |
+| [1a31425](https://github.com/to11ai/nigel/actions/runs/48992912228) | 4 | 28 | 6 | 105 | 137 |
+
+Three hosted jobs at the measured revision's rates would spend 36 setup seconds instead of 12. With three slots and equal queues, work starts after 3 s. With one slot, later jobs also wait for preceding jobs to finish. Each job still needs cleanup. An aggregate job would have its own wait. These are scenarios, not observations of extra runners. No experimental workflow ran.
+
+## Both same-machine splits failed
+
+I used one Linux x86-64 orb (Debian 13.8, four vCPUs, 7.8 GiB RAM, Node 26.13.1, pnpm 11.29.0) at `2dd674b301e4de6e272723034dacdbbb7919019e`. Install once with `pnpm install --frozen-lockfile`, unset both `NIGEL_TEST_DATABASE_*` variables and leave worker counts at their defaults. Use `/usr/bin/time -f '%e %U %S %x'` per command through exit. Seconds below exclude installation and queues. Work sums command wall times; CPU sums user and system time. The longest parallel command approximates elapsed time.
+
+| Trial in run order | Longest | Work | CPU | Result |
+| --- | ---: | ---: | ---: | --- |
+| `pnpm check`, empty `TURBO_CACHE_DIR` | 142.77 | 142.77 | 388.89 | All passed |
+| Immediate repeat | 0.85 | 0.85 | 0.94 | Four hits |
+| Three concurrent commands | 133.76 | 192.21 | 411.69 | Pure and database failed |
+| `pnpm check --force` | 139.57 | 139.57 | 392.58 | All passed |
+| Immediate ordinary repeat | 0.82 | 0.82 | 0.92 | Four hits |
+| Three concurrent commands | 129.54 | 185.92 | 402.53 | Pure failed |
+
+Start these together and retain **every** exit code. Static checks took 11.37/10.94 s, pure 47.08/45.44 s, database 133.76/129.54 s. The [two projects](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/packages/engine/vitest.config.ts) accounted for 1,945 + 1,106 tests in 75 + 60 files. Only the database project started PostgreSQL.
+
+```sh
+pnpm exec turbo run lint typecheck '//#test' --force
+pnpm --filter @nigel/engine test --project pure
+pnpm --filter @nigel/engine test --project database
+```
+
+`ways-in.test.ts:77` hit its 5 s timeout twice. The first database run saw no output events where `runner.test.ts:1557` expected three. The second pure run also took 10,017 ms against the 10,000 ms limit in `scale.test.ts:54`. The later database pass does not clear the first failure. These trials show a risk under contention, not its cause. Other short probes shared the orb during the first baseline. Two pairs cannot estimate a failure rate or tail latency.
+
+In a second clone at the same revision, each command passed alone: 6.00 s static, 30.82 s pure and 115.53 s database. On three identical idle machines that suggests 115.53 s elapsed for 152.35 s of work before setup. At 12 s setup per machine the split would consume 188.35 runner seconds versus 151.57 for the forced check plus one setup, before cleanup. This combines local timings with a hosted setup assumption to price duplication, not to predict hosted speed. The commands alone do not satisfy [the required `pnpm check`](design/implementation.md#testing). Any split would need one verdict rejecting missing, cancelled or failed parts.
+
+## One job can report independent faults
+
+In `scripts/ready.test.ts`, insert `export const feedbackProbe:number = 'probe'` after the imports and change the first expected `blocked` to `ready`. Time the static command alone with a foreground line reader on combined stdout and stderr, starting immediately before launch. Record the first file-specific format diagnostic, failing test name and TS2322, not task startup. One trial each, seconds:
+
+| Execution | Format | Assertion | Type | Exit |
+| --- | ---: | ---: | ---: | --- |
+| Turbo default | 2.61 | Missing | Missing | 1 at 3.35 |
+| Same with `--continue` | 2.37 | 4.32 | 5.94 | 1 at 6.09 |
+| Concurrent `pnpm lint`, `pnpm test`, `pnpm --filter @nigel/engine typecheck` | 1.48 | 3.71 | 5.45 | All 1 by 5.57 |
+
+This measures delivery to the command reader, not hosted notification or human response. [Turbo's continuation modes](https://github.com/vercel/turborepo/blob/c5ec6b7daecd18283bd3a931ff297f4dafcf3b71/apps/docs/content/docs/reference/run.mdx#L161-L175) matter: plain `--continue` also runs failed tasks' dependents. These tasks have no such edges. Continuing a full check could keep the database suite busy long after a decisive failure. The static trial excludes that cost.
+
+## Keeping PostgreSQL alive cost about three seconds more
+
+Run `pnpm --filter @nigel/engine test test/store/database.test.ts -t '^(?!.*the test server)'`. Start one disposable server with [startServer](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/packages/engine/test/setup/database.ts#L35-L116), await each child asynchronously and stop the server in `finally`. Set `NIGEL_TEST_DATABASE_URL` to its address only for the two middle runs. The same 23 tests passed each time:
+
+| Embedded | Kept | Kept | Embedded |
+| ---: | ---: | ---: | ---: |
+| 8.17 s | 11.16 s | 11.29 s | 8.24 s |
+
+The kept server even got its 0.66 s startup free. It migrates each database, cannot serve concurrent runs that reset the same role, and omits embedded-only checks. The filter excludes those checks on both sides. An earlier synchronous driver stalled on the second kept run and was stopped after 76 s (other trials 8.18, 11.02 and 7.91 s). That driver blocked the parent event loop. The stall's cause is unknown. This sample covers one file only.
+
+## Local results do not establish equivalence across machines
+
+The first local frozen install downloaded 73 packages (pnpm reported 9.6 s). The second clone's `pnpm install --offline --frozen-lockfile` reused all 73 (847 ms reported by pnpm). This changes network mode and excludes cache transfer. It measures local provisioning, not a hosted saving.
+
+The [task inputs](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/turbo.json) gave the **same four keys** locally and in the hosted log despite Node 26 versus 24. For example the engine test key was `173b1897940460ba` in both. Matching keys cannot certify the runtime, installed native binaries or server state. A replay prints old test counts and durations. Read `Cached:` before attributing a result to this run.
+
+In a disposable clone, compare `pnpm check --dry=json` task hashes with clean inputs, change one input at a time and restore it. Run the named file with `pnpm --filter @nigel/engine test` regardless of the prediction.
+
+| Change | Engine test key | Fresh observation |
+| --- | --- | --- |
+| Reverse `byCodeUnit` in `src/store/canonical.ts`, read through `src/store/hash.ts` | `910e9b2517ec7ec1` | `test/store/hash.test.ts` failed the event hash, five tests passed |
+| Drop `--frozen-lockfile` from the workflow text without executing it | `752ca0b6401de2e4` | `test/guards/workflow.test.ts` named line 23, one failed and 95 passed |
+
+Both edits invalidated lint and retained the root test hit. Only the first invalidated typechecking. These two caught faults do not prove complete inputs. Even an unrelated edit inside the engine package can invalidate the entire suite.
+
+For a writer boundary control, use only disposable directories. Copy the clean root test cache entry to another clone's `TURBO_CACHE_DIR` and run `pnpm exec turbo run '//#test'`. The reader accepted that other writer's result (`93168313d50a84ad`, one hit). An empty separate directory executed all eight tests. `--force` executed them even with the hit available. In another copy, removing `.turbo/turbo-test.log` and truncating the archive to eight bytes produced a miss and eight passes. Removing the log matters: [Turbo can skip the archive](https://github.com/vercel/turborepo/blob/c5ec6b7daecd18283bd3a931ff297f4dafcf3b71/crates/turborepo-cache/src/fs.rs#L136-L179). Recovery from damage establishes no writer identity.
+
+Treat untrusted jobs as separate writers with no access to trusted storage. Separate paths under one account only simulate separation. [Optional remote signature verification](https://github.com/vercel/turborepo/blob/c5ec6b7daecd18283bd3a931ff297f4dafcf3b71/crates/turborepo-cache/src/http.rs#L758-L834) cannot fix incomplete keys or distinguish writers sharing signing authority. No remote service or credentials were used for these probes. On doubt discard the entry and execute fresh; a failed or incomplete execution stays blocking.
+
+## What transfers from larger projects
+
+- [Effect's check run](https://github.com/effect-ts/effect-smol/actions/runs/29354395132) passed lint, types and four test jobs. Its [matrix](https://github.com/effect-ts/effect-smol/blob/3a1128c7684e04d34d9f541f77adaac38a513056/.github/workflows/check.yml#L111-L149) crosses two shards with Node and Deno, keeps siblings running and pulls service images in each. [Setup](https://github.com/effect-ts/effect-smol/blob/3a1128c7684e04d34d9f541f77adaac38a513056/.github/actions/setup/action.yaml#L14-L33) caches pnpm and still installs. nigel has one CI runtime and no equivalent image pull to hide.
+- [n8n's mainline run](https://github.com/n8n-io/n8n/actions/runs/48921459610) passed two CLI unit and three CLI integration shards. [The caller](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/.github/workflows/ci-master.yml#L40-L50) also pays for [PR-specific cache warming](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/.github/workflows/test-unit-reusable.yml#L269-L286). Its [database matrix generator](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/.github/scripts/db-test-matrix.mjs#L151-L190) assigns unsharded checks once. The [database workflow](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/.github/workflows/test-db-reusable.yml#L41-L76) forces tests on unknown or changed orchestration inputs. nigel already hashes workflow files and has only one engine test task to reuse.
+
+## Decision for [#417](https://github.com/to11ai/nigel/issues/417)
+
+Keep the current job. The existing [agent rules](../AGENTS.md#tests), typed Vitest configuration and [Turbo JSON dry run](https://github.com/vercel/turborepo/blob/c5ec6b7daecd18283bd3a931ff297f4dafcf3b71/apps/docs/content/docs/reference/run.mdx#L202-L212) work locally. The peers demonstrate adoption, not comparable savings. Workflow matrices add host-specific setup and aggregation that TypeScript cannot check. A kept service adds lifecycle and isolation work. A dependency cache still needs frozen installation. Shared results add key maintenance, writer isolation, integrity checks and fresh comparisons. None of these commands needs model tokens. Extra diagnosis, review tokens and billing are unknown.
+
+When independent failures cause repeated pushes, maintainers can use local `pnpm check --continue` for diagnosis. Drop the flag if waiting for the remaining tasks costs more than a second diagnosis saves. Keep the ordinary check. Revisit splitting only with repeated isolated hosted measurements that preserve coverage and reduce time through a correct result after queues, setup and retries. Revisit dependency reuse if installation dominates. Remote reuse needs separate approval and evidence that untrusted writes, changed runtimes and failed restores cannot produce a false pass. [Integration strategies](integration-strategies.md) cover repetition across revisions.

@@ -181,6 +181,7 @@ for (const folder of ['custom', undefined]) {
               ]),
             ),
             {
+              [String(sessions[0]?.env.NIGEL_FILE_CATALOGUE)]: '[]',
               [`${root}/review/SKILL.md`]: 'Read the notes.',
               [`${root}/review/docs/notes.md`]: 'Résumé\n',
               [`${root}/lint/SKILL.md`]: 'Check style.',
@@ -231,7 +232,10 @@ it.effect('the active budget bounds a stalled skill write', () =>
           create: (spec) =>
             Effect.map(fake.create(spec), (sandbox) => ({
               ...sandbox,
-              writeFile: () => Effect.never,
+              writeFile: (path, bytes) =>
+                path.endsWith('/SKILL.md')
+                  ? Effect.never
+                  : sandbox.writeFile(path, bytes),
             })),
         }),
       })
@@ -264,7 +268,9 @@ it.effect('rejects an invalid relative skill path before writing it', () =>
       )
       assert.strictEqual(task.runs[run]?.state, 'queued')
       assert.isEmpty(sessions)
-      assert.strictEqual(sandboxes[0]?.files.size, 0)
+      assert.deepStrictEqual(Array.from(sandboxes[0]?.files.keys() ?? []), [
+        `/fake/${run}-1/temp/file-catalogue.json`,
+      ])
       const events = (yield* eventsOf(id)).filter(
         (e) => e.type === 'setup.output' || e.type === 'harness.notice',
       )
@@ -306,7 +312,10 @@ for (const error of [
               create: (spec) =>
                 Effect.map(fake.create(spec), (sandbox) => ({
                   ...sandbox,
-                  writeFile: () => Effect.fail(error),
+                  writeFile: (path, bytes) =>
+                    path.endsWith('/SKILL.md')
+                      ? Effect.fail(error)
+                      : sandbox.writeFile(path, bytes),
                 })),
             }),
           })
@@ -369,6 +378,90 @@ The result must match this JSON Schema:
             },
           },
         ],
+      )
+    }),
+  ),
+)
+
+const helper = {
+  type: 'sub_agent',
+  status: 'started',
+  execution: 1,
+  parent: null,
+  name: 'check auth-value',
+  model: 'model setup-value',
+} as const
+
+it.effect(
+  'only the parent ends the turn after overlapping and nested helpers',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(plan)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
+        const { sessions } = yield* runWithFakes(
+          [
+            helper,
+            { ...helper, execution: 2 },
+            helper,
+            {
+              type: 'sub_agent',
+              status: 'started',
+              execution: 3,
+              parent: 2,
+              name: 'nested',
+            },
+            { type: 'sub_agent', execution: 3, status: 'cancelled' },
+            { type: 'sub_agent', execution: 1, status: 'failed' },
+            { type: 'sub_agent', execution: 1, status: 'failed' },
+            { type: 'sub_agent', execution: 2, status: 'finished' },
+            submit,
+          ],
+          { harness: { subAgents: true } },
+        )
+        const task = yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(Object.keys(task.runs), [run])
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        const events = yield* readThread(yield* Database, id)
+        const children = events.filter((e) => e.type.startsWith('sub_agent.'))
+        const fields = { parent: null, name: 'check ***', model: 'model ***' }
+        assert.deepStrictEqual(
+          children.map((e) => [e.type, e.payload]),
+          [
+            ['sub_agent.started', { execution: 1, ...fields }],
+            ['sub_agent.started', { execution: 2, ...fields }],
+            ['sub_agent.started', { execution: 3, parent: 2, name: 'nested' }],
+            ['sub_agent.cancelled', { execution: 3, duration_ms: 0 }],
+            ['sub_agent.failed', { execution: 1, duration_ms: 0 }],
+            ['sub_agent.finished', { execution: 2, duration_ms: 0 }],
+          ],
+        )
+        for (const event of children)
+          assert.deepInclude(event, { run, attempt: 1, class: 'process' })
+      }),
+    ),
+)
+
+it.effect('off prevents a qualified harness from launching a helper', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const files = yield* fixtureFiles
+      const { project } = yield* applyFiles({
+        ...withProcess(files, plan),
+        'agents/planner.md': (files['agents/planner.md'] ?? '').replace(
+          '---',
+          '---\ncapabilities: { delegation: off }',
+        ),
+      })
+      const { id } = yield* createTask(newTask(project))
+      const { sessions } = yield* runWithFakes([helper, submit], {
+        harness: { subAgents: true },
+      })
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.strictEqual(sessions[0]?.delegation, false)
+      assert.isFalse(
+        (yield* eventsOf(id)).some((e) => e.type === 'sub_agent.started'),
       )
     }),
   ),
@@ -904,13 +997,22 @@ start: [fetch, checkout]`,
           sandboxes[0]?.commands,
           ['prepare', 'install', 'fetch', 'checkout'].map((command, i) => ({
             command: ['/bin/sh', '-c', command],
-            env: i < 2 ? { ...base, INSTALL: 'setup-value' } : base,
+            env:
+              i < 2
+                ? { ...base, INSTALL: 'setup-value' }
+                : {
+                    ...base,
+                    NIGEL_FILES: `${root}/workspace/.nigel-files-0`,
+                    NIGEL_FILE_CATALOGUE: `${root}/temp/file-catalogue.json`,
+                  },
             cwd: `${root}/workspace`,
             input: [],
           })),
         )
         assert.deepStrictEqual(sessions[0]?.env, {
           ...base,
+          NIGEL_FILES: `${root}/workspace/.nigel-files-0`,
+          NIGEL_FILE_CATALOGUE: `${root}/temp/file-catalogue.json`,
           ACCESS: 'agent-value',
           AUTH: 'auth-value',
         })
@@ -1656,17 +1758,27 @@ it.effect(
               ],
               { places: 2 },
             )
-            yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
-            assert.strictEqual(
-              (yield* foldTask(db, c.id)).runs[c.run]?.state,
-              'queued',
+            // Each claim takes one place. Let it start before the next tick.
+            yield* untilTask(
+              a.id,
+              () => !!fakes.sessions[0]?.messages.length,
+              'hold',
             )
-            yield* untilTask(a.id, (t) => t.state === 'finished')
-            const shared = fakes.beats.filter(
-              (beat) => beat.attempts.length === 2,
+            yield* TestClock.adjust(1000)
+            yield* fakes.beats.at(-1)?.settled ?? Effect.void
+            yield* untilTask(
+              b.id,
+              () => !!fakes.sessions[1]?.messages.length,
+              'hold',
             )
-            const [first, second] = shared
+            yield* TestClock.adjust(1000)
+            const first = fakes.beats.at(-1)
             assert.isDefined(first)
+            yield* first.settled
+            yield* TestClock.adjust(999)
+            assert.strictEqual(fakes.beats.at(-1), first)
+            yield* TestClock.adjust(1)
+            const second = fakes.beats.at(-1)
             assert.isDefined(second)
             assert.strictEqual(second.at - first.at, 1000)
             assert.deepStrictEqual(
@@ -1683,6 +1795,12 @@ it.effect(
                 activeMs: x.activeMs + 1000,
               })),
             )
+            yield* untilTask(b.id, (t) => t.runs[b.run]?.result != null)
+            assert.strictEqual(
+              (yield* foldTask(db, c.id)).runs[c.run]?.state,
+              'queued',
+            )
+            yield* untilTask(a.id, (t) => t.state === 'finished')
             yield* untilTask(c.id, (t) => t.runs[c.run]?.result != null)
             yield* untilTask(b.id, (t) => t.state === 'finished')
             return fakes
