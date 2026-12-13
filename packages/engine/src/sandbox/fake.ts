@@ -11,6 +11,8 @@ import {
   Sink,
   Stream,
 } from 'effect'
+import { defaults } from '../store/defaults.ts'
+import { checkTransfer, transfer } from './task-files.ts'
 import {
   type ProcessEnd,
   type Sandbox,
@@ -33,8 +35,17 @@ export type CommandAnswer = {
   readonly stderr?: Output
   readonly takes?: Duration.Input
 } & (
-  | { readonly result?: Schema.Json; readonly link?: never }
-  | { readonly link: string; readonly result?: never }
+  | {
+      readonly result?: Schema.Json
+      readonly link?: never
+      readonly file?: never
+    }
+  | { readonly link: string; readonly result?: never; readonly file?: never }
+  | {
+      readonly file: Uint8Array | 'missing' | 'directory'
+      readonly result?: never
+      readonly link?: never
+    }
 )
 
 const encoder = new TextEncoder()
@@ -71,6 +82,8 @@ function fileError(reason: SandboxFileError['reason'], path: string) {
   const detail = {
     outside: 'Path outside the sandbox',
     not_found: 'File not found',
+    already_exists: 'Handoff destination already exists',
+    short_read: 'File ended early',
     not_a_file: 'Not a regular file or a parent is not a folder',
     too_large: 'File exceeds the byte limit',
   }
@@ -81,13 +94,58 @@ function fileError(reason: SandboxFileError['reason'], path: string) {
   })
 }
 
-function fakeFiles(entry: {
-  id: string
-  ended: boolean
-  files: Map<string, Uint8Array>
-  links: Map<string, string>
-}) {
-  const { files, links } = entry
+interface FakeFile {
+  size: number
+  chunks: Uint8Array[]
+}
+
+function contents(file: FakeFile) {
+  const data = new Uint8Array(file.size)
+  let offset = 0
+  for (const chunk of file.chunks) {
+    data.set(chunk, offset)
+    offset += chunk.length
+  }
+  return data
+}
+
+// Inspecting the record should join only the chunks of the files requested.
+function recordedFiles(
+  storage: Map<string, FakeFile>,
+): RecordedSandbox['files'] {
+  function* entries(): MapIterator<[string, Uint8Array]> {
+    for (const [name, file] of storage) yield [name, contents(file)]
+  }
+  return {
+    get size() {
+      return storage.size
+    },
+    has: (name) => storage.has(name),
+    get(name) {
+      const file = storage.get(name)
+      return file && contents(file)
+    },
+    keys: () => storage.keys(),
+    *values(): MapIterator<Uint8Array> {
+      for (const file of storage.values()) yield contents(file)
+    },
+    entries,
+    [Symbol.iterator]: entries,
+    forEach(callback, thisArg) {
+      for (const [name, data] of this) callback.call(thisArg, data, name, this)
+    },
+  }
+}
+
+function fakeFiles(
+  entry: {
+    id: string
+    ended: boolean
+    links: Map<string, string>
+  },
+  files: Map<string, FakeFile>,
+) {
+  const { links } = entry
   const root = `/fake/${entry.id}`
   const paths = {
     workspace: `${root}/workspace`,
@@ -98,8 +156,7 @@ function fakeFiles(entry: {
   const roots = Object.values(paths)
   const folders = new Set(roots)
 
-  // Why walk before simplifying: a link followed by `..` still names a link.
-  const locate = Effect.fnUntraced(function* (path: string) {
+  const active = Effect.gen(function* () {
     if (entry.ended) {
       return yield* new SandboxError({
         reason: 'ended',
@@ -107,6 +164,11 @@ function fakeFiles(entry: {
         cause: undefined,
       })
     }
+  })
+
+  // Why walk before simplifying: a link followed by `..` still names a link.
+  const locate = Effect.fnUntraced(function* (path: string) {
+    yield* active
     const absolute = path.startsWith('/') ? path : `${paths.workspace}/${path}`
     const base = roots.find(
       (dir) => absolute === dir || absolute.startsWith(`${dir}/`),
@@ -153,16 +215,18 @@ function fakeFiles(entry: {
     }
     return location
   })
-  const readFile = Effect.fnUntraced(function* (
+  const openFile = Effect.fnUntraced(function* (
     path: string,
     maxBytes: number,
   ) {
     const { name } = yield* regular(path)
     const data = files.get(name)
     if (!data) return yield* fileError('not_found', path)
-    if (data.byteLength > maxBytes) return yield* fileError('too_large', path)
-    return data.slice()
+    if (data.size > maxBytes) return yield* fileError('too_large', path)
+    return data
   })
+  const readFile: Sandbox['readFile'] = (path, maxBytes) =>
+    Effect.map(openFile(path, maxBytes), contents)
   const destination = Effect.fnUntraced(function* (path: string) {
     const { name, parents } = yield* regular(path)
     for (const folder of parents) folders.add(folder)
@@ -173,8 +237,59 @@ function fakeFiles(entry: {
     data: Uint8Array,
   ) {
     const name = yield* destination(path)
-    files.set(name, new Uint8Array(data))
+    files.set(name, { size: data.length, chunks: [new Uint8Array(data)] })
   })
+  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes, beforeRead) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        yield* checkTransfer(path, maxBytes)
+        const file = yield* openFile(path, maxBytes)
+        if (beforeRead) yield* beforeRead(file.size)
+        function* parts() {
+          for (const data of file.chunks) {
+            for (let i = 0; i < data.length; i += defaults.fileChunkBytes)
+              yield data.slice(i, i + defaults.fileChunkBytes)
+          }
+        }
+        return Stream.fromIterable(parts(), { chunkSize: 1 }).pipe(
+          Stream.tap(() => active),
+          Stream.concat(Stream.fromEffectDrain(active)),
+        )
+      }),
+    )
+  const writer =
+    (folder: string): Sandbox['writeTaskFile'] =>
+    (relative, source, expectedBytes) =>
+      Effect.gen(function* () {
+        yield* checkTransfer(relative, expectedBytes)
+        const path = folder + relative
+        yield* regular(path)
+        const chunks: Uint8Array[] = []
+        let current = new Uint8Array(0)
+        yield* transfer(path, source, expectedBytes, (part, offset) =>
+          Effect.gen(function* () {
+            yield* active
+            const size = defaults.fileChunkBytes
+            let start = 0
+            while (start < part.length) {
+              const index = (offset + start) % size
+              if (!index) {
+                current = new Uint8Array(
+                  Math.min(size, expectedBytes - offset - start),
+                )
+                chunks.push(current)
+              }
+              const end = Math.min(start + size - index, part.length)
+              current.set(part.subarray(start, end), index)
+              start = end
+            }
+          }),
+        )
+        const name = yield* destination(path)
+        if (folder && files.has(name))
+          return yield* fileError('already_exists', relative)
+        files.set(name, { size: expectedBytes, chunks })
+      })
   const writeResult = Effect.fnUntraced(function* (
     path: string,
     answer: CommandAnswer,
@@ -185,6 +300,12 @@ function fakeFiles(entry: {
       links.set(name, answer.link)
     } else if (answer.result !== undefined) {
       yield* writeFile(path, encoder.encode(JSON.stringify(answer.result)))
+    } else if (answer.file instanceof Uint8Array) {
+      yield* writeFile(path, answer.file)
+    } else if (answer.file !== undefined) {
+      const name = yield* destination(path)
+      files.delete(name)
+      if (answer.file === 'directory') folders.add(name)
     }
   })
   const directory = Effect.fnUntraced(function* (path: string) {
@@ -200,7 +321,27 @@ function fakeFiles(entry: {
     return name
   })
   return {
-    publicFiles: { ...paths, exists, readFile, writeFile },
+    publicFiles: {
+      ...paths,
+      exists,
+      readFile,
+      writeFile,
+      readTaskFile,
+      writeTaskFile: writer(''),
+      prepareTaskFiles: Effect.gen(function* () {
+        yield* active
+        let index = 0
+        let path: string
+        do path = `${paths.workspace}/.nigel-files-${index++}`
+        while (yield* exists(path))
+        folders.add(path)
+        return {
+          path,
+          availableBytes: Infinity,
+          writeTaskFile: writer(`${path}/`),
+        }
+      }),
+    },
     directory,
     writeResult,
   }
@@ -220,10 +361,17 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
     image,
   }) {
     const ended = yield* Deferred.make<void>()
-    const files = new Map<string, Uint8Array>()
+    const storage = new Map<string, FakeFile>()
     const links = new Map<string, string>()
     const commands: Array<RecordedSandbox['commands'][number]> = []
-    const entry = { id, image, files, links, commands, ended: false }
+    const entry = {
+      id,
+      image,
+      links,
+      commands,
+      ended: false,
+      files: recordedFiles(storage),
+    }
     yield* Effect.acquireRelease(
       Effect.gen(function* () {
         if (!/^[a-zA-Z0-9_-]+$/.test(id) || active.has(id)) {
@@ -248,7 +396,7 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
     const scope = yield* Effect.scope
     const commandsScope = options.cleanup ? yield* Scope.fork(scope) : scope
     if (options.cleanup) yield* Scope.addFinalizer(scope, options.cleanup)
-    const { publicFiles, directory, writeResult } = fakeFiles(entry)
+    const { publicFiles, directory, writeResult } = fakeFiles(entry, storage)
     const spawn: Sandbox['spawn'] = Effect.fnUntraced(function* (
       command,
       { env, cwd },

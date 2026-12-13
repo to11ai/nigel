@@ -8,7 +8,7 @@ import { faultOf } from '../engine/background.ts'
 import { needDecision } from '../engine/decision.ts'
 import { engine } from '../engine/enter.ts'
 import type { PromptLimits } from '../engine/prompt.ts'
-import { buildSpec, recordSpec } from '../engine/spec.ts'
+import { type BuiltSpec, buildSpec, recordSpec } from '../engine/spec.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { noUsage } from '../store/event-types.ts'
@@ -35,10 +35,12 @@ const Claim = Schema.Struct({
 /** What a runner claims with. */
 export type Claim = typeof Claim.Type
 
-/** What a claim takes in the place of a default number. A test sets it. */
+/** Internal settings for claim tests, never part of a runner's request. */
 export interface ClaimOptions {
   /** The limits of the prompt of an agent run. */
   readonly prompt?: PromptLimits
+  /** The producers of earlier work visible in an agent prompt. */
+  readonly reads?: ReadonlyArray<string>
 }
 
 /** What the runner gets for the attempt that its claim started. */
@@ -155,9 +157,10 @@ export const claimRun = runnerInput(
               claim.harnesses,
               subAgents,
               options.prompt,
+              options.reads,
             ).pipe(
               Effect.flatMap(
-                Effect.fnUntraced(function* (spec) {
+                Effect.fnUntraced(function* (spec: BuiltSpec | undefined) {
                   if (spec === undefined) return undefined
                   const record = yield* recordSpec(
                     context,
@@ -177,7 +180,18 @@ export const claimRun = runnerInput(
                       actor: engine,
                     })
                   }
-                  yield* needDecision(context, refused.reason, refused.stage)
+                  yield* needDecision(
+                    context,
+                    refused.reason,
+                    refused.stage,
+                    refused.missing === undefined
+                      ? {}
+                      : {
+                          files: [
+                            { fault: 'missing', paths: [refused.missing] },
+                          ],
+                        },
+                  )
                   return undefined
                 }),
               ),
@@ -200,7 +214,19 @@ export const claimRun = runnerInput(
             )
             yield* append({
               type: 'run.started',
-              payload: { runner: claim.runner },
+              payload: {
+                runner: claim.runner,
+                ...(built.spec.catalogue.length === 0
+                  ? {}
+                  : {
+                      handoff: built.spec.catalogue.flatMap(
+                        ({ available, cursor }) => (available ? [cursor] : []),
+                      ),
+                    }),
+                ...(built.omittedFiles?.length
+                  ? { omittedFiles: built.omittedFiles }
+                  : {}),
+              },
               actor: { kind: 'runner', id: claim.runner },
               run: run.id,
               attempt,

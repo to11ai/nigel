@@ -38,6 +38,27 @@ async function validated(
 
 const shapeCodes = /^(needs_cycle|needs_other_start|parallel_stages)$/u
 
+test('one stage accepts 200 file selectors and refuses the next, including optional ones', async () => {
+  const check = async (count: number) =>
+    (
+      await validated(
+        'planning',
+        stage(
+          'planning',
+          `      files: [${"{ path: '**/*.wav', optional: true }, ".repeat(count)}]\n`,
+        ),
+      )
+    ).problems.filter(({ level }) => level === 'error')
+  expect(await check(200)).toEqual([])
+  expect(await check(201)).toMatchObject([
+    {
+      level: 'error',
+      path: '/process/stages/planning/files',
+      message: expect.stringContaining('200'),
+    },
+  ])
+})
+
 describe('a process at the limit of its stages', () => {
   test('each whole-map read gives one fault even with many hidden producers', async () => {
     const stages = Array.from(
@@ -53,6 +74,21 @@ ${i ? `      needs: s${i - 1}\n` : ''}`,
     const { problems, took } = await validated('s0', stages)
     expect(
       problems.filter(({ code }) => code === 'undeclared_read'),
+    ).toHaveLength(limit)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('checks each selector once across a chain of stages', async () => {
+    const stages = Array.from({ length: limit }, (_, i) =>
+      stage(
+        `s${i}`,
+        `${i ? `      needs: s${i - 1}\n` : ''}      files: [${"'**/a*/**/*.wav', ".repeat(40)}'a**']\n`,
+      ),
+    ).join('')
+    const { problems, took, bytes } = await validated('s0', stages)
+    expect(bytes).toBeLessThan(fileBytes)
+    expect(
+      problems.filter(({ code }) => code === 'file_selector'),
     ).toHaveLength(limit)
     expect(took).toBeLessThan(bound)
   }, 60_000)

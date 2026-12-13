@@ -1,0 +1,350 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
+import { type TestContext, test } from 'node:test'
+
+function checkout(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), 'check-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  writeFileSync(
+    join(cwd, 'pnpm-workspace.yaml'),
+    'packages: [packages/*]\nshellEmulator: true\n',
+  )
+  writeFileSync(
+    join(cwd, 'pnpm-lock.yaml'),
+    "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+  )
+  const { packageManager, scripts } = JSON.parse(
+    readFileSync('package.json', 'utf8'),
+  )
+  writeFileSync(
+    join(cwd, 'package.json'),
+    JSON.stringify({
+      name: 'api',
+      packageManager,
+      scripts: { check: scripts.check, lint: 'node lint.js' },
+    }),
+  )
+  writeFileSync(
+    join(cwd, 'turbo.json'),
+    JSON.stringify({ tasks: { '//#lint': {}, test: {}, '//#typecheck': {} } }),
+  )
+  writeFileSync(join(cwd, '.gitignore'), 'node_modules/\n.turbo/\n')
+  writeFileSync(join(cwd, 'lint.js'), `console.log('full evidence')`)
+  // Why: a hook can point Git at the caller's worktree and index despite cwd.
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key]
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  git('add', '.')
+  git(
+    '-c',
+    'user.name=alice',
+    '-c',
+    'user.email=alice@example.org',
+    'commit',
+    '--no-gpg-sign',
+    '-qm',
+    'fixture',
+  )
+  env.PATH = `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [resolve('scripts/check-report.ts'), ...args], {
+      cwd,
+      encoding: 'utf8',
+      env,
+    })
+  return { cwd, env, run, revision: git('rev-parse', 'HEAD') }
+}
+
+test('a passing check gives both readers the same revision, verdict and local evidence', (t) => {
+  const { cwd, env, run, revision } = checkout(t)
+  env.GIT_DIR = join(cwd, 'absent', '.git')
+  env.GIT_WORK_TREE = join(cwd, 'absent')
+  env.GIT_INDEX_FILE = join(cwd, 'absent', 'index')
+  const result = run('--json')
+  assert.equal(result.status, 0, result.stderr + result.stdout)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.status, 'passed')
+  assert.equal(row.revision, revision)
+  assert.equal(row.reproducer, 'pnpm check')
+  assert.ok(row.durationMs >= 0)
+  assert.match(readFileSync(join(cwd, row.evidence), 'utf8'), /full evidence/)
+  const human = run()
+  assert.equal(human.status, 0, human.stdout)
+  for (const field of [
+    revision,
+    'passed',
+    row.rule,
+    'pnpm check',
+    '.turbo/',
+    'ms',
+  ])
+    assert.ok(human.stdout.includes(field), human.stdout)
+  assert.doesNotMatch(human.stdout, /full evidence/)
+})
+
+test('a failing check points to one diagnostic and retains the rest', (t) => {
+  const { cwd, run, revision } = checkout(t)
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `console.error('command not found: example')
+console.error('src/api.ts:8:2 lint/style/noVar ━━━')
+console.error('  × Use let instead.')
+console.error('more evidence')
+process.exitCode = 1`,
+  )
+  const result = run('--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(
+    row.status,
+    'failed',
+    result.stdout + readFileSync(join(cwd, row.evidence), 'utf8'),
+  )
+  assert.equal(row.revision, `${revision}-dirty`)
+  assert.equal(row.rule, 'lint/style/noVar')
+  assert.equal(row.location, 'src/api.ts:8:2')
+  assert.match(row.observed, /Use let instead/)
+  assert.match(result.stderr, /lint: .*Use let instead/)
+  assert.match(readFileSync(join(cwd, row.evidence), 'utf8'), /more evidence/)
+  const human = run()
+  assert.equal(human.status, 1)
+  for (const field of [
+    row.status,
+    row.rule,
+    row.location,
+    row.observed,
+    row.reproducer,
+  ])
+    assert.ok(human.stdout.includes(field), human.stdout)
+  assert.doesNotMatch(human.stdout, /more evidence/)
+})
+
+test('only an explicitly optional empty selection is not applicable', (t) => {
+  const { run } = checkout(t)
+  const filter = '--filter=absent*'
+  for (const optional of [false, true]) {
+    const result = run('--json', filter, ...(optional ? ['--optional'] : []))
+    const row = JSON.parse(result.stdout)
+    assert.equal(
+      row.status,
+      optional ? 'not_applicable' : 'incomplete',
+      result.stdout,
+    )
+    assert.equal(result.status, 1)
+    assert.equal(
+      row.reproducer,
+      `node scripts/check-report.ts "${filter}"${optional ? ' --optional' : ''}`,
+    )
+    assert.match(row.observed, /no tasks/i)
+  }
+})
+
+test('an unavailable command takes precedence over a rule failure in either order', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  for (const missing of ['lint', 'typecheck']) {
+    manifest.scripts.lint = 'exit 1'
+    manifest.scripts.typecheck = 'exit 1'
+    manifest.scripts[missing] = 'acme-missing-command || exit 1'
+    writeFileSync(path, JSON.stringify(manifest))
+    const result = run('--json')
+    assert.equal(result.status, 1)
+    const row = JSON.parse(result.stdout)
+    assert.equal(
+      row.status,
+      'infrastructure_error',
+      result.stdout + readFileSync(join(cwd, row.evidence), 'utf8'),
+    )
+    assert.match(row.observed, /acme-missing-command/)
+  }
+})
+
+test('a summary distinguishes missing exits, missing commands and ordinary failures', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  for (const [exitCode, status, observed] of [
+    [null, 'incomplete', 'api#lint did not complete'],
+    [undefined, 'incomplete', 'api#lint did not complete'],
+    [9009, 'infrastructure_error', 'api#lint command unavailable'],
+    [255, 'failed', 'api#lint exited 255'],
+    [0xc0000005, 'failed', 'api#lint exited 3221225477'],
+  ] as const) {
+    const tasks = [
+      { taskId: 'api#lint', directory: '', execution: { exitCode } },
+    ]
+    writeFileSync(
+      join(cwd, 'lint.js'),
+      `const fs = require('node:fs')
+fs.mkdirSync('.turbo/runs', { recursive: true })
+fs.writeFileSync('.turbo/runs/fixture.json', '${JSON.stringify({ tasks })}')
+console.log('Summary: .turbo/runs/fixture.json')
+process.exitCode = ${exitCode === 255 ? 255 : 1}`,
+    )
+    const result = run('--json')
+    assert.equal(result.status, 1)
+    const row = JSON.parse(result.stdout)
+    assert.equal(row.status, status, result.stdout)
+    assert.equal(row.observed, observed)
+  }
+})
+
+test('engine type errors outside the package use repository paths', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `const fs = require('node:fs')
+fs.mkdirSync('.turbo/runs', { recursive: true })
+const tasks = [{ taskId: 'api#typecheck', directory: 'packages/engine', execution: { exitCode: 1 } }]
+fs.writeFileSync('.turbo/runs/types.json', JSON.stringify({ tasks }))
+console.log('api:typecheck: ../../scripts/ready.ts(7,3): error TS2322: incompatible type')
+console.log('Summary: .turbo/runs/types.json')
+process.exitCode = 1`,
+  )
+  assert.equal(
+    JSON.parse(run('--json').stdout).location,
+    'scripts/ready.ts:7:3',
+  )
+})
+
+test('an interrupted task cannot pass or count as a rule violation', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(join(cwd, 'lint.js'), `process.exit(130)`)
+  const result = run('--json')
+  assert.equal(result.status, 1)
+  assert.equal(JSON.parse(result.stdout).status, 'incomplete', result.stdout)
+})
+
+for (const signal of ['SIGHUP', 'SIGTERM'] as const)
+  test(`${signal} reaches the Unix check group`, {
+    skip: process.platform === 'win32',
+  }, async (t) => {
+    const { cwd, env } = checkout(t)
+    const path = join(cwd, 'package.json')
+    const manifest = JSON.parse(readFileSync(path, 'utf8'))
+    manifest.scripts.check = 'node lint.js'
+    writeFileSync(path, JSON.stringify(manifest))
+    writeFileSync(
+      join(cwd, 'lint.js'),
+      `process.on('${signal}', () => {
+  require('node:fs').writeFileSync('stopped', 'yes')
+  process.exit(1)
+})
+console.error('lint: FAIL ready')
+setTimeout(() => process.exit(1), 5000)`,
+    )
+    const reporter = spawn(
+      process.execPath,
+      [resolve('scripts/check-report.ts'), '--json'],
+      { cwd, env },
+    )
+    let output = ''
+    reporter.stdout.setEncoding('utf8').on('data', (chunk) => {
+      output += chunk
+    })
+    reporter.stderr.once('data', () => reporter.kill(signal))
+    const [code] = await once(reporter, 'close')
+    assert.equal(code, 1)
+    assert.equal(JSON.parse(output).status, 'incomplete', output)
+    assert.equal(readFileSync(join(cwd, 'stopped'), 'utf8'), 'yes')
+  })
+
+test('the log keeps partial lines on different streams separate', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `process.stdout.write('partial output')
+process.stderr.write('partial diagnostic')`,
+  )
+  const row = JSON.parse(run('--json').stdout)
+  const log = readFileSync(join(cwd, row.evidence), 'utf8')
+  assert.match(log, /^partial output$/m)
+  assert.match(log, /^partial diagnostic$/m)
+})
+
+test('a broken Turbo configuration reports an infrastructure error', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(join(cwd, 'turbo.json'), '{')
+  const result = run('--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.status, 'infrastructure_error')
+  assert.match(row.observed, /turbo.json/)
+})
+
+test('a test failure names the failed file even when another file passed first', (t) => {
+  const { cwd, run } = checkout(t)
+  const heading =
+    'FAIL  |pure| test\\second.test.ts > keeps the original result'
+  const progress = [
+    '✓ test/first.test.ts (2 tests)',
+    '× keeps the original result',
+  ]
+  for (const lines of [
+    [...progress, heading],
+    [heading, ...progress],
+  ]) {
+    lines.push('', 'AssertionError: expected 3 to equal 4')
+    writeFileSync(
+      join(cwd, 'lint.js'),
+      `console.error(${JSON.stringify(lines.join('\n'))})\nprocess.exitCode = 1`,
+    )
+    const result = run('--json')
+    const row = JSON.parse(result.stdout)
+    assert.equal(row.location, 'test/second.test.ts', result.stdout)
+    assert.match(row.observed, /keeps the original result/)
+    assert.match(row.observed, /expected 3 to equal 4/)
+  }
+  assert.match(run().stdout, /expected 3 to equal 4/)
+})
+
+test('minimal Vitest output keeps the failing file, test and assertion without a FAIL heading', (t) => {
+  const { cwd, run } = checkout(t)
+  const title = `console.log('❯ |pure| test/sample.test.ts (1 test | 1 failed) 8ms')
+console.log('  × keeps the original result 7ms')`
+  const error = 'AssertionError: expected 3 to deeply equal 4'
+  for (const output of [
+    `${title}\nconsole.error('${error}')`,
+    `console.log('${error}')\n${title}`,
+  ]) {
+    writeFileSync(join(cwd, 'lint.js'), `${output}\nprocess.exitCode = 1`)
+    const row = JSON.parse(run('--json').stdout)
+    assert.equal(row.location, 'test/sample.test.ts')
+    assert.match(row.observed, /keeps the original result/)
+    assert.match(row.observed, /expected 3 to deeply equal 4/)
+  }
+})
+
+test('a Node test pairs its repeated failure title with the coded assertion', (t) => {
+  const { cwd, run } = checkout(t)
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `console.log('✖ keeps the original result')
+console.log('✖ failing tests:')
+console.log('test at scripts\\\\sample.test.ts:8:1')
+console.log('✖ keeps the original result')
+console.log('  AssertionError [ERR_ASSERTION]: expected the first answer')
+process.exitCode = 1`,
+  )
+  const row = JSON.parse(run('--json').stdout)
+  assert.equal(row.location, 'scripts/sample.test.ts:8:1')
+  assert.match(row.observed, /keeps the original result/)
+  assert.match(row.observed, /expected the first answer/)
+})
