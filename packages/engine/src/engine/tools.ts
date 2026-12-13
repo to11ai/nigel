@@ -246,6 +246,12 @@ const fileLimit = {
 const artifactSentence =
   'add_artifact takes url, which holds a link, or path, which names a file that you made in the workspace, and an optional title'
 
+export const artifactArguments = Schema.Struct({
+  url: Schema.optionalKey(Text),
+  path: Schema.optionalKey(Text),
+  title: Schema.optionalKey(Text),
+})
+
 /**
  * Appends `artifact.added` with a link or a file and an optional title, up
  * to the artifacts that the tool attaches for a run. The artifacts that a
@@ -253,11 +259,7 @@ const artifactSentence =
  * the runner read for its path, with the stage of the run.
  */
 const addArtifact = toolArguments(
-  Schema.Struct({
-    url: Schema.optionalKey(Text),
-    path: Schema.optionalKey(Text),
-    title: Schema.optionalKey(Text),
-  }),
+  artifactArguments,
   artifactSentence,
   Effect.fnUntraced(function* (context, run, args) {
     const { url, path, title } = mended(args)

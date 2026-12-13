@@ -1,8 +1,11 @@
+import { assert } from '@effect/vitest'
 import {
   Client,
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client'
 import { Effect } from 'effect'
+import type { EngineTools } from '../../src/harness/types.ts'
+import type { ToolReply } from '../../src/runs/tool-call.ts'
 
 export const connect = Effect.fnUntraced(function* (
   address: string,
@@ -18,4 +21,27 @@ export const connect = Effect.fnUntraced(function* (
     ),
   )
   return client
+})
+
+export const toolCaller = Effect.fnUntraced(function* (
+  path: 'call' | 'http',
+  tools: EngineTools,
+) {
+  if (path === 'call') return tools.call
+  const client = yield* connect(tools.address, tools.token)
+  yield* Effect.promise(() => client.listTools())
+  return Effect.fnUntraced(function* (
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    const reply = yield* Effect.promise(() =>
+      client.callTool({ name, arguments: args }),
+    )
+    assert.lengthOf(reply.content, 1)
+    const [block] = reply.content
+    if (block?.type !== 'text') return assert.fail('expected a tool reply')
+    const body: ToolReply = JSON.parse(block.text)
+    assert.strictEqual(reply.isError, !body.ok)
+    return body
+  })
 })
