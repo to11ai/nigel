@@ -398,6 +398,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
     let actionEnd: ReportedOutcome | undefined
+    let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
         const environment = env(
@@ -414,9 +415,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             masker,
             writeOutput,
           )
-          if (end === 'stopped') return { state: 'giveBack' } as const
+          if (end === 'stopped' || end === 'interrupted')
+            return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
-          if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
+          if (end === 'lost' || end.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
         }
       }
@@ -452,19 +454,49 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         writeOutput,
       )
       if (end === 'stopped') return { state: 'giveBack' } as const
+      if (end === 'interrupted') {
+        yield* finishOutput
+        yield* notice(
+          target.repeatable
+            ? 'The runner stopped and ended the command. It gave the run back.'
+            : 'The runner stopped and ended the command. It did not give the run back.',
+        )
+        return target.repeatable
+          ? ({ state: 'giveBack' } as const)
+          : failed('outcome_unknown')
+      }
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
-      if (end?.kind === 'signaled') return failed('outcome_unknown')
-      if (end?.kind !== 'exited') return failed('could_not_run')
+      if (end.kind === 'signaled') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command ended by ${end.signal}.`).slice(0, 1),
+        )
+        return failed('command_killed')
+      }
+      if (end.kind === 'not_started') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command could not start: ${end.detail}`).slice(
+            0,
+            1,
+          ),
+        )
+        return failed('could_not_run')
+      }
+      if (end.code === target.couldNotRun)
+        return failed('reported_could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
-      const read = yield* readResult(sandbox, path, masker)
-      actionEnd =
-        read === 'invalid' && result.ok
+      const read = yield* readResult(sandbox, path, masker, result.ok)
+      if (typeof read === 'string') {
+        actionEnd = result.ok
           ? failed('result_invalid')
-          : {
-              state: 'succeeded',
-              result: read === 'invalid' ? result : { ...read, ...result },
-            }
+          : { state: 'succeeded', result }
+        // A sandbox loss can interrupt a wait for the output batch to finish.
+        resultNotice = read
+      } else {
+        actionEnd = { state: 'succeeded', result: { ...read, ...result } }
+      }
       return actionEnd
     })
     const drive = Effect.gen(function* () {
@@ -1315,6 +1347,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       yield* notice(
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
+    if (resultNotice !== undefined) yield* notice(resultNotice)
     const paths = claim.declaredFiles
     const success = kept
       ? { state: 'succeeded' as const }

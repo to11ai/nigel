@@ -253,44 +253,100 @@ const action = `process:
       artifacts: [{file: voice.wav}]
 `
 
-it.effect(
-  'shutdown during publication keeps the completed action instead of queuing it again',
-  () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const { project } = yield* applyProcess(action)
-        const { id } = yield* createTask(newTask(project))
-        const started = yield* Deferred.make<void>()
-        const { stop } = yield* runWithFakes([], {
-          provider,
-          blobs: {
-            ...memoryBlobs(),
-            checkSpace: () =>
-              Effect.andThen(
-                Deferred.succeed(started, undefined),
-                Effect.never,
-              ),
-          },
-        })
-        yield* untilTask(id, () => Deferred.isDoneUnsafe(started))
-        yield* stop
-        const events = yield* eventsOf(id)
-        assert.isFalse(
-          events.some(
-            (e) => e.type === 'run.released' || e.type === 'artifact.added',
-          ),
-        )
-        assert.deepStrictEqual(events.at(-1), {
-          type: 'task.needs_decision',
-          payload: {
-            stage: 'record',
-            reason: 'file_fault',
-            files: [{ fault: 'unreported', paths: ['voice.wav'] }],
-          },
-        })
-      }),
-    ),
-)
+for (const code of [0, 1])
+  it.effect(
+    `broken result JSON gives one notice before declared files after exit ${code}`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(action)
+          const { id } = yield* createTask(newTask(project))
+          const run = yield* queuedRun(id)
+          yield* runWithFakes([], {
+            provider,
+            answer: (command) =>
+              command === 'record'
+                ? { end: { kind: 'exited', code }, file: Buffer.from('{') }
+                : {},
+          })
+          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          const events = yield* eventsOf(id)
+          assert.deepStrictEqual(
+            events
+              .filter((e) => e.type === 'harness.notice')
+              .map((e) => e.payload),
+            [{ text: 'The result file is not JSON.' }],
+          )
+          if (code === 0)
+            assert.strictEqual(task.runs[run]?.reason, 'result_invalid')
+          else
+            assert.deepStrictEqual(task.runs[run]?.result, {
+              ok: false,
+              exit_code: 1,
+            })
+          assert.lengthOf(
+            events.filter((e) => e.type === 'artifact.added'),
+            code === 0 ? 0 : 1,
+          )
+        }),
+      ),
+  )
+
+for (const code of [0, 1])
+  it.effect(
+    `shutdown during publication keeps exit ${code} instead of queuing the command again`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(action)
+          const { id } = yield* createTask(newTask(project))
+          const started = yield* Deferred.make<void>()
+          const run = yield* queuedRun(id)
+          const { stop } = yield* runWithFakes([], {
+            provider,
+            answer: (command) =>
+              command === 'record' && code === 1
+                ? { end: { kind: 'exited', code }, file: Buffer.from('{') }
+                : {},
+            blobs: {
+              ...memoryBlobs(),
+              checkSpace: () =>
+                Effect.andThen(
+                  Deferred.succeed(started, undefined),
+                  Effect.never,
+                ),
+            },
+          })
+          yield* untilTask(id, () => Deferred.isDoneUnsafe(started))
+          yield* stop
+          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          assert.deepStrictEqual(task.runs[run]?.result, {
+            ok: code === 0,
+            exit_code: code,
+          })
+          const events = yield* eventsOf(id)
+          assert.deepStrictEqual(
+            events
+              .filter((e) => e.type === 'harness.notice')
+              .map((e) => e.payload),
+            code === 1 ? [{ text: 'The result file is not JSON.' }] : [],
+          )
+          assert.isFalse(
+            events.some(
+              (e) => e.type === 'run.released' || e.type === 'artifact.added',
+            ),
+          )
+          assert.deepStrictEqual(events.at(-1), {
+            type: 'task.needs_decision',
+            payload: {
+              stage: 'record',
+              reason: 'file_fault',
+              files: [{ fault: 'unreported', paths: ['voice.wav'] }],
+            },
+          })
+        }),
+      ),
+  )
 
 for (const end of ['cancel', 'deadline'] as const)
   it.effect(

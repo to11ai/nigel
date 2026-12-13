@@ -86,6 +86,7 @@ export const defaults = {
     heartbeatMs: 1000,
     warmMs: 600_000,
     interruptMs: 15_000,
+    actionStopMs: 15_000,
     afterResultMs: 600_000,
     reminderMs: 300_000,
     claimMs: 1000,

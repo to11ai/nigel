@@ -7,10 +7,7 @@ import {
 } from 'node:http'
 import { createServer, Socket } from 'node:net'
 import { assert, it } from '@effect/vitest'
-import {
-  Client,
-  StreamableHTTPClientTransport,
-} from '@modelcontextprotocol/client'
+import type { Client } from '@modelcontextprotocol/client'
 import { Deferred, Effect, Exit, Fiber, Logger, Queue, Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
@@ -31,6 +28,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { connect } from '../helpers/mcp.ts'
 import { withStore } from '../helpers/store.ts'
 
 const headers = (token: string) => ({
@@ -195,19 +193,6 @@ it.effect('a disconnected call holds its place until it finishes', () =>
     assert.strictEqual(calls, 2)
   }),
 )
-
-const connect = Effect.fnUntraced(function* (address: string, token: string) {
-  const client = new Client({ name: 'fake', version: '1.0' })
-  yield* Effect.addFinalizer(() => Effect.promise(() => client.close()))
-  yield* Effect.promise(() =>
-    client.connect(
-      new StreamableHTTPClientTransport(new URL(address), {
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
-      }),
-    ),
-  )
-  return client
-})
 
 const post = (address: string, token?: string) =>
   Effect.promise(async () => {
