@@ -137,8 +137,16 @@ for (const [change, delta] of [
   )
 }
 
+class Inspection {
+  #installation = installed
+
+  inspect() {
+    return Effect.succeed(this.#installation)
+  }
+}
+
 it.effect(
-  'starts the unchanged qualified installation and accepts its engine call',
+  'starts the unchanged qualified installation with a class inspection method',
   () =>
     withStore(() =>
       Effect.gen(function* () {
@@ -146,10 +154,7 @@ it.effect(
         const { sessions } = yield* runWithFakes([submit], {
           overrides,
           harness: { versions: installed.versions },
-          adapter: (fake) => ({
-            ...fake,
-            inspect: () => Effect.succeed(installed),
-          }),
+          adapter: (fake) => Object.assign(new Inspection(), fake),
         })
         yield* untilTask(id, (t) => t.state === 'finished')
         assert.lengthOf(sessions, 1)
@@ -157,6 +162,50 @@ it.effect(
         assert.isTrue(
           (yield* eventsOf(id)).some((e) => e.type === 'result.submitted'),
         )
+      }),
+    ),
+)
+
+it.effect(
+  'expired recovery permission takes precedence over a changed installation',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, overrides } = yield* prepare
+        let permitted = true
+        const { sessions } = yield* runWithFakes([submit], {
+          overrides: {
+            claim: (input) =>
+              Effect.map(
+                overrides.claim(input),
+                (claim) => claim && { ...claim, recheck: () => permitted },
+              ),
+          },
+          harness: { versions: installed.versions },
+          adapter: (fake) => ({
+            ...fake,
+            inspect: () =>
+              Effect.sync(() => {
+                permitted = false
+                return { ...installed, provider: 'local' }
+              }),
+          }),
+        })
+        yield* untilTask(
+          id,
+          (t) =>
+            t.state === 'needs_decision' ||
+            (t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued'),
+        )
+        assert.isEmpty(sessions)
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(
+          events.find((e) => e.type === 'harness.notice')?.payload,
+          {
+            text: 'Recovery could not be confirmed before session startup.',
+          },
+        )
+        assert.isFalse(events.some((e) => e.type === 'run.retried'))
       }),
     ),
 )

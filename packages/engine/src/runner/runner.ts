@@ -830,10 +830,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
-        if (spec.policy) {
-          const actual = adapter.inspect
+        const actual =
+          spec.policy && adapter.inspect
             ? yield* adapter.inspect(sandbox, model)
             : undefined
+        if (recheck && !recheck()) return new RecoveryBlocked()
+        if (spec.policy) {
           if (
             !actual ||
             actual.harness !== adapter.name ||
@@ -845,7 +847,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           )
             return 'The installed combination does not match the working tool qualification.'
         }
-        if (recheck && !recheck()) return new RecoveryBlocked()
         // Time the wait, not the cleanup. Discovery can still finish while
         // the interrupted adapter is releasing its resources.
         const starting = yield* Effect.forkChild(
