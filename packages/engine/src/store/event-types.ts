@@ -237,6 +237,11 @@ const sessionCost = Schema.Struct({
  * harness that reports less leaves the rest out.
  */
 export const Usage = Schema.Struct({
+  partial: Schema.optionalKey(
+    Schema.Literal(true).annotate({
+      description: 'The harness reported a gap during this attempt.',
+    }),
+  ),
   context: Schema.optionalKey(
     contextUsage.annotate({ description: 'The newest size of the context.' }),
   ),
@@ -1637,6 +1642,11 @@ export const eventTypes = {
     // What was used since the usage event before it. A harness that
     // reports less leaves the rest out.
     payload: Schema.Struct({
+      partial: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description: 'The harness knows that part of the usage is missing.',
+        }),
+      ),
       context: Schema.optionalKey(
         contextUsage.annotate({ description: 'The size of the context now.' }),
       ),

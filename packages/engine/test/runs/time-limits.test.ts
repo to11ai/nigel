@@ -4,6 +4,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { appendEvents } from '../../src/runs/append.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
@@ -507,6 +508,13 @@ describe('a run that is queued again', () => {
           })
           const { id } = yield* createTask(newTask(project))
           const held = yield* claimOf(id)
+          const usage = { tokens: [{ model: 'opus', kind: 'input', count: 7 }] }
+          yield* appendEvents({
+            run: held.run,
+            attempt: held.attempt,
+            key: 'usage',
+            events: [{ type: 'usage', payload: usage }],
+          })
           const from = yield* countOf(id)
           const reply = yield* report(
             held,
@@ -521,7 +529,7 @@ describe('a run that is queued again', () => {
                 state: 'failed',
                 reason: 'budget_time',
                 active_ms: minutes(60),
-                usage: { tokens: [] },
+                usage,
               },
             },
             {
@@ -534,10 +542,9 @@ describe('a run that is queued again', () => {
             reason: 'budget_time',
             time_limit_of: 'task',
           })
-          assert.deepInclude(
-            (yield* foldTask(yield* Database, id)).runs[held.run],
-            { timeLimitOf: 'task' },
-          )
+          const folded = yield* foldTask(yield* Database, id)
+          assert.deepInclude(folded.runs[held.run], { timeLimitOf: 'task' })
+          assert.strictEqual(folded.usage.attempts[0]?.coverage, 'complete')
         }),
       ),
   )

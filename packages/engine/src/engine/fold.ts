@@ -8,7 +8,12 @@ import type { ProcessGraph } from '../definition/checks/graph.ts'
 import type { TimeLimit } from '../definition/run-spec.ts'
 import type { Statements } from '../store/database.ts'
 import type { Actor, Event } from '../store/event.ts'
-import { eventTypeOf, noUsage, type PayloadOf } from '../store/event-types.ts'
+import {
+  eventTypeOf,
+  noUsage,
+  type PayloadOf,
+  type Usage,
+} from '../store/event-types.ts'
 import { Name, storeInput } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
@@ -17,6 +22,7 @@ import { eventColumns, eventOf } from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
 import { graphOf, movedVerdicts } from './graph.ts'
 import { decideAll, gateKey, gateResult, type Verdict } from './state.ts'
+import { type AttemptUsage, taskUsage } from './usage.ts'
 
 /** A run of a task, as the fold gives it. */
 export interface FoldedRun {
@@ -122,6 +128,8 @@ export interface FoldedTask {
   /** The copies that removals emptied, in their order. */
   readonly emptied: ReadonlyArray<KeptCopy>
   readonly activeMs: number
+  /** Known amounts and gaps of the agent attempts that ended. */
+  readonly usage: ReturnType<typeof taskUsage>
   /** The limit of the active time that a raise set, or null. */
   readonly timeLimitMs: number | null
   /** The runs by their id. */
@@ -170,6 +178,7 @@ export function foldEvents(
   const results: Record<string, unknown> = {}
   let emptied: Array<KeptCopy> = []
   let activeMs = 0
+  const attempts: Array<AttemptUsage> = []
   let timeLimitMs: number | null = null
   const runs = new Map<string, FoldedRun & { hasResult: boolean }>()
   const subAgents = new Map<string, FoldedSubAgent>()
@@ -211,13 +220,6 @@ export function foldEvents(
   for (const event of withStructure(events)) {
     if (event.class !== 'process' || !isObject(event.payload)) continue
     const payload = event.payload
-    if (
-      event.run !== undefined &&
-      event.attempt !== undefined &&
-      eventTypeOf(event.type)?.endsAttempt
-    ) {
-      ended.add(`${event.run}:${event.attempt}`)
-    }
     switch (event.type) {
       case 'sub_agent.started':
       case 'sub_agent.finished':
@@ -694,6 +696,39 @@ export function foldEvents(
         break
       }
     }
+    const { run, attempt } = event
+    if (
+      run !== undefined &&
+      attempt !== undefined &&
+      eventTypeOf(event.type)?.endsAttempt
+    ) {
+      const key = `${run}:${attempt}`
+      const current = runs.get(run)
+      if (
+        !ended.has(key) &&
+        current?.kind === 'agent' &&
+        payload.usage !== undefined
+      ) {
+        const usage = payload.usage as Usage
+        const known = usage.tokens.length > 0 || usage.cost !== undefined
+        // Why the holder after the end: the engine also writes run.ended
+        // when a runner reports that it used the last of the task's time.
+        const cut =
+          event.type === 'run.lease_expired' || current.holder !== null
+        attempts.push({
+          run,
+          attempt,
+          source: known ? 'harness' : null,
+          coverage: !known
+            ? 'unknown'
+            : cut || usage.partial
+              ? 'partial'
+              : 'complete',
+          usage,
+        })
+      }
+      ended.add(key)
+    }
   }
   return {
     state,
@@ -707,6 +742,7 @@ export function foldEvents(
     results,
     emptied,
     activeMs,
+    usage: taskUsage(attempts),
     timeLimitMs,
     runs: Object.fromEntries(
       [...runs].map(([id, { hasResult: _, ...run }]) => [id, run]),
