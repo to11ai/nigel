@@ -25,7 +25,12 @@ import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
-import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
+import {
+  readFileVersions,
+  readThread,
+  threadHead,
+  verifyThread,
+} from '../../src/store/thread.ts'
 import {
   deletedTranscripts,
   transcriptDeleted,
@@ -1013,6 +1018,18 @@ describe('a zero character in text that enters the engine', () => {
           [
             'read: cursor',
             readThread(none, task, { after: zero }),
+            'CursorError',
+            {},
+          ],
+          [
+            'file versions',
+            readFileVersions(none, zero, []),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'file versions: cursor',
+            readFileVersions(none, task, [zero]),
             'CursorError',
             {},
           ],

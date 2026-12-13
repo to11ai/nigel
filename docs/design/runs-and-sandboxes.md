@@ -125,6 +125,12 @@ The runner listens for sandbox loss before the first command. A loss reported wi
 
 **Waiting for an outside job (0.1).** The project's command submits the job, interprets the provider's answers and decides when to poll, repeat a request or collect the output. While it waits, the command keeps its sandbox and runner place. The runner continues heartbeats and enforces cancellation and time limits. A poll is part of the command. The engine's rules for repeating the whole action still apply.
 
+**Inputs for local recovery (from 0.1-alpha).** On one trusted host, the factory names the inputs an assignment needs to continue after voluntary release. The [runner check](../../packages/engine/src/runner/continuation.ts) takes these names separately from the task file cursors recorded for the submitted work. For example, a build needs the source archive of its revision and a translation needs the draft sent to the translator. Submitting work needs no checkpoint. Optional notes need no binding.
+
+- A cursor names one attachment in that task. A later file at the same path neither invalidates a retained version nor replaces a lost one. A path or an agent's statement proves nothing. The runner checks the producer against current access and streams the stored bytes outside the task lock to compare length and SHA-256 with the attachment. It keeps no recovery copy.
+- Automatic release fails with each missing, removed, changed or inaccessible input by name. The assignment can keep working within its limits without submitting again. Only an explicit assisted release leaves gaps for a person to resolve. Observation alone needs no assignment inputs and promises no restart.
+- The check reads evidence only. It neither releases a run nor changes who observes the job. Check again before continuing because a file or access to it can disappear. General asynchronous operations and recovery of outside effects come in 0.2.
+
 **Action progress.** From 0.1-alpha a person can follow the command's output. From 0.2 a command can also report a structured message and, when known, the units completed and total units. The runner checks, masks and rate-limits these updates before sending them to the thread. Progress changes neither the verdict nor the state of the task.
 
 **How a command ends an action run.** An action has no session, so only the rows of the table for an agent run that speak of a secret, of the sandbox and of `setup` and `start` hold for it. After them the end of the command decides.
