@@ -102,7 +102,7 @@ test('the editor accepts terminal failures and refuses retries', () => {
 })
 
 test('a late invalid case prevents execution and preserves safe diagnostics', async () => {
-  expect(valid({ ...example, outputs: {} })).toBe(false)
+  expect(valid({ ...example, stagez: {} })).toBe(false)
   expect(
     valid({ ...example, gates: { review: { payload: {}, extra: 1 } } }),
   ).toBe(false)
@@ -111,18 +111,24 @@ test('a late invalid case prevents execution and preserves safe diagnostics', as
   )
   await writeFile(
     join(dir, 'tests/z.yaml'),
-    JSON.stringify({ ...example, outputs: {}, 'bad\u202e': true }),
+    JSON.stringify({ ...example, stagez: {}, 'bad\u202e': true }),
   )
   const { text, json } = await both(1)
   expect(json).toMatchObject({
     ok: false,
     cases: [],
     problems: [
-      { file: 'tests/z.yaml', path: '/outputs', line: 1 },
+      {
+        file: 'tests/z.yaml',
+        path: '/stagez',
+        line: 1,
+        hint: 'Did you mean "stages"?',
+      },
       { path: '/bad\u202e' },
     ],
   })
-  expect(text).toContain('error: tests/z.yaml:/outputs:')
+  expect(text).toContain('error: tests/z.yaml:/stagez:')
+  expect(text).toContain('Did you mean "stages"?')
   expect(text).toContain('bad�')
   expect(text).toContain(
     ` [${json.problems[0].code}, line 1, column ${json.problems[0].column}]`,

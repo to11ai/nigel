@@ -22,8 +22,9 @@ export function summary(text: string): string {
 export function renderProblem(p: Problem): string {
   const where =
     p.line === undefined ? '' : `, line ${p.line}, column ${p.column}`
+  const hint = p.hint ? ` ${p.hint}` : ''
   return summary(
-    `${p.level}: ${p.file ?? ''}:${p.path}: ${p.message} [${p.code}${where}]`,
+    `${p.level}: ${p.file ?? ''}:${p.path}: ${p.message}${hint} [${p.code}${where}]`,
   )
 }
 
