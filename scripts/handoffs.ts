@@ -103,7 +103,7 @@ function commentEnd(lines: string[], start: number) {
     }
     if (i !== start && commentStart.test(line)) break
     fence = fenceStart.exec(line)?.[1] ?? ''
-    if (!fence && !quote.test(line) && line.includes('-->')) return i
+    if (!fence && line.includes('-->')) return i
   }
   return -1
 }

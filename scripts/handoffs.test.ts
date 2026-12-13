@@ -391,14 +391,16 @@ test('a complete block comment cannot close a span around real references', () =
 test('a backtick inside a block comment cannot expose its references', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
-  input.pr.body = input.pr.body.replace(
-    refs,
-    `Show \`a literal\n<!-- note \`\n${refs}\n-->`,
-  )
-  assert.deepEqual(check(input).findings, [
-    '/pr: declare Closes #12',
-    '/pr: declare Part of #10',
-  ])
+  for (const end of ['-->', '> end -->']) {
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `Show \`a literal\n<!-- note \`\n${refs}\n${end}`,
+    )
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
   input.pr.body = sample().pr.body.replace(
     refs,
     `Show \`a literal\n<!--\nend\` here.\n${refs}\n~~~\n-->\n~~~`,
