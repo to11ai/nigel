@@ -7,7 +7,7 @@ import { inProcess, losing } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
 import {
@@ -1032,7 +1032,7 @@ it.effect('a tool waiting behind a full batch prevents silence', () =>
 )
 
 it.effect(
-  'a cancelled tool flush keeps both the original batch and later events',
+  'a disconnected tool call survives a lost batch receipt and keeps later events',
   () =>
     withStore(() =>
       Effect.gen(function* () {
@@ -1042,7 +1042,7 @@ it.effect(
         yield* runWithFakes(
           [
             say,
-            { type: 'call', name: 'post_update', args: { text: 'cancelled' } },
+            { type: 'call', name: 'post_update', args: { text: 'posted' } },
             { type: 'say', text: 'later' },
             { type: 'stop', reason: 'quota' },
           ],
@@ -1055,7 +1055,15 @@ it.effect(
                     return Effect.void
                   return Effect.flatMap(
                     Deferred.succeed(committed, undefined),
-                    (first) => (first ? Effect.never : Effect.void),
+                    (first) =>
+                      first
+                        ? Effect.fail(
+                            new NoAnswerError({
+                              message: 'Lost batch receipt',
+                              cause: undefined,
+                            }),
+                          )
+                        : Effect.void,
                   )
                 }),
             },
@@ -1084,9 +1092,11 @@ it.effect(
         const events = yield* readThread(yield* Database, id)
         assert.deepStrictEqual(
           events
-            .filter((e) => e.type === 'agent.message')
+            .filter(
+              (e) => e.type === 'agent.message' || e.type === 'update.posted',
+            )
             .map((e) => e.payload),
-          [{ text: 'working' }, { text: 'later' }],
+          [{ text: 'working' }, { text: 'posted' }, { text: 'later' }],
         )
       }),
     ),

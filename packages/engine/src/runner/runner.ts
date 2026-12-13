@@ -579,8 +579,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const paths: string[] = []
       const time = yield* Clock.Clock
       let resultUntil = Infinity
-      // Admit one submission even when an earlier batch holds the append lock.
-      const resultSlot = yield* Semaphore.make(1)
+      // Keep one queue across tools, separate from the append lock so the
+      // first submission can still be recovered if a batch blocks until expiry.
+      const callSlot = yield* Semaphore.make(1)
       const dispatch = Effect.fnUntraced(function* (input: ToolCall) {
         // Only the event reader can pass a blocked receipt during a redirect.
         if (!events.empty)
@@ -623,7 +624,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       const open = server.open(
         Effect.fnUntraced(
           function* (tool, args) {
-            if (expired) return yield* Effect.interrupt
+            if (expired || (yield* Deferred.isDone(closing)))
+              return yield* Effect.interrupt
             const id = `${key}:call:${++calls}`
             const safe = toolArguments(masker, args)
             if (Result.isFailure(safe))
@@ -661,12 +663,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             )
           },
-          (call, tool) =>
-            tool === 'submit_result' ? resultSlot.withPermit(call) : call,
           (call) =>
             Effect.tap(call, () =>
               asked || kept ? stopReminder : Effect.void,
             ),
+          callSlot.withPermit,
           // Admit the call before it queues behind a flush. A later handoff
           // waits for that queue and must not discard an admitted result.
           (call) =>
@@ -699,6 +700,9 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               Effect.fail(fault),
             )
           }),
+          // The caller owns only the wait for the reply.
+          Effect.forkIn(sessionScope, { startImmediately: true }),
+          Effect.flatMap(Fiber.join),
         ),
       )
       const { model } = spec.harness
@@ -1237,6 +1241,19 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             foreground.closeUnsafe()
             const previous = lastIdle
             lastIdle = event
+            // An idle harness may have stopped listening for a tool reply.
+            // Keep the end available to a concurrent interrupt or redirect.
+            while (
+              !clock.drained.isOpen() &&
+              !interrupting() &&
+              !redirected &&
+              commentState !== 'redirect'
+            )
+              yield* Effect.raceAllFirst([
+                clock.drained.await,
+                Deferred.await(closing),
+                redirecting.await,
+              ])
             if (interrupting()) {
               reason = 'budget_time'
               return false
