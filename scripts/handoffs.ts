@@ -79,6 +79,11 @@ function startsComment(raw: string, paragraph: string[]) {
   return !inline(text, text.length - raw.length).inCode
 }
 
+function closesFence(line: string, fence: string) {
+  const marker = fenceStart.exec(line)?.[1]
+  return marker?.startsWith(fence) && line.trim() === marker
+}
+
 // Decide block boundaries on the source before reading inline comments and code.
 function sections(body: string | null) {
   const result = new Map<string, string>()
@@ -87,7 +92,7 @@ function sections(body: string | null) {
   let fence = ''
   let blockComment = false
   let quoted = false
-  let quotedComment = false
+  let quotedBlock = ''
   const paragraph: string[] = []
   function flush() {
     quoted = false
@@ -97,10 +102,10 @@ function sections(body: string | null) {
     paragraph.length = 0
   }
   for (const raw of body.split(/\r?\n/)) {
-    if (!quote.test(raw)) quotedComment = false
+    if (!quote.test(raw)) quotedBlock = ''
     const marker = fenceStart.exec(raw)?.[1]
     if (fence) {
-      if (marker?.startsWith(fence) && raw.trim() === marker) fence = ''
+      if (closesFence(raw, fence)) fence = ''
       else if (raw.trim() && !result.get(section)?.trim())
         result.set(section, '[code]\n')
     } else if (blockComment || startsComment(raw, paragraph)) {
@@ -118,13 +123,21 @@ function sections(body: string | null) {
       const continuation: boolean = quoted
       flush()
       const content = raw.replace(/^ {0,3}> ?/, '')
-      if (quotedComment || /^ {0,3}<!--/.test(content)) {
-        quotedComment = !content.includes('-->')
+      if (quotedBlock) {
+        if (
+          quotedBlock === '<!--'
+            ? content.includes('-->')
+            : closesFence(content, quotedBlock)
+        )
+          quotedBlock = ''
+      } else if (/^ {0,3}<!--/.test(content)) {
+        if (!content.includes('-->')) quotedBlock = '<!--'
       } else {
+        quotedBlock = fenceStart.exec(content)?.[1] ?? ''
         quoted =
           !!content.trim() &&
           (continuation || !indented.test(content)) &&
-          !fenceStart.test(content) &&
+          !quotedBlock &&
           !headingStart.test(content) &&
           !thematicBreak.test(content)
       }

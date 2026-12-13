@@ -167,6 +167,29 @@ test('lazy quote continuations cannot supply references or evidence', () => {
   }
 })
 
+test('a quoted fence ends at the quote boundary or its matching delimiter', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  for (const block of [
+    '> ```text\n> example',
+    '> ~~~~\n> ~~~\n> example',
+    '> ```\n> <!--\n> ```',
+  ]) {
+    input.pr.body = sample().pr.body.replace(refs, `${block}\n${refs}`)
+    check(input, 0)
+  }
+  for (const block of [
+    `> ~~~\n> ${refs}`,
+    `> ~~~\n> example\n> ~~~\n> Commentary\n${refs}`,
+  ]) {
+    input.pr.body = sample().pr.body.replace(refs, block)
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
+})
+
 test('empty and example-only parent sections do not count', () => {
   const input = sample()
   input.parent.body = input.parent.body
