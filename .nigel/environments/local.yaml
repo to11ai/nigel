@@ -5,6 +5,27 @@ start:
   - |
     case "$NIGEL_STAGE" in
       triage) pnpm install --frozen-lockfile --ignore-scripts ;;
+      implement)
+        set -eu
+        branch="task/$NIGEL_TASK_ID"
+        git merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main
+        remote=$(git ls-remote --heads origin "refs/heads/$branch")
+        if test -n "$remote"; then
+          git fetch origin "refs/heads/$branch"
+          git checkout -b "$branch" FETCH_HEAD
+        else
+          git checkout -b "$branch" "$BASE_COMMIT"
+        fi
+        git config user.name nigel
+        git config user.email nigel@example.org
+        git config credential.https://github.com.helper '!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$FACTORY_PUSH_TOKEN"; fi; }; f'
+        pnpm install --frozen-lockfile --ignore-scripts ;;
+      check|measure)
+        set -eu
+        git merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main
+        git checkout --detach "$BASE_COMMIT"
+        git fetch origin "refs/heads/task/$NIGEL_TASK_ID"
+        test "$(git rev-parse FETCH_HEAD)" = "${HEAD_COMMIT:?}" ;;
       plan|plan_review)
         git merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main &&
           git checkout --detach "$BASE_COMMIT" ;;
