@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { test } from 'node:test'
+
+function sample() {
+  return {
+    reserved: ['storage'],
+    decisions: { storage: 'Keep the existing database' },
+    parent: {
+      number: 10,
+      body: `## Problem Statement
+Lost changes
+## Solution
+Record changes
+## User Stories
+1. As an owner I can recover changes.
+## Implementation Decisions
+Keep the existing database
+## Testing Decisions
+Replay a change
+## Out of Scope
+Backups
+## Further Notes
+See the recovery guide`,
+    },
+    approved: [
+      { number: 11, blockedBy: [] },
+      { number: 12, blockedBy: [11] },
+    ],
+    subIssues: [
+      { number: 12, blockedBy: [11] },
+      { number: 11, blockedBy: [] },
+    ],
+    pr: {
+      ticket: 12,
+      changesDesign: false,
+      body: `## Summary
+Closes #12. Part of #10.
+\`\`\`text
+write → replay
+\`\`\`
+## Evidence
+- **Before:** Replay lost the change.
+  **After:** Replay restored the change.
+## Merge Danger
+**Door:** two-way
+**Blast Radius:** replay`,
+    },
+  }
+}
+
+function check(input: unknown, status = 1) {
+  const result = spawnSync(process.execPath, ['scripts/handoffs.ts'], {
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    env: {},
+  })
+  assert.equal(result.status, status, result.stderr || result.stdout)
+  return JSON.parse(result.stdout)
+}
+
+test('only reports structure and names each missing reserved decision despite a ready label', () => {
+  assert.deepEqual(check(sample(), 0), {
+    structural: 'pass',
+    semanticReview: 'required',
+    findings: [],
+  })
+  const report = check({
+    ...sample(),
+    decisions: {},
+    labels: ['ready-for-agent'],
+  })
+  assert.deepEqual(report.findings, [
+    '/grill-with-docs: record the decision for storage',
+  ])
+})
+
+test('empty and example-only parent sections do not count', () => {
+  const input = sample()
+  input.parent.body = input.parent.body
+    .replace('Replay a change', '<!-- pending -->')
+    .replace('## Solution\nRecord changes', '~~~\n## Solution\nExample\n~~~')
+  assert.deepEqual(check(input).findings, [
+    '/to-spec #10: fill in Solution',
+    '/to-spec #10: fill in Testing Decisions',
+  ])
+})
+
+test('compare the approved split with native membership and directed blockers, not prose', () => {
+  const subIssues = [
+    { number: 12, blockedBy: [13], body: 'Blocked by: #11' },
+    { number: 13, blockedBy: [] },
+  ]
+  assert.deepEqual(check({ ...sample(), subIssues }).findings, [
+    '/to-tickets: missing sub-issue #11 of #10',
+    '/to-tickets: #12 missing native blocker #11',
+    '/to-tickets: #12 unexpected native blocker #13',
+    '/to-tickets: unexpected sub-issue #13 of #10',
+  ])
+  assert.match(
+    check({ ...sample(), approved: undefined }).findings[0],
+    /approved/,
+  )
+  assert.match(
+    check({ ...sample(), subIssues: [{ number: 12 }] }).findings[0],
+    /blockedBy/,
+  )
+})
+
+test('PR references, evidence, design and impact must be present in the right places', () => {
+  const input = sample()
+  input.pr.changesDesign = true
+  input.pr.body = `## Summary
+Mentions #12. Part of #100.
+\`\`\`
+Closes #12. Part of #10.
+\`\`\`
+## Evidence
+- **Before:**
+  **After:** <!-- missing -->
+## Merge Danger
+**Door:** <one-way or two-way>
+**Blast Radius:**`
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+    '/pr: fill in Before',
+    '/pr: fill in After',
+    '/pr: fill in Design',
+    '/pr: specify a one-way or two-way Door',
+    '/pr: fill in Blast Radius',
+  ])
+  assert.match(
+    check({ ...sample(), pr: { ...sample().pr, ticket: 99 } }).findings[0],
+    /#99.*approved/,
+  )
+})
+
+test('a fenced summary counts as content when references precede the template', () => {
+  const input = sample()
+  input.pr.body = input.pr.body.replace(
+    '## Summary\nCloses #12. Part of #10.',
+    'Fixes #12. Part of #10.\n## Summary',
+  )
+  check(input, 0)
+})
