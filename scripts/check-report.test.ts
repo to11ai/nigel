@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
+import { stripVTControlCharacters } from 'node:util'
 
 function checkout(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-'))
@@ -15,7 +23,7 @@ function checkout(t: TestContext) {
   )
   writeFileSync(
     join(cwd, 'pnpm-lock.yaml'),
-    "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+    "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n",
   )
   const { packageManager, scripts } = JSON.parse(
     readFileSync('package.json', 'utf8'),
@@ -40,17 +48,11 @@ function checkout(t: TestContext) {
   const git = (...args: string[]) =>
     execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   git('init', '-q')
+  git('config', 'user.name', 'alice')
+  git('config', 'user.email', 'alice@example.org')
+  git('config', 'commit.gpgSign', 'false')
   git('add', '.')
-  git(
-    '-c',
-    'user.name=alice',
-    '-c',
-    'user.email=alice@example.org',
-    'commit',
-    '--no-gpg-sign',
-    '-qm',
-    'fixture',
-  )
+  git('commit', '-qm', 'fixture')
   env.PATH = `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [resolve('scripts/check-report.ts'), ...args], {
@@ -58,8 +60,612 @@ function checkout(t: TestContext) {
       encoding: 'utf8',
       env,
     })
-  return { cwd, env, run, revision: git('rev-parse', 'HEAD') }
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(cwd, file), text)
+    git('add', file)
+    git('commit', '-qm', file)
+    return git('rev-parse', 'HEAD')
+  }
+  return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
+
+function proposal(t: TestContext) {
+  const { cwd, env, git, revision, commit } = checkout(t)
+  const check = (base: string, head: string, ...args: string[]) =>
+    spawnSync(
+      process.execPath,
+      [resolve('scripts/check-integration.ts'), base, head, ...args],
+      { cwd, env, encoding: 'utf8' },
+    )
+  return { cwd, env, git, revision, commit, check }
+}
+
+test('check the pinned head in a clean checkout and keep its evidence', (t) => {
+  const { cwd, commit, check, git } = proposal(t)
+  const base = commit(
+    'lint.js',
+    `if (require('node:child_process').spawnSync('git', ['config','--local','check.marker']).status === 0) process.exit(1)`,
+  )
+  const head = commit(
+    'lint.js',
+    `require('node:child_process').execFileSync('git', ['config','--local','check.marker','head']); console.log('checked head')`,
+  )
+  writeFileSync(join(cwd, 'lint.js'), 'process.exit(1)')
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'passed')
+  assert.equal(row.head, head)
+  assert.equal(row.base, base)
+  assert.equal(row.tree, git('rev-parse', 'HEAD^{tree}'))
+  assert.equal(row.reports.head.revision, head)
+  assert.equal(row.reports.base.revision, base)
+  assert.equal(row.reports.base.status, 'passed')
+  assert.match(
+    readFileSync(join(cwd, row.reports.head.evidence), 'utf8'),
+    /checked head/,
+  )
+  assert.equal(git('status', '--porcelain'), 'M lint.js')
+})
+
+test('check from a subdirectory without ignoring the log directory', (t) => {
+  const { cwd, env, commit } = checkout(t)
+  const base = commit('.gitignore', 'node_modules/\n')
+  const head = commit('other', 'changed')
+  const nested = join(cwd, 'nested')
+  mkdirSync(nested)
+  const result = spawnSync(
+    process.execPath,
+    [resolve('scripts/check-integration.ts'), base, head, '--json'],
+    { cwd: nested, env, encoding: 'utf8' },
+  )
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.reports.head.revision, head)
+  assert.equal(row.reports.base.revision, base)
+  assert.match(
+    readFileSync(join(nested, row.reports.head.evidence), 'utf8'),
+    /full evidence/,
+  )
+})
+
+test('a passing subset cannot silently drop a required task', (t) => {
+  const { cwd, commit, check } = proposal(t)
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.typecheck = 'node lint.js'
+  const base = commit('package.json', JSON.stringify(manifest))
+  delete manifest.scripts.typecheck
+  const head = commit('package.json', JSON.stringify(manifest))
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 1, result.stdout)
+  assert.equal(JSON.parse(result.stdout).classification, 'inconclusive')
+})
+
+const failure = `console.log('start' + '.'.repeat(5000)); console.log('api.ts(1,3): error TS2322: wrong type'); process.exitCode=1`
+
+test('an unavailable classifier is an infrastructure fault after checks', (t) => {
+  const { cwd, env, commit, revision } = checkout(t)
+  const head = commit('lint.js', failure)
+  for (const name of ['check-integration.ts', 'check-report.ts'])
+    copyFileSync(join('scripts', name), join(cwd, name))
+  const result = spawnSync(
+    process.execPath,
+    ['check-integration.ts', revision, head, '--json'],
+    { cwd, env, encoding: 'utf8' },
+  )
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'infrastructure_error')
+  assert.match(row.detail, /classify\.ts/)
+  assert.equal(row.retryable, false)
+  assert.equal(row.reports.head.status, 'failed')
+  assert.equal(row.reports.base.status, 'passed')
+})
+
+test('integration keeps locale overrides but drops unrelated environment variables', (t) => {
+  const { cwd, env, commit, check } = proposal(t)
+  env.LANG = 'en_US.UTF-8'
+  env.LC_ALL = 'fr_FR.UTF-8'
+  env.LC_TIME = 'de_DE.UTF-8'
+  env.LC_UNRELATED = 'unrelated'
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.check = `node locale.js && ${manifest.scripts.check}`
+  commit('package.json', JSON.stringify(manifest))
+  const base = commit(
+    'locale.js',
+    `console.log('locale', process.env.LC_ALL, process.env.LC_TIME, process.env.LC_UNRELATED)`,
+  )
+  const head = commit('other', 'change')
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 0, result.stdout)
+  const row = JSON.parse(result.stdout)
+  for (const report of [row.reports.head, row.reports.base])
+    assert.match(
+      readFileSync(join(cwd, report.evidence), 'utf8'),
+      /locale fr_FR\.UTF-8 de_DE\.UTF-8 undefined/,
+    )
+})
+
+test('a regression keeps the failed output and the same failure on base still blocks', (t) => {
+  const { cwd, revision, commit, check } = proposal(t)
+  const broken = commit('lint.js', failure)
+  const result = check(revision, broken, '--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'regression')
+  assert.equal(row.reports.base.revision, revision)
+  assert.match(row.reports.head.tail, /TS2322/)
+  assert.doesNotMatch(row.reports.head.tail, /start\.{10}/)
+  assert.match(
+    readFileSync(join(cwd, row.reports.head.evidence), 'utf8'),
+    /start\.{5000}/,
+  )
+  const head = commit('other', 'change')
+  const human = check(broken, head)
+  assert.equal(human.status, 1)
+  for (const text of [
+    'pre_existing',
+    broken,
+    head,
+    'TS2322',
+    'Evidence: .turbo/',
+  ])
+    assert.ok(human.stdout.includes(text), human.stdout)
+})
+
+test('a failure only in combination differs from a Git conflict', (t) => {
+  const { cwd, env, revision, git, commit, check } = proposal(t)
+  const base = commit('flag', 'enabled')
+  git('checkout', '-q', '--detach', revision)
+  const head = commit(
+    'lint.js',
+    `if(require('node:fs').existsSync('flag')) {${failure}}`,
+  )
+  const combined = check(base, head, '--json')
+  assert.equal(combined.status, 1)
+  const row = JSON.parse(combined.stdout)
+  assert.equal(row.classification, 'integration_conflict', combined.stdout)
+  assert.equal(row.tree, git('merge-tree', '--write-tree', base, head))
+  assert.equal(row.reports.base.status, 'passed')
+  assert.equal(row.reports.head.status, 'passed')
+  assert.match(row.reports.integration.tail, /TS2322/)
+  // Git may require an explicit path to every bare repository.
+  env.HOME = cwd
+  writeFileSync(
+    join(cwd, '.gitconfig'),
+    '[safe]\n  bareRepository = explicit\n',
+  )
+  const conflict = check(base, commit('flag', 'disabled'), '--json')
+  assert.equal(conflict.status, 1)
+  assert.equal(
+    JSON.parse(conflict.stdout).classification,
+    'conflict',
+    conflict.stdout,
+  )
+  assert.equal(JSON.parse(conflict.stdout).tree, null)
+  assert.match(JSON.parse(conflict.stdout).detail, /flag/)
+})
+
+test('a large Git conflict keeps the full diagnostics and a bounded tail', (t) => {
+  const { cwd, git, revision, check } = proposal(t)
+  const side = (value: string) => {
+    for (let i = 0; i < 2000; i++)
+      writeFileSync(join(cwd, `${'a'.repeat(160)}-${i}`), value)
+    git('add', '.')
+    git('commit', '-qm', value)
+    return git('rev-parse', 'HEAD')
+  }
+  const base = side('one')
+  git('checkout', '-q', '--detach', revision)
+  const result = check(base, side('two'), '--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'conflict')
+  assert.ok(row.detail.length <= 4096)
+  assert.match(row.detail, /CONFLICT/)
+  const log = readFileSync(join(cwd, row.evidence), 'utf8')
+  assert.ok(log.length > 1024 * 1024)
+  assert.ok(log.trimEnd().endsWith(row.detail))
+})
+
+test('a passing change can restore an unavailable base command', (t) => {
+  const { commit, check } = proposal(t)
+  const base = commit('lint.js', 'process.exit(127)')
+  const head = commit('lint.js', `console.log('restored')`)
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 0, result.stdout)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'passed')
+  assert.equal(row.reports.base.status, 'infrastructure_error')
+  assert.deepEqual(row.reports.base.tasks, row.reports.head.tasks)
+})
+
+test('only an explicitly optional selection can be inapplicable', (t) => {
+  const { revision, commit, check } = proposal(t)
+  const head = commit('other', 'change')
+  for (const optional of [false, true]) {
+    const result = check(
+      revision,
+      head,
+      '--json',
+      '--filter=absent*',
+      ...(optional ? ['--optional'] : []),
+    )
+    assert.equal(result.status, 1)
+    assert.ok(result.stdout, result.stderr)
+    assert.equal(
+      JSON.parse(result.stdout).classification,
+      optional ? 'not_applicable' : 'inconclusive',
+      result.stdout,
+    )
+  }
+})
+
+test('missing evidence and infrastructure errors do not authorize a retry', (t) => {
+  const { revision, commit, check } = proposal(t)
+  const head = commit('lint.js', 'process.exit(127)')
+  for (const [id, expected] of [
+    [head, 'infrastructure_error'],
+    ['a'.repeat(40), 'inconclusive'],
+  ] as const) {
+    const result = check(revision, id, '--json')
+    assert.equal(result.status, 1)
+    const row = JSON.parse(result.stdout)
+    assert.equal(row.classification, expected, result.stdout)
+    assert.equal(row.retryable, false)
+  }
+})
+
+test('compare the first failure with checks of clean revisions', (t) => {
+  const { cwd, env, git, run, commit } = checkout(t)
+  const report = (status: number) => {
+    const result = run('--json')
+    assert.equal(result.status, status, result.stdout + result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const classify = (initial: unknown, base: unknown, ...options: string[]) => {
+    writeFileSync(join(cwd, '.turbo/initial'), JSON.stringify(initial))
+    writeFileSync(join(cwd, '.turbo/base'), JSON.stringify(base))
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve('scripts/classify.ts'),
+        '.turbo/initial',
+        '.turbo/base',
+        '--json',
+        ...options,
+      ],
+      { cwd, env, encoding: 'utf8' },
+    )
+    assert.equal(result.status, 1)
+    assert.ok(result.stdout, result.stderr)
+    const row = JSON.parse(result.stdout)
+    assert.deepEqual(row.initial, initial)
+    assert.deepEqual(row.base, JSON.parse(JSON.stringify(base)))
+    return row
+  }
+  const compare = (...args: Parameters<typeof classify>) =>
+    classify(...args).classification
+  const passing = report(0)
+  const spaced = `console.log('❯ api.test.ts fixtures/example.test.ts (1 test | 1 failed) 10ms\\n× saves 7ms\\nError: first\\n❯ api.test.ts fixtures/example.test.ts:12:5'); process.exitCode = 1`
+  commit('lint.js', spaced)
+  const before = report(1)
+  commit('lint.js', spaced.replace(':12:5', ':12:6'))
+  assert.equal(compare(report(1), before), 'inconclusive')
+  git('reset', '--hard', passing.revision)
+  mkdirSync(join(cwd, 'first suite'))
+  commit(
+    'first suite/api.test.ts',
+    `function helper() { throw new Error('expected 20ms') }
+test('waits 30ms', () => helper())`,
+  )
+  const vitest = spawnSync(
+    process.execPath,
+    [
+      resolve('packages/engine/node_modules/vitest/vitest.mjs'),
+      'run',
+      '--reporter=default',
+      '--globals',
+      '--no-cache',
+    ],
+    { cwd, env, encoding: 'utf8' },
+  )
+  assert.equal(vitest.status, 1, vitest.stdout + vitest.stderr)
+  const full = stripVTControlCharacters(`${vitest.stdout}\n${vitest.stderr}`)
+  const replay = (log: string) => {
+    commit(
+      'lint.js',
+      `console.log(${JSON.stringify(log)}); process.exitCode = 1`,
+    )
+    return report(1)
+  }
+  const original = replay(full)
+  assert.match(original.observed, /^FAIL /)
+  assert.equal(compare(original, passing), 'regression')
+  const changed = replay(
+    full.replace(/❯ helper .*\.test\.ts:\d+:\d+/, (frame) => `${frame}9`),
+  )
+  assert.equal(compare(changed, original), 'inconclusive')
+  assert.equal(
+    compare(replay(`${full}\n❯ second suite/api.test.ts:1:27`), passing),
+    'inconclusive',
+  )
+  assert.equal(compare(replay(`${full}\n`), original), 'pre_existing')
+  const absolute = replay(
+    '❯ /test/api.test.ts (1 test | 1 failed) 7ms\nFAIL /test/api.test.ts > saves\nError: first',
+  )
+  assert.equal(compare(absolute, passing), 'inconclusive')
+  if (process.platform !== 'win32') {
+    const mixed = replay(
+      '❯ test/api.test.ts (1 test | 1 failed) 7ms\nFAIL test\\api.test.ts > saves\nError: first',
+    )
+    assert.equal(compare(mixed, passing), 'inconclusive')
+  }
+  // Exercise the fallback for logs without a FAIL heading using real reporter lines.
+  const output = full
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^(❯ |× |Error: )/.test(line))
+    .join('\n')
+  assert.match(output, /❯ helper first suite[\\/]api.test.ts:\d+:\d+/)
+  const named = replay(output)
+  assert.ok(
+    readFileSync(join(cwd, named.evidence), 'utf8').includes(
+      '❯ helper first suite',
+    ),
+  )
+  mkdirSync(join(cwd, 'helper first suite'))
+  commit('helper first suite/api.test.ts', 'another file')
+  const ambiguous = report(1)
+  const dotted = output.replace('❯ helper ', '❯ Api.helper ')
+  const method = replay(dotted)
+  if (process.platform !== 'win32') {
+    const backslash = dotted.replaceAll('first suite/', 'first suite\\')
+    assert.equal(compare(replay(backslash), passing), 'inconclusive')
+    commit(
+      'lint.js',
+      `console.log(${JSON.stringify(dotted)}); process.exitCode = 1`,
+    )
+  }
+  commit('Api.helper first suite', 'not a directory')
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  const escaped =
+    '❯ first suite/../first suite/api.test.ts (1 test | 1 failed) 10ms\n× saves 7ms\nError: first\n❯ first suite/api.test.ts:12:5'
+  assert.equal(compare(replay(escaped), passing), 'inconclusive')
+  git('reset', '--hard', passing.revision)
+  assert.equal(compare(named, passing), 'regression')
+  assert.equal(compare(method, passing), 'regression')
+  assert.equal(compare(ambiguous, passing), 'inconclusive')
+  commit(
+    'lint.js',
+    `const { existsSync } = require('node:fs')
+if (!existsSync('.turbo/pass')) {
+  const duration = existsSync('readme') && !existsSync('.turbo/repeat') ? 8 : 7
+  const frame = existsSync('.turbo/moved') ? '❯ test/api.test.ts:12:6' : '❯ test/api.test.ts:12:5'
+  if (duration === 8) console.log(frame)
+  console.log('❯ test/api.test.ts (1 test | 1 failed) 10ms')
+  console.log('× waits 30ms ' + duration + 'ms')
+  console.log('AssertionError: expected 20ms')
+  if (duration === 7) console.log(frame)
+  if (existsSync('another')) console.log('❯ other/api.test.ts:12:5')
+  process.exitCode = 1
+}`,
+  )
+  const failure = report(1)
+  assert.equal(failure.location, 'test/api.test.ts')
+  assert.equal(compare(failure, passing), 'regression')
+  commit('another', 'different file with the same name')
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  commit(
+    'lint.js',
+    `console.log('❯ test/api.test.ts (1 test | 1 failed) 10ms\\n× saves 7ms\\nError: first\\n❯ test/api.test.tsx:12:5'); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  commit(
+    'lint.js',
+    `console.log('❯ test/first suite/api.test.ts (1 test | 1 failed) 10ms\\n× saves 7ms\\nError: first\\n❯ test/first suite/api.test.ts:12:5'); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), passing), 'regression')
+  commit(
+    'lint.js',
+    `console.log('❯ test/first suite/api.test.ts (1 test | 1 failed) 10ms\\n× saves 7ms\\nError: first\\n❯ test/second suite/api.test.ts:12:5'); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  commit(
+    'lint.js',
+    `console.log('❯ test/api.test.ts\\n× saves changes\\nprogress\\nError: first\\nError: second'); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), passing), 'inconclusive')
+  commit(
+    'lint.js',
+    `console.log('test at test/api.test.ts:1:1\\n× waits 7ms\\nAssertionError: expected 20ms'); process.exitCode = 1`,
+  )
+  const untimed = report(1)
+  assert.equal(untimed.observed, '× waits 7ms: AssertionError: expected 20ms')
+  assert.equal(compare(untimed, passing), 'inconclusive')
+  git('reset', '--hard', failure.revision)
+  assert.deepEqual(passing.tasks, ['//#lint'])
+  assert.equal(passing.conditions.node, process.version)
+  assert.equal(
+    compare(failure, {
+      ...passing,
+      conditions: { ...passing.conditions, node: 'v24.12.1-test' },
+    }),
+    'environment_difference',
+  )
+  for (const change of [
+    { conditions: undefined },
+    { conditions: {} },
+    { tasks: ['//#test'] },
+    { tasks: [] },
+    { revision: `${passing.revision}-dirty` },
+    { revision: 'a'.repeat(40) },
+    { status: 'incomplete' },
+    { reproducer: 'different selection' },
+  ])
+    assert.equal(compare(failure, { ...passing, ...change }), 'inconclusive')
+  commit('readme', 'another change')
+  const later = report(1)
+  assert.equal(later.location, 'test/api.test.ts:12:5')
+  assert.equal(
+    failure.observed,
+    '× waits 30ms 7ms: AssertionError: expected 20ms',
+  )
+  assert.equal(
+    later.observed,
+    '× waits 30ms 8ms: AssertionError: expected 20ms',
+  )
+  assert.equal(compare(later, failure), 'pre_existing')
+  writeFileSync(join(cwd, '.turbo/repeat'), '')
+  const repeat = report(1)
+  assert.equal(repeat.observed, failure.observed)
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(repeat))
+  assert.equal(compare(later, failure, '--rerun=.turbo/retry'), 'pre_existing')
+  writeFileSync(join(cwd, '.turbo/moved'), '')
+  const moved = report(1)
+  assert.equal(compare(moved, failure), 'inconclusive')
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(moved))
+  assert.equal(
+    compare(later, failure, '--rerun=.turbo/retry'),
+    'inconsistent_rerun',
+  )
+  commit(
+    'api.test.ts',
+    `require('node:test').test('waits (30ms)', () => require('node:assert/strict').fail('expected 20ms'))`,
+  )
+  commit('lint.js', `require('./api.test.ts')`)
+  const nodeBase = report(1)
+  assert.match(
+    nodeBase.observed,
+    /^✖ waits \(30ms\)(?: \(\d+(?:\.\d+)?ms\))?: AssertionError \[ERR_ASSERTION\]: expected 20ms$/,
+  )
+  commit('readme', 'same Node failure')
+  const nodeFailure = report(1)
+  assert.equal(compare(nodeFailure, nodeBase), 'pre_existing')
+  const nodeRetry = report(1)
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(nodeRetry))
+  assert.equal(
+    compare(nodeFailure, nodeBase, '--rerun=.turbo/retry'),
+    'pre_existing',
+  )
+  for (const timing of ['30ms', '20ms']) {
+    const observed = nodeBase.observed.replace(timing, '40ms')
+    assert.equal(
+      compare(nodeFailure, { ...nodeBase, observed }),
+      'inconclusive',
+    )
+  }
+  commit(
+    'lint.js',
+    `console.log('✖ waits (30ms) (7ms)\\n✖ failing tests:\\ntest at ${nodeBase.location}\\n✖ waits (30ms)\\nAssertionError [ERR_ASSERTION]: expected 20ms'); process.exitCode = 1`,
+  )
+  assert.equal(compare(report(1), nodeBase), 'pre_existing')
+  git('reset', '--hard', later.revision)
+  for (const observed of [
+    '× waits: AssertionError: expected 20ms',
+    '× waits 7ms: Error: example 8ms: AssertionError: expected 20ms',
+  ]) {
+    assert.equal(
+      compare({ ...later, observed }, { ...failure, observed }),
+      'inconclusive',
+    )
+  }
+  const heading = (ms: number) =>
+    `FAIL test/api.test.ts > waits ${ms}ms: AssertionError: expected 20ms`
+  assert.equal(
+    compare(
+      { ...later, observed: heading(8) },
+      { ...failure, observed: heading(7) },
+    ),
+    'inconclusive',
+  )
+  for (const timing of ['30ms', '20ms']) {
+    const observed = failure.observed.replace(timing, '40ms')
+    assert.equal(compare(later, { ...failure, observed }), 'inconclusive')
+    writeFileSync(
+      join(cwd, '.turbo/retry'),
+      JSON.stringify({ ...repeat, observed }),
+    )
+    assert.equal(
+      compare(later, failure, '--rerun=.turbo/retry'),
+      'inconsistent_rerun',
+    )
+  }
+  for (const change of [
+    { location: 'other.ts:1:3' },
+    { rule: 'TS1234' },
+    { observed: 'another error' },
+    { location: null },
+    { failedTasks: [] },
+  ])
+    assert.equal(compare(later, { ...failure, ...change }), 'inconclusive')
+  assert.equal(compare(failure, later), 'inconclusive')
+  assert.equal(
+    compare(later, failure, '--rerun=.turbo/missing'),
+    'inconclusive',
+  )
+  assert.equal(
+    compare({ ...later, failedTasks: ['//#lint', '//#test'] }, passing),
+    'inconclusive',
+  )
+  writeFileSync(join(cwd, '.turbo/pass'), '')
+  const retry = report(0)
+  writeFileSync(join(cwd, '.turbo/retry'), JSON.stringify(retry))
+  assert.equal(
+    compare(later, passing, '--rerun=.turbo/retry', '--rerun=.turbo/initial'),
+    'inconclusive',
+  )
+  const both = classify(
+    later,
+    { ...passing, conditions: { ...passing.conditions, locale: 'other' } },
+    '--rerun=.turbo/retry',
+  )
+  assert.equal(both.classification, 'environment_difference')
+  assert.equal(both.inconsistentRerun, true)
+  assert.equal(
+    compare(later, passing, '--rerun=.turbo/retry'),
+    'inconsistent_rerun',
+  )
+  assert.equal(
+    compare(failure, passing, '--rerun=.turbo/retry'),
+    'inconclusive',
+  )
+
+  git('checkout', '-qb', 'left', passing.revision)
+  commit(
+    'lint.js',
+    `if (require('node:fs').existsSync('right')) { console.log('src/api.ts(1,3): error TS2322: both changes'); process.exitCode = 1 }`,
+  )
+  const left = report(0)
+  git('checkout', '-qb', 'right', passing.revision)
+  commit('right', 'enabled')
+  const right = report(0)
+  git('merge', '-qm', 'combine', 'left')
+  const merged = report(1)
+  assert.equal(compare(merged, right), 'inconclusive')
+  const other = '--other=.turbo/left'
+  writeFileSync(join(cwd, '.turbo/left'), JSON.stringify(left))
+  assert.equal(compare(merged, passing, other), 'inconclusive')
+  assert.equal(compare(merged, left, other), 'inconclusive')
+  assert.equal(
+    compare(merged, { ...failure, revision: right.revision }, other),
+    'inconclusive',
+  )
+  assert.equal(
+    compare(merged, { ...right, tasks: ['//#test'] }, other),
+    'inconclusive',
+  )
+  assert.equal(compare(merged, right, other), 'integration_conflict')
+  const human = spawnSync(
+    process.execPath,
+    [resolve('scripts/classify.ts'), '.turbo/initial', '.turbo/base', other],
+    { cwd, env, encoding: 'utf8' },
+  )
+  assert.equal(human.status, 1)
+  assert.match(human.stdout, /integration_conflict/)
+  for (const row of [merged, right, left])
+    assert.ok(human.stdout.includes(`Reproduce at ${row.revision}: pnpm check`))
+})
 
 test('a passing check gives both readers the same revision, verdict and local evidence', (t) => {
   const { cwd, env, run, revision } = checkout(t)
@@ -262,6 +868,74 @@ setTimeout(() => process.exit(1), 5000)`,
     assert.equal(readFileSync(join(cwd, 'stopped'), 'utf8'), 'yes')
   })
 
+test('cancelling integration stops the running task before cleanup', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { cwd, env, revision, commit } = checkout(t)
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  commit('package.json', JSON.stringify(manifest))
+  const stopped = join(cwd, 'stopped')
+  const head = commit(
+    'lint.js',
+    `process.on('SIGTERM', () => {
+  require('node:fs').writeFileSync(${JSON.stringify(stopped)}, process.cwd())
+  process.exit(1)
+})
+console.error('lint: FAIL ready')
+setTimeout(() => process.exit(1), 5000)`,
+  )
+  const wrapper = spawn(
+    process.execPath,
+    [resolve('scripts/check-integration.ts'), revision, head, '--json'],
+    { cwd, env },
+  )
+  let output = ''
+  wrapper.stdout.setEncoding('utf8').on('data', (chunk) => {
+    output += chunk
+  })
+  wrapper.stderr.once('data', () => wrapper.kill('SIGTERM'))
+  const [code] = await once(wrapper, 'close')
+  assert.equal(code, 1)
+  const row = JSON.parse(output)
+  assert.equal(row.classification, 'inconclusive', output)
+  assert.equal(row.reports.head.status, 'incomplete')
+  assert.equal(row.reports.base, undefined)
+  assert.match(
+    readFileSync(join(cwd, row.reports.head.evidence), 'utf8'),
+    /FAIL ready/,
+  )
+  const checkoutPath = readFileSync(stopped, 'utf8')
+  assert.throws(() => readFileSync(checkoutPath), { code: 'ENOENT' })
+})
+
+test('the reporter saves interrupted evidence on a cancellation message', async (t) => {
+  const { cwd, env, commit } = checkout(t)
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  commit('package.json', JSON.stringify(manifest))
+  commit(
+    'lint.js',
+    `console.error('lint: FAIL ready'); setTimeout(()=>process.exit(1),5000)`,
+  )
+  const reporter = spawn(
+    process.execPath,
+    [resolve('scripts/check-report.ts'), '--json'],
+    { cwd, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+  )
+  assert.ok(reporter.stdout && reporter.stderr)
+  let output = ''
+  reporter.stdout.setEncoding('utf8').on('data', (chunk) => {
+    output += chunk
+  })
+  reporter.stderr.once('data', () => reporter.send('SIGTERM'))
+  const [code] = await once(reporter, 'close')
+  assert.equal(code, 1)
+  const row = JSON.parse(output)
+  assert.equal(row.status, 'incomplete', output)
+  assert.match(readFileSync(join(cwd, row.evidence), 'utf8'), /FAIL ready/)
+})
+
 test('the log keeps partial lines on different streams separate', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
@@ -347,4 +1021,5 @@ process.exitCode = 1`,
   assert.equal(row.location, 'scripts/sample.test.ts:8:1')
   assert.match(row.observed, /keeps the original result/)
   assert.match(row.observed, /expected the first answer/)
+  assert.equal(row.comparable, true)
 })

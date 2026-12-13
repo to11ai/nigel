@@ -42,6 +42,7 @@ export interface ToolRun {
   /** The valid result that the run keeps, or null. */
   readonly result: unknown
   readonly selectors: AgentStage['files']
+  readonly resultSources: ReadonlyArray<string> | null
   /** The people whom `ask` can name, read before the lock. */
   readonly people: ReadonlySet<string> | undefined
   /** The file that the runner read for the path of the call, if it read one. */
@@ -80,7 +81,7 @@ export interface TaskView {
     readonly questions: ReadonlyArray<PromptText>
     readonly followUps: ReadonlyArray<PromptText>
   }
-  /** The latest result of each stage that has one. */
+  /** The latest result of each visible stage that has one. */
   readonly results: Readonly<
     Record<string, { readonly value: unknown; readonly trust: Trust }>
   >
@@ -209,7 +210,7 @@ const filePage = Effect.fnUntraced(function* (
 
 /**
  * Answers the title, the body, the labels, the stage, the latest result of
- * each stage, the thread the attempt got and what a removal emptied. It
+ * each visible stage, the thread the attempt got and what a removal emptied. It
  * adds no marks and records no read.
  */
 const getTask = toolArguments(
@@ -219,13 +220,19 @@ const getTask = toolArguments(
     const { tx, task } = context
     const state = yield* readState(tx, task.id)
     const trust = yield* textTrust(tx, task.id)
+    const sources =
+      run.resultSources === null ? undefined : new Set(run.resultSources)
+    const visible = (stage: string) =>
+      sources === undefined || sources.has(stage)
     const results = Object.fromEntries(
-      Object.entries(state.results).map(([stage, value]) => [
-        stage,
-        // Why the lowest level for a result without one: a reader trusts it
-        // the least.
-        { value, trust: byStage(trust.results, stage) ?? 'external' },
-      ]),
+      Object.entries(state.results)
+        .filter(([stage]) => visible(stage))
+        .map(([stage, value]) => [
+          stage,
+          // Why the lowest level for a result without one: a reader trusts it
+          // the least.
+          { value, trust: byStage(trust.results, stage) ?? 'external' },
+        ]),
     )
     const emptied = state.emptied
     // The pinned stage still determines the handoff after a removal deletes the stored list.
@@ -261,7 +268,9 @@ const getTask = toolArguments(
             results: [
               ...new Set(
                 emptied.flatMap((copy) =>
-                  copy.what === 'result' ? [copy.stage] : [],
+                  copy.what === 'result' && visible(copy.stage)
+                    ? [copy.stage]
+                    : [],
                 ),
               ),
             ],

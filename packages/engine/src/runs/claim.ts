@@ -39,7 +39,7 @@ export type Claim = typeof Claim.Type
 export interface ClaimOptions {
   /** The limits of the prompt of an agent run. */
   readonly prompt?: PromptLimits
-  /** The producers visible in an agent's prompt and file handoff. */
+  /** The producers visible in an agent's prompt, task tool and file handoff. */
   readonly reads?: ReadonlyArray<string>
 }
 
@@ -201,7 +201,8 @@ export const claimRun = runnerInput(
             yield* tx.query(
               `update runs set state = 'running', holder = $2, deadline = $3,
                     usage = $4, reported_ms = 0, graces = 0, next_try = null,
-                    messages = 0, time_limit_of = $5, thread_lines = $6
+                    messages = 0, time_limit_of = $5, thread_lines = $6,
+                    result_sources = $7
               where id = $1`,
               [
                 run.id,
@@ -210,6 +211,7 @@ export const claimRun = runnerInput(
                 JSON.stringify(noUsage),
                 built.spec.timeLimitOf,
                 built.threadLines,
+                run.kind === 'agent' ? (options.reads ?? null) : null,
               ],
             )
             yield* append({

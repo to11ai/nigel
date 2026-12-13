@@ -21,7 +21,7 @@ import {
   type SandboxProvider,
 } from './types.ts'
 
-interface Command {
+export interface Command {
   readonly command: ReadonlyArray<string>
   readonly env: Readonly<Record<string, string>>
   readonly cwd: string
@@ -31,6 +31,7 @@ type Output = string | ReadonlyArray<string | Uint8Array>
 
 export type CommandAnswer = {
   readonly end?: ProcessEnd
+  readonly output?: readonly (readonly [path: string, text: string])[]
   readonly stdout?: Output
   readonly stderr?: Output
   readonly takes?: Duration.Input
@@ -49,6 +50,22 @@ export type CommandAnswer = {
 )
 
 const encoder = new TextEncoder()
+
+// A file and a directory cannot occupy the same path. Leave the first
+// write in place so collection reports the conflicting declaration.
+export function writeOutput(
+  sandbox: Pick<Sandbox, 'writeFile'>,
+  path: string,
+  text: string,
+) {
+  return sandbox
+    .writeFile(path, encoder.encode(text))
+    .pipe(
+      Effect.catchTag('SandboxFileError', (error) =>
+        error.reason === 'not_a_file' ? Effect.void : Effect.fail(error),
+      ),
+    )
+}
 
 function output(reads: Output = []) {
   const pieces = typeof reads === 'string' ? [reads] : reads
@@ -414,12 +431,15 @@ export const fakeSandboxProvider = Effect.fnUntraced(function* (
           )
           closed = true
         }
-        const path = request.env.NIGEL_RESULT_FILE
-        if (path !== undefined && answer.end?.kind !== 'not_started') {
-          yield* writeResult(
-            path.startsWith('/') ? path : `${folder}/${path}`,
-            answer,
-          )
+        if (answer.end?.kind !== 'not_started') {
+          for (const [name, text] of answer.output ?? [])
+            yield* writeOutput(publicFiles, name, text)
+          const path = request.env.NIGEL_RESULT_FILE
+          if (path !== undefined)
+            yield* writeResult(
+              path.startsWith('/') ? path : `${folder}/${path}`,
+              answer,
+            )
         }
         return answer.end ?? { kind: 'exited' as const, code: 0 }
       })

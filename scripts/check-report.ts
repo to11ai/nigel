@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import {
   closeSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -21,6 +22,16 @@ const reproducer = filter
   : 'pnpm check'
 let revision = 'unknown'
 let evidence: string | null = null
+let selected: string[] = []
+const failedTasks: string[] = []
+const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions()
+const conditions = {
+  node: process.version,
+  platform: process.platform,
+  arch: process.arch,
+  locale,
+  timeZone,
+}
 
 type Task = {
   taskId: string
@@ -45,6 +56,40 @@ function interruptedExit(code: number) {
 
 function location(directory: string, file: string) {
   return posix.join(directory.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
+}
+
+// Walk from the checkout without following links, including dangling ones.
+function fileState(directory: string, file: string) {
+  if (
+    process.platform !== 'win32' &&
+    (directory.includes('\\') || file.includes('\\'))
+  )
+    return 'unknown'
+  const parts = [
+    ...(directory && directory !== '.' ? directory.split(/[\\/]/) : []),
+    ...file.split(/[\\/]/),
+  ]
+  if (
+    parts.some(
+      (part) =>
+        !part || part === '.' || part === '..' || /[:\0]|[. ]$/.test(part),
+    )
+  )
+    return 'unknown'
+  let path = '.'
+  for (const [index, part] of parts.entries()) {
+    path += `/${part}`
+    try {
+      const stat = lstatSync(path)
+      if (index === parts.length - 1 && stat.isFile()) return 'file'
+      if (!stat.isDirectory()) return 'unknown'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'absent'
+        : 'unknown'
+    }
+  }
+  return 'unknown'
 }
 
 function diagnosis(task: Task, log: string) {
@@ -77,10 +122,17 @@ function diagnosis(task: Task, log: string) {
   const biome = detail.match(
     /^(.+?) (lint\/\S+|assist\/\S+|format|parse) .*━.*\n\s*× (.+)/m,
   )
-  if (biome) return { location: biome[1], rule: biome[2], observed: biome[3] }
+  if (biome)
+    return {
+      specific: true,
+      location: biome[1],
+      rule: biome[2],
+      observed: biome[3],
+    }
   const ts = detail.match(/^(.+)\((\d+),(\d+)\): error (TS\d+): (.+)/m)
   if (ts)
     return {
+      specific: true,
       location: `${location(task.directory, ts[1] ?? '')}:${ts[2]}:${ts[3]}`,
       rule: ts[4],
       observed: ts[5],
@@ -103,10 +155,94 @@ function diagnosis(task: Task, log: string) {
       rule: task.taskId,
       observed: missing,
     }
-  const file =
-    failure?.match(/^FAIL .*?([\w.\\/-]+\.test\.ts)/)?.[1] ??
-    detail.match(/^(?:test at |❯ ).*?([\w.\\/-]+\.test\.ts(?::\d+:\d+)?)/m)?.[1]
+  const named = failure?.match(/^FAIL .*?([\w.\\/-]+\.test\.ts)/)?.[1]
+  const files = [
+    ...detail.matchAll(
+      /^(?:test at |❯ ).*?([\w.\\/-]+\.test\.ts(?::\d+:\d+)?)/gm,
+    ),
+  ]
+  const file = named ?? files[0]?.[1]
+  const paired = lines[pair]
+  const nodeSummary =
+    paired?.startsWith('✖ ') &&
+    titles.length === 3 &&
+    titles[1] === '✖ failing tests:' &&
+    titles[2] === paired &&
+    files[0]?.[0].startsWith('test at ')
+  const liveName = nodeSummary
+    ? titles[0]?.replace(/ \(\d+(?:\.\d+)?ms\)$/, '')
+    : undefined
+  const uniqueTitle =
+    pair < 0
+      ? titles.length === 1 && titles[0] !== '✖ failing tests:'
+      : paired !== '✖ failing tests:' &&
+        (liveName === paired ||
+          titles.every(
+            (line) => line === paired || line === '✖ failing tests:',
+          ))
+  // Why: a test name can itself end in milliseconds. Require the reporter's summary.
+  const progress = paired ?? titles[0]
+  const heading = progress?.startsWith('FAIL ')
+  const vitest = heading || progress?.startsWith('× ')
+  // Why: the display location may contain only the suffix after a space.
+  const summary = vitest
+    ? detail.match(
+        /^❯ (?:\|[^|]+\| )?(.+\.test\.ts) \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m,
+      )
+    : null
+  const source = heading
+    ? progress?.match(/^FAIL +(?:\|[^|]+\| )?(.+?\.test\.ts)(?: > |$)/)?.[1]
+    : summary?.[1]
+  const testPath = (path: string) => {
+    if (/^(?:[\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes('..'))
+      return undefined
+    return process.platform === 'win32'
+      ? location(task.directory, path)
+      : posix.join(task.directory, path)
+  }
+  const vitestFile = source ? testPath(source) : undefined
+  const samePath = (path: string) => testPath(path) === vitestFile
+  const references = new Set<string>()
+  const oneVitestFile =
+    vitestFile !== undefined &&
+    (!summary?.[1] || samePath(summary[1])) &&
+    lines.every((line) => {
+      if (line === summary?.[0] || !/^(?:❯ |test at ).*\.test\./.test(line))
+        return true
+      const frame = line.match(/^❯ (?:\|[^|]+\| )?(.+\.test\.ts)(:\d+:\d+)?$/)
+      const path = frame?.[1]
+      if (!path || path.split(/[\\/]/).includes('..')) return false
+      if (frame?.[2]) references.add(vitestFile + frame[2])
+      if (samePath(path)) return true
+      // Why: Vitest separates a method and path with a space, also legal in paths.
+      const suffix = path.match(
+        /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)* (.+)$/,
+      )?.[1]
+      if (!frame?.[2] || !suffix || !samePath(suffix)) return false
+      return (
+        fileState(task.directory, suffix) === 'file' &&
+        fileState(task.directory, path) === 'absent'
+      )
+    })
+  // Keep every possible display location alongside the complete frame coordinates.
+  if (oneVitestFile) {
+    if (named) references.add(location(task.directory, named))
+    for (const match of files)
+      references.add(location(task.directory, match[1] ?? ''))
+  }
   return {
+    vitestFile,
+    vitestLocations: oneVitestFile ? [...references].sort() : undefined,
+    timedTitleLength:
+      (oneVitestFile && !heading) || (nodeSummary && liveName !== paired)
+        ? progress?.length
+        : undefined,
+    untimedNodeTitle: nodeSummary && liveName === paired,
+    specific:
+      (vitest ? oneVitestFile : files.length === 1) &&
+      uniqueTitle &&
+      errors.length === 1 &&
+      /:\s*\S/.test(errors[0] ?? ''),
     location: file ? location(task.directory, file) : task.directory || null,
     rule: task.taskId,
     observed: failure ?? `${task.taskId} exited ${task.execution?.exitCode}`,
@@ -202,7 +338,15 @@ async function check() {
   process.on('SIGHUP', interrupt)
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', interrupt)
-  const [code, signal] = await once(child, 'close').finally(() => closeSync(fd))
+  function cancel(message: unknown) {
+    if (message === 'SIGHUP' || message === 'SIGINT' || message === 'SIGTERM')
+      interrupt(message)
+  }
+  if (process.channel) process.on('message', cancel)
+  const [code, signal] = await once(child, 'close').finally(() => {
+    process.off('message', cancel)
+    closeSync(fd)
+  })
   if (interrupted || signal || interruptedExit(code))
     return {
       status: 'incomplete',
@@ -219,6 +363,7 @@ async function check() {
         'Missing Turbo run summary',
     )
   const { tasks }: { tasks: Task[] } = JSON.parse(readFileSync(summary, 'utf8'))
+  selected = tasks.map((task) => task.taskId).sort()
   let failed: ReturnType<typeof diagnosis> | undefined
   for (const task of tasks) {
     const exit = task.execution?.exitCode
@@ -228,6 +373,7 @@ async function check() {
         observed: `${task.taskId} did not complete`,
       }
     if (exit !== 0) {
+      failedTasks.push(task.taskId)
       const problem = diagnosis(task, log)
       if (!failed || problem.status === 'infrastructure_error') failed = problem
     }
@@ -247,7 +393,7 @@ const result = await check().catch((error: Error) => ({
   status: 'infrastructure_error',
   observed: error.message,
 }))
-result.observed = compact(result.observed ?? 'No diagnostic')
+const observed = compact(result.observed ?? 'No diagnostic')
 const row = {
   check: 'check',
   rule: 'pnpm check',
@@ -256,8 +402,17 @@ const row = {
   durationMs: Math.round(performance.now() - start),
   reproducer,
   evidence,
+  conditions,
+  tasks: selected,
+  failedTasks,
   ...result,
+  observed,
+  comparable:
+    'specific' in result &&
+    result.specific === true &&
+    observed === result.observed,
 }
+export type CheckReport = typeof row
 if (args.includes('--json')) console.log(JSON.stringify(row))
 else
   console.log(
