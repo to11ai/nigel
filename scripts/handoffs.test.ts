@@ -481,21 +481,23 @@ test('a thematic break cannot start a list before an ordinary fence', () => {
   ])
 })
 
-test('indented code after a direct quote depth change starts a new block', () => {
+test('indented code after a quote depth change starts a new block even after lazy prose', () => {
   const refs = 'Closes #12. Part of #10.'
   const input = sample()
-  for (const [first, second] of [
-    ['>', '>>'],
-    ['>>', '>'],
+  for (const [first, second, prose] of [
+    ['>', '>>', ''],
+    ['>>', '>', ''],
+    ['>', '>>', 'continued\n'],
+    ['>>', '>', 'continued\nagain\n'],
   ]) {
     input.pr.body = sample().pr.body.replace(
       refs,
-      `${first} Example\n${second}     code\n${refs}`,
+      `${first} Example\n${prose}${second}     code\n${refs}`,
     )
     check(input, 0)
     input.pr.body = sample().pr.body.replace(
       refs,
-      `${first} Example\n${first}     more\n${refs}`,
+      `${first} Example\n${prose}${first}     more\n${refs}`,
     )
     assert.deepEqual(check(input).findings, [
       '/pr: declare Closes #12',
@@ -1072,6 +1074,7 @@ test('only a fence pair in the same quotation protects a sole terminator', () =>
     }
     for (const example of [
       `> ${fence}\n> -->\n\n> ${fence}`,
+      `> ${fence}\n> -->\nunmarked\n> ${fence}`,
       `> > ${fence}\n> > -->\n> ${fence}`,
       `> > ${fence}\n> > -->\n> text\n> > ${fence}`,
       `> ${fence}\n> > -->\n> ${fence}`,

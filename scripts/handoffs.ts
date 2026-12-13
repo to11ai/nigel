@@ -218,7 +218,7 @@ function completeComments(lines: string[]) {
     if (!quote) quotation = undefined
     else if (quotation === undefined || prefix || quote.changed)
       quotation = index
-    quoteDepth = quote?.depth ?? 0
+    quoteDepth = quote?.depth ?? (quoted ? quoteDepth : 0)
     const candidate = quote?.content ?? line
     if (!open && commentStart.test(line)) commentScope ??= item
     if (!open) open = marker ?? ''
@@ -379,7 +379,7 @@ function sections(body: string | null) {
     const isHeading = !prefix && headingStart.test(line)
     const isSubheading = subheadingStart.test(line)
     if (!quote || prefix) quotedBlock = ''
-    quoteDepth = quote?.depth ?? 0
+    quoteDepth = quote?.depth ?? (quoted ? quoteDepth : 0)
     if (marker || isHeading || isSubheading || separator) flush()
     if (quote && paragraph.length) flush()
     if (comments.has(i)) flush()

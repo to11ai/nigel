@@ -49,7 +49,7 @@ For the `/pr` template, a complete HTML comment starting a line after zero to th
 
 Fence markers inside a complete comment have no effect on later items. A quoted example needs both fences in the same uninterrupted run of quoted lines in the same item or outside lists. Count the `>` markers on each line: `>>` and `> >` both have depth two. An unquoted line or a change in depth ends the run, even if the original depth resumes.
 
-A depth change between consecutive quoted lines ends the paragraph but leaves an open HTML comment intact. An unmarked line that continues quoted prose does not count as a depth change.
+An unmarked line that continues quoted prose preserves the paragraph's last explicit depth. Compare the next marked line with that depth. A change ends the paragraph but leaves an open HTML comment intact. Unlike prose, a quoted fence cannot span an unmarked line.
 
 Keep the matched span only when the sole `-->` belongs to a complete fenced example and ending the comment there would leave a fence unmatched. The example includes the info string on its opening line, for both tilde and backtick fences. Here `Closes #12` counts. The last `~~~` closes the example around `-->`. Moving the arrow onto the opening line (`~~~ a --> b`) gives the same result.
 
