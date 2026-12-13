@@ -589,7 +589,7 @@ function check({
 }
 
 type Requirement = { id: string; kind: string; blockedBy: string[] }
-type Proposal = {
+export type Proposal = {
   version: number
   parent: { blockedBy: string[] }
   existing: Requirement[]
@@ -656,7 +656,7 @@ function prerequisites(text: Map<string, string>) {
   return { needs, none }
 }
 
-function proposal({ version, parent, existing, tickets }: Proposal) {
+export function proposal({ version, parent, existing, tickets }: Proposal) {
   assert(version === 1, '/to-tickets: supply version 1')
   assert(Array.isArray(existing), '/to-tickets: supply existing issues')
   assert(
@@ -769,28 +769,30 @@ function proposal({ version, parent, existing, tickets }: Proposal) {
   }
 }
 
-let findings: string[]
-let summary: ReturnType<typeof proposal>['summary'] | undefined
-try {
-  const input = JSON.parse(readFileSync(0, 'utf8'))
-  if (process.argv[2] === '--proposal') {
-    const report = proposal(input)
-    findings = report.findings
-    if (!findings.length) summary = report.summary
-  } else findings = check(input)
-} catch (error) {
-  findings = [
-    error instanceof assert.AssertionError
-      ? error.message
-      : 'supply a complete JSON handoff',
-  ]
+if (import.meta.main) {
+  let findings: string[]
+  let summary: ReturnType<typeof proposal>['summary'] | undefined
+  try {
+    const input = JSON.parse(readFileSync(0, 'utf8'))
+    if (process.argv[2] === '--proposal') {
+      const report = proposal(input)
+      findings = report.findings
+      if (!findings.length) summary = report.summary
+    } else findings = check(input)
+  } catch (error) {
+    findings = [
+      error instanceof assert.AssertionError
+        ? error.message
+        : 'supply a complete JSON handoff',
+    ]
+  }
+  console.log(
+    JSON.stringify({
+      structural: findings.length ? 'fail' : 'pass',
+      semanticReview: 'required',
+      findings,
+      summary,
+    }),
+  )
+  if (findings.length) process.exitCode = 1
 }
-console.log(
-  JSON.stringify({
-    structural: findings.length ? 'fail' : 'pass',
-    semanticReview: 'required',
-    findings,
-    summary,
-  }),
-)
-if (findings.length) process.exitCode = 1
