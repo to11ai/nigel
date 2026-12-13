@@ -1,7 +1,19 @@
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open } from 'node:fs/promises'
+import {
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  rename,
+  rm,
+  statfs,
+} from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
+import { defaults } from '../store/defaults.ts'
+import { checkTransfer, transfer } from './task-files.ts'
 import { type Sandbox, SandboxError, SandboxFileError } from './types.ts'
 
 function fault(
@@ -19,6 +31,7 @@ function fileOperation<A>(path: string, run: () => Promise<A>) {
       if (cause instanceof SandboxFileError) return cause
       const code = (cause as NodeJS.ErrnoException).code
       if (code === 'ENOENT') return fault(path, 'not_found', cause)
+      if (code === 'EEXIST') return fault(path, 'already_exists', cause)
       if (code === 'ELOOP' || code === 'ENOTDIR' || code === 'EISDIR')
         return fault(path, 'not_a_file', cause)
       return new SandboxError({
@@ -32,6 +45,9 @@ function fileOperation<A>(path: string, run: () => Promise<A>) {
 
 export function localFiles(
   paths: Pick<Sandbox, 'workspace' | 'home' | 'config' | 'temp'>,
+  active: <A, E>(
+    operation: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | SandboxError>,
 ) {
   const roots = Object.values(paths)
   async function locate(
@@ -91,7 +107,104 @@ export function localFiles(
   }
 
   const safe = constants.O_NOFOLLOW | constants.O_NONBLOCK
+  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes, beforeRead) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        yield* checkTransfer(path, maxBytes)
+        const handle = yield* Effect.acquireRelease(
+          active(
+            fileOperation(path, async () => {
+              const { name } = await locate(path, 'read')
+              return open(name, safe | constants.O_RDONLY)
+            }),
+          ),
+          (file) => Effect.promise(() => file.close()),
+        )
+        const stat = yield* active(fileOperation(path, () => handle.stat()))
+        // A replacement can leave the open file with no name.
+        if (!stat.isFile() || stat.nlink > 1)
+          return yield* fault(path, 'not_a_file')
+        if (stat.size > maxBytes) return yield* fault(path, 'too_large')
+        if (beforeRead) yield* beforeRead(stat.size)
+        return Stream.unfold(0, (offset) =>
+          active(
+            fileOperation(path, async () => {
+              const data = new Uint8Array(
+                Math.min(defaults.fileChunkBytes, maxBytes - offset + 1),
+              )
+              const { bytesRead } = await handle.read(data)
+              if (offset + bytesRead > maxBytes) throw fault(path, 'too_large')
+              if (!bytesRead && offset < stat.size)
+                throw fault(path, 'short_read')
+              if (!bytesRead) return undefined
+              return [data.subarray(0, bytesRead), offset + bytesRead] as const
+            }),
+          ),
+        )
+      }),
+    )
+  async function taskDestination(path: string) {
+    const { name, stat } = await locate(path, 'write')
+    if (stat && stat.nlink !== 1) throw fault(path, 'not_a_file')
+    return name
+  }
+  const writer =
+    (folder: string): Sandbox['writeTaskFile'] =>
+    (relative, source, expectedBytes) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* checkTransfer(relative, expectedBytes)
+          const path = folder + relative
+          const temp = `${dirname(paths.workspace)}/${randomUUID()}`
+          const handle = yield* Effect.acquireRelease(
+            active(
+              fileOperation(path, async () => {
+                await taskDestination(path)
+                return open(temp, 'wx', 0o600)
+              }),
+            ),
+            (file) =>
+              Effect.promise(async () => {
+                try {
+                  await file.close()
+                } finally {
+                  await rm(temp, { force: true })
+                }
+              }),
+          )
+          yield* transfer(path, source, expectedBytes, (part) =>
+            active(fileOperation(path, () => handle.writeFile(part))),
+          )
+          const name = yield* active(
+            fileOperation(path, async () => {
+              await handle.close()
+              return taskDestination(path)
+            }),
+          )
+          // Only the filesystem knows which spellings name the same file.
+          // A handoff must never replace a file already restored under an alias.
+          yield* active(
+            fileOperation(relative, () =>
+              folder ? link(temp, name) : rename(temp, name),
+            ),
+          )
+        }),
+      )
   return {
+    readTaskFile,
+    writeTaskFile: writer(''),
+    prepareTaskFiles: active(
+      fileOperation(paths.workspace, async () => {
+        await locate(paths.workspace, 'directory')
+        const path = await mkdtemp(`${paths.workspace}/.nigel-files-`)
+        const { bavail, bsize } = await statfs(path)
+        return {
+          path,
+          availableBytes: bavail * bsize,
+          writeTaskFile: writer(`${path}/`),
+        }
+      }),
+    ),
     directory: (path: string) =>
       fileOperation(path, async () => (await locate(path, 'directory')).name),
     exists: (path: string) =>

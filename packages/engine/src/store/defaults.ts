@@ -25,7 +25,9 @@ const runs = {
 } as const
 
 export const defaults = {
+  mcp: { bodyBytes: 8 * 1024 * 1024, outstanding: 4 },
   plugins: { cleanupMs: 15_000 },
+  fileChunkBytes: 256 * 1024,
   local: { warmMs: 7_200_000, killDelayMs: 5_000, drainBytes: 1024 * 1024 },
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
@@ -84,6 +86,7 @@ export const defaults = {
     heartbeatMs: 1000,
     warmMs: 600_000,
     interruptMs: 15_000,
+    actionStopMs: 15_000,
     afterResultMs: 600_000,
     reminderMs: 300_000,
     claimMs: 1000,

@@ -1,4 +1,5 @@
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
@@ -8,6 +9,7 @@ import {
   Latch,
   MutableList,
   Option,
+  Predicate,
   Pull,
   Queue,
   Result,
@@ -35,6 +37,8 @@ import { RunnerApi } from './api.ts'
 import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
+import { publication } from './publication.ts'
+import { handoffConflict, restoreFiles } from './restore.ts'
 import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
@@ -44,6 +48,7 @@ import {
   permissionDecided,
   type SafeEvent,
   sessionEvents,
+  subAgentEvent,
   toolArguments,
 } from './step.ts'
 import { listedTools, ToolServer } from './tools.ts'
@@ -72,6 +77,7 @@ const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
 const resumesWork = (event: HarnessEvent) =>
+  event.type !== 'sub_agent' &&
   event.type !== 'notice' &&
   event.type !== 'usage' &&
   event.type !== 'compaction'
@@ -151,6 +157,7 @@ function turnClock(held: Held) {
 }
 
 interface Held {
+  task: string
   run: string
   attempt: number
   stop: Deferred.Deferred<void>
@@ -161,6 +168,7 @@ interface Held {
     missing: ReturnType<RunnerApi['Service']['append']>
   }
   ready?: number
+  restoredMs: number
   stopped?: number
   idle?: number
   busy?: 'claim' | 'send' | 'closing'
@@ -175,11 +183,16 @@ interface Held {
   confirming?: Deferred.Deferred<void>
 }
 
-const beat = ({ run, attempt, ready, idle, stopped }: Held, now: number) => ({
+const beat = (
+  { run, attempt, ready, idle, stopped, restoredMs }: Held,
+  now: number,
+) => ({
   run,
   attempt,
   activeMs:
-    ready === undefined ? 0 : Math.max(0, (idle ?? stopped ?? now) - ready),
+    ready === undefined
+      ? restoredMs
+      : Math.max(0, (idle ?? stopped ?? now) - ready),
 })
 
 // Anchor the ends and find the intervening literals in order. Nothing
@@ -290,6 +303,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     Effect.as(notice(text), failed(reason))
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
+  const conflict = handoffConflict(claim.files)
+  if (conflict) return yield* fault(conflict, 'setup_failed')
   let kept = false
   let expired: 'warm' | 'limit' | 'stop' | undefined
   const interrupting = () => expired === 'limit' || expired === 'stop'
@@ -334,6 +349,11 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       ),
     )
     if (!sandbox) return { state: 'giveBack' } as const
+    const { callTool, declared } = yield* publication(
+      held.task,
+      sandbox,
+      values.values(),
+    )
     let asked: number | undefined
     const changed = yield* Queue.sliding<void>(1)
     const resume = (now: number) => {
@@ -345,12 +365,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const variables = Object.fromEntries(
       claim.variables.map(({ name, value }) => [name, value]),
     )
+    let filesFolder: string | undefined
     const env = (names: ReadonlySet<string>) => ({
       PATH,
       LANG,
       TERM,
       ...variables,
       ...Object.fromEntries([...values].filter(([name]) => names.has(name))),
+      ...(filesFolder && { NIGEL_FILES: filesFolder }),
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
@@ -388,8 +410,48 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let lossReason: FailureReason = 'could_not_run'
     let closeBeforeDrain = false
     let actionEnd: ReportedOutcome | undefined
+    let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
+        if (phase === 'start') {
+          held.ready = yield* Clock.currentTimeMillis
+          const restored = yield* Effect.raceFirst(
+            stop,
+            Effect.result(
+              Effect.timeout(
+                restoreFiles(sandbox, held.task, claim.files),
+                claim.timeLimitMs,
+              ),
+            ),
+          )
+          // Count the handoff, but pause the active clock for start commands.
+          held.restoredMs = beat(held, yield* Clock.currentTimeMillis).activeMs
+          delete held.ready
+          if (!restored) return { state: 'giveBack' } as const
+          if (
+            Result.isFailure(restored) ||
+            held.restoredMs >= claim.timeLimitMs
+          ) {
+            yield* finishOutput
+            if (
+              Result.isFailure(restored) &&
+              !Cause.isTimeoutError(restored.failure)
+            )
+              return yield* fault(
+                `Could not restore task files: ${restored.failure.message}`,
+                restored.failure._tag === 'SandboxFileError' &&
+                  (restored.failure.reason === 'already_exists' ||
+                    restored.failure.reason === 'not_a_file')
+                  ? 'setup_failed'
+                  : 'could_not_run',
+              )
+            return yield* fault(
+              'Task file restoration reached the time limit.',
+              claim.kind === 'action' ? 'timeout' : 'budget_time',
+            )
+          }
+          filesFolder = restored.success
+        }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),
         )
@@ -404,13 +466,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             masker,
             writeOutput,
           )
-          if (end === 'stopped') return { state: 'giveBack' } as const
+          if (end === 'stopped' || end === 'interrupted')
+            return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
-          if (end === 'lost' || end?.kind !== 'exited' || end.code !== 0)
+          if (end === 'lost' || end.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
         }
       }
-      held.ready = yield* Clock.currentTimeMillis
+      held.ready = (yield* Clock.currentTimeMillis) - held.restoredMs
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
       const created = yield* Effect.raceFirst(
@@ -436,25 +499,55 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         { ...env(runSecrets), NIGEL_RESULT_FILE: path },
         'action',
         target.command,
-        target.timeLimitMs,
+        target.timeLimitMs - held.restoredMs,
         held.stop,
         masker,
         writeOutput,
       )
       if (end === 'stopped') return { state: 'giveBack' } as const
+      if (end === 'interrupted') {
+        yield* finishOutput
+        yield* notice(
+          target.repeatable
+            ? 'The runner stopped and ended the command. It gave the run back.'
+            : 'The runner stopped and ended the command. It did not give the run back.',
+        )
+        return target.repeatable
+          ? ({ state: 'giveBack' } as const)
+          : failed('outcome_unknown')
+      }
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
-      if (end?.kind === 'signaled') return failed('outcome_unknown')
-      if (end?.kind !== 'exited') return failed('could_not_run')
+      if (end.kind === 'signaled') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command ended by ${end.signal}.`).slice(0, 1),
+        )
+        return failed('command_killed')
+      }
+      if (end.kind === 'not_started') {
+        yield* finishOutput
+        yield* enqueue(
+          harnessNotice(masker, `Command could not start: ${end.detail}`).slice(
+            0,
+            1,
+          ),
+        )
+        return failed('could_not_run')
+      }
+      if (end.code === target.couldNotRun)
+        return failed('reported_could_not_run')
       const result = { ok: end.code === 0, exit_code: end.code }
-      const read = yield* readResult(sandbox, path, masker)
-      actionEnd =
-        read === 'invalid' && result.ok
+      const read = yield* readResult(sandbox, path, masker, result.ok)
+      if (typeof read === 'string') {
+        actionEnd = result.ok
           ? failed('result_invalid')
-          : {
-              state: 'succeeded',
-              result: read === 'invalid' ? result : { ...read, ...result },
-            }
+          : { state: 'succeeded', result }
+        // A sandbox loss can interrupt a wait for the output batch to finish.
+        resultNotice = read
+      } else {
+        actionEnd = { state: 'succeeded', result: { ...read, ...result } }
+      }
       return actionEnd
     })
     const drive = Effect.gen(function* () {
@@ -484,7 +577,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         if (expired || (yield* Deferred.isDone(closing)))
           return yield* Effect.interrupt
         const reply = yield* Effect.raceFirst(
-          api.callTool(input),
+          callTool(input),
           Effect.andThen(Deferred.await(closing), Effect.interrupt),
         )
         if (input.tool === 'submit_result') submission = undefined
@@ -521,6 +614,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
                 ok: false,
                 fault: 'arguments',
                 message: safe.failure.message,
+              } as const
+            if (
+              tool === 'add_artifact' &&
+              Predicate.hasProperty(args, 'path') &&
+              Predicate.hasProperty(safe.success.arguments, 'path') &&
+              args.path !== safe.success.arguments.path
+            )
+              return {
+                ok: false,
+                fault: 'arguments',
+                message:
+                  'The workspace path must not contain a secret or invalid text.',
               } as const
             const input = {
               run,
@@ -950,6 +1055,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (held.steering.length) yield* Queue.offer(held.wake, undefined)
         }
       })
+      // Keep closed executions too: a repeated start cannot reopen one.
+      const children = new Map<number, number | null>()
       const handle = (event: HarnessEvent) =>
         Effect.gen(function* () {
           if (interrupting() && event.type === 'turn_end') {
@@ -983,6 +1090,31 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return false
           }
           const now = yield* Clock.currentTimeMillis
+          if (event.type === 'sub_agent') {
+            const { execution, status } = event
+            const start = children.get(execution)
+            if (start === null || (status === 'started' && start !== undefined))
+              return true
+            if (
+              !spec.delegation ||
+              !Number.isSafeInteger(execution) ||
+              execution < 1 ||
+              (status === 'started'
+                ? event.parent !== null && !children.has(event.parent)
+                : start === undefined)
+            ) {
+              return yield* new HarnessError({
+                reason: 'protocol',
+                message: 'Unexpected sub-agent execution or missing launch.',
+                cause: undefined,
+              })
+            }
+            children.set(execution, status === 'started' ? now : null)
+            yield* enqueue([
+              subAgentEvent(masker, event, Math.max(0, now - (start ?? now))),
+            ])
+            return true
+          }
           if (resumesWork(event)) {
             working()
             resume(now)
@@ -1276,6 +1408,42 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       yield* notice(
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
+    if (resultNotice !== undefined) yield* notice(resultNotice)
+    // The redirect dropped the kept result, so its files cannot be published.
+    if ('state' in result && result.state === 'redirectFailed') return result
+    const paths = claim.declaredFiles
+    const success = kept
+      ? { state: 'succeeded' as const }
+      : 'state' in result && result.state === 'succeeded'
+        ? result
+        : undefined
+    if (paths && success) {
+      // Stop the writer before reading its files. The attempt owns the
+      // publication permit through the report, beyond sandbox cleanup.
+      yield* Scope.close(sessionScope, Exit.void)
+      const remaining =
+        claim.timeLimitMs - beat(held, yield* Clock.currentTimeMillis).activeMs
+      const transfer = Scope.provide(attemptScope)(declared(paths))
+      const report =
+        remaining <= 0
+          ? undefined
+          : yield* Effect.raceFirst(
+              stop,
+              transfer.pipe(
+                Effect.timeoutOrElse({
+                  duration: remaining,
+                  orElse: () => Effect.undefined,
+                }),
+              ),
+            )
+      if (!report) {
+        // Giving back a completed action would run its command again.
+        if (Deferred.isDoneUnsafe(held.stop)) return success
+        return failed(claim.kind === 'action' ? 'timeout' : 'budget_time')
+      }
+      for (const message of report.notices) yield* notice(message)
+      return { ...success, files: report.files }
+    }
     if ('_tag' in result) {
       if (
         result._tag === 'SandboxFileError' ||
@@ -1343,7 +1511,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     yield* notice(`Gave up waiting for ${name} cleanup.`)
   if (outcome.state === 'redirectFailed')
     return budgetExpired ? failed('budget_time') : ('giveBack' as const)
-  if (kept) return { state: 'succeeded' } as const
+  if (kept)
+    return outcome.state === 'succeeded'
+      ? outcome
+      : ({ state: 'succeeded' } as const)
   if (expired === 'stop' && forced) return failed('interrupt_timeout')
   if (expired === 'stop' || outcome.state === 'giveBack')
     return 'giveBack' as const
@@ -1474,8 +1645,10 @@ export const startRunner = Effect.fn('startRunner')(function* (
     const { run, attempt, spec } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
+      task: claimed.task,
       run,
       attempt,
+      restoredMs: 0,
       stop: stopping,
       done: yield* Deferred.make<void>(),
       ended: yield* Deferred.make<void>(),
