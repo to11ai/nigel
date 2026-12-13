@@ -9,12 +9,15 @@ Run these commands from the repository root when building nigel. Reports are adv
 
 ## Publish only the approved split
 
-For `/to-tickets`, run [the proposal check](../skill-handoffs.md#check-a-proposal-before-publication) before review and after each revision: `pnpm handoffs --proposal < breakdown.json`. Resolve findings and missing prerequisites. Show the exact input with the summary, calling out changes to `existing[].blockedBy` omitted from the summary. Save the version the user approves, including sizes and dependencies. Regroup wide refactors until each ticket can pass `pnpm check` independently.
+For `/to-tickets`, read the source issue's current blockers with pagination before proposing a split. Reconcile them with the user: parent blockers affect every child. Without a source issue, leave `parent.blockedBy` empty and resolve any reference to `parent` before approval.
 
-Publish native GitHub sub-issues and [blocking links](issue-tracker.md#wayfinding-operations) in dependency order. Keep a private mapping from approved IDs to issued numbers for `/pr`. Map `parent` to the source issue. Without a source issue, publish standalone tickets with all their blockers; resolve any reference to `parent` with the user before approval.
+Run [the proposal check](../skill-handoffs.md#check-a-proposal-before-publication) before review and after each revision: `pnpm handoffs --proposal < breakdown.json`. Resolve findings and missing prerequisites. Show the exact input with the summary, calling out changes to `existing[].blockedBy` omitted from the summary. Save the version the user approves, including sizes and dependencies. Regroup wide refactors until each ticket can pass `pnpm check` independently.
 
-- Put `parent.blockedBy` on the parent. Each child gets its `blockedBy` minus `parent.blockedBy`. Use that same subtraction on the saved split for `approved`, retaining children with no remaining blockers.
-- For each existing issue, check every approved prerequisite, whether it names another existing issue, a new ticket or `parent`. Read native blockers with pagination, add only missing links explicitly approved for publication and verify by reading back. Preserve unrelated links. Stop on incomplete reads, ambiguous mappings or unapproved changes.
+Publish in dependency order. Keep a private mapping from approved IDs to issued numbers for `/pr`. For all [blocking links](issue-tracker.md#wayfinding-operations), read native blockers with pagination, add only missing approved links and verify by reading back. Never replace or remove existing links. Stop on incomplete reads, ambiguous mappings or unexpected parent blockers and reconcile before proceeding.
+
+- With a source issue, map `parent` to it and publish native sub-issues. Add `parent.blockedBy` to the parent. Each child gets its `blockedBy` minus `parent.blockedBy`. Use that same subtraction on the saved split for `approved`, retaining children with no remaining blockers.
+- Without a source issue, publish standalone tickets with all their blockers.
+- In both cases, check every approved prerequisite of each existing issue, including other existing issues, new tickets and, where applicable, `parent`. Preserve unrelated links.
 
 ## Select and verify each ticket
 
@@ -25,6 +28,8 @@ Publish native GitHub sub-issues and [blocking links](issue-tracker.md#wayfindin
 
 ## Check the published PR
 
-For `/pr`, verify the closing link directly. For standalone tickets mark the spec check inapplicable. For spec tickets, after opening or updating the PR, run `pnpm handoffs < handoff.json` with the [independent records and fresh snapshot](../skill-handoffs.md#keep-expectations-independent-of-observations). If inputs are missing, report the check as incomplete and seek the originals. Never reconstruct expectations from observed outputs.
+For `/pr`, after opening or updating the PR, verify the closing link directly. For spec tickets run `pnpm handoffs < handoff.json` with the [independent records and fresh snapshot](../skill-handoffs.md#keep-expectations-independent-of-observations). Without a spec, mark only that command inapplicable. If inputs are missing, report the affected check as incomplete and seek the originals. Never reconstruct expectations from observed outputs.
 
-The command compares only child edges. Repeat the paginated `dependencies/blocked_by` read for the parent and every existing issue in the approved split. Compare repository and issue numbers against the saved mapping: match the parent set exactly and require every `existing[].blockedBy` link, allowing unrelated blockers on existing issues. Investigate differences even on a pass. A person judges the evidence against the diff. Before landing follow [merge eligibility](issue-tracker.md#merge-eligibility) and the separate authority rules in `AGENTS.md`.
+For every split, independently refresh the paginated `dependencies/blocked_by` reads. Compare repository and issue numbers against the saved mapping. The command checks child edges only: separately match the parent blockers exactly or, for a standalone split, match each ticket's full blocker set. In both cases require every `existing[].blockedBy` link, allowing unrelated blockers on existing issues. Investigate differences even on a pass.
+
+A person judges the evidence against the diff. Before landing follow [merge eligibility](issue-tracker.md#merge-eligibility) and the separate authority rules in `AGENTS.md`.
