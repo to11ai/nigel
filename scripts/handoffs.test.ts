@@ -982,6 +982,30 @@ test('fence markers inside a comment do not hide its first terminator', () => {
   }
 })
 
+test('later arrows outside a fenced example cannot change an earlier span', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const input = sample()
+  const body =
+    input.pr.body.replace(refs, 'Overview') + '\nShow `a literal\n<!--\n'
+  for (const fence of ['~~~', '```']) {
+    for (const later of ['<!-- later -->', '-->', '~~~\n-->\n~~~']) {
+      const example = `${fence}\n-->\n${fence}\n${later}`
+      input.pr.body = `${body}end\` here.\n${refs}\n${example}`
+      check(input, 0)
+      input.pr.body = `${body}${refs}\nend\` here.\n${example}`
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+    }
+    input.pr.body = `${body}end\` here.\n${refs}\n${fence}\n-->\n-->\n${fence}`
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
+})
+
 test('independent fence pairs after the terminator favor the complete comment', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'

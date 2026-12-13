@@ -261,24 +261,22 @@ function completeComments(lines: string[]) {
     }
   })
   function scan(start: number, end: number, scope: number) {
-    type Suffix = { paired: boolean; closer: boolean }
+    type Suffix = { paired: boolean; terminators: number; literal: boolean }
     const ticks = new Map<number | string, Suffix[]>()
     const tildes = new Map<number | string, Suffix[]>()
-    let suffix: Suffix = { paired: true, closer: false }
-    let anyCloser = false
-    let preferBlock = false
+    let suffix: Suffix = { paired: true, terminators: 0, literal: false }
+    let pairedAfterFirst = false
     for (let i = end - 1; i >= start; i--) {
       const line = lines[i] ?? ''
       const fence = markers[i]
-      if (line.includes('-->')) {
-        // A sole terminator in an example stays literal only if treating it
-        // as a comment end would leave a fence unmatched.
-        preferBlock =
-          anyCloser ||
-          suffix.paired ||
-          line.indexOf('-->') !== line.lastIndexOf('-->')
-        anyCloser = true
-        suffix = { paired: suffix.paired, closer: true }
+      const count = line.match(/-->/g)?.length ?? 0
+      if (count) {
+        pairedAfterFirst = suffix.paired
+        suffix = {
+          paired: suffix.paired,
+          terminators: suffix.terminators + count,
+          literal: false,
+        }
       }
       // An opening fence can also carry the terminator in its info string.
       if (fence?.marker) {
@@ -297,10 +295,21 @@ function completeComments(lines: string[]) {
               ends[width] = suffix
           }
         }
-        suffix = after ?? { paired: false, closer: anyCloser }
+        // Subtract the suffix beyond the matching fence. Only a single
+        // terminator inside this example can keep the span literal.
+        const terminators = suffix.terminators
+        if (!after) suffix = { paired: false, terminators, literal: false }
+        else if (terminators === after.terminators) suffix = after
+        else
+          suffix = {
+            paired: after.paired,
+            terminators,
+            literal: terminators - after.terminators === 1 && !pairedAfterFirst,
+          }
       }
       if (
-        (preferBlock || suffix.closer) &&
+        suffix.terminators &&
+        !suffix.literal &&
         fence?.item === scope &&
         fence.comment
       )

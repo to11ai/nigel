@@ -51,7 +51,7 @@ Fence markers inside a complete comment have no effect on later items. A quoted 
 
 An unmarked line that continues quoted prose preserves the paragraph's last explicit depth. Compare the next marked line with that depth. A change ends the paragraph but leaves an open HTML comment intact. Unlike prose, a quoted fence cannot span an unmarked line.
 
-Keep the matched span only when the sole `-->` belongs to a complete fenced example and ending the comment there would leave a fence unmatched. The example includes the info string on its opening line, for both tilde and backtick fences. Here `Closes #12` counts. The last `~~~` closes the example around `-->`. Moving the arrow onto the opening line (`~~~ a --> b`) gives the same result.
+Keep the matched span only when the first `-->` is the only one inside a complete fenced example and ending the comment there would leave a fence unmatched. Count arrows in the opening line's info string and the example body, for both tilde and backtick fences. Ignore arrows after the closing fence, including those in later comments. Here `Closes #12` counts. The last `~~~` closes the example around `-->`. Moving the arrow onto the opening line (`~~~ a --> b`) gives the same result.
 
 ```text
 Show `a literal
