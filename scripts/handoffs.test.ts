@@ -187,6 +187,30 @@ test('indented lines continue paragraphs but cannot start declarations after a b
   }
 })
 
+test('after a blank, indented code starts four columns past the item content', () => {
+  const refs = 'Closes #12. Part of #10.'
+  for (const [item, width] of [
+    ['- Overview', 2],
+    ['10. Overview', 4],
+    ['Overview', 0],
+  ] as const) {
+    for (const extra of [0, 3, 4]) {
+      const input = sample()
+      const indent = ' '.repeat(width + extra)
+      input.pr.body = input.pr.body
+        .replace(refs, `${item}\n\n${indent}${refs}`)
+        .replace('  **After:', `\n${item}\n\n${indent}**After:`)
+      if (extra < 4) check(input, 0)
+      else
+        assert.deepEqual(check(input).findings, [
+          '/pr: declare Closes #12',
+          '/pr: declare Part of #10',
+          '/pr: fill in After',
+        ])
+    }
+  }
+})
+
 test('lazy quote continuations cannot supply references or evidence', () => {
   const input = sample()
   input.pr.body = input.pr.body

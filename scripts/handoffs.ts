@@ -149,7 +149,7 @@ function completeComments(lines: string[]) {
       !marker &&
       !!raw.trim() &&
       !quote.test(raw) &&
-      (paragraph || !indented.test(raw)) &&
+      (paragraph || !!prefix || !indented.test(line)) &&
       !headingStart.test(raw) &&
       !thematicBreak.test(raw)
     if (!paragraph) list = null
@@ -294,10 +294,11 @@ function sections(body: string | null) {
           !thematicBreak.test(content)
       }
     } else if (!separator && !quoted) {
-      if (!paragraph.length && indented.test(raw)) example(raw)
+      const content = prefix ? raw : fenceLine
+      if (!paragraph.length && indented.test(content)) example(raw)
       else {
         if (!paragraph.length) list = prefix
-        paragraph.push(raw)
+        paragraph.push(content)
       }
     }
   }
