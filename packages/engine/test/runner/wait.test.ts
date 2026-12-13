@@ -7,7 +7,11 @@ import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { readSteering } from '../../src/engine/steering.ts'
-import { type EngineTools, HarnessError } from '../../src/harness/types.ts'
+import {
+  type EngineTools,
+  type HarnessAdapter,
+  HarnessError,
+} from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
@@ -174,6 +178,195 @@ it.effect('a pending pause report blocks only its own place', () =>
 
 const comment = (task: string, text: string) =>
   commentTask({ task, writer: 'person', actor: alice, text })
+
+type Reply = Effect.Effect<void, HarnessError>
+const holdPermission =
+  (hold: (reply: Reply, decision: 'allow' | 'deny') => Reply) =>
+  (base: HarnessAdapter): HarnessAdapter => ({
+    ...base,
+    start: (spec) =>
+      Effect.map(base.start(spec), (session) => ({
+        ...session,
+        decidePermission: (request, decision) =>
+          hold(session.decidePermission(request, decision), decision),
+      })),
+  })
+
+const permission = {
+  type: 'permission',
+  id: 'call',
+  kind: 'read',
+  title: 'Read file',
+  subject: 'notes',
+  allow: [{ type: 'hang' }],
+  // Let the heartbeat confirm the redirect before submitting its result.
+  deny: [{ type: 'wait', duration: 3000 }, submit],
+} as const
+
+it.effect.each(['redirect', 'stop'])(
+  '%s withdraws a permission decision while a comment awaits insertion',
+  (action) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        let late: Reply | undefined
+        let withdrawn = false
+        const { sessions, stop } = yield* runWithFakes(
+          (turn) => [
+            turn === 1
+              ? permission
+              : {
+                  ...permission,
+                  kind: 'execute',
+                  subject: 'git push --force',
+                  title: 'Push',
+                },
+          ],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { insert } : {},
+            },
+            adapter: holdPermission((reply) =>
+              Effect.gen(function* () {
+                if (late) return yield* Effect.andThen(late, reply)
+                late = reply
+                return yield* Effect.onInterrupt(Effect.never, () =>
+                  Effect.sync(() => {
+                    withdrawn = true
+                  }),
+                )
+              }),
+            ),
+          },
+        )
+        yield* untilTask(id, () => late !== undefined)
+        yield* comment(id, 'Pending.')
+        yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        assert.isFalse(withdrawn)
+        if (action === 'stop') yield* Effect.forkChild(stop)
+        else
+          yield* redirectTask({
+            task: id,
+            actor: alice,
+            writer: 'person',
+            text: 'Change.',
+          })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        yield* TestClock.adjust(100)
+        assert.isTrue(withdrawn)
+        if (action === 'stop') {
+          yield* untilTask(id, () => sessions[0]?.ended === true)
+          assert.lengthOf(sessions[0]?.messages ?? [], 1)
+          return
+        }
+        yield* Deferred.succeed(insert, 'cancel')
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+          'Comment from alice:\n\nPending.\n\nRedirect from alice:\n\nChange.',
+        ])
+        const decisions = (yield* eventsOf(id)).filter(
+          (e) => e.type === 'permission.decided',
+        )
+        assert.lengthOf(decisions, 2)
+        assert.deepInclude(decisions[0]?.payload, {
+          decision: 'allow',
+          subject: 'notes',
+        })
+        assert.deepInclude(decisions[1]?.payload, {
+          decision: 'deny',
+          subject: 'git push --force',
+        })
+      }),
+    ),
+)
+
+it.effect.each(['root', 'helper'])(
+  'a %s permission can finish and compact the turn before the comment receipt',
+  (agent) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const release = yield* Deferred.make<void>()
+        const reply = yield* Deferred.make<void>()
+        const decisions: string[] = []
+        const { sessions, beats, batches } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  {
+                    ...permission,
+                    allow: [
+                      {
+                        type: 'tool_call',
+                        id: permission.id,
+                        kind: 'read',
+                        title: 'Read file',
+                        ...(agent === 'helper' && { subAgent: agent }),
+                      },
+                      { type: 'compact', summary: 'Read notes.' },
+                    ],
+                  },
+                ]
+              : [submit],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) => (text.endsWith('First.') ? { reply } : {}),
+            },
+            adapter: holdPermission((answer, decision) =>
+              Effect.gen(function* () {
+                decisions.push(decision)
+                yield* Deferred.await(release)
+                yield* answer
+              }),
+            ),
+          },
+        )
+        yield* untilTask(id, () => decisions.length > 0)
+        yield* comment(id, 'First.')
+        yield* comment(id, 'Second.')
+        yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+        assert.deepStrictEqual(decisions, ['allow'])
+        assert.isFalse(
+          batches.some((b) => b.events.some((e) => e.type === 'tool.call')),
+        )
+        yield* Deferred.succeed(release, undefined)
+        yield* untilTask(id, () =>
+          batches.some((b) =>
+            b.events.some((e) => e.type === 'session.compacted'),
+          ),
+        )
+        assert.isEmpty(beats.flatMap((b) => b.attempts[0]?.confirmed ?? []))
+        assert.lengthOf(sessions[0]?.attempts ?? [], 2)
+        yield* Deferred.succeed(reply, undefined)
+        yield* untilTask(id, (t) => t.state === 'finished')
+        assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+          'Comment from alice:\n\nFirst.',
+          'Comment from alice:\n\nSecond.',
+        ])
+        const events = yield* eventsOf(id)
+        assert.deepInclude(
+          events.find((e) => e.type === 'tool.call')?.payload,
+          {
+            title: 'Read file',
+            ...(agent === 'helper' && { sub_agent: 'helper' }),
+          },
+        )
+        assert.deepStrictEqual(
+          events
+            .filter((e) => e.type === 'steering.delivered')
+            .flatMap((e) => (e.payload as { messages: unknown[] }).messages),
+          [
+            { id: 1, kind: 'comment', way: 'during_turn' },
+            { id: 2, kind: 'comment', way: 'next_turn' },
+          ],
+        )
+      }),
+    ),
+)
 
 it.effect(
   'equal comments wait for the prompt and keep their own receipts',
