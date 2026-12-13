@@ -19,12 +19,41 @@ const guides=[
  ['Expired grant','Wait past the deadline. Only a committed withdrawal frees the place. Try using the old grant after replacement.',[2,3,4,5,3,6]],
  ['Late bill','The $40 maximum covers $39 of work and a $1 investigation. A provisional amount cannot release funds.',[3,7,8,9,10,11,11]],
  ['Broken bound','Record the whole bill even when it exceeds the promised maximum. Further paid work must stop.',[3,9,12]],
- ['CS29f · Turnover','Can one ordinary request get through eight busy recovery endpoints when all eight requests change every pass? Illustrative 2:1 rule: after two recovery grants, ordinary is due.',[13,13,14,15,16,17,18,15,16,17,18,15,16,17]]
+ ['CS29f · Turnover','Can one ordinary request get through eight busy recovery endpoints when all eight requests change every pass? Illustrative 2:1 rule: after two recovery grants, ordinary is due.',[13,13,14,15,16,17,18,15,16,17,18,15,16,17]],
+ ['A5 · Urgency','Who goes first when all requests fit? Outside the urgency window, arrival order wins. Only verified deadlines qualify. Times and counts are illustrative.',[19,20,19,21,19,21,19]],
+ ['A6 · Duties','Ordinary admission is full. Can an earlier job still be observed and billed after restart? Try closing the duties in either order. Limits are illustrative.',[22,23,24,25,23,22]],
+ ['A7 · Lost reply','Two factories share one admission place. If the first reply disappears, can the caller safely retry? Identities and limits are illustrative.',[27,28,29,29]]
 ];
 const labels=['Grant next','Finish prior render','Pass deadline','Use first grant','Withdraw expired grant','Replace grant','Use replacement','Cancel locally','Investigate · $1','Confirm job ended','Report $15 provisional','Confirm $28 total','Confirm $45 total'];
 labels.push('Scan first eight','Reach alert deadline','Probe both classes','Reopen one recovery endpoint','Allocate last place','Finish recovery');
+labels.push('Serve next','Advance 5 minutes','Add verified rush job');
+labels.push('Try ordinary admission','Restart','Confirm job ended','Hold bill for review','Confirm final bill');
+labels.push('Submit A / clip · lose reply','Submit B / clip','Retry A / clip');
 function change(s,a){
  const next=(fields,text)=>[{...s,...fields},text];
+ if(a>=27){
+  const id=a===28?'B / clip':'A / clip';
+  if(s.owner&&s.owner!==id)return next({refused:id},'Full. A different factory means a different request, even with the same name.');
+  const reply=a===27?'Unknown · reply lost':'Accepted · ticket 1';
+  return next({owner:id,reply},a===27?'Admission committed. The caller did not receive the ticket.':s.owner?'Same factory and request. Return the existing ticket without taking another place.':'The first request takes the only place.');
+ }
+ if(a>=22){
+  if(a===22)return [s,'Ordinary admission refused. Earlier duties remain recorded on the job.'];
+  if(a===23)return next({restarts:s.restarts+1},'Reloaded the recorded duties. Restart releases nothing.');
+  if(a===24&&s.observe)return next({observe:false},'Observation complete. The bill is unchanged.');
+  if(a===25&&s.bill==='Pending')return next({bill:'Manual hold'},'A person must check the bill. Its place still counts.');
+  if(a===26&&s.bill!=='Closed')return next({bill:'Closed'},'Final bill confirmed. Observation is unchanged.');
+  return [s,'That duty is already closed or on hold.'];
+ }
+ if(a>=19){
+  if(a===20)return next({minutes:s.minutes+5},'Check deadlines again at the next turn.');
+  if(a===21)return next({queue:[...s.queue,{name:`Rush ${s.serial}`,due:s.minutes+5}],serial:s.serial+1},'A new job has a verified deadline inside the window.');
+  if(!s.queue.length)return [s,'Nothing waiting.'];
+  const urgent=s.queue.filter(job=>job.due!==undefined&&job.due-s.minutes<=5).sort((a,b)=>a.due-b.due)[0];
+  const served=urgent||s.queue[0];
+  const skipped=served!==s.queue[0];
+  return next({queue:s.queue.filter(job=>job!==served),served:served.name,skips:skipped?s.skips+1:0},skipped?'A verified urgent job jumps the queue. Keep adding one each turn and the oldest job can starve.':urgent?'The oldest job is urgent too.':'No urgent job. Serve the oldest arrival first.');
+ }
  if(a>=13){
   if(a===18&&s.owner==='Recovery')return next({owner:null,open:false,pass:s.pass+1,probed:false},'Recovery finished. Eight new requests face busy endpoints. The same ordinary request waits.');
   if(a===18)return [s,'No recovery grant to finish.'];
@@ -62,14 +91,25 @@ function change(s,a){
 }
 const q=x=>document.querySelector(`#lab ${x}`);
 let tab,step,s;
-function reset(i){tab=i;step=0;s=i===4?{pass:1,misses:0,streak:0}:{prior:1,image:0,render:0,phase:'First grant'};paint('Choose the next guided action or try your own.')}
+function reset(i){tab=i;step=0;s=i===7?{}:i===6?{observe:true,bill:'Pending',restarts:0}:
+ i===5?{queue:[{name:'A'},{name:'B'},{name:'C',due:10}],minutes:0,serial:1,skips:0}:
+ i===4?{pass:1,misses:0,streak:0}:{prior:1,image:0,render:0,phase:'First grant'};paint('Choose the next guided action or try your own.')}
 function act(a){const [result,text]=change(s,a);s=result;step=guides[tab][2][step]===a?step+1:-1;paint(text)}
 function paint(text){
  const [,intro,path]=guides[tab];q('#intro').textContent=intro;
  q('#advance').textContent=path[step]===undefined?'Replay guide':`${step+1} / ${path.length} · ${labels[path[step]]}`;
  q('output').textContent=text;
  Array.from(q('#guides').children).forEach((b,i)=>{b.setAttribute('aria-pressed',i===tab)});
- const rows=tab===4?{
+ const rows=tab===7?{
+  'Shared admission':s.owner?'1 / 1':'0 / 1','Ticket 1':s.owner||'Not issued','Ticket owner sees':s.reply||'—','Refused':s.refused||'—'
+ }:tab===6?{
+  'Ordinary admission':'1 / 1 · full','Observation duty':s.observe?'1 / 1 · pending':'0 / 1 · closed',
+  'Bill duty':`${s.bill==='Closed'?0:1} / 1 · ${s.bill}`,'Restarts':s.restarts
+ }:tab===5?{
+  'Arrival order':s.queue.map(job=>job.name).join(' → ')||'Empty',
+  'Verified deadlines':s.queue.filter(job=>job.due!==undefined).map(job=>`${job.name}: ${job.due<=s.minutes?'alert due':`${job.due-s.minutes} min left`}`).join(' · ')||'None',
+  'Urgency window':'5 min','Last served':s.served||'—','Consecutive overtakes':s.skips
+ }:tab===4?{
   'Recovery requests':`Batch ${s.pass} · ${s.owner==='Recovery'?'1 granted':s.open?'1 open':'0 open'} of 8`,
   'Ordinary request':s.owner==='Ordinary'?'Granted':'Open · waiting',
   'First-eight stalls':s.misses,
@@ -79,7 +119,8 @@ function paint(text){
  }:tab===0?{'Account places':`${s.prior+s.image+s.render} / 2`,'Render places':`${s.prior+s.render} / 1`,'Queued render':s.render?'Granted':'Waiting','Queued image':s.image?'Granted':'Waiting'}:
  {'Grant or job':s.phase+(s.cancelled?' · cancelled locally':''),'Provider place':s.ended||s.phase==='Withdrawn'?'Free':'Held','Recovery':s.recovered?'$1 used':s.sent&&!s.ended&&!s.bill?'$1 included':'—','Bill':s.bill?`$${s.bill} final`:s.partial?'$15 provisional':'Unknown','Of $40 available':s.bill>40?'On hold':`$${40-(s.bill||(s.sent?40:0))}`};
  q('dl').innerHTML=Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('');
- Array.from(q('#choices').children).forEach((b,i)=>{b.hidden=tab===4?i<13:i>=13||(tab===0)!==(i<2)});
+ const [start,end]=[[0,2],[2,13],[2,13],[2,13],[13,19],[19,22],[22,27],[27,30]][tab];
+ Array.from(q('#choices').children).forEach((b,i)=>{b.hidden=i<start||i>=end});
 }
 function add(where,title,fn){const b=document.createElement('button');b.textContent=title;b.onclick=fn;q(where).append(b)}
 guides.forEach(([title],i)=>{add('#guides',title,()=>reset(i))});labels.forEach((label,i)=>{add('#choices',label,()=>act(i))});

@@ -1,4 +1,4 @@
-// A2–A4. Disposable PostgreSQL. Compare the original search against live admission.
+// A2–A5. Disposable PostgreSQL. Compare the original search against live admission.
 import assert from 'node:assert/strict'
 import { transaction } from './capacity.mjs'
 import {
@@ -155,6 +155,7 @@ async function admit(
   hint = null,
   disconnect = false,
   orderedLock = true,
+  tick = 0,
 ) {
   let start
   const result = await transaction(
@@ -177,6 +178,8 @@ async function admit(
       const { rows } = await c.query(scan, [scope])
       assert.ok(rows.length <= 1024)
       stats.rows += rows.length
+      // Suppress distant deadline preference only in this decision's snapshot.
+      for (const r of rows) if (r.expiry > tick + 10) r.expiry = null
       // All ready classes are read at the same coordinated selection point.
       const r = await choose(c, q, rows, orderedLock)
       if (hint !== null && hint !== r?.ticket) {
@@ -487,8 +490,63 @@ async function priority() {
     'A4 60 recovery, 30 ordinary; critical before protected ordinary; warning 1, escalation 10, no provider grant',
   )
 }
+// A5: ten ticks is illustrative. Each poll has its own ticket; expiry belongs
+// to the operation. A retry keeps the same ticket until the grant commits.
+async function deadlines() {
+  for (const [remaining, expected] of [
+    [11, 1],
+    [10, 2],
+    [1, 2],
+  ]) {
+    await setup(2, 0)
+    await produce(hot, batch(2))
+    await poll(hot, 0)
+    await pool.query('update pending set expiry=$1 where ticket=2', [remaining])
+    assert.equal(await admit(hot), expected)
+  }
+  await setup(2, 0)
+  await produce(hot, batch(2))
+  await poll(hot, 0)
+  await pool.query('update pending set expiry=8')
+  await transaction(pool, async (c) => {
+    await lock(c, ['e:1', 'e:2'])
+    assert.equal(await admit(hot), null)
+  })
+  assert.equal(await admit(hot, null, true), 1)
+  await pool.query('delete from grants')
+  await produce(hot, [item(3, 'A1', true, 0, 'e:1')])
+  await poll(hot, 1)
+  await pool.query('update pending set expiry=8')
+  assert.equal(await admit(hot), 2)
+  for (const remaining of [11, 10]) {
+    await setup(2, 0)
+    await produce(hot, batch(1))
+    let skipped = 0
+    for (let tick = 0; tick < 40; tick++) {
+      await produce(hot, [item(tick + 2, 'A1', true, 0, 'e:2')])
+      await poll(hot, tick)
+      await pool.query('update pending set expiry=$1 where ticket=$2', [
+        tick + remaining,
+        tick + 2,
+      ])
+      const t = await admit(hot, null, tick === 20, true, tick)
+      await pool.query('delete from grants')
+      if (t === 1) break
+      assert.equal(t, tick + 2)
+      skipped++
+    }
+    assert.equal(skipped, remaining === 11 ? 0 : 40)
+    if (skipped) assert.equal(await admit(hot), 1)
+    console.log(
+      'A5 ticks to expiry, overtakes before FIFO service',
+      remaining,
+      skipped,
+    )
+  }
+}
 try {
   await pool.query(ddl + ddl2)
+  await deadlines()
   assert.equal(await churn(pick), 12)
   assert.equal(await churn(admit), 0)
   await discovery()
