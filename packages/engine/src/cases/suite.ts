@@ -29,7 +29,7 @@ import { startCase } from './agent.ts'
 const person = { kind: 'user', id: 'test', name: 'test' } as const
 
 type CaseRun = Effect.Success<ReturnType<typeof startCase>>
-type CaseResult = NonNullable<
+export type CaseResult = NonNullable<
   Effect.Success<ReturnType<CaseRun['observe']>>
 > & { name: string }
 
@@ -168,9 +168,14 @@ const isolated = Effect.fnUntraced(function* (
 }, Effect.scoped)
 
 /** Run a checked suite. A case mismatch does not compromise isolation. */
-export const runSuite = Effect.fn('runSuite')(function* (suite: Suite) {
+export const runSuite = Effect.fn('runSuite')(function* (
+  suite: Suite,
+  interrupted: Effect.Effect<'interrupted'> = Effect.never,
+) {
   const results: CaseResult[] = []
-  const exit = yield* Effect.exit(isolated(suite, results))
+  const exit = yield* Effect.exit(
+    Effect.raceFirst(isolated(suite, results), interrupted),
+  )
   if (Exit.isFailure(exit)) {
     if (Cause.hasInterrupts(exit.cause)) return yield* Effect.interrupt
     return {
@@ -179,5 +184,7 @@ export const runSuite = Effect.fn('runSuite')(function* (suite: Suite) {
       error: Cause.pretty(exit.cause),
     } as const
   }
+  if (exit.value === 'interrupted')
+    return { complete: false, cases: results, error: exit.value } as const
   return { complete: true, cases: results } as const
 })

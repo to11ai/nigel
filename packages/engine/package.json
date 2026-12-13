@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
+  "bin": {
+    "nigel": "bin/nigel.mjs"
+  },
   "scripts": {
     "typecheck": "effect-tsgo tsc -p tsconfig.json",
     "test": "vitest run"
