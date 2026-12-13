@@ -502,6 +502,14 @@ nigel task remove-payload <id> <cursor> --reason <text>
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
 
+### Verifying a merge in 0.1
+
+After `merged`, `verify_merge` runs `node scripts/verify-merge.ts` from the recorded base in a repository that holds the landed commit. Local contributors use the same command. It reads one JSON object on standard input: `repository` (`owner/name`), `number` (the pull request number), `head` (the reviewed commit), `target` (the branch name), `landed` (the reported revision) and `tree` (the checked integration tree). The three object IDs are full lowercase GitHub SHA-1s.
+
+The command reads the pull request with `gh api`. GitHub must report it closed and merged, with the same repository, number, head, target and landed revision. Only the owner and repository names ignore case. The command reads the commit and tree objects from Git without checking them out and compares the tree ID with `tree`. **Why.** Squash and rebase can change the commit ID, and another merge can move the target. A matching tree alone cannot identify the pull request.
+
+Success returns the evidence with `verified: true` as JSON. Missing or contradictory evidence returns `verified: false` with a `reason` and exit code 1. The command writes nothing to Git or GitHub and starts no harness.
+
 ## Upgrades
 
 nigel is built with nigel, so it restarts on new code while tasks are open. A task keeps its snapshot for as long as it lives, and that can be weeks.
@@ -513,6 +521,18 @@ nigel is built with nigel, so it restarts on new code while tasks are open. A ta
 - From 0.2 a runner of another release is told apart by the version of the runner protocol, and the control plane refuses one that it does not speak (see [API and CLI](#api-and-cli)). In 0.1 the one runner is part of `nigel up` and has its release.
 - What a backup holds, and how a deployment starts after a restore, is in [Storage](runs-and-sandboxes.md#storage).
 - A new version of the definition schema ships with a command that rewrites a definition folder from the version before it.
+
+## Measuring a pushed change (0.1)
+
+For nigel's own [issue process](../roadmap.md#01-nigel-builds-nigel), contributors and the `measure` action run `node scripts/measure.ts <base> <head>` in a fresh checkout of the recorded base. Fetch the pushed commit there without checking it out. Both arguments are full commit ids. Never start the script from the candidate. The command checks its own source against the base and reads the [rules](../../scripts/measure.json) from that commit. Missing inputs, an unavailable commit or no unique merge base stop the command without a report.
+
+Git compares the merge base with the pushed head, using the merge base's attributes (`git --attr-source`) without external diffs or text conversion. The command pins the Myers algorithm and Git's default large-file threshold of 512 MiB so local choices of either cannot change the counts. A rename counts as deletion and addition. The JSON report names all three commits, the paths, additions, deletions, `small` and `security`. Counts of `null` mean Git could not count that path. Totals sum the counts Git supplied.
+
+The command reads Git's output one record at a time. When a path is not valid UTF-8, `path` shows replacement characters and `pathHex` gives the exact bytes of the whole path. Such a change is never small. **Why.** Different paths can have the same displayed name.
+
+An empty component, `.`, `..` or `.git` in any case makes a path sensitive before the rules apply. This check treats both slash and backslash as separators. **Why.** A reader of the report could resolve such a name outside the directory the rules matched.
+
+The rules match exact paths, directory prefixes ending in `/` and sensitive file names at any depth. A nonempty change is small only within the inclusive line limit, with every path allowed, no sensitive path and only countable regular files. A zero byte anywhere on either side rules it out, even beyond the part Git samples. A sensitive path calls for security review regardless of the line count.
 
 ## Testing
 

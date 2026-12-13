@@ -206,6 +206,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
 export const untilTask = Effect.fnUntraced(function* (
   task: string,
   reached: (state: FoldedTask) => boolean,
+  clock: 'advance' | 'hold' = 'advance',
 ) {
   const db = yield* Database
   for (let step = 0; step < 200; step++) {
@@ -213,7 +214,7 @@ export const untilTask = Effect.fnUntraced(function* (
     if (reached(state)) return state
     // The database works in real time while the test clock stands still.
     yield* TestClock.withLive(Effect.sleep(5))
-    yield* TestClock.adjust(100)
+    if (clock === 'advance') yield* TestClock.adjust(100)
   }
   return yield* Effect.die(
     new Error(`Task ${task} did not reach the expected state`),
