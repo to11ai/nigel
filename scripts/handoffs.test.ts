@@ -56,8 +56,8 @@ write → replay
   }
 }
 
-function check(input: unknown, status = 1) {
-  const result = spawnSync(process.execPath, ['scripts/handoffs.ts'], {
+function check(input: unknown, status = 1, ...args: string[]) {
+  const result = spawnSync(process.execPath, ['scripts/handoffs.ts', ...args], {
     input: JSON.stringify(input),
     encoding: 'utf8',
     env: {},
@@ -65,6 +65,139 @@ function check(input: unknown, status = 1) {
   assert.equal(result.status, status, result.stderr || result.stdout)
   return JSON.parse(result.stdout)
 }
+
+function ticket(id: string, blockedBy: string[] = [], kind = 'implementation') {
+  return {
+    id,
+    kind,
+    blockedBy,
+    pullRequests: 1,
+    title: `Build ${id}`,
+    body: `## What to build\nDeliver ${id}\n## Acceptance criteria\n- [ ] Verify ${id}`,
+  }
+}
+
+function proposal() {
+  return {
+    version: 1,
+    parent: { blockedBy: [] as string[] },
+    existing: [{ id: '#9', kind: 'release', blockedBy: [] as string[] }],
+    tickets: [
+      ticket('read'),
+      ticket('write'),
+      ticket('test', ['read', 'write'], 'acceptance'),
+      ticket('ship', ['test', '#9'], 'release'),
+    ],
+  }
+}
+
+test('the proposed split leaves implementations independent until acceptance and release', () => {
+  assert.deepEqual(check(proposal(), 0, '--proposal'), {
+    structural: 'pass',
+    semanticReview: 'required',
+    findings: [],
+    summary: {
+      parentBlockers: [],
+      tickets: [
+        {
+          id: 'read',
+          title: 'Build read',
+          kind: 'implementation',
+          blockedBy: [],
+        },
+        {
+          id: 'write',
+          title: 'Build write',
+          kind: 'implementation',
+          blockedBy: [],
+        },
+        {
+          id: 'test',
+          title: 'Build test',
+          kind: 'acceptance',
+          blockedBy: ['read', 'write'],
+        },
+        {
+          id: 'ship',
+          title: 'Build ship',
+          kind: 'release',
+          blockedBy: ['test', '#9'],
+        },
+      ],
+    },
+  })
+})
+
+function reject(input: unknown, problem: RegExp) {
+  const report = check(input, 1, '--proposal')
+  assert.equal(report.summary, undefined)
+  assert.match(report.findings.join('\n'), problem)
+}
+
+test('a proposed ticket needs a stable identity and a verifiable one-PR handoff', () => {
+  const input = proposal()
+  reject({ ...input, version: 2 }, /version/)
+  reject({ ...input, tickets: [] }, /tickets/)
+  reject({ ...input, tickets: [ticket('parent')] }, /parent/)
+  reject({ ...input, tickets: [ticket('a'), ticket('a')] }, /repeated.*a/)
+  reject(
+    { ...input, tickets: [{ ...ticket('a'), pullRequests: 2 }] },
+    /a:.*one pull request/,
+  )
+  reject(
+    { ...input, tickets: [{ ...ticket('a'), body: '## What to build\nRead' }] },
+    /a:.*Acceptance criteria/,
+  )
+  reject({ ...input, tickets: [ticket('a', ['missing'])] }, /a:.*missing/)
+  reject({ ...input, tickets: [ticket('a', ['#9', '#9'])] }, /a:.*repeated/)
+  reject({ ...input, tickets: [ticket('a', ['#9'])] }, /a:.*release.*#9/)
+  reject(
+    {
+      ...input,
+      tickets: [ticket('a', ['test']), ticket('test', [], 'acceptance')],
+    },
+    /a:.*acceptance.*test/,
+  )
+})
+
+test('proposed cycles include textual prerequisites, inherited blockers and parent completion', () => {
+  const input = proposal()
+  const read = ticket('read')
+  input.tickets = [read, ticket('write', ['read'])]
+  read.blockedBy.push('write')
+  reject(input, /cycle: read, write/)
+  read.blockedBy = []
+  read.body += '\nBlocked by: write'
+  reject(input, /cycle: read, write/)
+  read.body = ticket('read').body + '\n## Blocked by\n- write'
+  reject(input, /cycle: read, write/)
+  read.body = ticket('read').body + '\n```\nBlocked by: write\n```'
+  check(input, 0, '--proposal')
+  input.existing = [{ id: '#7', kind: 'implementation', blockedBy: ['read'] }]
+  input.parent.blockedBy = ['#7']
+  reject(input, /cycle: #7, .*read/)
+  input.existing = [{ id: '#7', kind: 'implementation', blockedBy: [] }]
+  read.blockedBy = ['#7']
+  reject(input, /parent.*#7.*write/)
+  input.tickets = [read, ticket('write', ['#7'])]
+  check(input, 0, '--proposal')
+  input.parent.blockedBy = []
+  input.existing = [{ id: '#7', kind: 'implementation', blockedBy: ['parent'] }]
+  reject(input, /cycle: #7, parent, read, write/)
+})
+
+test('proposed text cannot contradict or silently add blockers', () => {
+  const write = ticket('write', ['read'])
+  const input = { ...proposal(), tickets: [ticket('read'), write] }
+  write.body += '\nBlocked by: None'
+  reject(input, /write:.*None/)
+  write.body = ticket('write').body + '\n## Prerequisites\n- read'
+  check(input, 0, '--proposal')
+  write.blockedBy = []
+  reject(input, /write:.*read.*blockedBy/)
+  write.blockedBy = ['write']
+  reject(input, /cycle: write/)
+})
 
 test('doubling comment blocks with fence-like text keeps checker work linear', (t) => {
   function work(size: number) {

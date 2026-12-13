@@ -18,6 +18,28 @@
 }
 ```
 
+## Check a proposal before publication
+
+`pnpm handoffs --proposal < breakdown.json` checks one `/to-tickets` split offline. A pass adds a `summary` with the parent blockers and each ticket's id, title, kind and blockers. Review it with the exact input file. A failure names the problems and gives no summary. The same exit codes and need for human review apply.
+
+```json
+{
+  "version": 1,
+  "parent": {"blockedBy": []},
+  "existing": [{"id": "#9", "kind": "release", "blockedBy": []}],
+  "tickets": [
+    {"id": "read", "kind": "implementation", "blockedBy": [], "pullRequests": 1, "title": "Read records", "body": "## What to build\nRead by name.\n## Acceptance criteria\n- [ ] Find a saved record."},
+    {"id": "ship", "kind": "release", "blockedBy": ["read", "#9"], "pullRequests": 1, "title": "Publish the reader", "body": "## What to build\nPackage the reader.\n## Acceptance criteria\n- [ ] Install the published package.\n## Blocked by\n- read\n- #9"}
+  ]
+}
+```
+
+- Give each proposed child a unique id starting with a lowercase ASCII letter and using only lowercase ASCII letters, digits and hyphens. Reserve `parent` and `none`. Keep the id when reordering or retitling. Supply a single-line title, one pull request and the two body sections shown, with an unchecked criterion. A person judges whether the work fits.
+- Include the complete prerequisite graph of existing issues in the same repository, using `#` and a positive issue number. Record their prerequisites, including those from their text, in `blockedBy`. Use `parent` for completion of the split, which needs every proposed ticket.
+- List each child's actual needs once in `blockedBy`, including any shared ones. Only put a blocker on the parent if every child lists it. The checker includes inherited edges even on an invalid split so it can name a cycle. Publish shared edges on the parent and the remaining edges on each child.
+- `implementation` can wait only for implementation. `acceptance` can also wait for acceptance. Only `release` can wait for a release requirement. Classify existing issues too. A person checks the classification and whether each edge is necessary.
+- In proposed bodies use `Blocked by:` or `Prerequisite:` on its own line with comma-separated ids, or list ids under `## Blocked by` or `## Prerequisites`. Use `None` for no blockers. Each named prerequisite must appear in `blockedBy`. The checker includes it in cycle detection even if omitted there. It uses the section rules below and does not infer dependencies from ordinary prose.
+
 ## Keep expectations independent of observations
 
 - `reserved` lists the questions explicitly reserved for a person before `/grill-with-docs`. `decisions` maps each name to its recorded answer or reference. Use `[]` and `{}` when none were reserved. Keep private records local.
