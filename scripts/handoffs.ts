@@ -594,10 +594,197 @@ export function checkPullRequest(parent: number, pr: Handoff['pr']) {
   return findings
 }
 
+type Requirement = { id: string; kind: string; blockedBy: string[] }
+type Proposal = {
+  version: number
+  parent: { blockedBy: string[] }
+  existing: Requirement[]
+  tickets: (Requirement & {
+    title: string
+    body: string
+    pullRequests: number
+  })[]
+}
+
+// Walk in finish order, then backwards through dependents. Each group
+// reaches itself; tickets merely waiting on a cycle stay out of the report.
+function cycles(edges: Map<string, Set<string>>) {
+  const reverse = new Map<string, string[]>()
+  for (const id of edges.keys()) reverse.set(id, [])
+  for (const [id, needs] of edges)
+    for (const need of needs) reverse.get(need)?.push(id)
+
+  const seen = new Set<string>()
+  const finished: string[] = []
+  for (const root of edges.keys()) {
+    const stack = [{ id: root, leaving: false }]
+    while (stack.length) {
+      const step = stack.pop()
+      if (!step) break
+      const { id, leaving } = step
+      if (leaving) finished.push(id)
+      else if (!seen.has(id) && edges.has(id)) {
+        seen.add(id)
+        stack.push({ id, leaving: true })
+        for (const next of edges.get(id) ?? [])
+          stack.push({ id: next, leaving: false })
+      }
+    }
+  }
+  const groups: string[][] = []
+  for (const id of finished.reverse()) {
+    if (!seen.delete(id)) continue
+    const group = [id]
+    for (const member of group)
+      for (const next of reverse.get(member) ?? [])
+        if (seen.delete(next)) group.push(next)
+    if (group.length > 1 || edges.get(id)?.has(id)) groups.push(group.sort())
+  }
+  return groups
+}
+
+function prerequisites(text: Map<string, string>) {
+  const needs = new Set<string>()
+  let none = false
+  for (const [heading, content] of text) {
+    for (const line of content.split('\n')) {
+      if (!line || line === '[example]') continue
+      const declaration =
+        /^(?:\*\*)?(?:Blocked by|Prerequisites?):(?:\*\*)?\s*(.*)$/i.exec(line)
+      const list =
+        declaration?.[1] ??
+        (/^(Blocked by|Prerequisites?)$/i.test(heading) ? line : undefined)
+      if (list === undefined) continue
+      if (/^None(?: \(can start immediately\))?\.?$/i.test(list)) none = true
+      else for (const name of list.split(',')) needs.add(name.trim())
+    }
+  }
+  return { needs, none }
+}
+
+function proposal({ version, parent, existing, tickets }: Proposal) {
+  assert(version === 1, '/to-tickets: supply version 1')
+  assert(Array.isArray(existing), '/to-tickets: supply existing issues')
+  assert(
+    Array.isArray(tickets) && tickets.length,
+    '/to-tickets: supply tickets',
+  )
+  const findings: string[] = []
+  const kinds = ['implementation', 'acceptance', 'release']
+  const kindById = new Map<string, string>()
+  const edges = new Map<string, Set<string>>()
+  function blockers(id: string, list: string[]) {
+    assert(
+      Array.isArray(list) &&
+        list.every((b) => typeof b === 'string' && b.trim()),
+      `/to-tickets ${id}: supply blockedBy`,
+    )
+    const needs = new Set(list)
+    assert(needs.size === list.length, `/to-tickets ${id}: repeated blocker`)
+    return needs
+  }
+  const inherited = blockers('parent', parent?.blockedBy)
+  edges.set('parent', new Set(tickets.map((t) => t.id)))
+  edges.set('parent blockers', inherited)
+  function add(node: Requirement, pattern: RegExp) {
+    const { id, kind, blockedBy } = node
+    assert(
+      typeof id === 'string' &&
+        pattern.test(id) &&
+        id !== 'parent' &&
+        id !== 'none',
+      `/to-tickets: invalid identity ${id}`,
+    )
+    assert(!kindById.has(id), `/to-tickets: repeated identity ${id}`)
+    assert(
+      kinds.includes(kind),
+      `/to-tickets ${id}: choose ${kinds.join(', ')}`,
+    )
+    kindById.set(id, kind)
+    const needs = blockers(id, blockedBy)
+    edges.set(id, needs)
+    return needs
+  }
+  for (const issue of existing) {
+    add(issue, /^#[1-9]\d*$/)
+    assertIssueNumber(Number(issue.id.slice(1)))
+  }
+  let parentKind = 'implementation'
+  for (const ticket of tickets) {
+    const needs = add(ticket, /^[a-z][a-z0-9-]*$/)
+    if (kinds.indexOf(ticket.kind) > kinds.indexOf(parentKind))
+      parentKind = ticket.kind
+    const { id, title, body, pullRequests } = ticket
+    assert(
+      typeof title === 'string' && title.trim() && !/[\r\n]/.test(title),
+      `/to-tickets ${id}: supply a title`,
+    )
+    assert(typeof body === 'string', `/to-tickets ${id}: supply the issue body`)
+    if (pullRequests !== 1)
+      findings.push(`/to-tickets ${id}: plan exactly one pull request`)
+    const text = sections(body)
+    if (!text.get('What to build')?.trim())
+      findings.push(`/to-tickets ${id}: fill in What to build`)
+    if (!/^\[ \][ \t]+\S/m.test(text.get('Acceptance criteria') ?? ''))
+      findings.push(`/to-tickets ${id}: add a checkbox to Acceptance criteria`)
+    const declared = prerequisites(text)
+    if (declared.none && (needs.size || declared.needs.size))
+      findings.push(`/to-tickets ${id}: replace None with the actual blockers`)
+    for (const name of declared.needs) {
+      if (!needs.has(name))
+        findings.push(
+          `/to-tickets ${id}: include textual prerequisite '${name}' in blockedBy`,
+        )
+      needs.add(name)
+    }
+    for (const blocker of inherited) {
+      if (!needs.has(blocker)) {
+        findings.push(
+          `/to-tickets parent: move ${blocker} to the tickets that need it; ${id} does not`,
+        )
+        break
+      }
+    }
+  }
+  kindById.set('parent', parentKind)
+  for (const [id, needs] of edges) {
+    const kind = kindById.get(id)
+    for (const blocker of needs) {
+      const need = kindById.get(blocker)
+      if (!need) findings.push(`/to-tickets ${id}: unknown blocker ${blocker}`)
+      else if (kind && kinds.indexOf(need) > kinds.indexOf(kind))
+        findings.push(
+          `/to-tickets ${id}: ${need} requirement ${blocker} cannot block ${kind}`,
+        )
+    }
+  }
+  for (const { id } of tickets) edges.get(id)?.add('parent blockers')
+  for (const group of cycles(edges))
+    findings.push(`/to-tickets: break dependency cycle: ${group.join(', ')}`)
+  return {
+    findings,
+    summary: {
+      parentBlockers: parent.blockedBy,
+      tickets: tickets.map(({ id, title, kind, blockedBy }) => ({
+        id,
+        title,
+        kind,
+        blockedBy,
+      })),
+    },
+  }
+}
+
 if (import.meta.main) {
   let findings: string[]
+  let summary: ReturnType<typeof proposal>['summary'] | undefined
   try {
-    findings = check(JSON.parse(readFileSync(0, 'utf8')))
+    const input = JSON.parse(readFileSync(0, 'utf8'))
+    if (process.argv[2] === '--proposal') {
+      const report = proposal(input)
+      findings = report.findings
+      if (!findings.length) summary = report.summary
+    } else findings = check(input)
   } catch (error) {
     findings = [
       error instanceof assert.AssertionError
@@ -610,6 +797,7 @@ if (import.meta.main) {
       structural: findings.length ? 'fail' : 'pass',
       semanticReview: 'required',
       findings,
+      summary,
     }),
   )
   if (findings.length) process.exitCode = 1
