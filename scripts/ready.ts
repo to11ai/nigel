@@ -271,7 +271,10 @@ export function templateReferences(body: string, name: string) {
     if (prefix) kind = prefix[1] ? 'parent' : 'blocked by'
     if (kind !== 'parent' && kind !== 'blocked by') continue
     const list = line.slice(prefix?.[0].length ?? 0)
-    if (kind === 'blocked by' && /^none\.?$/i.test(list.trim()))
+    if (
+      kind === 'blocked by' &&
+      /^none(?: \(can start immediately\))?\.?$/i.test(list.trim())
+    )
       noBlockers = true
     for (const item of list.split(',')) {
       const match =

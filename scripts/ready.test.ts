@@ -100,12 +100,18 @@ test('attention separates completed children from the parent decision and flags 
 })
 
 test('attention distinguishes explicit no blockers from missing or matching prose on assigned tickets', () => {
+  const templates = [
+    '## Blocked by\n\n- None (can start immediately)',
+    '## Blocked by\n\n- None',
+  ]
   const pages = [
     page([
       ticket(1),
       ...[
         'Blocked by: None',
         '## Blocked by\n\nNone.',
+        ...templates,
+        '## Blocked by\n\nNone of these are optional.',
         '',
         'Blocked by: #1',
       ].map((body, i) => ({
@@ -113,6 +119,11 @@ test('attention distinguishes explicit no blockers from missing or matching pros
         body,
         assignees: { totalCount: 1 },
         blockedBy: connection(blocker(1)),
+      })),
+      ...templates.map((body, i) => ({
+        ...ticket(9 + i),
+        body,
+        assignees: { totalCount: 1 },
       })),
     ]),
   ]
@@ -124,7 +135,7 @@ test('attention distinguishes explicit no blockers from missing or matching pros
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(
     JSON.parse(result.stdout).human,
-    [2, 3].map((n) => ({
+    [2, 3, 4, 5].map((n) => ({
       url: `https://github.com/acme/api/issues/${n}`,
       reason: 'Blocker conflict: prose none; GitHub #1',
     })),
