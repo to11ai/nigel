@@ -184,8 +184,13 @@ for (const { name, request, operations } of policyScenarios) {
           const { id, overrides, proof } = yield* setup(policy)
           const turns: Presentation[] = []
           const { sessions } = yield* runWithFakes(
-            (_turn, _message, _session, menu) => {
-              turns.push({ combination: installed, complete: true, ...menu })
+            (turn, _message, _session, menu) => {
+              turns.push({
+                turn,
+                combination: installed,
+                complete: true,
+                ...menu,
+              })
               return [submit]
             },
             {
@@ -195,7 +200,7 @@ for (const { name, request, operations } of policyScenarios) {
             },
           )
           yield* untilTask(id, (t) => t.state === 'finished')
-          assert.strictEqual(visibility(installed, slots, turns), 'verified')
+          assert.strictEqual(visibility(installed, slots, turns, 1), 'verified')
           assert.isFalse(sessions[0]?.delegation)
           assert.deepStrictEqual(sessions[0]?.inventory, {
             qualification: 'a'.repeat(32),
@@ -226,6 +231,42 @@ for (const { name, request, operations } of policyScenarios) {
   )
 }
 
+it.effect('a two-turn session needs both menu observations', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, overrides } = yield* setup('{}')
+      const turns: Presentation[] = []
+      const { sessions } = yield* runWithFakes(
+        (turn, _message, _session, menu) => {
+          turns.push({ turn, combination: installed, complete: true, ...menu })
+          return turn === 1 ? [] : [submit]
+        },
+        {
+          overrides,
+          harness: { versions: installed.versions },
+          adapter: (fake) => Object.assign(new Inspection(), fake),
+        },
+      )
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      assert.strictEqual(
+        visibility(installed, [], turns.slice(0, 1), 2),
+        'incomplete',
+      )
+      assert.strictEqual(visibility(installed, [], turns, 2), 'verified')
+      assert.strictEqual(
+        visibility(
+          installed,
+          [],
+          turns.map((t) => ({ ...t, turn: 1 })),
+          2,
+        ),
+        'incomplete',
+      )
+    }),
+  ),
+)
+
 for (const [fault, expected] of [
   ['leak', 'violation'],
   ['partial observation', 'incomplete'],
@@ -241,9 +282,10 @@ for (const [fault, expected] of [
           const { id, overrides } = yield* setup('{}')
           const turns: Presentation[] = []
           yield* runWithFakes(
-            (_turn, _message, _session, menu) => {
+            (turn, _message, _session, menu) => {
               if (fault !== 'missing observation')
                 turns.push({
+                  turn,
                   ...menu,
                   complete: fault !== 'partial observation' && fault !== 'leak',
                   combination:
@@ -282,7 +324,7 @@ for (const [fault, expected] of [
             },
           )
           yield* untilTask(id, (t) => t.state === 'finished')
-          assert.strictEqual(visibility(installed, [], turns), expected)
+          assert.strictEqual(visibility(installed, [], turns, 1), expected)
         }),
       ),
   )

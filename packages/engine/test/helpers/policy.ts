@@ -84,6 +84,7 @@ export const rootTools: readonly string[] = [
 ]
 
 export interface Presentation {
+  readonly turn: number
   readonly combination: InstalledCombination
   readonly complete: boolean
   readonly working: readonly number[]
@@ -94,8 +95,12 @@ export function visibility(
   expected: InstalledCombination,
   slots: readonly number[],
   turns: readonly Presentation[],
+  expectedTurns: number,
 ) {
-  let complete = turns.length > 0
+  let complete =
+    expectedTurns > 0 &&
+    turns.length === expectedTurns &&
+    turns.every((menu, index) => menu.turn === index + 1)
   for (const { combination, working, engine, complete: observed } of turns) {
     if (!isDeepStrictEqual(combination, expected)) {
       complete = false
