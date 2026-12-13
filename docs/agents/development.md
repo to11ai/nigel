@@ -11,6 +11,8 @@ Run these commands from the repository root when building nigel. Reports are adv
 
 For `/to-tickets`, read the source issue's current blockers with pagination before proposing a split. Reconcile them with the user: parent blockers affect every child. Without a source issue, leave `parent.blockedBy` empty and resolve any reference to `parent` before approval.
 
+Keep every prerequisite in the proposal's `blockedBy` lists. Before approval, omit redundant `Blocked by` declarations from ticket bodies that will use native links. [Readiness](issue-tracker.md#ticket-readiness) cannot verify a child declaration against a link on the parent. If an approved body needs correction, submit the revision for approval before publishing.
+
 Run [the proposal check](../skill-handoffs.md#check-a-proposal-before-publication) before review and after each revision: `pnpm handoffs --proposal < breakdown.json`. Resolve findings and missing prerequisites. Show the exact input with the summary, calling out changes to `existing[].blockedBy` omitted from the summary. Save the version the user approves, including sizes and dependencies. Regroup wide refactors until each ticket can pass `pnpm check` independently.
 
 Publish in dependency order. Keep a private mapping from approved IDs to issued numbers for `/pr`. For all [blocking links](issue-tracker.md#wayfinding-operations), read native blockers with pagination, add only missing approved links and verify by reading back. Never replace or remove existing links. Stop on incomplete reads, ambiguous mappings or unexpected parent blockers and reconcile before proceeding.
