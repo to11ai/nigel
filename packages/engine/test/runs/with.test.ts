@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { Duration, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
+import { validateDefinition } from '../../src/definition/validate.ts'
 import { createTask, type Writer } from '../../src/engine/create.ts'
 import type { Claimed } from '../../src/runs/claim.ts'
 import { readContent } from '../../src/store/content.ts'
@@ -10,6 +11,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, withProcess } from '../helpers/engine.ts'
+import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { claim, claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -115,6 +117,89 @@ const specOf = (task: string, run: string) =>
   )
 
 describe('a value of with', () => {
+  it.effect(
+    'can give an editor the brief while a hidden decision routes the work',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const files = yield* fixtureFiles
+          const editorial = (selection: string, text: string) =>
+            withProcess(
+              files,
+              `process:
+  start: brief
+  stages:
+    brief:
+      agent: planner
+      prompt: Write a brief.
+      result: { type: object, required: [text], properties: { text: { type: string } } }
+    decision:
+      needs: brief
+      agent: planner
+      prompt: Decide whether to edit.
+      result: { type: object, required: [route], properties: { route: { type: string } } }
+    edit:
+      needs: decision
+      when: task.results.decision.route == "edit"
+      agent: planner
+      prompt: Edit the brief.
+      ${selection}
+      with:
+        TEXT: ${text}
+        EXTRA: 'task.results.?appendix.?ok.orValue(false) ? "ready" : "missing"'
+    appendix:
+      run: prepare
+      environment: docker-node
+`,
+            )
+          const selection = 'reads: [brief, appendix]'
+          const permitted = 'task.results.brief.text'
+          const denied = validateDefinition(
+            editorial(selection, 'task.results.decision.route'),
+          )
+          assert.deepInclude(
+            denied.problems.map(({ code, path }) => ({ code, path })),
+            {
+              code: 'undeclared_read',
+              path: '/process/stages/edit/with/TEXT',
+            },
+          )
+          const checked = validateDefinition(editorial(selection, permitted))
+          assert.deepStrictEqual(
+            checked.problems
+              .filter((p) => p.level === 'error')
+              .map((p) => p.code),
+            ['later_milestone'],
+          )
+          // The public reader refuses reads. Run the same checked expressions
+          // without the declaration, which changes no part of execution.
+          const { project } = yield* applyFiles(editorial('', permitted))
+          const { id } = yield* createTask(newTask(project))
+          const { sessions } = yield* runWithFakes((_, __, session) => [
+            {
+              type: 'call',
+              name: 'submit_result',
+              args: {
+                result:
+                  session.env.NIGEL_STAGE === 'brief'
+                    ? { text: 'An autumn walk' }
+                    : session.env.NIGEL_STAGE === 'decision'
+                      ? { route: 'edit' }
+                      : {},
+              },
+            },
+          ])
+          yield* untilTask(id, (t) => t.state === 'finished')
+          assert.deepStrictEqual(
+            sessions.map((s) => s.env.NIGEL_STAGE),
+            ['brief', 'decision', 'edit'],
+          )
+          assert.strictEqual(sessions[2]?.env.TEXT, 'An autumn walk')
+          assert.strictEqual(sessions[2]?.env.EXTRA, 'missing')
+        }),
+      ),
+  )
+
   it.effect(
     'is worked out at the claim, after the env of the stage, with the lowest level of what it read',
     () =>
