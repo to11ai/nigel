@@ -57,7 +57,7 @@ for (const name of ['first', 'second']) test(name, () => {
     assert.ok(result.stdout, result.stderr)
     return { status: result.status, ...JSON.parse(result.stdout) }
   }
-  return { put, run }
+  return { put, run, env }
 }
 
 test('an edit reaches an unchanged test through a shared re-export', (t) => {
@@ -115,6 +115,36 @@ test('both runs catch the dependent and the complete run exposes every missed fa
   assert.equal(result.completeRun.failures.length, 3)
   assert.equal(result.misses.length, 2)
   assert.equal(result.savedMs, result.completeRun.ms - result.selectedRun.ms)
+})
+
+test('a contributor database excludes only the embedded server suite', (t) => {
+  const { put, run, env } = checkout(t)
+  env.NIGEL_TEST_DATABASE_URL = 'local'
+  put(
+    'test/store/database.test.ts',
+    `import { describe, test } from 'vitest'
+test('always', () => {})
+describe.skipIf(Boolean(process.env.NIGEL_TEST_DATABASE_URL))('the test server', () => {
+  test('embedded', () => {})
+})`,
+  )
+  const result = run('--compare')
+  assert.equal(result.status, 0)
+  assert.equal(result.completeRun.cases, 4)
+  assert.equal(result.completeRun.excluded.length, 1)
+  assert.deepEqual(result.selectedRun.excluded, result.completeRun.excluded)
+  assert.equal(typeof result.savedMs, 'number')
+
+  put(
+    'test/store/database.test.ts',
+    `import { test } from 'vitest'
+test('always', () => {})
+test.skip('unrelated', () => {})`,
+  )
+  const unexpected = run('--compare')
+  assert.equal(unexpected.status, 1)
+  assert.deepEqual(unexpected.completeRun.excluded, [])
+  assert.equal(unexpected.savedMs, null)
 })
 
 test('a clean selection cannot hide a missing file in an otherwise green run', (t) => {

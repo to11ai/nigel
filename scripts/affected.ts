@@ -132,10 +132,14 @@ function run(expected: string[], output: string, filters: string[]) {
     },
   )
   const ms = Math.round(performance.now() - start)
-  const data: { ran: string[]; failures: string[]; incomplete: boolean } =
-    existsSync(output)
-      ? JSON.parse(readFileSync(output, 'utf8'))
-      : { ran: [], failures: [], incomplete: true }
+  const data: {
+    ran: string[]
+    excluded: string[]
+    failures: string[]
+    incomplete: boolean
+  } = existsSync(output)
+    ? JSON.parse(readFileSync(output, 'utf8'))
+    : { ran: [], excluded: [], failures: [], incomplete: true }
   const files = new Set(data.ran.map((id) => id.split('#')[0]))
   const missing = expected.filter((file) => !files.has(file))
   const incomplete =
@@ -147,6 +151,7 @@ function run(expected: string[], output: string, filters: string[]) {
     ms,
     status: result.status,
     cases: data.ran.length,
+    excluded: data.excluded,
     incomplete,
     missing,
     failures: data.failures,

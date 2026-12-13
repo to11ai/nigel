@@ -7,6 +7,7 @@ export default class AffectedReporter implements Reporter {
     const output = process.env.NIGEL_AFFECTED_RESULTS
     if (!output) throw new Error('Run with pnpm test:affected')
     const ran: string[] = []
+    const excluded: string[] = []
     const failures: string[] = []
     let incomplete = reason === 'interrupted' || errors.length > 0
     for (const module of modules) {
@@ -17,14 +18,29 @@ export default class AffectedReporter implements Reporter {
       }
       for (const test of module.children.allTests()) {
         const state = test.result().state
+        const id = `${file}#${test.id}`
+        // A contributor's server decides its own settings and logins.
+        if (
+          state === 'skipped' &&
+          process.env.NIGEL_TEST_DATABASE_URL &&
+          file === 'test/store/database.test.ts' &&
+          test.parent.type === 'suite' &&
+          test.parent.name === 'the test server'
+        ) {
+          excluded.push(id)
+          continue
+        }
         if (state !== 'passed' && state !== 'failed') {
           incomplete = true
           continue
         }
-        ran.push(`${file}#${test.id}`)
-        if (state === 'failed') failures.push(`${file}#${test.id}`)
+        ran.push(id)
+        if (state === 'failed') failures.push(id)
       }
     }
-    writeFileSync(output, JSON.stringify({ ran, failures, incomplete }))
+    writeFileSync(
+      output,
+      JSON.stringify({ ran, excluded, failures, incomplete }),
+    )
   }
 }
