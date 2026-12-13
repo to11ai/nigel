@@ -42,15 +42,22 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     recover?: Effect.Effect<void>
   }
   const starts = new Map<number, Start>()
-  let interrupted: bigint | undefined
+  let accepted = 0
+  // The initial prompt cannot join another turn, even before its receipt.
+  let latestTurn = 1
+  let interrupted: { since: bigint; target: number; turn: number } | undefined
 
   const finish = (
     outcome: 'success' | 'incomplete' | 'forced' | 'timeout',
     delivered?: number,
   ) => {
     const end = time.monotonicTimeNanosUnsafe()
-    const since = interrupted
-    interrupted = undefined
+    // Earlier idle reports can still be in the reader's queue at dispatch.
+    const pending = interrupted
+    const settles =
+      delivered === undefined || delivered >= (pending?.target ?? 0)
+    const since = settles ? pending?.since : undefined
+    if (settles) interrupted = undefined
     const wait =
       since === undefined
         ? Effect.void
@@ -77,6 +84,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       if (delivered !== undefined && counted) continue
       counted = true
       const { start, output } = sent
+      const target = pending?.turn ?? latestTurn
       const sample = Effect.andThen(
         recordDuration(
           'first_output',
@@ -85,9 +93,11 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
         ),
         recordDuration(
           'turn',
-          since !== undefined && outcome === 'success'
-            ? 'interrupted'
-            : outcome,
+          outcome === 'forced' && number !== target
+            ? 'incomplete'
+            : since !== undefined && outcome === 'success'
+              ? 'interrupted'
+              : outcome,
           end - start,
         ),
       )
@@ -103,12 +113,12 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
 
   return {
     send(number: number) {
-      if (starts.size >= defaults.runner.timedTurns) return () => Effect.void
       const sent: Start = {
         start: time.monotonicTimeNanosUnsafe(),
         confirmed: number === 1 || !injectMidTurn,
       }
-      starts.set(number, sent)
+      if (starts.size < defaults.runner.timedTurns || starts.has(number))
+        starts.set(number, sent)
       // A later send can reuse the number of a refused message.
       return (
         way:
@@ -121,7 +131,9 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
           sent.recover = way.recover
           return sent.idle ? way.recover : Effect.void
         }
+        if (way !== 'not_delivered') accepted = Math.max(accepted, number)
         if (way === 'next_turn') {
+          latestTurn = Math.max(latestTurn, number)
           sent.confirmed = true
           const sample = sent.idle
           delete sent.idle
@@ -137,7 +149,11 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       if (turn) turn.output ??= time.monotonicTimeNanosUnsafe()
     },
     interrupt() {
-      interrupted ??= time.monotonicTimeNanosUnsafe()
+      interrupted ??= {
+        since: time.monotonicTimeNanosUnsafe(),
+        target: accepted,
+        turn: latestTurn,
+      }
     },
     interruptDeadline() {
       return interrupted === undefined ? Effect.void : finish('forced')

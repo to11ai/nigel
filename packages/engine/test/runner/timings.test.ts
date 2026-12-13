@@ -4,6 +4,44 @@ import { TestClock } from 'effect/testing'
 import { turnTimings } from '../../src/runner/timings.ts'
 import { defaults } from '../../src/store/defaults.ts'
 
+it.effect.each(['idle', 'deadline'])(
+  'an interrupt belongs to the latest accepted turn with delayed reports: %s',
+  (end) =>
+    Effect.gen(function* () {
+      const timings = turnTimings(yield* Clock.Clock, true)
+      yield* timings.send(1)('next_turn')
+      yield* TestClock.adjust(100)
+      yield* timings.send(2)('next_turn')
+      yield* timings.send(3)('during_turn')
+      timings.send(4)
+      timings.interrupt()
+      yield* TestClock.adjust(200)
+      if (end === 'idle') yield* timings.finish('success', 1)
+      yield* TestClock.adjust(500)
+      if (end === 'idle') yield* timings.finish('success', 3)
+      else yield* timings.interruptDeadline()
+      const metrics = yield* Metric.snapshot
+      const sample = (operation: string, outcome: string) =>
+        metrics.find(
+          (m) =>
+            m.attributes?.operation === operation &&
+            m.attributes.outcome === outcome,
+        )?.state
+      assert.deepInclude(
+        sample('interrupt', end === 'idle' ? 'success' : 'timeout'),
+        { count: 1, sum: 700 },
+      )
+      assert.deepInclude(
+        sample('turn', end === 'idle' ? 'interrupted' : 'forced'),
+        { count: 1, sum: 700 },
+      )
+      assert.deepInclude(
+        sample('turn', end === 'idle' ? 'success' : 'incomplete'),
+        end === 'idle' ? { count: 1, sum: 300 } : { count: 2, sum: 1500 },
+      )
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+)
+
 it.effect(
   'output from a skipped turn cannot start the next output sample',
   () =>
