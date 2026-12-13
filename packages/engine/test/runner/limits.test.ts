@@ -932,6 +932,44 @@ it.effect(
 )
 
 it.effect.each([false, true])(
+  'a forced reminder recovers its interrupted receipt (injection: %s)',
+  (injectMidTurn) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, end } = yield* plan()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? []
+              : [
+                  { type: 'say', text: 'Done.' },
+                  submit('ready'),
+                  { type: 'stuck' },
+                ],
+          { injectMidTurn, ackDelay: 30_000 },
+        )
+        yield* untilTask(id, (task) => !!task.runs[run]?.result)
+        yield* TestClock.adjust(20_000)
+        yield* end
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        const metrics = yield* Metric.snapshot
+        for (const [operation, outcome] of [
+          ['turn', 'forced'],
+          ['first_output', 'success'],
+        ]) {
+          const sample = metrics.find(
+            (m) =>
+              m.attributes?.operation === operation &&
+              m.attributes?.outcome === outcome,
+          )
+          assert.deepInclude(sample?.state, { count: 1 }, operation)
+        }
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+)
+
+it.effect.each([false, true])(
   'a stuck comment turn is forced before its receipt (injection: %s)',
   (injectMidTurn) =>
     withStore(() =>

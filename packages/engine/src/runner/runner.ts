@@ -941,8 +941,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         const received = timings.send(number)
         const message = resultReminder(spec.result)
         const id = `${key}:message:${++sends}`
-        // Only an idle that counts the reminder can trigger this lookup.
-        // Reuse its key and never hold the reader for a missing decision.
+        // At idle or forced close, retrieve the original decision without
+        // holding the reader or the interrupt timer for a missing receipt.
         const recover = Effect.suspend(() => session.send(message, id)).pipe(
           Effect.flatMap(received),
           Effect.ignoreCause,

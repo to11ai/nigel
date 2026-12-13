@@ -38,7 +38,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     start: bigint
     output?: bigint
     confirmed: boolean
-    idle?: Effect.Effect<void>
+    sample?: Effect.Effect<void>
     recover?: Effect.Effect<void>
   }
   const starts = new Map<number, Start>()
@@ -80,9 +80,8 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     for (const [number, sent] of starts) {
       if (delivered !== undefined && number > delivered) break
       starts.delete(number)
-      // A repeated idle cannot rule out insertion. Only discard an
-      // unconfirmed reminder at exit or when a send reuses its number.
-      if (sent.recover && delivered === undefined) continue
+      if (sent.recover && delivered === undefined && outcome !== 'forced')
+        continue
       // One idle covers the turn and its joins. At exit every outstanding
       // turn lacks its own idle report.
       if (delivered !== undefined && counted) continue
@@ -104,10 +103,10 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
           end - start,
         ),
       )
-      // Idle proves insertion, but a late receipt can still say the message
-      // joined a restart. Keep the observed end without waiting in the reader.
-      if (delivered !== undefined && !sent.confirmed) {
-        sent.idle = sample
+      // Idle proves insertion but not whether the message joined a restart.
+      // At a forced end the reminder also needs proof of insertion.
+      if (delivered !== undefined ? !sent.confirmed : sent.recover) {
+        sent.sample = sample
         if (sent.recover) samples.push(sent.recover)
       } else samples.push(sample)
     }
@@ -132,14 +131,14 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
       ) => {
         if (typeof way !== 'string') {
           sent.recover = way.recover
-          return sent.idle ? way.recover : Effect.void
+          return sent.sample ? way.recover : Effect.void
         }
         if (way !== 'not_delivered') accepted = Math.max(accepted, number)
         if (way === 'next_turn') {
           latestTurn = Math.max(latestTurn, number)
           sent.confirmed = true
-          const sample = sent.idle
-          delete sent.idle
+          const sample = sent.sample
+          delete sent.sample
           return sample ?? Effect.void
         }
         if (starts.get(number) === sent) starts.delete(number)
