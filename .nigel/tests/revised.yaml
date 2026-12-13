@@ -2,6 +2,7 @@ task: { title: Reject expired links }
 stages:
   triage:
     - kind: bug
+      base: abcdef0123456789abcdef0123456789abcdef01
       reproduction: Opening a link at its expiry returns 200 instead of 410.
       small: false
       security: true

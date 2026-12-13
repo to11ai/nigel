@@ -1,6 +1,10 @@
 task: { title: Correct the spelling of approval in the README }
 stages:
-  triage: [{ kind: change, small: true, security: false }]
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
   implement: [{ exit_code: 0 }]
 expect:
   path: [triage, implement]

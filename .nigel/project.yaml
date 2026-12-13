@@ -9,8 +9,9 @@ process:
       result:
         type: object
         additionalProperties: false
-        required: [kind, small, security]
+        required: [kind, small, security, base]
         properties:
+          base: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
           kind: { type: string, enum: [bug, change] }
           small: { type: boolean }
           security: { type: boolean }
@@ -27,11 +28,13 @@ process:
         stages:
           plan:
             agent: planner
+            with: { BASE_COMMIT: task.results.triage.base }
             prompt: Plan the issue against the base checkout. Revise the full plan for any findings or rejection notes.
             result: plan
           plan_review:
             needs: plan
             agent: reviewer
+            with: { BASE_COMMIT: task.results.triage.base }
             prompt: Check the latest plan against the issue and code. Report every finding with its severity and evidence.
             result: review
             passes: 'result.findings.all(f, f.severity != "critical" && f.severity != "high")'
@@ -41,7 +44,7 @@ process:
     implement:
       needs: planning
       description: Implementation is unavailable. Leave the task for a person.
-      environment: local
+      environment: stop
       run: 'echo "Implementation unavailable"'
       repeatable: true
       passes: "false"

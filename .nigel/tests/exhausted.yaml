@@ -1,6 +1,10 @@
 task: { title: Add a health endpoint }
 stages:
-  triage: [{ kind: change, small: false, security: false }]
+  triage:
+    - kind: change
+      small: false
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
   plan:
     - steps: [Add route]
       files: [routes.ts]

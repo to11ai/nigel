@@ -11,6 +11,10 @@
         "scripts/**",
         "package.json",
         "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+        ".pnpmfile.cjs",
+        ".pnpmfile.mjs",
         "packages/engine/package.json",
         "packages/engine/test/helpers/flake-reporter.ts"
       ]

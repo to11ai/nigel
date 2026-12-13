@@ -10,6 +10,7 @@ import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const root = resolve(import.meta.dirname, '../../../..')
+const base = 'abcdef0123456789abcdef0123456789abcdef01'
 const factory = readDefinitionDir(resolve(root, '.nigel'), { root }).pipe(
   Effect.flatMap((files) => applyFiles(files)),
 )
@@ -25,7 +26,7 @@ it.effect(
         )
         const attempt = yield* claim({ providers: ['local'] })
         assert.isDefined(attempt)
-        const bug = { kind: 'bug', small: true }
+        const bug = { kind: 'bug', small: true, base }
         const reproduction =
           'With no timeout set, the timer fires after 5s instead of 10s.'
         for (const incomplete of [
@@ -50,6 +51,12 @@ const handIn = Effect.fnUntraced(function* (stage: string, result: unknown) {
   const attempt = yield* claim({ providers: ['local'] })
   assert.isDefined(attempt)
   assert.strictEqual(attempt.stage, stage)
+  if (stage === 'plan' || stage === 'plan_review') {
+    assert.strictEqual(
+      attempt.spec.variables.find(({ name }) => name === 'BASE_COMMIT')?.value,
+      base,
+    )
+  }
   assert.isTrue((yield* submit(attempt, result)).ok)
   yield* report(attempt, { state: 'succeeded' })
 })
@@ -59,7 +66,12 @@ it.effect('only the current reviewed plan can be approved', () =>
     Effect.gen(function* () {
       const { project } = yield* factory
       const { id: task } = yield* createTask(newTask(project))
-      yield* handIn('triage', { kind: 'change', small: false, security: false })
+      yield* handIn('triage', {
+        kind: 'change',
+        small: false,
+        security: false,
+        base,
+      })
       const plan = {
         steps: ['Add GET /health'],
         files: ['routes.ts'],
