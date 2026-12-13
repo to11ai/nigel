@@ -142,6 +142,12 @@ test('waits 30ms', () => helper())`,
     'inconclusive',
   )
   assert.equal(compare(replay(`${full}\n`), original), 'pre_existing')
+  if (process.platform !== 'win32') {
+    const mixed = replay(
+      '❯ test/api.test.ts (1 test | 1 failed) 7ms\nFAIL test\\api.test.ts > saves\nError: first',
+    )
+    assert.equal(compare(mixed, passing), 'inconclusive')
+  }
   // Exercise the fallback for logs without a FAIL heading using real reporter lines.
   const output = full
     .split(/\r?\n/)

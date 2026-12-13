@@ -193,15 +193,20 @@ function diagnosis(task: Task, log: string) {
   const source = heading
     ? progress?.match(/^FAIL +(?:\|[^|]+\| )?(.+?\.test\.ts)(?: > |$)/)?.[1]
     : summary?.[1]
+  const testPath = (path: string) =>
+    process.platform === 'win32'
+      ? location(task.directory, path)
+      : posix.join(task.directory, path)
   const vitestFile =
     source && !source.split(/[\\/]/).includes('..')
-      ? location(task.directory, source)
+      ? testPath(source)
       : undefined
+  const samePath = (path: string) =>
+    !path.split(/[\\/]/).includes('..') && testPath(path) === vitestFile
   const references = new Set<string>()
   const oneVitestFile =
     vitestFile !== undefined &&
-    (!summary?.[1] ||
-      summary[1].replaceAll('\\', '/') === source?.replaceAll('\\', '/')) &&
+    (!summary?.[1] || samePath(summary[1])) &&
     lines.every((line) => {
       if (line === summary?.[0] || !/^(?:❯ |test at ).*\.test\./.test(line))
         return true
@@ -209,12 +214,12 @@ function diagnosis(task: Task, log: string) {
       const path = frame?.[1]
       if (!path || path.split(/[\\/]/).includes('..')) return false
       if (frame?.[2]) references.add(vitestFile + frame[2])
-      if (location(task.directory, path) === vitestFile) return true
+      if (samePath(path)) return true
       // Why: Vitest separates a method and path with a space, also legal in paths.
       const suffix = path.match(
         /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)* (.+)$/,
       )?.[1]
-      if (!frame?.[2] || !suffix || suffix !== source) return false
+      if (!frame?.[2] || !suffix || !samePath(suffix)) return false
       return (
         fileState(task.directory, suffix) === 'file' &&
         fileState(task.directory, path) === 'absent'
