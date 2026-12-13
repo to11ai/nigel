@@ -421,6 +421,55 @@ test('a thematic break cannot start a list before an ordinary fence', () => {
   ])
 })
 
+test('indented code after a direct quote depth change starts a new block', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const input = sample()
+  for (const [first, second] of [
+    ['>', '>>'],
+    ['>>', '>'],
+  ]) {
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `${first} Example\n${second}     code\n${refs}`,
+    )
+    check(input, 0)
+    input.pr.body = sample().pr.body.replace(
+      refs,
+      `${first} Example\n${first}     more\n${refs}`,
+    )
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
+})
+
+test('a depth change inside a quoted comment cannot fill Summary', () => {
+  const input = sample()
+  const comment = '> <!--\n> > hidden\n> -->'
+  input.pr.body = input.pr.body.replace(
+    '## Summary\nCloses #12. Part of #10.\n```text\nwrite → replay\n```',
+    `Closes #12. Part of #10.\n## Summary\n${comment}`,
+  )
+  assert.deepEqual(check(input).findings, ['/pr: fill in Summary'])
+  input.pr.body = input.pr.body.replace('> -->', '> --> Visible')
+  check(input, 0)
+})
+
+test('real declarations after a depth-changing quoted comment count', () => {
+  const input = sample()
+  input.pr.body = input.pr.body.replace(
+    'Closes',
+    '> <!--\n> > hidden\n> -->\nCloses',
+  )
+  check(input, 0)
+  input.pr.body = input.pr.body.replace('\nCloses', '\n> Closes')
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+})
+
 test('a quoted fence ends at the quote boundary or its matching delimiter', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'

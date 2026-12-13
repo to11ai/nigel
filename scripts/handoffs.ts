@@ -125,16 +125,25 @@ function afterComment(line: string) {
   return tail
 }
 
-function readQuote(line: string) {
+function readQuote(line: string, previousDepth: number) {
   const prefix = quotePrefix.exec(line)?.[0]
   if (!prefix) return undefined
   let depth = 0
   for (const char of prefix) if (char === '>') depth++
-  return { depth, content: line.slice(prefix.length) }
+  return {
+    depth,
+    changed: previousDepth > 0 && previousDepth !== depth,
+    content: line.slice(prefix.length),
+  }
 }
 
-function quoteLine(content: string, block: string, continuation: boolean) {
-  if (block && block !== '<!--') {
+function quoteLine(
+  quote: { content: string; changed: boolean },
+  block: string,
+  continuation: boolean,
+) {
+  const { content, changed } = quote
+  if (!changed && block && block !== '<!--') {
     const closed = closesFence(content, block)
     return {
       block: closed ? '' : block,
@@ -142,7 +151,7 @@ function quoteLine(content: string, block: string, continuation: boolean) {
       text: closed ? '' : content,
     }
   }
-  if (block || commentStart.test(content)) {
+  if (block === '<!--' || commentStart.test(content)) {
     const text = afterComment(content)
     return {
       block: text === undefined ? '<!--' : '',
@@ -156,7 +165,7 @@ function quoteLine(content: string, block: string, continuation: boolean) {
     text: fence ? '' : content,
     paragraph:
       !!content.trim() &&
-      (continuation || !indented.test(content)) &&
+      ((!changed && continuation) || !indented.test(content)) &&
       !fence &&
       !headingStart.test(content) &&
       !thematicBreak.test(content),
@@ -197,13 +206,10 @@ function completeComments(lines: string[]) {
     }
     const item = itemIndent ? itemStart : -1
     const marker = fenceStart.exec(line)?.[1]
-    const quote = open ? undefined : readQuote(line)
+    const quote = open ? undefined : readQuote(line, quoteDepth)
     if (!quote) quotation = undefined
-    else if (quotation === undefined || prefix || quote.depth !== quoteDepth) {
+    else if (quotation === undefined || prefix || quote.changed)
       quotation = index
-      quotedBlock = ''
-      if (prefix) quoted = false
-    }
     quoteDepth = quote?.depth ?? 0
     const candidate = quote?.content ?? line
     if (!open && commentStart.test(line)) commentScope ??= item
@@ -218,7 +224,11 @@ function completeComments(lines: string[]) {
       quotedBlock = ''
       paragraph = !!afterComment(line)
     } else if (quote) {
-      const next = quoteLine(candidate, quotedBlock, quoted)
+      const next = quoteLine(
+        quote,
+        prefix ? '' : quotedBlock,
+        !prefix && quoted,
+      )
       quotedBlock = next.block
       quoted = next.paragraph
       paragraph = quoted
@@ -356,9 +366,9 @@ function sections(body: string | null) {
     }
     const separator = !line.trim() || thematicBreak.test(line)
     const marker = fenceStart.exec(line)?.[1]
-    const quote = readQuote(line)
+    const quote = readQuote(line, quoteDepth)
     const isHeading = !prefix && headingStart.test(line)
-    if (!quote || prefix || quote.depth !== quoteDepth) quotedBlock = ''
+    if (!quote || prefix) quotedBlock = ''
     quoteDepth = quote?.depth ?? 0
     if (marker || isHeading || separator) flush()
     if (quote && paragraph.length) flush()
@@ -375,7 +385,7 @@ function sections(body: string | null) {
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('##') ? heading.slice(3).trim() : ''
     } else if (quote) {
-      const next = quoteLine(quote.content, quotedBlock, quoted)
+      const next = quoteLine(quote, quotedBlock, quoted)
       flush()
       example(next.text)
       quotedBlock = next.block
