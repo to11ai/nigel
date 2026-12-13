@@ -161,7 +161,7 @@ Clients, boards and later milestones read what 0.1 writes. What an event holds i
 
 Only claim tests can supply a selection. It does not restrict the file list in `# Files`, workspace files, `with` values or task tools. **Why internal.** A restricted prompt alone cannot keep a producer's work from an agent.
 
-On a resume, `# Earlier attempts` still reports open tool calls of the current entry, even with an empty selection. It takes nothing from another entry. The selection still applies to updates, memories, questions with their answers and follow-ups from the current entry.
+On a resume, `# Earlier attempts` reports open tool calls of the current entry. Even with an empty selection, a fresh session also gets that entry's updates, memories, questions with their answers and follow-ups. This covers every run of the same stage and entry on the task, including a retry and a return after the warm period. A move or another round starts a new entry. Only the ordinary selection can then bring back earlier work, even for the same agent.
 
 The restricted prompt keeps the title and body and adds nonempty labels as a JSON list under `# Task`, at the level of `task.created`. It keeps comments, redirects and approval notes from people, excludes outside comments and keeps an answer with its question. The ordinary limit to updates of the agent's own stage still holds. The selection changes neither the trust marks nor the person's thread. `run.spec` lists only the sources the prompt actually uses.
 

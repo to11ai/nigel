@@ -2000,7 +2000,8 @@ describe('a prompt above its limit', () => {
           )
           yield* report(next, { state: 'failed', reason: 'setup_failed' })
           yield* retryTask({ task, writer: 'person', actor: alice })
-          const retry = yield* claimOf(task)
+          const retry = yield* claimRun(runner, { reads: [] })
+          assert.isDefined(retry)
           const removed = {
             level: 'person',
             text: '(a memory from plan was removed)',
