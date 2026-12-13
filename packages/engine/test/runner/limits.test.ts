@@ -76,6 +76,58 @@ it.effect('a failed redirect checks the remaining budget after cleanup', () =>
   ),
 )
 
+it.effect.each(['receipt', 'interrupt'])(
+  'a redirect with a pending comment checks the budget after cleanup: missing %s',
+  (missing) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, end } = yield* plan('20s')
+        const reply = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          [{ type: missing === 'receipt' ? 'hang' : 'stuck' }],
+          {
+            injectMidTurn: true,
+            harness: {
+              delivery: (_, text) =>
+                text.endsWith('Pending.') ? { reply } : {},
+            },
+            cleanup: Effect.sleep(5000),
+          },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* commentTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Pending.',
+        })
+        yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+        yield* redirectTask({
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Change direction.',
+        })
+        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        if (missing === 'interrupt') yield* Deferred.succeed(reply, undefined)
+        yield* TestClock.adjust(21000)
+        const task = yield* end
+        assert.strictEqual(task.reason, 'run_failed:budget_time')
+        assert.strictEqual(task.runs[run]?.giveBacks, 0)
+        const notices = JSON.stringify(
+          (yield* eventsOf(id)).filter((e) => e.type === 'harness.notice'),
+        )
+        assert.match(
+          notices,
+          missing === 'receipt'
+            ? /pending comment/
+            : /did not end after the interrupt/,
+        )
+        assert.notMatch(notices, /starts again/)
+      }),
+    ),
+)
+
 it.effect('a limit during a stuck redirect prevents a give-back', () =>
   withStore(() =>
     Effect.gen(function* () {
