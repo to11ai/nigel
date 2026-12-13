@@ -549,10 +549,16 @@ function check({
         }
     }
   }
-  assertIssueNumber(pr.ticket)
-  assert(typeof pr.changesDesign === 'boolean', '/pr: supply changesDesign')
   if (!expected.has(pr.ticket))
     findings.push(`/pr: #${pr.ticket} is not in the approved split`)
+  return findings.concat(checkPullRequest(parent.number, pr))
+}
+
+export function checkPullRequest(parent: number, pr: Handoff['pr']) {
+  assertIssueNumber(parent)
+  assertIssueNumber(pr.ticket)
+  assert(typeof pr.changesDesign === 'boolean', '/pr: supply changesDesign')
+  const findings: string[] = []
   const pull = sections(pr.body)
   const summary = pull.get('Summary')?.trim().replace(/\s+/g, ' ')
   if (!summary || summary === '<diagram, diff-sketch, or tree>')
@@ -566,11 +572,11 @@ function check({
     `^(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):? +#${pr.ticket}(?:[.,;\\s]|$)`,
     'i',
   )
-  const partOf = new RegExp(`^Part of +#${parent.number}(?:[.,;\\s]|$)`, 'i')
+  const partOf = new RegExp(`^Part of +#${parent}(?:[.,;\\s]|$)`, 'i')
   if (!declarations.some((line) => closes.test(line)))
     findings.push(`/pr: declare Closes #${pr.ticket}`)
   if (!declarations.some((line) => partOf.test(line)))
-    findings.push(`/pr: declare Part of #${parent.number}`)
+    findings.push(`/pr: declare Part of #${parent}`)
   for (const name of ['Before', 'After']) {
     if (!field(pull.get('Evidence'), name))
       findings.push(`/pr: fill in ${name}`)
@@ -769,28 +775,30 @@ function proposal({ version, parent, existing, tickets }: Proposal) {
   }
 }
 
-let findings: string[]
-let summary: ReturnType<typeof proposal>['summary'] | undefined
-try {
-  const input = JSON.parse(readFileSync(0, 'utf8'))
-  if (process.argv[2] === '--proposal') {
-    const report = proposal(input)
-    findings = report.findings
-    if (!findings.length) summary = report.summary
-  } else findings = check(input)
-} catch (error) {
-  findings = [
-    error instanceof assert.AssertionError
-      ? error.message
-      : 'supply a complete JSON handoff',
-  ]
+if (import.meta.main) {
+  let findings: string[]
+  let summary: ReturnType<typeof proposal>['summary'] | undefined
+  try {
+    const input = JSON.parse(readFileSync(0, 'utf8'))
+    if (process.argv[2] === '--proposal') {
+      const report = proposal(input)
+      findings = report.findings
+      if (!findings.length) summary = report.summary
+    } else findings = check(input)
+  } catch (error) {
+    findings = [
+      error instanceof assert.AssertionError
+        ? error.message
+        : 'supply a complete JSON handoff',
+    ]
+  }
+  console.log(
+    JSON.stringify({
+      structural: findings.length ? 'fail' : 'pass',
+      semanticReview: 'required',
+      findings,
+      summary,
+    }),
+  )
+  if (findings.length) process.exitCode = 1
 }
-console.log(
-  JSON.stringify({
-    structural: findings.length ? 'fail' : 'pass',
-    semanticReview: 'required',
-    findings,
-    summary,
-  }),
-)
-if (findings.length) process.exitCode = 1
