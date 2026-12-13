@@ -77,6 +77,11 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
   reason,
 })
 
+class RecoveryBlocked extends Schema.TaggedError<RecoveryBlocked>()(
+  'RecoveryBlocked',
+  {},
+) {}
+
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
 
@@ -488,7 +493,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             )
           }
           fileVariables = restored.success
-          if (recheck && !(yield* recheck))
+          if (recheck && !recheck())
             return yield* fault(
               'Recovery could not be confirmed after file restoration.',
               'setup_failed',
@@ -828,7 +833,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
-        if (recheck && !(yield* recheck))
+        if (recheck && !recheck())
           return 'Recovery could not be confirmed before session startup.'
         // Time the wait, not the cleanup. Discovery can still finish while
         // the interrupted adapter is releasing its resources.
@@ -867,8 +872,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           Effect.ensuring(Fiber.interrupt(starting)),
         )
         yield* append([yield* listedTools(masker, tools)])
-        if (recheck && !(yield* recheck))
-          return 'Recovery could not be confirmed before the first prompt.'
         return session
       }).pipe(
         Effect.timeoutOrElse({
@@ -901,11 +904,22 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             if (pending.length >= defaults.runner.batchEvents) yield* flush
           }),
         )
-      const send = (text: string) =>
-        Effect.map(session.send(text, `${key}:message:${++sends}`), (way) => {
+      const send = (text: string) => {
+        const number = ++sends
+        const deliver = () => session.send(text, `${key}:message:${number}`)
+        // Check at dispatch, including a first prompt bundled with steering.
+        const sending =
+          number === 1 && recheck
+            ? Effect.gen(function* () {
+                if (!recheck()) return yield* new RecoveryBlocked()
+                return yield* deliver()
+              })
+            : deliver()
+        return Effect.map(sending, (way) => {
           if (way !== 'not_delivered') prompted = true
           return way
         })
+      }
       const prompt = spec.prompt + skillsSection(paths)
       const promptEnded = yield* Deferred.make<void>()
       let expected = 0
@@ -1331,7 +1345,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           if (held.steering.length || reminder === 'due')
             yield* Queue.offer(held.wake, undefined)
         }
-      })
+      }).pipe(
+        Effect.catchTag('RecoveryBlocked', () =>
+          fault(
+            'Recovery could not be confirmed before the first prompt.',
+            'setup_failed',
+          ),
+        ),
+      )
       // Keep closed executions too: a repeated start cannot reopen one.
       const children = new Map<number, number | null>()
       const handle = (event: HarnessEvent) =>

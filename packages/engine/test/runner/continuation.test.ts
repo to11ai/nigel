@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Stream } from 'effect'
+import { commentTask } from '../../src/engine/comment.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { BlobError } from '../../src/runner/blobs.ts'
@@ -252,6 +253,68 @@ it.effect(
           (t) => sessions.length > 0 || t.state === 'needs_decision',
         )
         assert.isEmpty(sessions)
+      }),
+    ),
+)
+
+it.effect.each([false, true])(
+  'revocation after startup stops the first handover (with steering: %s)',
+  (steering) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, attempt, blobs, producers } = yield* assignment
+        yield* giveBack({ ...attempt, activeMs: 100 })
+        let authorized = true
+        let started = false
+        const overrides = yield* recoveryClaims(blobs, () => ({
+          contract: { mode: 'automatic', required: [], submitted: new Map() },
+          producers,
+          authorized,
+          versions: ['1.2.3'],
+        }))
+        const { sessions, sandboxes, beats } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          {
+            overrides,
+            blobs,
+            answer: () => ({ takes: steering ? 3000 : 0 }),
+            adapter: (base) => ({
+              ...base,
+              capabilities: {
+                ...base.capabilities,
+                // The runner prepares interrupt handling after opening the session.
+                get interrupt() {
+                  if (started) authorized = false
+                  return base.capabilities.interrupt
+                },
+              },
+              start: (spec) =>
+                Effect.tap(base.start(spec), () =>
+                  Effect.sync(() => {
+                    started = true
+                  }),
+                ),
+            }),
+          },
+        )
+        if (steering) {
+          yield* untilTask(task, () => sandboxes.length > 0)
+          yield* commentTask({
+            task,
+            actor: alice,
+            writer: 'person',
+            text: 'Check spacing.',
+          })
+        }
+        yield* untilTask(
+          task,
+          (t) => !!sessions[0]?.messages.length || t.state === 'needs_decision',
+        )
+        assert.isFalse(authorized)
+        if (steering)
+          assert.isTrue(beats.some((beat) => beat.steering.length > 0))
+        assert.isEmpty(sessions[0]?.attempts)
+        assert.isEmpty(sessions[0]?.messages)
       }),
     ),
 )

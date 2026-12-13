@@ -82,7 +82,7 @@ export interface Claimed {
   readonly kind: 'agent' | 'action'
   readonly spec: RunSpec
   /** Local recovery only. Preparation can outlive the permission to continue. */
-  readonly recheck?: Effect.Effect<boolean>
+  readonly recheck?: () => boolean
 }
 
 /**
@@ -249,7 +249,7 @@ export const claimRun = runnerInput(
             }
             // A writer may have invalidated the selection while the claim
             // waited for the task. Only a committed reply can dispatch.
-            if (!admit(run.id, attempt)) return undefined
+            if (!admit(run.id, attempt, recovery && task.id)) return undefined
             const { leaseMs, heartbeatMs } = defaults.lease
             yield* tx.query(
               `update runs set state = 'running', holder = $2, deadline = $3,
@@ -287,32 +287,18 @@ export const claimRun = runnerInput(
               run: run.id,
               attempt,
             })
-            const recorded = yield* append({
+            yield* append({
               type: 'run.spec',
               payload: built.record,
               actor: engine,
               run: run.id,
               attempt,
             })
-            // Why any removal: a prompt can depend on the removed text even
-            // when the assignment still has all its required files.
             const recheck =
               recovery &&
-              database
-                .query(
-                  `select 1 from runs r join events s on s.task = r.task
-                where r.id = $1 and r.attempt = $2 and r.state = 'running'
-                  and s.cursor = $3 and not exists (
-                    select 1 from events e where e.task = s.task
-                      and e.position > s.position and e.type = 'payload.removed')`,
-                  [run.id, attempt, recorded.cursor],
-                )
-                .pipe(
-                  Effect.map(
-                    (rows) => rows.length === 1 && recovery.permits(built.spec),
-                  ),
-                  Effect.catch(() => Effect.succeed(false)),
-                )
+              (() =>
+                admission.canRecover(run.id, attempt) &&
+                recovery.permits(built.spec))
             return {
               ...(recheck && { recheck }),
               run: run.id,
