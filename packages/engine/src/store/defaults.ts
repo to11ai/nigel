@@ -99,6 +99,7 @@ export const defaults = {
     transcriptBytes: 64 * 1024 ** 2,
     startMs: 300_000,
     firstEventMs: 300_000,
+    commentNoticeMs: 10_000,
     silenceNoticeMs: 300_000,
     silenceFailureMs: 1_800_000,
     maskedChars: 8,

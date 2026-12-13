@@ -175,7 +175,7 @@ The rule is in [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can
 - In 0.1 the environment of nigel's own definition sets the author and the committer of a commit with `env`, to the account of the agents.
 - `HOME` is new for each attempt, so a package manager finds no cache of the machine there. `PATH` holds the folders of the system and those that the environment adds. With the `local` provider an environment points its package manager at a cache with `env`, and such a shared folder links its runs. In a container, until 0.4, an environment names an image that holds its dependencies.
 - The model credential is a token that the person creates for nigel and stores as the secret that `auth` names. For Claude Code it is an API key, which the harness reads as `ANTHROPIC_API_KEY`, or a long-lived token of a plan, which it reads as `CLAUDE_CODE_OAUTH_TOKEN`. The runner passes it to the harness under that name and to no other process.
-- `nigel task show` prints the tokens and the active time that a task has used.
+- `nigel task show` prints the tokens and the active time that a task has used. In 0.1 the owner read `inspectUsage` folds the process events, even after a restart, and shows [known totals and gaps](tasks-and-process.md#the-event-contract) beside the attempts in the order they ended. Each gives its active time in milliseconds, including any extra time from `run.over`, and its outcome: `succeeded`, `failed`, `cancelled`, `paused`, `lost`, `released` or `retried`. The first end decides the outcome of the attempt even when a later event ends the run. An agent attempt gives its source and coverage. Both are `null` for an action, which needs no model. Only authorised diagnostics show task, run and attempt identities.
 - The relay and the proxy come with 0.2.
 
 ## The database in 0.1
@@ -362,6 +362,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Unread bytes drained per local pipe at cleanup | 1 MB |
 | Wait for a session or sandbox to clean up, then for the remaining processes to stop together | 15 s per wait |
 | Wait for a turn to end after an interrupt | 15 s (`runner.interruptMs`) |
+| Notice when active work delays a comment | 10 s |
 | A runner that stops waits for the running command of an action | 15 s |
 | Wait for harness startup including its connection to the engine tool server | 5 min |
 | Wait for the first event after the first send | 5 min |

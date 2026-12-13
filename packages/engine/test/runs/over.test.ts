@@ -2,7 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
@@ -231,6 +231,19 @@ describe('an attempt that a change ended', () => {
             ],
           )
           assert.strictEqual(yield* activeOf(plan.task), 5000)
+          assert.deepStrictEqual(yield* inspectUsage({ task: plan.task }), {
+            activeMs: 5000,
+            attempts: [
+              {
+                outcome: 'cancelled',
+                activeMs: 5000,
+                coverage: 'unknown',
+                source: null,
+              },
+            ],
+            tokens: [],
+            usd: null,
+          })
           assert.deepInclude(yield* rowOf(plan.run), {
             holder: null,
             over: true,
