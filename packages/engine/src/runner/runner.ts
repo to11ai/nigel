@@ -431,7 +431,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               return yield* fault(
                 `Could not restore task files: ${restored.failure.message}`,
                 restored.failure._tag === 'SandboxFileError' &&
-                  restored.failure.reason === 'already_exists'
+                  (restored.failure.reason === 'already_exists' ||
+                    restored.failure.reason === 'not_a_file')
                   ? 'setup_failed'
                   : 'could_not_run',
               )

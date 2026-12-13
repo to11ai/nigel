@@ -101,36 +101,51 @@ for (const [first, second] of [
   )
 }
 
-it.effect('two paths that the provider resolves to one file cannot start', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { id, blobs } = yield* retained
-      const { sandboxes } = yield* runWithFakes([], {
-        blobs,
-        provider: (fake) => ({
-          ...fake,
-          create: (spec) =>
-            Effect.map(fake.create(spec), (box) => ({
-              ...box,
-              prepareTaskFiles: Effect.map(box.prepareTaskFiles, (folder) => ({
-                ...folder,
-                writeTaskFile: (_, source, size) =>
-                  folder.writeTaskFile(path, source, size),
+for (const [first, second] of [
+  [path, path],
+  ['clips', path],
+  [path, 'clips'],
+] as const) {
+  it.effect(`provider aliases ${first} and ${second} stop without retry`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, blobs } = yield* retained
+        const run = yield* queuedRun(id)
+        const { sandboxes } = yield* runWithFakes([], {
+          blobs,
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (box) => ({
+                ...box,
+                prepareTaskFiles: Effect.map(
+                  box.prepareTaskFiles,
+                  (folder) => ({
+                    ...folder,
+                    writeTaskFile: (name, source, size) =>
+                      folder.writeTaskFile(
+                        name === path ? first : second,
+                        source,
+                        size,
+                      ),
+                  }),
+                ),
               })),
-            })),
-        }),
-      })
-      const task = yield* untilTask(
-        id,
-        (t) =>
-          t.state === 'needs_decision' ||
-          (sandboxes[0]?.commands.length ?? 0) > 2,
-      )
-      assert.strictEqual(task.reason, 'run_failed:setup_failed')
-      assert.lengthOf(sandboxes[0]?.commands ?? [], 2)
-    }),
-  ),
-)
+          }),
+        })
+        const task = yield* untilTask(
+          id,
+          (t) =>
+            t.state === 'needs_decision' ||
+            (t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued') ||
+            (sandboxes[0]?.commands.length ?? 0) > 2,
+        )
+        assert.strictEqual(task.reason, 'run_failed:setup_failed')
+        assert.lengthOf(sandboxes[0]?.commands ?? [], 2)
+      }),
+    ),
+  )
+}
 
 it.effect('start, the action and the next agent see the retained binary', () =>
   withStore(() =>
