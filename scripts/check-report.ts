@@ -147,28 +147,31 @@ function diagnosis(task: Task, log: string) {
           ))
   // Why: a test name can itself end in milliseconds. Require the reporter's summary.
   const progress = paired ?? titles[0]
-  const vitest =
-    progress?.startsWith('× ') &&
-    /^❯ .*\.test\.ts \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m.test(
-      detail,
-    )
-  // Vitest repeats the summary path with line and column in stack frames.
+  const vitest = progress?.startsWith('× ')
+  // Why: the display location may contain only the suffix after a space.
+  const summary = vitest
+    ? detail.match(
+        /^❯ (?:\|[^|]+\| )?(.+\.test\.ts) \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m,
+      )
+    : null
+  const vitestFile = summary?.[1]
+    ? location(task.directory, summary[1])
+    : undefined
   const oneVitestFile =
-    vitest &&
-    file !== undefined &&
-    files.every(([reference]) => {
-      // Why: a partial path after whitespace can match a different file.
-      const path = reference
-        .replace(/^❯ (?:\|[^|]+\| )?/, '')
-        .replace(/:\d+:\d+$/, '')
+    vitestFile !== undefined &&
+    lines.every((line) => {
+      if (line === summary?.[0] || !/^(?:❯ |test at ).*\.test\./.test(line))
+        return true
+      const frame = line.match(/^❯ (?:\|[^|]+\| )?(.+\.test\.ts)(?::\d+:\d+)?$/)
       return (
-        location(task.directory, path) ===
-        location(task.directory, file.replace(/:\d+:\d+$/, ''))
+        frame?.[1] !== undefined &&
+        location(task.directory, frame[1]) === vitestFile
       )
     })
   return {
+    vitestFile,
     timedTitleLength:
-      vitest || (nodeSummary && liveName !== paired)
+      oneVitestFile || (nodeSummary && liveName !== paired)
         ? progress?.length
         : undefined,
     untimedNodeTitle: nodeSummary && liveName === paired,

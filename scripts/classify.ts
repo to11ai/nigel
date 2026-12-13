@@ -102,6 +102,8 @@ function sameFailure(initial: CheckReport, row: CheckReport) {
     row.failedTasks[0] === initial.failedTasks[0] &&
     row.rule === initial.rule &&
     row.location === initial.location &&
+    ('vitestFile' in row ? row.vitestFile : undefined) ===
+      ('vitestFile' in initial ? initial.vitestFile : undefined) &&
     observation(row) === observation(initial)
   )
 }
