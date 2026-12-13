@@ -29,7 +29,7 @@
 
 Nonempty quotations and fenced or indented code blocks can fill a section. They cannot supply template headings, issue declarations or evidence fields. Empty quotations and quotations containing only HTML comments leave a section empty.
 
-For a bullet or numbered item, the checker measures indentation from the item's first content column. A fence or a new paragraph after a blank line can start there or up to three spaces farther in. Four more columns than the item's content column start indented code after a blank line. A matching fence or a nonblank line outside the item ends a fenced example. This rule covers one list level.
+For a bullet or numbered item, the checker measures indentation from the item's first content column. A fence, a block comment or a new paragraph after a blank line can start there or up to three spaces farther in. Four more columns than the item's content column start indented code after a blank line. A fence or block comment can also start immediately after the list marker. A sibling item or a nonblank line outside the item ends any open fence or block comment in it. This rule covers one list level.
 
 An inline `<!--` needs a matching `-->` in the same paragraph to hide text. Once a block comment starts, its first `-->` ends it, even on a line that looks like a code fence. Visible text after the closer counts as content, including in a quotation. It cannot start a template heading on that line. The untouched `/pr` Summary instruction, `<diagram, diff-sketch, or tree>`, does not fill the section.
 

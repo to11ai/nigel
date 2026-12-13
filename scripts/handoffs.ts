@@ -119,7 +119,8 @@ function listPrefix(
 }
 
 // Each closing fence saves the state of the lines after it for every width
-// it can close. Reading backwards lets all comment starts share one scan.
+// it can close. Scan the document and each disjoint item backwards so an
+// item comment cannot borrow a terminator from a sibling or later paragraph.
 function completeComments(lines: string[]) {
   const complete = new Set<number>()
   let itemIndent = 0
@@ -153,44 +154,63 @@ function completeComments(lines: string[]) {
       !headingStart.test(raw) &&
       !thematicBreak.test(raw)
     if (!paragraph) list = null
-    return marker && { marker, item: itemIndent ? itemStart : -1 }
+    return {
+      marker,
+      item: itemIndent ? itemStart : -1,
+      comment: commentStart.test(line),
+    }
   })
-  type Suffix = { paired: boolean; closer: boolean }
-  type End = { item: number; suffix: Suffix }
-  const ticks: End[] = []
-  const tildes: End[] = []
-  let suffix: Suffix = { paired: true, closer: false }
-  let anyCloser = false
-  let preferBlock = false
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i] ?? ''
-    const fence = markers[i]
-    if (line.includes('-->')) {
-      // A sole terminator in an example stays literal only if treating it
-      // as a comment end would leave a fence unmatched.
-      preferBlock =
-        anyCloser ||
-        suffix.paired ||
-        line.indexOf('-->') !== line.lastIndexOf('-->')
-      anyCloser = true
-      suffix = { paired: suffix.paired, closer: true }
-    }
-    // An opening fence can also carry the terminator in its info string.
-    if (fence) {
-      const { marker, item } = fence
-      const ends = marker.startsWith('`') ? ticks : tildes
-      const after = ends[marker.length]
-      if (line.trim() === marker) {
-        for (let width = 3; width <= marker.length; width++)
-          ends[width] = { item, suffix }
+  function scan(start: number, end: number, scope: number) {
+    type Suffix = { paired: boolean; closer: boolean }
+    type End = { item: number; suffix: Suffix }
+    const ticks: End[] = []
+    const tildes: End[] = []
+    let suffix: Suffix = { paired: true, closer: false }
+    let anyCloser = false
+    let preferBlock = false
+    for (let i = end - 1; i >= start; i--) {
+      const line = lines[i] ?? ''
+      const fence = markers[i]
+      if (line.includes('-->')) {
+        // A sole terminator in an example stays literal only if treating it
+        // as a comment end would leave a fence unmatched.
+        preferBlock =
+          anyCloser ||
+          suffix.paired ||
+          line.indexOf('-->') !== line.lastIndexOf('-->')
+        anyCloser = true
+        suffix = { paired: suffix.paired, closer: true }
       }
-      suffix =
-        after?.item === item
-          ? after.suffix
-          : { paired: false, closer: anyCloser }
+      // An opening fence can also carry the terminator in its info string.
+      if (fence?.marker) {
+        const { marker, item } = fence
+        const ends = marker.startsWith('`') ? ticks : tildes
+        const after = ends[marker.length]
+        if (line.trim() === marker) {
+          for (let width = 3; width <= marker.length; width++)
+            ends[width] = { item, suffix }
+        }
+        suffix =
+          after?.item === item
+            ? after.suffix
+            : { paired: false, closer: anyCloser }
+      }
+      if (
+        (preferBlock || suffix.closer) &&
+        fence?.item === scope &&
+        fence.comment
+      )
+        complete.add(i)
     }
-    if ((preferBlock || suffix.closer) && commentStart.test(line))
-      complete.add(i)
+  }
+  scan(0, lines.length, -1)
+  for (let end = lines.length; end > 0; ) {
+    const item = markers[end - 1]?.item ?? -1
+    if (item < 0) end--
+    else {
+      scan(item, end, item)
+      end = item
+    }
   }
   return complete
 }
@@ -240,6 +260,8 @@ function sections(body: string | null) {
   for (const [i, raw] of lines.entries()) {
     let line = continuationLine(raw, itemIndent)
     if (line === undefined) {
+      if (paragraph.some((text) => commentStart.test(text))) flush()
+      blockComment = false
       itemIndent = 0
       fence = ''
       line = raw
@@ -252,6 +274,7 @@ function sections(body: string | null) {
     // Only a comment outside a matched span can survive a paragraph break.
     const separator = !raw.trim() || thematicBreak.test(raw)
     const prefix = listPrefix(raw, !!paragraph.length, list)
+    if (prefix) flush()
     if (prefix && !blockComment) {
       itemIndent = columns(prefix[0])
       line = raw.slice(prefix[0].length)
@@ -259,10 +282,10 @@ function sections(body: string | null) {
     const marker = fenceStart.exec(line)?.[1]
     const isQuote = quote.test(line)
     if (!isQuote || prefix) quotedBlock = ''
-    if (marker || headingStart.test(raw) || prefix || separator) flush()
+    if (marker || headingStart.test(raw) || separator) flush()
     if (isQuote && paragraph.length) flush()
     if (comments.has(i)) flush()
-    if (blockComment || (!paragraph.length && commentStart.test(raw))) {
+    if (blockComment || (!paragraph.length && commentStart.test(line))) {
       flush()
       const text = afterComment(raw)
       blockComment = text === undefined

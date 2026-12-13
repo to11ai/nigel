@@ -72,6 +72,7 @@ test('doubling comment blocks with fence-like text keeps checker work linear', (
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const input = sample()
     input.parent.body += '\nOverview\n<!--\n~~~text\n-->\n'.repeat(size)
+    input.parent.body += '\n- Overview\n  <!--\n  ~~~text\n  -->\n'.repeat(size)
     const result = spawnSync(process.execPath, ['scripts/handoffs.ts'], {
       input: JSON.stringify(input),
       encoding: 'utf8',
@@ -208,6 +209,58 @@ test('after a blank, indented code starts four columns past the item content', (
           '/pr: fill in After',
         ])
     }
+  }
+})
+
+test('list block comments stop at their item and keep visible tails', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const input = sample()
+  const body = (text: string) => sample().pr.body.replace(refs, text)
+  for (const [prefix, sibling] of [
+    ['- ', '- '],
+    ['10. ', '11. '],
+  ] as const) {
+    const indent = ' '.repeat(prefix.length)
+    for (const start of [
+      prefix,
+      `${prefix}Overview\n${indent}`,
+      `${prefix}Overview\n\n${indent}   `,
+    ]) {
+      input.pr.body = body(
+        `Overview\n\n${start}<!--\n\n${indent}${refs}\n${indent}-->`,
+      )
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+      input.pr.body = sample().pr.body.replace(
+        '  **After:** Replay restored the change.',
+        `\n${start}<!--\n\n${indent}**After:** hidden\n${indent}## Summary\n${indent}-->`,
+      )
+      assert.deepEqual(check(input).findings, ['/pr: fill in After'])
+      for (const end of [
+        ` note --> ${refs}`,
+        `\n${indent}--> ${refs}`,
+        `\n${refs}`,
+        `\n${sibling}Overview\n${indent}${refs}`,
+      ]) {
+        input.pr.body = body(`Overview\n\n${start}<!--${end}`)
+        check(input, 0)
+      }
+    }
+    input.pr.body = body(`Overview\n\n<!--\n${prefix}Example\n${refs}\n-->`)
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+    input.pr.body = body(
+      `\n${prefix}Show \`a literal\n${indent}<!--\n${indent}end\` here.\n${indent}${refs}\n${indent}~~~\n${indent}-->\n${indent}~~~`,
+    )
+    check(input, 0)
+    input.pr.body = body(
+      `${prefix}Show \`a literal\n${indent}<!--\n${indent}end\` here.\n${indent}${refs}\n-->`,
+    )
+    check(input, 0)
   }
 })
 
@@ -665,6 +718,23 @@ test('independent fence pairs after the terminator favor the complete comment', 
   const refs = 'Closes #12. Part of #10.'
   const start = 'Show `a literal\n<!--\nend` here.'
   for (const fence of ['~~~', '```']) {
+    const wide = fence + fence[0]
+    for (const inner of [fence, `${fence}text`, `${wide}text`]) {
+      const before = `${start}\n${refs}\n${wide}`
+      input.pr.body = sample().pr.body.replace(
+        refs,
+        `${before}\n-->\n${inner}\n${wide}`,
+      )
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+      input.pr.body = sample().pr.body.replace(
+        refs,
+        `${before}\n${inner}\n-->\n${wide}`,
+      )
+      check(input, 0)
+    }
     const example = `${fence}\n${refs}\n${fence}`
     input.pr.body =
       sample().pr.body.replace(refs, 'Overview') +
