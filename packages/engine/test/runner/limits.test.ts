@@ -931,6 +931,41 @@ it.effect(
     ),
 )
 
+it.effect.each([false, true])(
+  'a stuck comment turn is forced before its receipt (injection: %s)',
+  (injectMidTurn) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, end } = yield* plan()
+        const { sessions } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [{ type: 'idle', background: ['build'] }]
+              : [{ type: 'say', text: 'Working.' }, { type: 'stuck' }],
+          { injectMidTurn, ackDelay: 30_000 },
+        )
+        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* commentTask({
+          task: id,
+          actor: alice,
+          writer: 'person',
+          text: 'Continue.',
+        })
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        yield* TestClock.adjust(20_000)
+        yield* end
+        assert.strictEqual(sessions[0]?.interrupts, 1)
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.sameMembers(
+          turns.map((m) => m.attributes?.outcome),
+          ['success', 'forced'],
+        )
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+)
+
 it.effect('silence cuts short a redirect interrupt before its deadline', () =>
   withStore(() =>
     Effect.gen(function* () {

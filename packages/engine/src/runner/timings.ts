@@ -43,7 +43,7 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
   }
   const starts = new Map<number, Start>()
   let accepted = 0
-  // The initial prompt cannot join another turn, even before its receipt.
+  // Before any receipt, the first send after idle is the candidate turn.
   let latestTurn = 1
   let interrupted: bigint | undefined
 
@@ -54,6 +54,8 @@ export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
     const end = time.monotonicTimeNanosUnsafe()
     // A receipt during the wait can prove an earlier idle was still queued.
     const settles = delivered === undefined || delivered >= accepted
+    if (delivered !== undefined)
+      latestTurn = Math.max(latestTurn, delivered + 1)
     const since = settles ? interrupted : undefined
     if (settles) interrupted = undefined
     const wait =
