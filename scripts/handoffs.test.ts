@@ -79,6 +79,84 @@ test('only reports structure and names each missing reserved decision despite a 
   ])
 })
 
+test('a null GitHub body reports each absent section', () => {
+  const input = sample()
+  const report = check({ ...input, parent: { ...input.parent, body: null } })
+  assert.equal(report.findings.length, 7)
+  assert.equal(report.findings[0], '/to-spec #10: fill in Problem Statement')
+})
+
+test('only raw headings start sections and inline comments end at block boundaries', () => {
+  const input = sample()
+  input.parent.body = input.parent.body.replace(
+    '## Solution',
+    '<!-- note -->## Solution',
+  )
+  assert.deepEqual(check(input).findings, ['/to-spec #10: fill in Solution'])
+  input.parent.body = sample().parent.body.replace(
+    'Lost changes',
+    'Lost changes <!--',
+  )
+  input.pr.body = input.pr.body.replace(
+    'Closes #12. Part of #10.',
+    'Example <!--\n~~~\n-->\nCloses #12. Part of #10.\n~~~',
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+  input.pr.body = sample().pr.body.replace('Closes', 'Example <!--\n\nCloses')
+  check(input, 0)
+  input.pr.body = sample().pr.body.replace(
+    'Closes #12. Part of #10.',
+    'Overview\n<!--\n\n## Example\nCloses #12. Part of #10.\n-->',
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+})
+
+test('indented lines continue paragraphs but cannot start declarations after a blank', () => {
+  const input = sample()
+  for (const indent of ['    ', '\t']) {
+    input.pr.body = sample().pr.body.replace(
+      'Closes',
+      `Overview\n${indent}Closes`,
+    )
+    check(input, 0)
+    for (const example of [
+      `Overview\n\n${indent}Closes #12. Part of #10.`,
+      `Overview\n${indent}Show \`example\nCloses #12. Part of #10.\nend\`.`,
+    ]) {
+      input.pr.body = sample().pr.body.replace(
+        'Closes #12. Part of #10.',
+        example,
+      )
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+    }
+  }
+})
+
+test('lazy quote continuations cannot supply references or evidence', () => {
+  const input = sample()
+  input.pr.body = input.pr.body
+    .replace('Closes', '> Example\nCloses')
+    .replace('  **After:', '> More\n  **After:')
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+    '/pr: fill in After',
+  ])
+  input.pr.body = input.pr.body
+    .replace('Example\n', 'Example\n\n')
+    .replace('More\n', 'More\n\n')
+  check(input, 0)
+})
+
 test('empty and example-only parent sections do not count', () => {
   const input = sample()
   input.parent.body = input.parent.body

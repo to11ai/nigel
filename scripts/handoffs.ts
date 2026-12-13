@@ -6,10 +6,10 @@ type NativeIssue = { number: number; repository_url: string }
 type Handoff = {
   reserved: string[]
   decisions: Record<string, string>
-  parent: NativeIssue & { body: string }
+  parent: NativeIssue & { body: string | null }
   approved: Ticket[]
   subIssues: (NativeIssue & { blockedBy: NativeIssue[] })[]
-  pr: { ticket: number; changesDesign: boolean; body: string }
+  pr: { ticket: number; changesDesign: boolean; body: string | null }
 }
 
 function assertIssueNumber(n: number) {
@@ -21,83 +21,109 @@ const quote = /^ {0,3}>/
 
 // A backtick run is literal unless another run of its length can close it
 // in the same paragraph. Scan backwards once rather than searching per run.
-function spanOpeners(lines: string[]) {
+function spanOpeners(paragraph: string) {
   const later = new Set<string>()
-  const openers = new Map<number, Map<number, string>>()
-  for (const [i, line] of Array.from(lines.entries()).reverse()) {
-    if (
-      fenceStart.test(line) ||
-      quote.test(line) ||
-      !line.trim() ||
-      /^#{1,6}\s/.test(line)
-    ) {
-      later.clear()
-      continue
-    }
-    const positions = new Map<number, string>()
-    for (const match of Array.from(line.matchAll(/`+/g)).reverse()) {
-      // Backslashes escape the first opening tick, but are literal inside code.
-      let start = match.index
-      while (line[start - 1] === '\\') start--
-      const opener = match[0].slice((match.index - start) % 2)
-      if (later.has(opener)) positions.set(match.index, opener)
-      later.add(match[0])
-    }
-    if (positions.size) openers.set(i, positions)
+  const openers = new Map<number, string>()
+  for (const match of Array.from(paragraph.matchAll(/`+/g)).reverse()) {
+    // Backslashes escape the first opening tick, but are literal inside code.
+    let start = match.index
+    while (paragraph[start - 1] === '\\') start--
+    const opener = match[0].slice((match.index - start) % 2)
+    if (later.has(opener)) openers.set(match.index, opener)
+    later.add(match[0])
   }
   return openers
 }
 
-// Only declarations outside examples and comments belong to the templates.
-function sections(body: string) {
-  const result = new Map<string, string>()
-  let section = ''
-  let fence = ''
+function inline(raw: string, end = raw.length) {
   let comment = false
   let ticks = ''
-  const lines = body.split(/\r?\n/)
-  const openers = spanOpeners(lines)
-  for (const [i, raw] of lines.entries()) {
+  const openers = spanOpeners(raw)
+  let line = ''
+  let start = 0
+  for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
+    if (index >= end) break
+    if (comment) {
+      if (token === '-->') {
+        comment = false
+        start = index + token.length
+      }
+    } else if (ticks) {
+      if (token === ticks) {
+        ticks = ''
+        start = index + token.length
+      }
+    } else if (token === '<!--') {
+      line += raw.slice(start, index)
+      comment = true
+    } else {
+      ticks = openers.get(index) ?? ''
+      if (ticks) line += `${raw.slice(start, index)}[code]`
+    }
+  }
+  return {
+    text: comment || ticks ? line : line + raw.slice(start, end),
+    inCode: !!ticks,
+  }
+}
+
+function startsComment(raw: string, paragraph: string[]) {
+  if (!/^ {0,3}<!--/.test(raw)) return false
+  if (!paragraph.length || !raw.includes('`')) return true
+  // A matching code span can contain a literal comment marker on a new line.
+  const text = `${paragraph.join('\n')}\n${raw}`
+  return !inline(text, text.length - raw.length).inCode
+}
+
+// Decide block boundaries on the source before reading inline comments and code.
+function sections(body: string | null) {
+  const result = new Map<string, string>()
+  if (body === null) return result
+  let section = ''
+  let fence = ''
+  let blockComment = false
+  let quoted = false
+  const paragraph: string[] = []
+  function flush() {
+    quoted = false
+    if (!paragraph.length) return
+    const { text } = inline(paragraph.join('\n'))
+    result.set(section, `${result.get(section) ?? ''}${text}\n`)
+    paragraph.length = 0
+  }
+  for (const raw of body.split(/\r?\n/)) {
     const marker = fenceStart.exec(raw)?.[1]
     if (fence) {
       if (marker?.startsWith(fence) && raw.trim() === marker) fence = ''
       else if (raw.trim() && !result.get(section)?.trim())
         result.set(section, '[code]\n')
-      continue
-    }
-    if (!comment && marker) {
+    } else if (blockComment || startsComment(raw, paragraph)) {
+      flush()
+      blockComment = !raw.includes('-->')
+    } else if (marker) {
+      flush()
       fence = marker
-      continue
+    } else if (/^ {0,3}#{1,6}\s/.test(raw)) {
+      flush()
+      const heading = raw.trimStart()
+      if (/^#{1,2}\s/.test(heading))
+        section = heading.startsWith('## ') ? heading.slice(3).trim() : ''
+    } else if (quote.test(raw)) {
+      flush()
+      const content = raw.replace(quote, '').trim()
+      quoted =
+        !!content && !fenceStart.test(content) && !/^#{1,6}\s/.test(content)
+    } else {
+      if (!raw.trim() || /^ {0,3}(?:[-+*]|1[.)])\s+\S/.test(raw)) flush()
+      if (
+        !quoted &&
+        raw.trim() &&
+        (paragraph.length || !/^(?: {4}| {0,3}\t)/.test(raw))
+      )
+        paragraph.push(raw.trim())
     }
-    if (!comment && !ticks && (quote.test(raw) || /^ {4}|^\t/.test(raw)))
-      continue
-    let line = ''
-    let start = 0
-    for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
-      if (comment) {
-        if (token === '-->') {
-          comment = false
-          start = index + token.length
-        }
-      } else if (ticks) {
-        if (token === ticks) {
-          ticks = ''
-          start = index + token.length
-        }
-      } else if (token === '<!--') {
-        line += raw.slice(start, index)
-        comment = true
-      } else {
-        ticks = openers.get(i)?.get(index) ?? ''
-        if (ticks) line += `${raw.slice(start, index)}[code]`
-      }
-    }
-    if (!comment && !ticks) line += raw.slice(start)
-    if (/^#{1,2}\s/.test(line))
-      section = line.startsWith('## ') ? line.slice(3).trim() : ''
-    else if (!/^#{3,6}\s/.test(line))
-      result.set(section, `${result.get(section) ?? ''}${line.trim()}\n`)
   }
+  flush()
   return result
 }
 
