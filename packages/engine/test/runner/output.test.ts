@@ -117,6 +117,59 @@ start: [fetch]`,
   return { id, run: yield* queuedRun(id) }
 })
 
+for (const end of [
+  { kind: 'signaled', signal: 'SIGTERM' },
+  { kind: 'not_started', detail: 'No shell' },
+] as const) {
+  it.effect(`the held output precedes the command notice: ${end.kind}`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run } = yield* prepare(`process:
+  start: check
+  stages:
+    check:
+      run: check
+      environment: docker-node
+`)
+        const started = end.kind === 'signaled'
+        yield* runWithFakes([], {
+          answer: (command) =>
+            command === 'check'
+              ? { end, stderr: started ? 'discardfinish' : '' }
+              : command === 'prepare'
+                ? { stdout: started ? '12345678' : '12345678discardfinish' }
+                : {},
+        })
+        yield* untilTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
+        )
+        const events = yield* eventsOf(id)
+        assert.deepStrictEqual(
+          events
+            .filter(
+              (e) =>
+                e.type === 'setup.output' ||
+                e.type === 'action.output' ||
+                e.type === 'harness.notice',
+            )
+            .map((e) => e.payload),
+          [
+            { ...setup, text: '12345678' },
+            { left_out: 7 },
+            { ...(started ? action : setup), text: 'finish' },
+            {
+              text: started
+                ? 'Command ended by SIGTERM.'
+                : 'Command could not start: No shell',
+            },
+          ],
+        )
+      }),
+    ),
+  )
+}
+
 it.effect(
   'the held setup output precedes a notice that the result file could not be created',
   () =>
