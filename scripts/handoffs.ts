@@ -18,14 +18,12 @@ function assertIssueNumber(n: number) {
 
 const fenceStart = /^ {0,3}(`{3,}|~{3,})/
 const quote = /^ *>/
-// Consume escaped backslashes and backticks before matching delimiter runs.
-const inlineToken = /\\[\\`]|`+|<!--|-->/g
 
 // A backtick run is literal unless another run of its length can close it
 // in the same paragraph. Scan backwards once rather than searching per run.
 function spanOpeners(lines: string[]) {
   const later = new Set<string>()
-  const openers = new Map<number, Set<number>>()
+  const openers = new Map<number, Map<number, string>>()
   for (const [i, line] of Array.from(lines.entries()).reverse()) {
     if (
       fenceStart.test(line) ||
@@ -36,10 +34,13 @@ function spanOpeners(lines: string[]) {
       later.clear()
       continue
     }
-    const positions = new Set<number>()
-    for (const match of Array.from(line.matchAll(inlineToken)).reverse()) {
-      if (!match[0].startsWith('`')) continue
-      if (later.has(match[0])) positions.add(match.index)
+    const positions = new Map<number, string>()
+    for (const match of Array.from(line.matchAll(/`+/g)).reverse()) {
+      // Backslashes escape the first opening tick, but are literal inside code.
+      let start = match.index
+      while (line[start - 1] === '\\') start--
+      const opener = match[0].slice((match.index - start) % 2)
+      if (later.has(opener)) positions.set(match.index, opener)
       later.add(match[0])
     }
     if (positions.size) openers.set(i, positions)
@@ -72,7 +73,7 @@ function sections(body: string) {
       continue
     let line = ''
     let start = 0
-    for (const { index, 0: token } of raw.matchAll(inlineToken)) {
+    for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
       if (comment) {
         if (token === '-->') {
           comment = false
@@ -83,12 +84,12 @@ function sections(body: string) {
           ticks = ''
           start = index + token.length
         }
-      } else if (openers.get(i)?.has(index)) {
-        line += `${raw.slice(start, index)}[code]`
-        ticks = token
       } else if (token === '<!--') {
         line += raw.slice(start, index)
         comment = true
+      } else {
+        ticks = openers.get(i)?.get(index) ?? ''
+        if (ticks) line += `${raw.slice(start, index)}[code]`
       }
     }
     if (!comment && !ticks) line += raw.slice(start)

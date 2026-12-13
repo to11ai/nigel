@@ -220,7 +220,13 @@ test('escaped backticks are literal but paired backslashes still allow code exam
     'Show \\` in docs.\nCloses #12. Part of #10.\nShow \\` again.',
   )
   check(input, 0)
+  input.pr.body = sample().pr.body.replace(
+    refs,
+    'Use `C:\\` here.\nCloses #12. Part of #10.\nThen run `check`.',
+  )
+  check(input, 0)
   for (const example of [
+    'Show `code\nCloses #12. Part of #10.\nend\\` here.',
     'Show \\\\`code\nCloses #12. Part of #10.\nend` here.',
     'Show `code\nCloses #12. Part of #10.\nend` here.\n> A quoted ` example.',
     'Show a literal ` here.\n> Closes #12. Part of #10.\n> End ` here.',
