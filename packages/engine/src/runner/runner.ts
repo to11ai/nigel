@@ -7,6 +7,7 @@ import {
   Exit,
   Fiber,
   Latch,
+  Metric,
   MutableList,
   Option,
   Predicate,
@@ -76,6 +77,21 @@ const failed = (reason: FailureReason): ReportedOutcome => ({
 
 const { startMs, firstEventMs, silenceNoticeMs, silenceFailureMs, batchMs } =
   defaults.runner
+
+function recordDuration(
+  operation: 'startup' | 'readiness',
+  outcome: 'success' | 'timeout' | 'incomplete',
+  nanos: bigint,
+) {
+  const duration = Metric.histogram('nigel.runner.duration_ms', {
+    attributes: { operation, outcome },
+    boundaries: [10, 100, 1000, 5000, 10000, 30000, 60000, startMs],
+  })
+  return Metric.update(duration, Number(nanos) / 1e6).pipe(
+    Effect.provideService(Metric.CurrentMetricAttributes, {}),
+    Effect.ignoreCause,
+  )
+}
 
 const resumesWork = (event: HarnessEvent) =>
   event.type !== 'sub_agent' &&
@@ -719,11 +735,27 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       )
       const { model } = spec.harness
       const abandonedSession = yield* Deferred.make<void>()
+      let began: bigint | undefined
+      let started: bigint | undefined
+      let connected: bigint | undefined
       // A timeout or engine end can interrupt startup and connection, but
       // must not lose the reader once the adapter has returned a session.
       const start = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const tools = yield* restore(open)
+          began = time.monotonicTimeNanosUnsafe()
+          // Discovery can finish while the adapter is still starting.
+          const discovery =
+            adapter.engineTools === 'http'
+              ? yield* Effect.forkChild(
+                  restore(
+                    Effect.map(tools.connected, () => {
+                      connected = time.monotonicTimeNanosUnsafe()
+                    }),
+                  ),
+                  { startImmediately: true },
+                )
+              : undefined
           const session = yield* restore(
             adapter.start(
               {
@@ -740,6 +772,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               ),
             ),
           )
+          started = time.monotonicTimeNanosUnsafe()
           const raw = Stream.interruptWhen(
             session.raw,
             Deferred.await(abandonedSession),
@@ -754,7 +787,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               notice('Could not store the raw transcript of this attempt.'),
             ),
           }
-          if (adapter.engineTools === 'http') yield* restore(tools.connected)
+          if (discovery) yield* restore(Fiber.join(discovery))
           return { session, tools }
         }),
       )
@@ -781,9 +814,41 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* sandbox.writeFile(`${root}/${path}`, encoder.encode(text))
           paths.push(`${root}/SKILL.md`)
         }
-        const { session, tools } = yield* Effect.timeout(
+        // Time the wait, not the cleanup. Discovery can still finish while
+        // the interrupted adapter is releasing its resources.
+        const starting = yield* Effect.forkChild(
           Scope.provide(sessionScope)(start),
+          { startImmediately: true },
+        )
+        const { session, tools } = yield* Effect.timeout(
+          Fiber.join(starting),
           startMs,
+        ).pipe(
+          Effect.onExit((exit) => {
+            if (began === undefined) return Effect.void
+            // Capture both endpoints before either metric update can yield.
+            const end = time.monotonicTimeNanosUnsafe()
+            const missing =
+              Option.getOrUndefined(Exit.findErrorOption(exit))?._tag ===
+              'TimeoutError'
+                ? 'timeout'
+                : 'incomplete'
+            const startup = recordDuration(
+              'startup',
+              started === undefined ? missing : 'success',
+              (started ?? end) - began,
+            )
+            if (adapter.engineTools !== 'http') return startup
+            return Effect.andThen(
+              startup,
+              recordDuration(
+                'readiness',
+                connected === undefined ? missing : 'success',
+                (connected ?? end) - began,
+              ),
+            )
+          }),
+          Effect.ensuring(Fiber.interrupt(starting)),
         )
         yield* append([yield* listedTools(masker, tools)])
         return session
