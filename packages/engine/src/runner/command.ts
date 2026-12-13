@@ -1,4 +1,13 @@
-import { Deferred, Effect, Exit, Option, Result, Scope, Stream } from 'effect'
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Result,
+  Scope,
+  Stream,
+} from 'effect'
 import type { Sandbox } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import type { RunnerCalls } from './api.ts'
@@ -51,12 +60,20 @@ export const runCommand = Effect.fn('runner.runCommand')(
         cwd: sandbox.workspace,
       }),
     )
-    if (Deferred.isDoneUnsafe(stopping)) return 'stopped' as const
     const stop = Deferred.await(stopping)
-    const process = yield* phase === 'action'
-      ? spawn
-      : Effect.raceFirst(spawn, stop)
-    if (!process) return 'stopped' as const
+    // The command can already be running before spawn replies. Both waits
+    // share one deadline, measured from the runner's stop.
+    const deadline =
+      phase === 'action'
+        ? Fiber.join(
+            yield* Effect.forkScoped(
+              Effect.andThen(stop, Effect.sleep(defaults.runner.actionStopMs)),
+            ),
+          )
+        : stop
+    if (Deferred.isDoneUnsafe(stopping)) return 'stopped' as const
+    const process = yield* Effect.raceFirst(spawn, deadline)
+    if (!process) return 'interrupted' as const
     let stopped = false
     const drain = Effect.fnUntraced(function* (stream: 'out' | 'error') {
       const output = outputStream(
@@ -83,12 +100,10 @@ export const runCommand = Effect.fn('runner.runCommand')(
         // A provider can close input before it reports that the command never started.
         stdin: Effect.result(Stream.run(Stream.empty, process.stdin)),
         end: Effect.ensuring(
-          phase === 'action'
-            ? end
-            : Effect.map(Effect.raceFirst(end, stop), (result) => {
-                stopped = result === undefined
-                return result
-              }),
+          Effect.map(Effect.raceFirst(end, deadline), (result) => {
+            stopped = result === undefined
+            return result
+          }),
           Scope.close(scope, Exit.void),
         ),
       },
@@ -98,7 +113,7 @@ export const runCommand = Effect.fn('runner.runCommand')(
       Effect.catchTag(['SandboxError', 'SandboxFileError'], () => Effect.void),
     )
     if (!result) return 'lost' as const
-    if (!result.end) return 'stopped' as const
+    if (!result.end) return 'interrupted' as const
     if (Option.isNone(result.end)) return 'timeout' as const
     if (
       Result.isFailure(result.stdin) &&

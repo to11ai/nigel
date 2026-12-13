@@ -406,7 +406,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             masker,
             writeOutput,
           )
-          if (end === 'stopped') return { state: 'giveBack' } as const
+          if (end === 'stopped' || end === 'interrupted')
+            return { state: 'giveBack' } as const
           if (end === 'timeout') return failed('setup_timeout')
           if (end === 'lost' || end.kind !== 'exited' || end.code !== 0)
             return failed('setup_failed')
@@ -444,6 +445,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         writeOutput,
       )
       if (end === 'stopped') return { state: 'giveBack' } as const
+      if (end === 'interrupted') {
+        yield* finishOutput
+        yield* notice(
+          target.repeatable
+            ? 'The runner stopped and ended the command. It gave the run back.'
+            : 'The runner stopped and ended the command. It did not give the run back.',
+        )
+        return target.repeatable
+          ? ({ state: 'giveBack' } as const)
+          : failed('outcome_unknown')
+      }
       if (end === 'timeout') return failed('timeout')
       if (end === 'lost') return failed(lossReason)
       if (end.kind === 'signaled') {

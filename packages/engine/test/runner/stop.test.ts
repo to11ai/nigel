@@ -30,6 +30,74 @@ const plan = Effect.gen(function* () {
   return { id, project, run: yield* queuedRun(id) }
 })
 
+const checkAction = Effect.gen(function* () {
+  const { project } = yield* applyProcess(`process:
+  start: check
+  stages:
+    check:
+      run: check
+      environment: docker-node
+`)
+  const { id } = yield* createTask(newTask(project))
+  return { id, project, run: yield* queuedRun(id) }
+})
+
+it.effect(
+  'stop keeps a timely result but bounds a missing spawn reply on another action',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const first = yield* checkAction
+        let started = 0
+        const { stop, sandboxes } = yield* runWithFakes([], {
+          answer: (command) =>
+            command === 'check'
+              ? {
+                  takes: ++started === 1 ? 14_000 : 60_000,
+                  result: { count: 7 },
+                }
+              : {},
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: (args, options) =>
+                  Effect.tap(sandbox.spawn(args, options), () =>
+                    started === 2 ? Effect.never : Effect.void,
+                  ),
+              })),
+          }),
+        })
+        yield* untilTask(first.id, () => started === 1)
+        const second = yield* createTask(newTask(first.project))
+        const other = yield* queuedRun(second.id)
+        yield* untilTask(second.id, () => started === 2)
+        const stopping = yield* Effect.forkChild(stop, {
+          startImmediately: true,
+        })
+        yield* TestClock.adjust(14_999)
+        const db = yield* Database
+        assert.isUndefined(stopping.pollUnsafe())
+        assert.isFalse(sandboxes[1]?.ended)
+        yield* TestClock.adjust(1)
+        yield* untilTask(second.id, () => !!sandboxes[1]?.ended)
+        yield* Fiber.join(stopping)
+        const done = yield* foldTask(db, first.id)
+        assert.strictEqual(done.state, 'finished')
+        assert.deepInclude(done.runs[first.run], {
+          state: 'succeeded',
+          result: { ok: true, exit_code: 0, count: 7 },
+        })
+        assert.deepInclude((yield* foldTask(db, second.id)).runs[other], {
+          state: 'failed',
+          reason: 'outcome_unknown',
+        })
+        assert.isTrue(sandboxes[0]?.ended)
+      }),
+    ),
+)
+
 it.effect(
   'stop gives back a replacement while the place pause awaits its report',
   () =>
@@ -359,12 +427,12 @@ it.effect('stop during result file creation never launches the action', () =>
 )
 
 for (const command of ['npm ci', 'git fetch origin'])
-  it.effect(
-    `stop ends ${command} and flushes its output before give-back`,
-    () =>
+  it.effect.each(['agent', 'action'])(
+    `stop ends ${command} for an %s and flushes its output before give-back`,
+    (kind) =>
       withStore(() =>
         Effect.gen(function* () {
-          const { id, run } = yield* plan
+          const { id, run } = yield* kind === 'agent' ? plan : checkAction
           const { sessions, sandboxes, stop } = yield* runWithFakes([], {
             answer: (name) =>
               name === command
