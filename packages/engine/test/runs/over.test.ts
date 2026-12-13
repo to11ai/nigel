@@ -6,9 +6,11 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
+import { endAttempt } from '../../src/runs/end.ts'
+import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { checkLeases, runnerGone } from '../../src/runs/leases.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { applyRetention } from '../../src/store/retention.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -80,6 +82,98 @@ const confirm = (
   of: { readonly run: string; readonly attempt: number },
   activeMs = 5000,
 ) => confirmOver({ run: of.run, attempt: of.attempt, activeMs })
+
+describe('execution across a lost connection', () => {
+  it.effect.each(['completion', 'cancellation', 'loss'] as const)(
+    'reconstructs the attempt on both sides of the commit of %s',
+    (transition) =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          const plan = yield* claimedPlan
+          const cancelled = transition === 'cancellation'
+          if (!cancelled) yield* submit(plan, { plan: 'kept' })
+          const change = Effect.gen(function* () {
+            if (cancelled) {
+              yield* cancelTask({
+                task: plan.task,
+                writer: 'person',
+                actor: alice,
+              })
+            } else if (transition === 'loss') {
+              yield* runnerGone('runner-1')
+            } else {
+              yield* endAttempt({
+                ...plan,
+                activeMs: 5000,
+                pending: 'cleanup',
+                outcome: { state: 'succeeded' },
+              })
+            }
+          })
+          const claim = {
+            task: plan.task,
+            run: plan.run,
+            attempt: 1,
+            provider: 'docker',
+            held: true,
+            terminationPending: true,
+            cleanupPending: true,
+          }
+          const lost = Effect.fail(
+            new NoAnswerError({ message: 'connection lost', cause: undefined }),
+          )
+          for (const committed of [false, true]) {
+            const crash = Database.of({
+              query: app.query,
+              transaction: (body) =>
+                committed
+                  ? Effect.andThen(app.transaction(body), lost)
+                  : app.transaction((tx) => Effect.andThen(body(tx), lost)),
+            })
+            const error = yield* Effect.flip(
+              Effect.provideService(change, Database, crash),
+            )
+            assert.instanceOf(error, NoAnswerError)
+            if (!committed) {
+              assert.deepInclude(yield* rowOf(plan.run), { state: 'running' })
+              assert.deepStrictEqual(yield* outstandingExecutions, [claim])
+            }
+          }
+          assert.deepInclude(
+            yield* Effect.flip(report(plan, { state: 'succeeded' })),
+            { _tag: 'AttemptRefusedError' },
+          )
+          if (cancelled) {
+            assert.deepStrictEqual(yield* outstandingExecutions, [claim])
+            yield* confirmOver({
+              ...plan,
+              activeMs: 5000,
+              pending: 'termination',
+            })
+          } else {
+            const events = yield* writtenFrom(plan.task, 0)
+            assert.deepInclude(
+              events.find((e) => e.type === 'run.ended')?.payload,
+              {
+                state: 'succeeded',
+                result: { plan: 'kept' },
+              },
+            )
+          }
+          yield* runnerGone('runner-1')
+          yield* confirm(plan)
+          assert.deepStrictEqual(yield* outstandingExecutions, [
+            {
+              ...claim,
+              held: false,
+              terminationPending: transition !== 'completion',
+              cleanupPending: !cancelled,
+            },
+          ])
+        }),
+      ),
+  )
+})
 
 describe('an attempt that a change ended', () => {
   it.effect(
@@ -324,11 +418,25 @@ describe('the confirmation', () => {
           yield* passing('2 minutes')
           const second = yield* claimed
           assert.strictEqual(second.attempt, 2)
+          assert.deepStrictEqual(
+            (yield* outstandingExecutions).map(({ attempt, held }) => [
+              attempt,
+              held,
+            ]),
+            [
+              [1, false],
+              [2, true],
+            ],
+          )
           const older = yield* countOf(plan.task)
           assert.deepInclude(yield* confirm(plan), { held: false })
           assert.strictEqual(yield* countOf(plan.task), older)
           yield* submit(second, { plan: 'kept' })
           yield* report(second, { state: 'succeeded' })
+          assert.deepStrictEqual(
+            (yield* outstandingExecutions).map((e) => e.attempt),
+            [1],
+          )
           const reported = yield* countOf(plan.task)
           assert.deepInclude(yield* confirm(second), { held: false })
           assert.strictEqual(yield* countOf(plan.task), reported)

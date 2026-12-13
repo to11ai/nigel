@@ -171,6 +171,7 @@ interface Held {
   ready?: number
   restoredMs: number
   stopped?: number
+  cleanupTimedOut?: boolean
   idle?: number
   busy?: 'claim' | 'send' | 'closing'
   place: Deferred.Deferred<void>
@@ -314,6 +315,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   const cleanup: string[] = []
   const abandoned = (resource: string) =>
     Effect.gen(function* () {
+      held.cleanupTimedOut = true
       cleanup.push(resource)
       yield* Effect.logError('Attempt cleanup timed out', {
         run,
@@ -1951,8 +1953,9 @@ export const startRunner = Effect.fn('startRunner')(function* (
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped ??= yield* Clock.currentTimeMillis
-      // Cleanup has finished. Only a success report may overlap the next run.
+      // Only a success report after cleanup may overlap the next run.
       if (
+        !one.cleanupTimedOut &&
         outcome &&
         typeof outcome !== 'string' &&
         outcome.state === 'succeeded'
@@ -1996,7 +1999,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       const reply = yield* reportAttempt(
         api,
-        report,
+        one.cleanupTimedOut ? { ...report, pending: 'both' } : report,
         outcome ?? 'confirm',
         events,
       )

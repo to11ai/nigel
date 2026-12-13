@@ -17,7 +17,7 @@ type RunnerInput = RunnerInputError['input']
 
 // The members of an input of a runner that are refused nowhere by a name of
 // their own. None of them is a text.
-type Unrefused = 'attempt' | 'attempts' | 'activeMs'
+type Unrefused = 'attempt' | 'attempts' | 'activeMs' | 'pending'
 
 // The members of a tool call that its way in judges itself as they are
 // given. Why: a name of a tool is compared with the names of the tools and
