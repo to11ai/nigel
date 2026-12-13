@@ -52,6 +52,55 @@ const retained = Effect.gen(function* () {
   return { id, blobs }
 })
 
+for (const [first, second] of [
+  ['report', 'report/out/log.txt'],
+  ['report/out/log.txt', 'report'],
+] as const) {
+  it.effect(
+    `a handoff of ${first} then ${second} needs a decision before copying`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, blobs } = yield* retained
+          const digest = yield* blobs.put(id, Stream.succeed(bytes))
+          for (const path of [first, 'report.txt', second]) {
+            yield* withTask(id, ({ append }) =>
+              append({
+                type: 'artifact.added',
+                actor: engine,
+                trust: 'external',
+                payload: { path, size: bytes.length, digest, stage: 'record' },
+              }),
+            )
+          }
+          let reads = 0
+          const { sandboxes } = yield* runWithFakes([], {
+            blobs: {
+              ...blobs,
+              read: (task, digest) => {
+                reads++
+                return blobs.read(task, digest)
+              },
+            },
+          })
+          const task = yield* untilTask(
+            id,
+            (t) => reads > 0 || t.state === 'needs_decision',
+          )
+          assert.strictEqual(reads, 0)
+          assert.isEmpty(sandboxes)
+          assert.strictEqual(task.reason, 'run_failed:setup_failed')
+          const notice = (yield* eventsOf(id)).find(
+            (e) => e.type === 'harness.notice',
+          )
+          assert.deepStrictEqual(notice?.payload, {
+            text: 'Cannot restore report/out/log.txt: report is also a selected file.',
+          })
+        }),
+      ),
+  )
+}
+
 it.effect('start, the action and the next agent see the retained binary', () =>
   withStore(() =>
     Effect.gen(function* () {

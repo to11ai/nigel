@@ -36,7 +36,7 @@ import { RunnerApi } from './api.ts'
 import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
-import { restoreFiles } from './restore.ts'
+import { handoffConflict, restoreFiles } from './restore.ts'
 import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
@@ -300,6 +300,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     Effect.as(notice(text), failed(reason))
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
+  const conflict = handoffConflict(claim.files)
+  if (conflict) return yield* fault(conflict, 'setup_failed')
   let kept = false
   let expired: 'warm' | 'limit' | 'stop' | undefined
   const interrupting = () => expired === 'limit' || expired === 'stop'

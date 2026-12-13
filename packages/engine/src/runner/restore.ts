@@ -8,6 +8,22 @@ class RestoreError extends Schema.TaggedError<RestoreError>()('RestoreError', {
   message: Schema.String,
 }) {}
 
+export function handoffConflict(files: ReadonlyArray<TaskFile>) {
+  const selected = new Set(files.map(({ path }) => path))
+  for (const path of selected) {
+    for (
+      let slash = path.indexOf('/');
+      slash >= 0;
+      slash = path.indexOf('/', slash + 1)
+    ) {
+      const parent = path.slice(0, slash)
+      if (selected.has(parent))
+        return `Cannot restore ${path}: ${parent} is also a selected file.`
+    }
+  }
+  return undefined
+}
+
 export const restoreFiles = Effect.fn('runner.restoreFiles')(function* (
   sandbox: Sandbox,
   task: string,
