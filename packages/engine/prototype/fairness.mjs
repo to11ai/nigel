@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import pg from 'pg'
 import { startServer } from '../test/setup/database.ts'
 import { schema, take, transaction } from './capacity.mjs'
+import { choose, indexed, install } from './indexed.mjs'
 
 const server = await startServer()
 const pool = new pg.Pool({
@@ -132,11 +133,11 @@ async function run(pick) {
   return { log, counts }
 }
 
-async function concurrent() {
+async function concurrent(pick, select) {
   await reset()
   const waves = () =>
     Promise.all(
-      ['hot', 'hot', 'hot', 'other'].map((scope) => rotate(pool, scope)),
+      ['hot', 'hot', 'hot', 'other'].map((scope) => pick(pool, scope)),
     )
   const log = []
   await transaction(pool, async (c) => {
@@ -144,17 +145,20 @@ async function concurrent() {
     for (let i = 0; i < 120; i++) {
       if (i % 12 === 0) {
         await arrive(i, 'other')
-        await arrive(i, 'hot')
+        if (pick === indexed)
+          await assert.rejects(arrive(i, 'hot'), { code: '55P03' })
+        else await arrive(i, 'hot')
       }
       const rows = await waves()
       assert.deepEqual(rows.slice(0, 3), [null, null, null])
       assert.equal(rows[3].turn, i + 1)
     }
   })
+  if (pick === indexed) for (let i = 0; i < 120; i += 12) await arrive(i, 'hot')
   // Lose a selected request before commit. The next worker must get it back.
   const c = await pool.connect()
   await c.query('begin')
-  const lost = await selectRequest(c, 'hot')
+  const lost = await select(c, 'hot')
   c.release(true)
   // Wait for the disconnected backend to relinquish the row before measuring.
   await pool.query("select scope from quota where scope='hot' for update")
@@ -178,7 +182,7 @@ async function concurrent() {
   )
 }
 
-async function newcomers() {
+async function newcomers(pick) {
   await reset()
   await arrive(0)
   await pool.query('delete from request where recovery')
@@ -188,7 +192,7 @@ async function newcomers() {
     await pool.query(`with added as (insert into request(scope,ticket,recovery,owner,arrival)
       select scope,100+turn,false,'A-new-'||turn,turn from quota where scope='hot'
       returning scope,recovery,owner) insert into lanes select * from added`)
-    log.push(await rotate(pool, 'hot'))
+    log.push(await pick(pool, 'hot'))
   }
   for (const p of ['B', 'C'])
     assert.deepEqual(
@@ -201,31 +205,89 @@ async function newcomers() {
     'Task churn, absent recovery class and draining projects:',
     log.map((r) => r.owner).join(' '),
   )
+  return log
 }
 
-async function breadth(size) {
+// Compare against the scanning policy while cancelling and reactivating work.
+async function changes(pick) {
   await reset()
+  const log = []
+  for (let i = 0; i < 10; i++) {
+    await arrive(i)
+    await transaction(pool, async (c) => {
+      await c.query("select scope from quota where scope='hot' for update")
+      await c.query(`delete from request where ticket%7=0 or owner=$1`, [
+        owners[i % 4],
+      ])
+    })
+    for (let k = 0; k < 17; k++) log.push(await pick(pool, 'hot'))
+    if (i === 4 && pick === indexed) {
+      // Simulate loss of the projection. Rebuild only from pending requests
+      // and committed service history, without consuming another turn.
+      await transaction(pool, async (c) => {
+        await c.query(`select scope from quota where scope='hot' for update;
+          create temporary table pending on commit drop as select * from request;
+          truncate request;insert into request select * from pending`)
+      })
+    }
+  }
+  for (let i = 0; i < 660; i++) {
+    const r = await pick(pool, 'hot')
+    if (!r) break
+    log.push(r)
+  }
+  assert.equal((await pool.query('select * from request')).rowCount, 0)
+  if (pick === indexed)
+    assert.equal((await pool.query('select * from ready')).rowCount, 0)
+  return log
+}
+
+async function stale() {
+  await reset()
+  await arrive(0)
+  // Point A1 at a later, valid ticket. A mismatch must consume neither the
+  // request nor an opportunity, even with a damaged index.
+  await pool.query(`update ready set ticket=2 where lane='A1' and recovery`)
+  await assert.rejects(indexed(pool, 'hot'), /stale eligibility/)
+  assert.equal((await pool.query('select * from request')).rowCount, 66)
+  assert.equal((await pool.query('select * from served')).rowCount, 0)
+}
+
+async function breadth(size, pick = rotate, projects = 1) {
+  await reset()
+  const begin = performance.now()
   await pool.query(
     `with added as (insert into request(scope,ticket,recovery,owner,arrival)
-    select 'hot',i,false,'A'||(i%$1),0 from generate_series(1,8000) i returning scope,recovery,owner)
+    select 'hot',i,false,chr(19968+i%$2)||(i%$1),0 from generate_series(1,8000) i returning scope,recovery,owner)
     insert into lanes select distinct * from added`,
-    [size],
+    [size, projects],
   )
-  await pool.query('analyze request; analyze lanes; analyze served')
+  const enqueue = performance.now() - begin
+  await pool.query('analyze')
   const ms = []
+  const tickets = []
   for (let i = 0; i < 60; i++) {
     const start = performance.now()
-    const r = await rotate(pool, 'hot')
+    const r = await pick(pool, 'hot')
     ms.push(performance.now() - start)
-    assert.equal(r.ticket, i + 1)
+    tickets.push(r.ticket)
+    if (projects === 1) assert.equal(r.ticket, i + 1)
   }
+  if (projects > 1)
+    assert.equal(new Set(tickets.map((i) => i % projects)).size, 60)
   ms.sort((a, b) => a - b)
   console.log(
+    pick.name,
+    'enqueue ms',
+    enqueue.toFixed(2),
+    projects,
+    'projects',
     size,
     'tasks, 8000 requests, indexed grants p50/p95 ms:',
     ms[29].toFixed(2),
     ms[56].toFixed(2),
   )
+  return tickets
 }
 
 try {
@@ -244,9 +306,25 @@ try {
     assert.ok(gap(log, (r) => !r.recovery && r.owner[0] === p) <= 9)
   for (const owner of owners)
     assert.ok(gap(log, (r) => !r.recovery && r.owner === owner) <= 18)
-  await concurrent()
-  await newcomers()
+  await concurrent(rotate, selectRequest)
+  const churn = await newcomers(rotate)
+  const changing = await changes(scan)
   for (const size of [4, 400, 4000]) await breadth(size)
+  const wide = await breadth(4000, rotate, 400)
+  await reset()
+  await install(pool)
+  assert.deepEqual((await run(indexed)).log, log)
+  await concurrent(indexed, choose)
+  assert.deepEqual(await newcomers(indexed), churn)
+  assert.deepEqual(await changes(indexed), changing)
+  console.log(
+    'Matched',
+    changing.length,
+    'grants across cancellation, reactivation and rebuild.',
+  )
+  for (const size of [4, 400, 4000]) await breadth(size, indexed)
+  assert.deepEqual(await breadth(4000, indexed, 400), wide)
+  await stale()
 } finally {
   await pool.end()
   await server.stop()
