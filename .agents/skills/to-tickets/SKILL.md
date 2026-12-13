@@ -41,7 +41,7 @@ Give each ticket its **blocking edges**: the other tickets that must complete be
 
 ### 4. Quiz the user
 
-Run `pnpm handoffs --proposal < breakdown.json` on the [proposed split](../../../docs/skill-handoffs.md#check-a-proposal-before-publication) before review and after every revision. Resolve findings and show the summary with the exact input for human review. If prerequisite data is incomplete, request the missing facts before seeking approval.
+Run `pnpm handoffs --proposal < breakdown.json` on the [proposed split](../../../docs/skill-handoffs.md#check-a-proposal-before-publication) before review and after every revision. Resolve findings and show the summary with the exact input for human review. Explicitly show proposed changes to `existing[].blockedBy`: the summary omits them. Request missing prerequisites before approval. If a dependency on `parent` has no source issue, settle the parent or revise the split first.
 
 Present the proposed breakdown as a numbered list. For each ticket, show:
 
@@ -64,7 +64,9 @@ Publish the approved tickets. **How** depends on the tracker `/setup-matt-pocock
 - **Local files** → write one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). Each file's "Blocked by" lists the numbers/titles it depends on. Use the per-ticket file template below: one ticket per file, never a single combined file.
 - **GitHub** → publish one issue per ticket in dependency order using native blocking links. With a source issue, make each ticket its sub-issue. Put `parent.blockedBy` on the parent and each ticket's `blockedBy` minus `parent.blockedBy` on that child. Without a parent, keep all blockers on the tickets. Apply `ready-for-agent` unless instructed otherwise.
 
-For `/pr`, map the saved split's IDs to issued numbers. Build `approved` with the same subtraction for each child, including children with no remaining blockers. Verify parent edges separately. Never reconstruct approval from GitHub.
+Once numbers are known, map ticket IDs to their issues and `parent` to the source issue. For each existing issue approved to wait on a new ticket or `parent`, read its native blockers with pagination. [Add only missing approved links](../../../docs/agents/issue-tracker.md#wayfinding-operations) on that issue, preserving unrelated blockers. Read back and verify each addition. Stop on incomplete reads or ambiguous mappings.
+
+For `/pr`, keep the mapping and saved split. Build `approved` with the same subtraction for each child, including children with no remaining blockers. Verify parent edges separately. Never reconstruct approval from GitHub.
 
 Leave the parent open and its text unchanged.
 
