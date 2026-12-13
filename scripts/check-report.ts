@@ -127,10 +127,16 @@ function diagnosis(task: Task, log: string) {
     ),
   ]
   const file = named ?? files[0]?.[1]
+  const paired = lines[pair]
+  const uniqueTitle =
+    pair < 0
+      ? titles.length === 1 && titles[0] !== '✖ failing tests:'
+      : paired !== '✖ failing tests:' &&
+        titles.every((line) => line === paired || line === '✖ failing tests:')
   return {
     specific:
       (named !== undefined || files.length === 1) &&
-      titles.length === 1 &&
+      uniqueTitle &&
       errors.length === 1 &&
       /:\s*\S/.test(errors[0] ?? ''),
     location: file ? location(task.directory, file) : task.directory || null,

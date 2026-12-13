@@ -488,4 +488,5 @@ process.exitCode = 1`,
   assert.equal(row.location, 'scripts/sample.test.ts:8:1')
   assert.match(row.observed, /keeps the original result/)
   assert.match(row.observed, /expected the first answer/)
+  assert.equal(row.comparable, true)
 })
