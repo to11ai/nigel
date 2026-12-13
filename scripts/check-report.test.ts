@@ -22,7 +22,7 @@ function checkout(t: TestContext) {
   )
   writeFileSync(
     join(cwd, 'pnpm-lock.yaml'),
-    "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+    "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n",
   )
   const { packageManager, scripts } = JSON.parse(
     readFileSync('package.json', 'utf8'),
@@ -59,16 +59,156 @@ function checkout(t: TestContext) {
       encoding: 'utf8',
       env,
     })
-  return { cwd, env, git, run, revision: git('rev-parse', 'HEAD') }
-}
-
-test('compare the first failure with checks of clean revisions', (t) => {
-  const { cwd, env, git, run } = checkout(t)
   const commit = (file: string, text: string) => {
     writeFileSync(join(cwd, file), text)
     git('add', file)
     git('commit', '-qm', file)
+    return git('rev-parse', 'HEAD')
   }
+  return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
+}
+
+function proposal(t: TestContext) {
+  const { cwd, env, git, revision, commit } = checkout(t)
+  const check = (base: string, head: string, ...args: string[]) =>
+    spawnSync(
+      process.execPath,
+      [resolve('scripts/check-integration.ts'), base, head, ...args],
+      { cwd, env, encoding: 'utf8' },
+    )
+  return { cwd, git, revision, commit, check }
+}
+
+test('check the pinned head in a clean checkout and keep its evidence', (t) => {
+  const { cwd, commit, check, git } = proposal(t)
+  const base = commit(
+    'lint.js',
+    `if (require('node:child_process').spawnSync('git', ['config','--local','check.marker']).status === 0) process.exit(1)`,
+  )
+  const head = commit(
+    'lint.js',
+    `require('node:child_process').execFileSync('git', ['config','--local','check.marker','head']); console.log('checked head')`,
+  )
+  writeFileSync(join(cwd, 'lint.js'), 'process.exit(1)')
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'passed')
+  assert.equal(row.head, head)
+  assert.equal(row.base, base)
+  assert.equal(row.tree, git('rev-parse', 'HEAD^{tree}'))
+  assert.equal(row.reports.head.revision, head)
+  assert.equal(row.reports.base.revision, base)
+  assert.equal(row.reports.base.status, 'passed')
+  assert.match(
+    readFileSync(join(cwd, row.reports.head.evidence), 'utf8'),
+    /checked head/,
+  )
+  assert.equal(git('status', '--porcelain'), 'M lint.js')
+})
+
+test('a passing subset cannot silently drop a required task', (t) => {
+  const { cwd, commit, check } = proposal(t)
+  const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  manifest.scripts.typecheck = 'node lint.js'
+  const base = commit('package.json', JSON.stringify(manifest))
+  delete manifest.scripts.typecheck
+  const head = commit('package.json', JSON.stringify(manifest))
+  const result = check(base, head, '--json')
+  assert.equal(result.status, 1, result.stdout)
+  assert.equal(JSON.parse(result.stdout).classification, 'inconclusive')
+})
+
+const failure = `console.log('start' + '.'.repeat(5000)); console.log('api.ts(1,3): error TS2322: wrong type'); process.exitCode=1`
+
+test('a regression keeps the failed output and the same failure on base still blocks', (t) => {
+  const { cwd, revision, commit, check } = proposal(t)
+  const broken = commit('lint.js', failure)
+  const result = check(revision, broken, '--json')
+  assert.equal(result.status, 1)
+  const row = JSON.parse(result.stdout)
+  assert.equal(row.classification, 'regression')
+  assert.equal(row.reports.base.revision, revision)
+  assert.match(row.reports.head.tail, /TS2322/)
+  assert.doesNotMatch(row.reports.head.tail, /start\.{10}/)
+  assert.match(
+    readFileSync(join(cwd, row.reports.head.evidence), 'utf8'),
+    /start\.{5000}/,
+  )
+  const head = commit('other', 'change')
+  const human = check(broken, head)
+  assert.equal(human.status, 1)
+  for (const text of [
+    'pre_existing',
+    broken,
+    head,
+    'TS2322',
+    'Evidence: .turbo/',
+  ])
+    assert.ok(human.stdout.includes(text), human.stdout)
+})
+
+test('a failure only in combination differs from a Git conflict', (t) => {
+  const { revision, git, commit, check } = proposal(t)
+  const base = commit('flag', 'enabled')
+  git('checkout', '-q', '--detach', revision)
+  const head = commit(
+    'lint.js',
+    `if(require('node:fs').existsSync('flag')) {${failure}}`,
+  )
+  const combined = check(base, head, '--json')
+  assert.equal(combined.status, 1)
+  const row = JSON.parse(combined.stdout)
+  assert.equal(row.classification, 'integration_conflict', combined.stdout)
+  assert.equal(row.tree, git('merge-tree', '--write-tree', base, head))
+  assert.equal(row.reports.base.status, 'passed')
+  assert.equal(row.reports.head.status, 'passed')
+  assert.match(row.reports.integration.tail, /TS2322/)
+  const conflict = check(base, commit('flag', 'disabled'), '--json')
+  assert.equal(conflict.status, 1)
+  assert.equal(JSON.parse(conflict.stdout).classification, 'conflict')
+  assert.equal(JSON.parse(conflict.stdout).tree, null)
+  assert.match(JSON.parse(conflict.stdout).detail, /flag/)
+})
+
+test('only an explicitly optional selection can be inapplicable', (t) => {
+  const { revision, commit, check } = proposal(t)
+  const head = commit('other', 'change')
+  for (const optional of [false, true]) {
+    const result = check(
+      revision,
+      head,
+      '--json',
+      '--filter=absent*',
+      ...(optional ? ['--optional'] : []),
+    )
+    assert.equal(result.status, 1)
+    assert.ok(result.stdout, result.stderr)
+    assert.equal(
+      JSON.parse(result.stdout).classification,
+      optional ? 'not_applicable' : 'inconclusive',
+      result.stdout,
+    )
+  }
+})
+
+test('missing evidence and infrastructure errors do not authorize a retry', (t) => {
+  const { revision, commit, check } = proposal(t)
+  const head = commit('lint.js', 'process.exit(127)')
+  for (const [id, expected] of [
+    [head, 'infrastructure_error'],
+    ['a'.repeat(40), 'inconclusive'],
+  ] as const) {
+    const result = check(revision, id, '--json')
+    assert.equal(result.status, 1)
+    const row = JSON.parse(result.stdout)
+    assert.equal(row.classification, expected, result.stdout)
+    assert.equal(row.retryable, false)
+  }
+})
+
+test('compare the first failure with checks of clean revisions', (t) => {
+  const { cwd, env, git, run, commit } = checkout(t)
   const report = (status: number) => {
     const result = run('--json')
     assert.equal(result.status, status, result.stdout + result.stderr)
