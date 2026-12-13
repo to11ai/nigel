@@ -203,6 +203,36 @@ test('unmatched backticks and indented span endings leave later references visib
   }
 })
 
+test('a quote interrupts a paragraph even without a blank line', () => {
+  const input = sample()
+  input.pr.body = input.pr.body.replace(
+    'Closes #12. Part of #10.',
+    'Show a literal ` here.\nCloses #12. Part of #10.\n> An example ` here.',
+  )
+  check(input, 0)
+})
+
+test('escaped backticks are literal but paired backslashes still allow code examples', () => {
+  const input = sample()
+  const refs = 'Closes #12. Part of #10.'
+  input.pr.body = sample().pr.body.replace(
+    refs,
+    'Show \\` in docs.\nCloses #12. Part of #10.\nShow \\` again.',
+  )
+  check(input, 0)
+  for (const example of [
+    'Show \\\\`code\nCloses #12. Part of #10.\nend` here.',
+    'Show `code\nCloses #12. Part of #10.\nend` here.\n> A quoted ` example.',
+    'Show a literal ` here.\n> Closes #12. Part of #10.\n> End ` here.',
+  ]) {
+    input.pr.body = sample().pr.body.replace(refs, example)
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
+})
+
 test('literal comment delimiters cannot hide real sections or expose fenced references', () => {
   const input = sample()
   input.pr.body = input.pr.body.replace('write → replay', '<!--')

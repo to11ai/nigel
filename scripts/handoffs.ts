@@ -17,6 +17,9 @@ function assertIssueNumber(n: number) {
 }
 
 const fenceStart = /^ {0,3}(`{3,}|~{3,})/
+const quote = /^ *>/
+// Consume escaped backslashes and backticks before matching delimiter runs.
+const inlineToken = /\\[\\`]|`+|<!--|-->/g
 
 // A backtick run is literal unless another run of its length can close it
 // in the same paragraph. Scan backwards once rather than searching per run.
@@ -24,12 +27,18 @@ function spanOpeners(lines: string[]) {
   const later = new Set<string>()
   const openers = new Map<number, Set<number>>()
   for (const [i, line] of Array.from(lines.entries()).reverse()) {
-    if (fenceStart.test(line) || !line.trim() || /^#{1,6}\s/.test(line)) {
+    if (
+      fenceStart.test(line) ||
+      quote.test(line) ||
+      !line.trim() ||
+      /^#{1,6}\s/.test(line)
+    ) {
       later.clear()
       continue
     }
     const positions = new Set<number>()
-    for (const match of Array.from(line.matchAll(/`+/g)).reverse()) {
+    for (const match of Array.from(line.matchAll(inlineToken)).reverse()) {
+      if (!match[0].startsWith('`')) continue
       if (later.has(match[0])) positions.add(match.index)
       later.add(match[0])
     }
@@ -59,10 +68,11 @@ function sections(body: string) {
       fence = marker
       continue
     }
-    if (!comment && !ticks && /^ {4}|^\t|^ *>/.test(raw)) continue
+    if (!comment && !ticks && (quote.test(raw) || /^ {4}|^\t/.test(raw)))
+      continue
     let line = ''
     let start = 0
-    for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
+    for (const { index, 0: token } of raw.matchAll(inlineToken)) {
       if (comment) {
         if (token === '-->') {
           comment = false
