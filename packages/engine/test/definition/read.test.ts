@@ -51,6 +51,40 @@ expect: { path: [planning, plan, plan_approval], state: waiting, stage: plan_app
 `
 
 describe('checking all cases before running any', () => {
+  it.effect(
+    'skips a refused result schema but checks other results and the entry form',
+    () =>
+      Effect.gen(function* () {
+        const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+          'project.yaml'
+        ]
+        assert.isDefined(project)
+        const { definition } = yield* example({
+          'project.yaml': project.replace(
+            'plan: { type: string }',
+            'plan: { type: string, pattern: "^Draft$" }',
+          ),
+          'tests/draft.yaml': `task: { title: Draft }
+stages:
+  plan: [{ plan: Write }, { plan: Draft, count: 9007199254740992 }]
+  implement: [{ pr_url: false }]
+expect: { path: [], state: finished }`,
+        })
+        const { problems, suite } = yield* checkSuite(definition)
+        assert.isUndefined(suite)
+        assert.isTrue(
+          problems.some(
+            (p) =>
+              p.code === 'schema_limit' && p.path.endsWith('/plan/pattern'),
+          ),
+        )
+        assert.deepStrictEqual(
+          problems.filter((p) => p.code === 'case_result').map((p) => p.path),
+          ['/stages/plan/1/count', '/stages/implement/0/pr_url'],
+        )
+      }),
+  )
+
   it.effect('leaves an unread start dependency to the definition check', () =>
     Effect.gen(function* () {
       const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[

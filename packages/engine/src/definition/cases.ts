@@ -134,8 +134,15 @@ export const checkSuite = Effect.fnUntraced(function* (
       }
       const entries = value.stages?.[key]
       if (!Array.isArray(entries)) continue
-      if (stage.result && !schemas.has(key))
-        schemas.set(key, compileSchema(stage.result).schema)
+      if (stage.result && !schemas.has(key)) {
+        // A schema can compile even when it exceeds a limit. The definition
+        // reports the fault; no case value should run through that schema.
+        const { schema, findings } = compileSchema(stage.result)
+        schemas.set(
+          key,
+          findings.some((f) => f.level === 'error') ? undefined : schema,
+        )
+      }
       const schema = schemas.get(key)
       for (const [index, entry] of entries.entries()) {
         if (entry === undefined) continue
