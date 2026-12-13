@@ -171,6 +171,44 @@ it('reports independent service routes without adding their operations to the me
   })
 })
 
+it.each([
+  ['shell: true', 'operation_unavailable'],
+  ['delegation: required', 'delegation_unavailable'],
+])('reports independent routes alongside %s failures', async (policy, code) => {
+  const files = await planner(`capabilities: { ${policy} }\n`)
+  const result = validateDefinition(files, {
+    workingTools: evidence({
+      ...writer,
+      demonstrated: [],
+      services: [{ name: 'publisher', operations: ['file write'] }],
+    }),
+  })
+  assert.isFalse(result.ok)
+  assert.isFalse(result.workingTools?.has('planner'))
+  const codes = result.problems
+    .filter((p) => p.file === 'agents/planner.md')
+    .map((p) => p.code)
+  assert.includeMembers(codes, [code, 'enforcement_gap'])
+  assert.deepStrictEqual(
+    result.enforcement
+      ?.get('planner')
+      ?.gaps.find((g) => g.operation === 'file write')?.routes,
+    ['service "publisher"'],
+  )
+})
+
+it('reports an invalid sandbox once without blaming each agent’s evidence', async () => {
+  const files = await planner('capabilities: { enforcement: required }\n')
+  files['environments/docker-node.yaml'] = 'sandbox: 123\n'
+  const result = validateDefinition(files, { workingTools: evidence(writer) })
+  assert.deepStrictEqual(
+    result.problems.filter((p) => p.level === 'error').map((p) => p.path),
+    ['/sandbox'],
+  )
+  assert.isEmpty(result.workingTools)
+  assert.isEmpty(result.enforcement)
+})
+
 it.effect(
   'only omission selects the tested baseline, without starting the adapter',
   () =>

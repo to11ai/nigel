@@ -54,6 +54,7 @@ export interface Enforcement {
 function checkEnforcement(
   proof: ToolEvidence,
   operations: readonly Operation[],
+  shellAvailable: boolean,
 ): Enforcement {
   const { provider, placement, environment } = proof
   const enforced: Operation[] = []
@@ -62,7 +63,7 @@ function checkEnforcement(
     if (operations.includes(operation)) continue
     const blocked = provider !== 'local' && proof.prevented.includes(operation)
     const routes = []
-    if (!blocked && operations.includes('shell')) routes.push('shell')
+    if (!blocked && shellAvailable) routes.push('shell')
     for (const service of proof.services) {
       if (
         service.operations.includes(operation) ||
@@ -108,6 +109,8 @@ export function resolveWorkingTools(
       continue
     const required = agent.capabilities?.enforcement === 'required'
     if (!evidence && !required) continue
+    const provider = parsed.read.environments[agent.environment]?.sandbox
+    if (provider === undefined) continue
     const policyPath =
       agent.capabilities === undefined ? '/harness' : '/capabilities'
     const proof = evidence?.get(name)
@@ -117,7 +120,7 @@ export function resolveWorkingTools(
       proof.harness !== agent.harness.type ||
       proof.model !== agent.harness.model ||
       proof.environment !== agent.environment ||
-      proof.provider !== parsed.read.environments[agent.environment]?.sandbox
+      proof.provider !== provider
     ) {
       problems.push({
         level: 'error',
@@ -154,15 +157,8 @@ export function resolveWorkingTools(
         message: `${subject} lacks demonstrated tools for ${missing.join(', ')} without wider access`,
         hint: 'Choose a harness qualified for these operations or narrow the agent’s capabilities.',
       })
-      continue
     }
-    // The delegation cross-check reports an unmet requirement at its key.
-    const delegation = delegationFor(
-      agent.capabilities,
-      subAgents.has(agent.harness.type),
-    )
-    if (delegation === undefined) continue
-    const report = checkEnforcement(proof, operations)
+    const report = checkEnforcement(proof, operations, available.has('shell'))
     enforcement.set(name, report)
     if (report.gaps.length > 0) {
       const gaps = report.gaps.map(({ operation, routes }) =>
@@ -178,6 +174,12 @@ export function resolveWorkingTools(
       })
       if (required) continue
     }
+    // The delegation cross-check reports an unmet requirement at its key.
+    const delegation = delegationFor(
+      agent.capabilities,
+      subAgents.has(agent.harness.type),
+    )
+    if (missing.length > 0 || delegation === undefined) continue
     workingTools.set(name, { operations, delegation })
   }
   return { workingTools, enforcement, problems }
