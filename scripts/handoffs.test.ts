@@ -513,11 +513,16 @@ test('successive ordered items separate spans but a number in prose does not', (
     const body = `Show \`one\n2${delimiter} Next\n${refs}\nend\` here.`
     input.pr.body = sample().pr.body.replace(refs, `1${delimiter} ${body}`)
     check(input, 0)
-    input.pr.body = sample().pr.body.replace(refs, body)
-    assert.deepEqual(check(input).findings, [
-      '/pr: declare Closes #12',
-      '/pr: declare Part of #10',
-    ])
+    for (const prose of [
+      body,
+      `1${delimiter} ${body.replace('\n2', '\n   2')}`,
+    ]) {
+      input.pr.body = sample().pr.body.replace(refs, prose)
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+      ])
+    }
   }
 })
 

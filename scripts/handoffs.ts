@@ -21,7 +21,7 @@ const commentStart = /^ {0,3}<!--/
 const quote = /^ {0,3}>/
 const indented = /^(?: {4}| {0,3}\t)/
 const headingStart = /^ {0,3}#{1,6}(?:\s|$)/
-const orderedItem = /^ {0,3}(\d{1,9})([.)])\s+\S/
+const orderedItem = /^ {0,3}(\d{1,9})([.)])\s+(?=\S)/
 const thematicBreak =
   /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
 
@@ -133,7 +133,7 @@ function sections(body: string | null) {
   let blockComment = false
   let quoted = false
   let quotedBlock = ''
-  let listDelimiter: string | undefined
+  let list: RegExpExecArray | null = null
   const paragraph: string[] = []
   function example(line: string) {
     if (line.trim())
@@ -150,7 +150,7 @@ function sections(body: string | null) {
   }
   function flush() {
     quoted = false
-    listDelimiter = undefined
+    list = null
     if (!paragraph.length) return
     const content = inline(paragraph)
     blockComment = content.blockComment
@@ -172,7 +172,7 @@ function sections(body: string | null) {
     const listItem =
       /^ {0,3}[-+*]\s+\S/.test(raw) ||
       item?.[1] === '1' ||
-      (item && listDelimiter === item[2])
+      (item && list && list[2] === item[2] && raw.search(/\S/) < list[0].length)
     const separator = !raw.trim() || thematicBreak.test(raw)
     if (marker || headingStart.test(raw) || listItem || separator) flush()
     if (quote.test(raw) && paragraph.length) flush()
@@ -212,7 +212,7 @@ function sections(body: string | null) {
     } else if (!separator && !quoted) {
       if (!paragraph.length && indented.test(raw)) example(raw)
       else {
-        if (!paragraph.length) listDelimiter = item?.[2]
+        if (!paragraph.length) list = item
         paragraph.push(raw)
       }
     }
