@@ -155,11 +155,17 @@ function diagnosis(task: Task, log: string) {
   // Vitest repeats the summary path with line and column in stack frames.
   const oneVitestFile =
     vitest &&
-    new Set(
-      files.map((match) =>
-        location(task.directory, (match[1] ?? '').replace(/:\d+:\d+$/, '')),
-      ),
-    ).size === 1
+    file !== undefined &&
+    files.every(([reference]) => {
+      // Why: a partial path after whitespace can match a different file.
+      const path = reference
+        .replace(/^❯ (?:\|[^|]+\| )?/, '')
+        .replace(/:\d+:\d+$/, '')
+      return (
+        location(task.directory, path) ===
+        location(task.directory, file.replace(/:\d+:\d+$/, ''))
+      )
+    })
   return {
     timedTitleLength:
       vitest || (nodeSummary && liveName !== paired)
@@ -167,7 +173,7 @@ function diagnosis(task: Task, log: string) {
         : undefined,
     untimedNodeTitle: nodeSummary && liveName === paired,
     specific:
-      (named !== undefined || files.length === 1 || oneVitestFile) &&
+      (named !== undefined || (vitest ? oneVitestFile : files.length === 1)) &&
       uniqueTitle &&
       errors.length === 1 &&
       /:\s*\S/.test(errors[0] ?? ''),
