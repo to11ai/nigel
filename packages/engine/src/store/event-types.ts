@@ -6,6 +6,7 @@
 
 import { Schema } from 'effect'
 import { DecisionReason } from '../definition/values.ts'
+import { AttemptPolicy } from '../definition/working-tools.ts'
 import { ContentReference } from './content.ts'
 import { Actor, Trust } from './event.ts'
 
@@ -1246,6 +1247,7 @@ export const eventTypes = {
               'Whether the harness may delegate in this attempt. Absent on earlier attempts.',
           }),
         ),
+        policy: Schema.optionalKey(AttemptPolicy),
         harness: Schema.Struct({
           type: Schema.String.annotate({
             description: 'The type of the harness.',

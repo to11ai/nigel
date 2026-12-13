@@ -1,4 +1,10 @@
-import { type Agent, delegationFor, requestedCapabilities } from './agent.ts'
+import { Schema } from 'effect'
+import {
+  type Agent,
+  AgentFile,
+  delegationFor,
+  requestedCapabilities,
+} from './agent.ts'
 import type { ParsedDefinition } from './parse.ts'
 import type { Problem } from './problem.ts'
 import { quoted } from './words.ts'
@@ -13,6 +19,46 @@ const allOperations = [
   'web fetch',
 ] as const
 type Operation = (typeof allOperations)[number]
+
+const operations = Schema.Array(Schema.Literals(allOperations)).check(
+  Schema.isMaxLength(allOperations.length),
+)
+const request = Schema.requiredKey(AgentFile.fields.capabilities)
+const controls = request.fields
+export const AttemptPolicy = Schema.Struct({
+  request: Schema.Union([Schema.Literal('baseline'), request]),
+  defaults: Schema.Struct({
+    files: Schema.requiredKey(controls.files),
+    shell: Schema.requiredKey(controls.shell),
+    web: Schema.requiredKey(controls.web),
+    enforcement: Schema.requiredKey(controls.enforcement),
+    delegation: Schema.requiredKey(controls.delegation),
+  }),
+  qualification: Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/u)),
+  placement: Schema.Literals(['inside', 'split']),
+  operations,
+  enforced: operations,
+  serviceRoutes: operations,
+})
+export type AttemptPolicy = typeof AttemptPolicy.Type
+
+export interface QualifiedTools extends ToolEvidence {
+  readonly project: string
+  readonly version: number
+  readonly agent: string
+  readonly runner: string
+  readonly versions: readonly string[]
+  readonly qualification: string
+}
+
+export function qualificationKey({
+  project,
+  version,
+  agent,
+  runner,
+}: Pick<QualifiedTools, 'project' | 'version' | 'agent' | 'runner'>) {
+  return JSON.stringify([project, version, agent, runner])
+}
 
 export interface ToolEvidence {
   readonly harness: string
@@ -51,6 +97,10 @@ export interface Enforcement {
   }>
 }
 
+function serviceAllows(operations: readonly Operation[], operation: Operation) {
+  return operations.includes(operation) || operations.includes('shell')
+}
+
 function checkEnforcement(
   proof: ToolEvidence,
   operations: readonly Operation[],
@@ -65,10 +115,7 @@ function checkEnforcement(
     const routes = []
     if (!blocked && shellAvailable) routes.push('shell')
     for (const service of proof.services) {
-      if (
-        service.operations.includes(operation) ||
-        service.operations.includes('shell')
-      )
+      if (serviceAllows(service.operations, operation))
         routes.push(`service ${quoted(service.name)}`)
     }
     if (blocked && routes.length === 0) {
@@ -78,6 +125,57 @@ function checkEnforcement(
     }
   }
   return { provider, placement, environment, enforced, gaps }
+}
+
+function selectTools(choices: Agent['capabilities'], proof: ToolEvidence) {
+  const { files, shell, web } = proof.baseline
+  const defaults =
+    requestedCapabilities(choices) ??
+    ({ files, shell, web, delegation: 'auto', enforcement: 'report' } as const)
+  const operations: Operation[] = []
+  if (defaults.files !== 'none')
+    operations.push('file read', 'file listing', 'file search')
+  if (defaults.files === 'write') operations.push('file write')
+  if (defaults.shell) operations.push('shell')
+  if (defaults.web === 'search' || defaults.web === 'both')
+    operations.push('web search')
+  if (defaults.web === 'fetch' || defaults.web === 'both')
+    operations.push('web fetch')
+  const available = new Set(
+    proof.demonstrated
+      .filter((group) => group.every((op) => operations.includes(op)))
+      .flat(),
+  )
+  const missing = operations.filter((op) => !available.has(op))
+  const report = checkEnforcement(proof, operations, available.has('shell'))
+  return { defaults, operations, missing, report }
+}
+
+export function policyFor(
+  agent: Agent,
+  proof: QualifiedTools,
+): AttemptPolicy | undefined {
+  const { defaults, operations, missing, report } = selectTools(
+    agent.capabilities,
+    proof,
+  )
+  if (
+    missing.length ||
+    (defaults.enforcement === 'required' && report.gaps.length)
+  )
+    return undefined
+  const policy = {
+    request: agent.capabilities ?? ('baseline' as const),
+    defaults,
+    operations,
+    qualification: proof.qualification,
+    placement: proof.placement,
+    enforced: report.enforced,
+    serviceRoutes: allOperations.filter((op) =>
+      proof.services.some((service) => serviceAllows(service.operations, op)),
+    ),
+  }
+  return Schema.is(AttemptPolicy)(policy) ? policy : undefined
 }
 
 export function resolveWorkingTools(
@@ -132,22 +230,10 @@ export function resolveWorkingTools(
       })
       continue
     }
-    const request = requestedCapabilities(agent.capabilities) ?? proof.baseline
-    const operations: Operation[] = []
-    if (request.files !== 'none')
-      operations.push('file read', 'file listing', 'file search')
-    if (request.files === 'write') operations.push('file write')
-    if (request.shell) operations.push('shell')
-    if (request.web === 'search' || request.web === 'both')
-      operations.push('web search')
-    if (request.web === 'fetch' || request.web === 'both')
-      operations.push('web fetch')
-    const available = new Set(
-      proof.demonstrated
-        .filter((group) => group.every((op) => operations.includes(op)))
-        .flat(),
+    const { operations, missing, report } = selectTools(
+      agent.capabilities,
+      proof,
     )
-    const missing = operations.filter((op) => !available.has(op))
     if (missing.length > 0) {
       problems.push({
         level: 'error',
@@ -158,7 +244,6 @@ export function resolveWorkingTools(
         hint: 'Choose a harness qualified for these operations or narrow the agent’s capabilities.',
       })
     }
-    const report = checkEnforcement(proof, operations, available.has('shell'))
     enforcement.set(name, report)
     if (report.gaps.length > 0) {
       const gaps = report.gaps.map(({ operation, routes }) =>
