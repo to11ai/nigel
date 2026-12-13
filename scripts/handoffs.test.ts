@@ -192,6 +192,17 @@ test('references can introduce explanations but must match the whole issue numbe
   ])
 })
 
+test('unmatched backticks and indented span endings leave later references visible', () => {
+  for (const prefix of [
+    'Use a literal ` here.',
+    'Show `a literal\n    <!--` here.',
+  ]) {
+    const input = sample()
+    input.pr.body = input.pr.body.replace('Closes', `${prefix}\nCloses`)
+    check(input, 0)
+  }
+})
+
 test('literal comment delimiters cannot hide real sections or expose fenced references', () => {
   const input = sample()
   input.pr.body = input.pr.body.replace('write → replay', '<!--')

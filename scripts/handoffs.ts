@@ -16,6 +16,28 @@ function assertIssueNumber(n: number) {
   assert(Number.isSafeInteger(n) && n > 0, 'use positive issue numbers')
 }
 
+const fenceStart = /^ {0,3}(`{3,}|~{3,})/
+
+// A backtick run is literal unless another run of its length can close it
+// in the same paragraph. Scan backwards once rather than searching per run.
+function spanOpeners(lines: string[]) {
+  const later = new Set<string>()
+  const openers = new Map<number, Set<number>>()
+  for (const [i, line] of Array.from(lines.entries()).reverse()) {
+    if (fenceStart.test(line) || !line.trim() || /^#{1,6}\s/.test(line)) {
+      later.clear()
+      continue
+    }
+    const positions = new Set<number>()
+    for (const match of Array.from(line.matchAll(/`+/g)).reverse()) {
+      if (later.has(match[0])) positions.add(match.index)
+      later.add(match[0])
+    }
+    if (positions.size) openers.set(i, positions)
+  }
+  return openers
+}
+
 // Only declarations outside examples and comments belong to the templates.
 function sections(body: string) {
   const result = new Map<string, string>()
@@ -23,9 +45,10 @@ function sections(body: string) {
   let fence = ''
   let comment = false
   let ticks = ''
-  for (const raw of body.split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1]
-    if (marker || !raw.trim() || /^#{1,6}\s/.test(raw)) ticks = ''
+  const lines = body.split(/\r?\n/)
+  const openers = spanOpeners(lines)
+  for (const [i, raw] of lines.entries()) {
+    const marker = fenceStart.exec(raw)?.[1]
     if (fence) {
       if (marker?.startsWith(fence) && raw.trim() === marker) fence = ''
       else if (raw.trim() && !result.get(section)?.trim())
@@ -36,7 +59,7 @@ function sections(body: string) {
       fence = marker
       continue
     }
-    if (!comment && /^ {4}|^\t|^ *>/.test(raw)) continue
+    if (!comment && !ticks && /^ {4}|^\t|^ *>/.test(raw)) continue
     let line = ''
     let start = 0
     for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
@@ -50,7 +73,7 @@ function sections(body: string) {
           ticks = ''
           start = index + token.length
         }
-      } else if (token.startsWith('`')) {
+      } else if (openers.get(i)?.has(index)) {
         line += `${raw.slice(start, index)}[code]`
         ticks = token
       } else if (token === '<!--') {
