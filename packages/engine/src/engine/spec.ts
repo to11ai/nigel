@@ -60,7 +60,7 @@ export interface BuiltSpec {
 
 // Quote literal text before translating the two wildcards. A non-final **
 // owns its slash so it can match no directories, even at the root.
-function matchesPath(selector: string) {
+export function matchesPath(selector: string) {
   if (!selector.includes('*')) return (path: string) => path === selector
   const parts = selector.split('/')
   const source = parts
@@ -160,6 +160,7 @@ export const buildSpec = Effect.fnUntraced(function* (
   let selected: ReadonlySet<string>
   let keys: RunStageKeys
   let events: ReadonlyArray<string>
+  let omittedFiles: ReadonlyArray<string> = []
   let threadLines: ReadonlyArray<number> = []
   let environmentName: string
   if (stage.kind === 'run') {
@@ -233,6 +234,7 @@ export const buildSpec = Effect.fnUntraced(function* (
       })
     }
     events = prompt.events
+    omittedFiles = prompt.omittedFiles
     threadLines = prompt.threadLines
     keys = {
       kind: 'agent',
@@ -294,7 +296,7 @@ export const buildSpec = Effect.fnUntraced(function* (
       })),
     },
   )
-  return { spec, events, threadLines } satisfies BuiltSpec
+  return { spec, events, threadLines, omittedFiles } satisfies BuiltSpec
 })
 
 /**

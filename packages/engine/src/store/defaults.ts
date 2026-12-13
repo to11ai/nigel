@@ -117,6 +117,8 @@ export const defaults = {
   // Then the bytes of one file of a task, the bytes of the files of one
   // task together, the paths of one task, and the bytes of one path in UTF-8.
   tools: {
+    filePageEntries: 100,
+    filePageBytes: 64 * 1024,
     updates: 200,
     updateBytes: 64 * 1024,
     artifacts: 20,
@@ -158,6 +160,8 @@ export const defaults = {
   // characters of a prompt with its marks, above which it is cut, and the
   // first characters that a result keeps which the cut shortens.
   prompt: {
+    fileEntries: 50,
+    fileBytes: 16 * 1024,
     callChars: 200,
     openCalls: 100,
     outputChars: 4000,
