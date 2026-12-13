@@ -2536,10 +2536,20 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting, answer } = yield* asking('3s')
+        const form = yield* inProcess
+        const removed = yield* Deferred.make<void>()
         let started = 0
         const { sessions } = yield* runWithFakes(
           () => (++started === 1 ? [ask] : [submit]),
-          { places: 1 },
+          {
+            places: 1,
+            overrides: {
+              // Why wait before the call: the heartbeat records the reader
+              // even if the runner has yet to receive the reply.
+              heartbeat: (beat) =>
+                Effect.andThen(Deferred.await(removed), form.heartbeat(beat)),
+            },
+          },
         )
         yield* waiting
         yield* answer
@@ -2547,13 +2557,20 @@ it.effect(
           (e) => e.type === 'question.answered',
         )
         yield* removePayload(id, event?.cursor ?? '', 'Removed answer.', alice)
+        yield* Deferred.succeed(removed, undefined)
         const done = yield* untilTask(id, (t) => t.state === 'finished')
+        const events = yield* eventsOf(id)
+        const removal = events.find((e) => e.type === 'payload.removed')
+        assert.deepInclude(removal?.payload, {
+          cursor: event?.cursor,
+          runs: [],
+        })
         assert.strictEqual(done.runs[run]?.attempt, 2)
         assert.lengthOf(sessions, 2)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         assert.notInclude(sessions.flatMap((s) => s.messages).join(), '8080.')
         assert.notInclude(
-          (yield* eventsOf(id)).map((e) => e.type),
+          events.map((e) => e.type),
           'steering.delivered',
         )
       }),

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { stageScript } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
 import { definitionLimits } from '../../src/definition/limits.ts'
 import { parseDefinition } from '../../src/definition/parse.ts'
@@ -51,6 +52,218 @@ expect: { path: [planning, plan, plan_approval], state: waiting, stage: plan_app
 `
 
 describe('checking all cases before running any', () => {
+  it.effect(
+    'writes a numeric path after its child when the case lists the child first',
+    () =>
+      Effect.gen(function* () {
+        const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+          'project.yaml'
+        ]
+        assert.isDefined(project)
+        const { definition } = yield* example({
+          'project.yaml': project.replace(
+            'agent: planner',
+            `agent: planner\n            artifacts: [{ file: '2' }, { file: 2/file }]`,
+          ),
+          'tests/write.yaml': `${exampleCase}outputs:\n  plan: [{ 2/file: child, '2': parent }]`,
+        })
+        const checked = (yield* checkSuite(definition)).suite?.cases[0]
+        assert.isDefined(checked)
+        const { script } = stageScript(checked.stages, checked.outputs)
+        assert.deepStrictEqual(
+          script(1, '', {
+            env: { NIGEL_STAGE: 'plan', NIGEL_IDEMPOTENCY_KEY: 'a' },
+          }).slice(0, 2),
+          [
+            { type: 'write', path: '2/file', text: 'child' },
+            { type: 'write', path: '2', text: 'parent' },
+          ],
+        )
+      }),
+  )
+
+  it.effect(
+    'checks every output map against its producer and entry count',
+    () =>
+      Effect.gen(function* () {
+        const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+          'project.yaml'
+        ]
+        assert.isDefined(project)
+        const files = {
+          'project.yaml': project.replace(
+            'agent: planner',
+            'agent: planner\n            artifacts: [{ file: out/plan.md }]',
+          ),
+          'tests/write.yaml': `${exampleCase}outputs:\n  plan: [{ out/plan.md: draft }]`,
+          'tests/missing.yaml': `${exampleCase}outputs:\n  plan: [{}]`,
+        }
+        const valid = yield* example(files)
+        assert.deepStrictEqual(
+          (yield* checkSuite(valid.definition)).suite?.cases[1]?.outputs,
+          { plan: [[['out/plan.md', 'draft']]] },
+        )
+        const { definition } = yield* example({
+          ...files,
+          'tests/absent.yaml': exampleCase,
+          'tests/bad.yaml': `${exampleCase}outputs:
+  plan:
+    - ../escape: bad
+      /absolute: bad
+      wrong: unused
+      out/plan.md: 1
+    - {}
+  planning: []
+  check: []
+  unknown: []`,
+        })
+        const { problems, suite } = yield* checkSuite(definition)
+        assert.isUndefined(suite)
+        assert.sameDeepMembers(
+          problems
+            .filter((p) => p.level === 'error')
+            .map((p) => [p.path, p.line]),
+          [
+            ['/stages/plan', 3],
+            ['/outputs/plan', 6],
+            ['/outputs/plan/0/..~1escape', 7],
+            ['/outputs/plan/0/~1absolute', 8],
+            ['/outputs/plan/0/wrong', 9],
+            ['/outputs/plan/0/out~1plan.md', 10],
+            ['/outputs/planning', 12],
+            ['/outputs/check', 13],
+            ['/outputs/unknown', 14],
+          ],
+        )
+      }),
+  )
+
+  it.effect('only terminal run failures can replace stage results', () =>
+    Effect.gen(function* () {
+      const { definition } = yield* example({
+        'tests/fail.yaml': `task: { title: Draft }
+stages:
+  plan: [timeout, could_not_run, not_passed]
+  check: [command_killed, reported_could_not_run, { exit_code: 75 }]
+expect: { path: [planning, plan], state: needs_decision, stage: plan, reason: 'run_failed:unknown' }`,
+      })
+      const { problems, suite } = yield* checkSuite(definition)
+      assert.isUndefined(suite)
+      assert.sameMembers(
+        problems.filter((p) => p.level === 'error').map((p) => p.path),
+        [
+          '/stages/plan/1',
+          '/stages/plan/2',
+          '/stages/check/1',
+          '/expect/reason',
+        ],
+      )
+    }),
+  )
+
+  it.effect('checks action files against the schema only on zero exit', () =>
+    Effect.gen(function* () {
+      const project = (yield* Effect.promise(() => fixture('issue-to-pr')))[
+        'project.yaml'
+      ]
+      assert.isDefined(project)
+      const { definition } = yield* example({
+        'project.yaml': project.replace(
+          'run: npm test',
+          `run: npm test
+            could_not_run: 75
+            result:
+              type: object
+              additionalProperties: false
+              required: [count]
+              properties:
+                count: { type: integer }`,
+        ),
+        'tests/check.yaml': `task: { title: Check }
+stages:
+  check:
+    - { exit_code: 1 }
+    - { exit_code: 0, result: { count: 3 } }
+    - { exit_code: 0, result: { count: false } }
+    - { exit_code: 0 }
+    - { exit_code: 75 }
+    - { exit_code: 1, result: { count: 9007199254740992 } }
+    - { exit_code: 1, result: { ok: true, exit_code: 0 } }
+    - { exit_code: 1, result: [] }
+    - { exit_code: 1.5 }
+    - { exit_code: 256 }
+    - { exit_code: -1 }
+    - { count: 3 }
+expect: { path: [], state: finished }`,
+      })
+      const { problems, suite } = yield* checkSuite(definition)
+      assert.isUndefined(suite)
+      assert.sameMembers(
+        problems.filter((p) => p.level === 'error').map((p) => p.path),
+        [
+          '2/result/count',
+          '3/result',
+          '4/exit_code',
+          '5/result/count',
+          '6/result/ok',
+          '6/result/exit_code',
+          '7/result',
+          '8/exit_code',
+          '9/exit_code',
+          '10/exit_code',
+          '11/count',
+          '11/exit_code',
+        ].map((path) => `/stages/check/${path}`),
+      )
+    }),
+  )
+
+  it.effect('checks each answer against its gate before running any case', () =>
+    Effect.gen(function* () {
+      const { definition } = yield* example({
+        'tests/good.yaml': `${exampleCase}gates:
+  plan_approval: [reject, approve]
+  merged: { payload: { merged: true } }
+`,
+        'tests/once.yaml': `${exampleCase}gates: { plan_approval: reject }`,
+      })
+      const checked = yield* checkSuite(definition)
+      assert.deepStrictEqual(checked.suite?.cases[1]?.gates, {
+        plan_approval: ['reject'],
+      })
+      assert.deepStrictEqual(checked.suite?.cases[0]?.gates, {
+        plan_approval: ['reject', 'approve'],
+        merged: [{ payload: { merged: true } }],
+      })
+      yield* Effect.promise(() =>
+        writeFile(
+          join(definition, 'tests/bad.yaml'),
+          `${exampleCase}gates:
+  plan: []
+  missing: approve
+  plan_approval: [reject, yes, { payload: true }]
+  merged: [approve, {}, { payload: null, extra: true }, { payload: 9007199254740992 }]
+`,
+        ),
+      )
+      const { suite, problems } = yield* checkSuite(definition)
+      assert.isUndefined(suite)
+      assert.sameMembers(
+        problems.filter((p) => p.level === 'error').map((p) => p.path),
+        [
+          '/gates/plan',
+          '/gates/missing',
+          '/gates/plan_approval/1',
+          '/gates/plan_approval/2',
+          '/gates/merged/0',
+          '/gates/merged/1/payload',
+          '/gates/merged/2/extra',
+          '/gates/merged/3/payload',
+        ],
+      )
+    }),
+  )
+
   it.effect(
     'skips a refused result schema but checks other results and the entry form',
     () =>
@@ -309,7 +522,10 @@ expect: { path: [], state: finished }`,
       Effect.gen(function* () {
         const { definition } = yield* example({
           'tests/a-b.yaml': exampleCase,
-          'tests/a.yaml': exampleCase,
+          'tests/a.yaml': exampleCase.replace(
+            'stages:',
+            'stages:\n  check: [{ exit_code: 0 }]',
+          ),
         })
         const { suite, problems } = yield* checkSuite(definition)
         assert.isTrue(problems.some((p) => p.level === 'warning'))
@@ -325,6 +541,9 @@ expect: { path: [], state: finished }`,
         assert.deepStrictEqual(suite?.cases[0]?.stages.plan, [
           { plan: 'Write', extra: { free: true } },
         ])
+        assert.deepStrictEqual(suite?.cases[0]?.stages.check, [
+          { exit_code: 0 },
+        ])
       }),
   )
 
@@ -335,7 +554,7 @@ expect: { path: [], state: finished }`,
         const { definition } = yield* example({
           'tests/Bad.yaml': 'task: [',
           'tests/stop.yaml': `task: { title: Draft, files: {} }
-stages: { planning: [], plan_approval: [], a/b: [], check: [{ exit_code: 0 }] }
+stages: { planning: [], plan_approval: [], a/b: [], check: [{ exit_code: 0, ok: true }] }
 expect: { path: [plan, plan, end, missing], state: waiting, stage: plan, reason: stopped, extra: true }
 outputs: {}
 `,
@@ -355,14 +574,13 @@ outputs: {}
             'unknown_key:/task/files',
             'case_kind:/stages/planning',
             'case_kind:/stages/plan_approval',
-            'case_kind:/stages/check',
+            'unknown_key:/stages/check/0/ok',
             'unknown_stage:/stages/a~1b',
             'unknown_stage:/expect/path/2',
             'unknown_stage:/expect/path/3',
             'case_kind:/expect/stage',
             'case_expect:/expect/reason',
             'unknown_key:/expect/extra',
-            'unknown_key:/outputs',
             'case_expect:/expect/stage',
             'case_expect:/expect/reason',
             'case_expect:/expect/stage',
@@ -403,7 +621,7 @@ expect: { path: [], state: finished }`,
         'tests/last.yaml': `task: { title: Draft, start: plan }
 stages:
   plan: [{ plan: 12 }]
-  implement: [timeout]
+  implement: [timeuot]
 expect: { path: [], state: finished }
 `,
       })

@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
+import { moveTask } from '../../src/engine/move.ts'
 import { promptLimits } from '../../src/engine/prompt.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
@@ -11,7 +12,7 @@ import type { TaskView } from '../../src/engine/tools.ts'
 import type { SessionSpec } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
-import { claimRun } from '../../src/runs/claim.ts'
+import { type ClaimOptions, claimRun } from '../../src/runs/claim.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -28,7 +29,7 @@ import {
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { marks, toolCaller } from '../helpers/mcp.ts'
-import { call, claimed, report, submit } from '../helpers/runner.ts'
+import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const read = Effect.fnUntraced(function* (
@@ -241,9 +242,154 @@ for (const path of ['call', 'http'] as const) {
       30000,
     )
 
+    const claimWith = Effect.fnUntraced(function* (options: ClaimOptions) {
+      const context =
+        yield* Effect.context<Effect.Services<ReturnType<typeof claimRun>>>()
+      return {
+        claim: (input: Parameters<typeof claimRun>[0]) =>
+          Effect.provideContext(claimRun(input, options), context),
+      }
+    })
+
+    it.effect.each(['whole', 'shortened', 'removed'])(
+      'matches the prompt selection on a fresh attempt with a %s result',
+      (mode) =>
+        withStore(({ app }) =>
+          Effect.gen(function* () {
+            const { project } = yield* applyProcess(
+              chain.replace(
+                'run: npm test\n      environment: docker-node',
+                'agent: planner\n      prompt: Review the work.',
+              ),
+            )
+            const { id: task } = yield* createTask(newTask(project))
+            const plan = yield* claimed
+            yield* call(plan, 'remember', {
+              key: 'private',
+              text: 'Hidden notes',
+            })
+            yield* submit(plan, { plan: 'Hidden'.repeat(3000) })
+            yield* report(plan, { state: 'succeeded' })
+            const build = yield* claimed
+            const result = {
+              pr_url: `${'x'.repeat(mode === 'shortened' ? 12000 : 3000)}End.`,
+            }
+            yield* call(build, 'remember', { key: 'color', text: 'Blue' })
+            yield* submit(build, result)
+            yield* report(build, { state: 'succeeded' })
+            const by = { task, actor: alice, writer: 'person' } as const
+            if (mode === 'removed') {
+              for (const event of yield* readThread(app, task)) {
+                if (
+                  event.type === 'run.ended' ||
+                  event.type === 'memory.recorded'
+                )
+                  yield* removePayload(task, event.cursor, 'Private.', alice)
+              }
+              yield* moveTask({ ...by, stage: 'check' })
+            }
+            yield* commentTask({ ...by, text: 'Check carefully.' })
+            yield* commentTask({
+              ...by,
+              writer: 'unknown',
+              text: 'Hidden comment',
+            })
+            const first = yield* claimed
+            yield* call(first, 'post_update', { text: 'Resuming.' })
+            yield* giveBack({
+              run: first.run,
+              attempt: first.attempt,
+              activeMs: 0,
+            })
+            const { invoke, sessions } = yield* start(task, {
+              overrides: yield* claimWith({
+                reads: ['implement'],
+                prompt: { ...promptLimits, chars: 8000 },
+              }),
+            })
+            const prompt = sessions[0]?.messages[0] ?? ''
+            const before = yield* readThread(app, task)
+            const view = yield* read(invoke)
+            assert.deepStrictEqual(
+              Object.keys(view.results),
+              mode === 'removed' ? [] : ['implement'],
+            )
+            assert.deepStrictEqual(
+              view.removed.results,
+              mode === 'removed' ? ['implement'] : [],
+            )
+            assert.deepInclude(view.thread.notes, {
+              text: 'Check carefully.',
+              trust: 'person',
+            })
+            if (mode !== 'shortened') {
+              const update = view.thread.notes.at(-1)
+              assert.isDefined(update)
+              assert.deepStrictEqual(update, {
+                text: marks(update.text)('Resuming.'),
+                trust: 'agent',
+              })
+            }
+            for (const text of [prompt, JSON.stringify(view)]) {
+              assert.notInclude(text, 'Hidden')
+              assert.notInclude(text, 'from plan was removed')
+              assert.notInclude(text, 'result of plan')
+              assert.include(text, 'Check carefully.')
+              assert.strictEqual(
+                text.includes('Resuming.'),
+                mode !== 'shortened',
+              )
+            }
+            assert.strictEqual(prompt.includes('End.'), mode === 'whole')
+            if (mode === 'removed') {
+              assert.include(prompt, '(the result of implement was removed)')
+              assert.include(prompt, '(a memory from implement was removed)')
+              assert.deepStrictEqual(view.thread.memories, [
+                { stage: 'implement', trust: 'agent', removed: true },
+              ])
+            } else {
+              const value = view.results.implement?.value
+              if (typeof value !== 'string')
+                return assert.fail('expected a marked result')
+              const mark = marks(value)
+              assert.deepStrictEqual(view.results.implement, {
+                trust: 'agent',
+                value: mark(JSON.stringify(result)),
+              })
+              assert.deepStrictEqual(view.thread.memories, [
+                {
+                  stage: 'implement',
+                  trust: 'agent',
+                  key: mark('color'),
+                  text: mark('Blue'),
+                },
+              ])
+              const promptMark = marks(prompt.slice(prompt.indexOf('<data ')))
+              assert.include(prompt, promptMark('color: Blue'))
+              if (mode === 'whole')
+                assert.include(
+                  prompt,
+                  promptMark(JSON.stringify(result, null, 2)),
+                )
+              assert.include(prompt, 'x'.repeat(1900))
+              assert.strictEqual(
+                prompt.includes('get_task'),
+                mode === 'shortened',
+              )
+            }
+            assert.deepInclude(yield* invoke('get_task', { reads: ['plan'] }), {
+              ok: false,
+              fault: 'arguments',
+            })
+            assert.deepStrictEqual(yield* readThread(app, task), before)
+          }),
+        ),
+    )
+
     const withFiles = Effect.fnUntraced(function* (
       paths: string[],
       selectors = '',
+      reads: string[] = ['plan'],
     ) {
       const { project } = yield* applyProcess(
         chain.replace('needs: plan', `needs: plan${selectors}`),
@@ -252,19 +398,37 @@ for (const path of ['call', 'http'] as const) {
       const plan = yield* claimed
       const blobs = memoryBlobs()
       const digest = yield* blobs.put(task, Stream.succeed(Buffer.from('a')))
+      const entries = paths.flatMap((path, i) => [
+        ...(i % 3 === 0 ? [{ stage: 'triage', path: `hidden/${i}` }] : []),
+        { stage: 'plan', path },
+      ])
       yield* withTask(task, ({ append }) =>
-        Effect.forEach(paths, (path) =>
+        Effect.forEach(entries, ({ stage, path }) =>
           append({
             type: 'artifact.added',
             actor: engine,
             trust: 'agent',
-            payload: { stage: 'plan', path, size: 1, digest },
+            payload: { stage, path, size: 1, digest },
           }),
         ),
       )
       yield* submit(plan, { plan: 'Build.' })
       yield* report(plan, { state: 'succeeded' })
-      const { invoke, sandbox } = yield* start(task, { blobs })
+      const previous = yield* claimRun(runner, { reads })
+      assert.isDefined(previous)
+      const reply = yield* call(previous, 'get_task', {})
+      if (!('task' in reply)) return assert.fail('expected the first page')
+      yield* giveBack({
+        run: previous.run,
+        attempt: previous.attempt,
+        activeMs: 0,
+      })
+      const { invoke, sandbox, sessions } = yield* start(task, {
+        blobs,
+        overrides: yield* claimWith({ reads }),
+      })
+      const prompt = sessions[0]?.messages[0] ?? ''
+      assert.notInclude(prompt, 'hidden/')
       const page = Effect.fnUntraced(function* (
         expected: string[],
         after?: string,
@@ -301,8 +465,35 @@ for (const path of ['call', 'http'] as const) {
           bytes: Buffer.byteLength(JSON.stringify({ files, filesAfter })),
         }
       })
-      return { task, invoke, page, sandbox }
+      return {
+        task,
+        invoke,
+        page,
+        sandbox,
+        prompt,
+        previous: reply.task.thread,
+      }
     })
+
+    it.effect(
+      'hides the entire catalogue and its removals with an empty selection',
+      () =>
+        withStore(({ app }) =>
+          Effect.gen(function* () {
+            const { task, invoke, prompt } = yield* withFiles(['one'], '', [])
+            assert.notInclude(prompt, '# Files')
+            const before = yield* readThread(app, task)
+            const file = before.find((e) => e.type === 'artifact.added')
+            assert.isDefined(file)
+            const view = yield* read(invoke)
+            assert.deepStrictEqual(view.results, {})
+            assert.deepStrictEqual(view.thread.files, [])
+            assert.notProperty(view.thread, 'filesAfter')
+            yield* removePayload(task, file.cursor, 'Private.', alice)
+            assert.deepStrictEqual(yield* read(invoke), view)
+          }),
+        ),
+    )
 
     it.effect(
       'freezes 100 claim entries and own attachments until a fresh traversal',
@@ -313,9 +504,14 @@ for (const path of ['call', 'http'] as const) {
               { length: 100 },
               (_, i) => `${i % 2 ? 'keep' : 'skip'}/猫${i}`,
             )
-            const { task, invoke, page, sandbox } = yield* withFiles(
+            const { task, invoke, page, sandbox, prompt } = yield* withFiles(
               paths,
               '\n      files: ["keep/*"]',
+            )
+            assert.include(prompt, '100 visible, 50 selected.')
+            assert.deepStrictEqual(
+              prompt.match(/(?:keep|skip)\/猫\d+/gu),
+              paths.filter((name) => name.startsWith('keep/')),
             )
             assert.isUndefined((yield* page(paths)).filesAfter)
             const attach = Effect.fnUntraced(function* (path: string) {
@@ -338,6 +534,7 @@ for (const path of ['call', 'http'] as const) {
               { files: { after: '' } },
               { files: { after: `${after}x` } },
               { files: { after, extra: 1 } },
+              { files: { after, reads: ['triage'] } },
               { files: { after }, extra: 1 },
             ]) {
               assert.deepInclude(yield* invoke('get_task', args), {
@@ -367,12 +564,25 @@ for (const path of ['call', 'http'] as const) {
               (_, i) => `${String(i).padStart(2, '0')}猫${'"'.repeat(495)}`,
             )
             paths.push(`猫${'"'.repeat(259)}${'x'.repeat(extra)}`, 'last')
-            const { page } = yield* withFiles(paths)
+            const { page, prompt, previous, invoke } = yield* withFiles(paths)
+            assert.include(prompt, '63 visible, 63 selected.')
+            assert.deepStrictEqual(
+              prompt.match(/\d\d猫"+/gu),
+              paths.slice(0, 25),
+            )
             const { filesAfter, bytes } = yield* page(
               paths.slice(0, 62 - extra),
             )
             assert.strictEqual(bytes, extra === 0 ? 65536 : 64946)
             assert.isDefined(filesAfter)
+            assert.lengthOf(previous.files, 62 - extra)
+            assert.isDefined(previous.filesAfter)
+            assert.deepInclude(
+              yield* invoke('get_task', {
+                files: { after: previous.filesAfter },
+              }),
+              { ok: false, fault: 'arguments' },
+            )
             assert.isUndefined(
               (yield* page(paths.slice(62 - extra), filesAfter)).filesAfter,
             )
@@ -399,20 +609,10 @@ for (const path of ['call', 'http'] as const) {
               attempt: first.attempt,
               activeMs: 0,
             })
-            const context =
-              yield* Effect.context<
-                Effect.Services<ReturnType<typeof claimRun>>
-              >()
             const { invoke, sessions } = yield* start(task, {
-              overrides: {
-                claim: (input) =>
-                  Effect.provideContext(
-                    claimRun(input, {
-                      prompt: { ...promptLimits, chars: 8000 },
-                    }),
-                    context,
-                  ),
-              },
+              overrides: yield* claimWith({
+                prompt: { ...promptLimits, chars: 8000 },
+              }),
             })
             const prompt = sessions[0]?.messages[0] ?? ''
             assert.include(
