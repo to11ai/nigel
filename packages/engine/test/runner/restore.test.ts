@@ -506,17 +506,20 @@ for (const [fault, detail] of [
               Effect.map(fake.create(spec), (box) => ({
                 ...box,
                 writeFile: fault === 'catalogue' ? () => full : box.writeFile,
-                prepareTaskFiles: Effect.map(
-                  box.prepareTaskFiles,
-                  (folder) => ({
+                prepareTaskFiles: Effect.gen(function* () {
+                  const folder = yield* box.prepareTaskFiles
+                  const written = yield* box.exists(
+                    `${box.temp}/file-catalogue.json`,
+                  )
+                  return {
                     ...folder,
-                    availableBytes: fault === 'space' ? 9 : 10,
+                    availableBytes: fault === 'space' && written ? 9 : 10,
                     writeTaskFile: (name, source, size) =>
                       fault === 'write' && name === 'copy'
                         ? full
                         : folder.writeTaskFile(name, source, size),
-                  }),
-                ),
+                  } satisfies typeof folder
+                }),
               })),
           }),
         })
@@ -526,7 +529,8 @@ for (const [fault, detail] of [
             task.runs[run]?.attempt === 1 && task.runs[run]?.state === 'queued',
         )
         assert.isTrue(sandboxes[0]?.ended)
-        if (fault === 'space') assert.strictEqual(reads, 0)
+        if (fault === 'space' || fault === 'catalogue')
+          assert.strictEqual(reads, 0)
         assert.lengthOf(sandboxes[0]?.commands ?? [], 2)
         assert.isEmpty(sessions)
         const output = (yield* eventsOf(id)).filter(

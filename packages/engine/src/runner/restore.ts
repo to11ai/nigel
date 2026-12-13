@@ -35,6 +35,19 @@ export const restoreFiles = Effect.fn('runner.restoreFiles')(function* (
   { files, catalogue }: Pick<RunSpec, 'files' | 'catalogue'>,
 ) {
   const blobs = yield* Blobs
+  // Why before measuring space: temp and the workspace may share a filesystem.
+  const path = `${sandbox.temp}/file-catalogue.json`
+  const metadata = catalogue.map(({ path, size, stage, trust, available }) => ({
+    path,
+    size,
+    stage,
+    trust,
+    available,
+  }))
+  yield* sandbox.writeFile(
+    path,
+    new TextEncoder().encode(JSON.stringify(metadata)),
+  )
   const folder = yield* sandbox.prepareTaskFiles
   const total = files.reduce((sum, file) => sum + file.size, 0)
   if (total > folder.availableBytes)
@@ -70,17 +83,5 @@ export const restoreFiles = Effect.fn('runner.restoreFiles')(function* (
       ),
     )
   }
-  const path = `${sandbox.temp}/file-catalogue.json`
-  const metadata = catalogue.map(({ path, size, stage, trust, available }) => ({
-    path,
-    size,
-    stage,
-    trust,
-    available,
-  }))
-  yield* sandbox.writeFile(
-    path,
-    new TextEncoder().encode(JSON.stringify(metadata)),
-  )
   return { NIGEL_FILES: folder.path, NIGEL_FILE_CATALOGUE: path }
 })
