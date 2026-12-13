@@ -6,6 +6,8 @@
     "//#test": {
       "inputs": [
         ".nigel/**",
+        ".agents/skills/implement/**",
+        ".agents/skills/tdd/**",
         "packages/engine/bin/**",
         "packages/engine/src/**",
         "scripts/**",
@@ -24,6 +26,10 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.nigel/**",
+        "$TURBO_ROOT$/.agents/skills/implement/**",
+        "$TURBO_ROOT$/.agents/skills/tdd/**",
+        "$TURBO_ROOT$/scripts/measure.ts",
+        "$TURBO_ROOT$/scripts/measure.json",
         "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/pnpm-workspace.yaml",
         "$TURBO_ROOT$/.npmrc",

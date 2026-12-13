@@ -18,7 +18,17 @@ stages:
   plan_review:
     - findings: [{ severity: medium, detail: Add an equality test. }]
     - findings: [{ severity: low, detail: Name the fixture by expiry time. }]
-  implement: [{ exit_code: 0 }]
+  implement:
+    - head: bcdef0123456789abcdef0123456789abcdef012
+    - timeout
+  check:
+    - exit_code: 1
+      result:
+        classification: regression
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+        reports: { head: { tail: Expected 410 at expiry } }
 gates:
   plan_approval: [reject, approve]
 expect:
@@ -32,8 +42,11 @@ expect:
       plan,
       plan_review,
       plan_approval,
+      build,
+      implement,
+      check,
       implement,
     ]
   state: needs_decision
   stage: implement
-  reason: not_passed
+  reason: run_failed:timeout
