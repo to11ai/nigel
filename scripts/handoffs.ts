@@ -129,6 +129,15 @@ function sections(body: string | null) {
     if (line.trim() && !result.get(section)?.trim())
       result.set(section, '[example]\n')
   }
+  function afterComment(line: string) {
+    let tail = line
+    do {
+      const end = tail.indexOf('-->')
+      if (end === -1) return undefined
+      tail = tail.slice(end + 3).trimStart()
+    } while (tail.startsWith('<!--'))
+    return inline([tail]).text
+  }
   function flush() {
     quoted = false
     if (!paragraph.length) return
@@ -159,7 +168,9 @@ function sections(body: string | null) {
       flush()
     if (blockComment || (!paragraph.length && commentStart.test(raw))) {
       flush()
-      blockComment = !raw.includes('-->')
+      const text = afterComment(raw)
+      blockComment = text === undefined
+      if (text) result.set(section, `${result.get(section) ?? ''}${text}\n`)
     } else if (marker) {
       fence = marker
     } else if (headingStart.test(raw)) {
@@ -170,16 +181,13 @@ function sections(body: string | null) {
       const continuation: boolean = quoted
       flush()
       const content = raw.replace(/^(?: {0,3}> ?)+/, '')
-      if (quotedBlock) {
-        if (
-          quotedBlock === '<!--'
-            ? content.includes('-->')
-            : closesFence(content, quotedBlock)
-        )
-          quotedBlock = ''
-        else if (quotedBlock !== '<!--') example(content)
-      } else if (commentStart.test(content)) {
-        if (!content.includes('-->')) quotedBlock = '<!--'
+      if (quotedBlock && quotedBlock !== '<!--') {
+        if (closesFence(content, quotedBlock)) quotedBlock = ''
+        else example(content)
+      } else if (quotedBlock || commentStart.test(content)) {
+        const text = afterComment(content)
+        quotedBlock = text === undefined ? '<!--' : ''
+        if (text) example(text)
       } else {
         quotedBlock = fenceStart.exec(content)?.[1] ?? ''
         if (!quotedBlock) example(content)
@@ -333,7 +341,9 @@ function check({
   if (!expected.has(pr.ticket))
     findings.push(`/pr: #${pr.ticket} is not in the approved split`)
   const pull = sections(pr.body)
-  if (!pull.get('Summary')?.trim()) findings.push('/pr: fill in Summary')
+  const summary = pull.get('Summary')?.trim().replace(/\s+/g, ' ')
+  if (!summary || summary === '<diagram, diff-sketch, or tree>')
+    findings.push('/pr: fill in Summary')
   const declarations = [...pull.values()]
     .join('\n')
     .split(/\n|[.!?] +/)

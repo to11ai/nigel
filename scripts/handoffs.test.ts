@@ -298,6 +298,45 @@ test('a fenced summary counts as content when references precede the template', 
     'Fixes #12. Part of #10.\n## Summary',
   )
   check(input, 0)
+  for (const instruction of [
+    '<diagram, diff-sketch, or tree>',
+    '<diagram,\ndiff-sketch, or tree>',
+    '<diagram, diff-sketch, or tree> <!-- pending -->',
+    '<!-- pending --> <diagram, diff-sketch, or tree>',
+  ]) {
+    const body = input.pr.body.replace(
+      '```text\nwrite → replay\n```',
+      instruction,
+    )
+    assert.deepEqual(check({ ...input, pr: { ...input.pr, body } }).findings, [
+      '/pr: fill in Summary',
+    ])
+  }
+  input.pr.body = input.pr.body.replace(
+    '```text\nwrite → replay\n```',
+    'The diagram, diff-sketch, or tree now shows replay errors.',
+  )
+  assert.equal(check(input, 0).semanticReview, 'required')
+})
+
+test('visible text after a block comment fills a section without starting a heading', () => {
+  for (const prefix of ['', '> ']) {
+    for (const note of ['<!-- note -->', `<!-- note\n${prefix}end -->`]) {
+      const input = sample()
+      input.parent.body = input.parent.body.replace(
+        'Lost changes',
+        `${prefix}${note} Lost changes`,
+      )
+      assert.equal(check(input, 0).semanticReview, 'required')
+      input.parent.body = input.parent.body.replace(
+        'Lost changes',
+        '<!-- hidden -->',
+      )
+      assert.deepEqual(check(input).findings, [
+        '/to-spec #10: fill in Problem Statement',
+      ])
+    }
+  }
 })
 
 test('indented code and quotes populate sections without supplying template syntax', () => {
@@ -492,6 +531,7 @@ test('the whole paragraph determines whether a line starts a block comment', () 
   )
   check(input, 0)
   for (const example of [
+    `Show \`a literal\n<!--\nend\` here.\n${refs}\n-->`,
     `Show \`a literal\n<!--\n${refs}\nend\` here.`,
     `Unmatched \` here\n<!--\n${refs}\n\nend\` here.\n-->`,
     `Overview\n<!-- note -->\n    ${refs}`,
