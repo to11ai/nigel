@@ -88,7 +88,12 @@ const runCase = Effect.fnUntraced(function* (
   results.push({ name: example.name, ...result })
   const cleanup = Effect.gen(function* () {
     yield* Effect.raceFirst(runner.stop, Effect.forever(tick))
-    if (result.actual.state !== 'finished')
+    // The final report can finish a stalled task while the runner stops.
+    const [task] = yield* (yield* Database).query(
+      'select state from tasks where id = $1',
+      [run.id],
+    )
+    if (task?.state !== 'finished' && task?.state !== 'cancelled')
       yield* cancelTask({ task: run.id, actor: person, writer: 'person' })
   })
   yield* Effect.raceFirst(

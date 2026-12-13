@@ -230,9 +230,9 @@ it.effect(
   20000,
 )
 
-it.effect.each([false, true])(
-  'a stalled run keeps heartbeating; continue only after cleanup (stuck stop: %s)',
-  (stuck) =>
+it.effect.each(['cancel', 'stuck stop', 'late finish'])(
+  'a stalled run keeps heartbeating; continue only after cleanup (%s)',
+  (cleanup) =>
     Effect.gen(function* () {
       const dir = yield* temporary
       const live = yield* TestClock.withLive(Clock.Clock)
@@ -241,9 +241,12 @@ it.effect.each([false, true])(
         () => BigInt(beats) * 10_000_000_000n,
       )
       const make = RunnerApi.make
+      const late = cleanup === 'late finish'
       vi.spyOn(RunnerApi, 'make').mockImplementationOnce((api) =>
         make({
           ...api,
+          end: (input) =>
+            late ? Effect.delay(api.end(input), 6000) : api.end(input),
           heartbeat: (input) =>
             api.heartbeat(input).pipe(
               Effect.tap(() =>
@@ -255,10 +258,11 @@ it.effect.each([false, true])(
         }),
       )
       const fake = harness.fakeHarnessAdapter
-      vi.spyOn(harness, 'fakeHarnessAdapter').mockImplementationOnce(
-        (options) => fake({ ...options, script: () => [{ type: 'hang' }] }),
-      )
-      if (stuck) {
+      if (!late)
+        vi.spyOn(harness, 'fakeHarnessAdapter').mockImplementationOnce(
+          (options) => fake({ ...options, script: () => [{ type: 'hang' }] }),
+        )
+      if (cleanup === 'stuck stop') {
         const start = runner.startRunner
         vi.spyOn(runner, 'startRunner').mockImplementationOnce((...args) =>
           start(...args).pipe(Effect.as({ stop: Effect.never })),
@@ -273,7 +277,13 @@ it.effect.each([false, true])(
         )
       }
       const cancel = vi.spyOn(moves, 'cancelTask')
-      const result = yield* runSuite({ files, cases })
+      const result = yield* runSuite({
+        files,
+        cases: cases.map((c) => ({
+          ...c,
+          stages: { write: [{ ready: false }] },
+        })),
+      })
       assert.isAtLeast(beats, 3, result.error)
       assert.deepStrictEqual(result.cases[0]?.actual, {
         state: 'open',
@@ -283,13 +293,13 @@ it.effect.each([false, true])(
       assert.includeDeepMembers(result.cases[0]?.problems ?? [], [
         { kind: 'stall', event: 'run.started' },
       ])
-      if (stuck) {
+      if (cleanup === 'stuck stop') {
         assert.isFalse(result.complete)
         assert.match(result.error ?? '', /cleanup/u)
         assert.lengthOf(result.cases, 1)
       } else {
-        assert.isTrue(result.complete)
-        assert.equal(cancel.mock.calls.length, 1)
+        assert.isTrue(result.complete, result.error)
+        assert.equal(cancel.mock.calls.length, late ? 0 : 1)
         assert.deepStrictEqual(result.cases[1], {
           name: 'z',
           expected: finished,
