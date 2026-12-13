@@ -988,13 +988,17 @@ start: [fetch, checkout]`,
           sandboxes[0]?.commands,
           ['prepare', 'install', 'fetch', 'checkout'].map((command, i) => ({
             command: ['/bin/sh', '-c', command],
-            env: i < 2 ? { ...base, INSTALL: 'setup-value' } : base,
+            env:
+              i < 2
+                ? { ...base, INSTALL: 'setup-value' }
+                : { ...base, NIGEL_FILES: `${root}/workspace/.nigel-files-0` },
             cwd: `${root}/workspace`,
             input: [],
           })),
         )
         assert.deepStrictEqual(sessions[0]?.env, {
           ...base,
+          NIGEL_FILES: `${root}/workspace/.nigel-files-0`,
           ACCESS: 'agent-value',
           AUTH: 'auth-value',
         })

@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, rename, rm } from 'node:fs/promises'
+import {
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  rename,
+  rm,
+  statfs,
+} from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { Effect, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
@@ -22,6 +31,7 @@ function fileOperation<A>(path: string, run: () => Promise<A>) {
       if (cause instanceof SandboxFileError) return cause
       const code = (cause as NodeJS.ErrnoException).code
       if (code === 'ENOENT') return fault(path, 'not_found', cause)
+      if (code === 'EEXIST') return fault(path, 'already_exists', cause)
       if (code === 'ELOOP' || code === 'ENOTDIR' || code === 'EISDIR')
         return fault(path, 'not_a_file', cause)
       return new SandboxError({
@@ -138,47 +148,63 @@ export function localFiles(
     if (stat && stat.nlink !== 1) throw fault(path, 'not_a_file')
     return name
   }
-  const writeTaskFile: Sandbox['writeTaskFile'] = (
-    path,
-    source,
-    expectedBytes,
-  ) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        yield* checkTransfer(path, expectedBytes)
-        const temp = `${dirname(paths.workspace)}/${randomUUID()}`
-        const handle = yield* Effect.acquireRelease(
-          active(
+  const writer =
+    (folder: string): Sandbox['writeTaskFile'] =>
+    (relative, source, expectedBytes) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* checkTransfer(relative, expectedBytes)
+          const path = folder + relative
+          const temp = `${dirname(paths.workspace)}/${randomUUID()}`
+          const handle = yield* Effect.acquireRelease(
+            active(
+              fileOperation(path, async () => {
+                await taskDestination(path)
+                return open(temp, 'wx', 0o600)
+              }),
+            ),
+            (file) =>
+              Effect.promise(async () => {
+                try {
+                  await file.close()
+                } finally {
+                  await rm(temp, { force: true })
+                }
+              }),
+          )
+          yield* transfer(path, source, expectedBytes, (part) =>
+            active(fileOperation(path, () => handle.writeFile(part))),
+          )
+          const name = yield* active(
             fileOperation(path, async () => {
-              await taskDestination(path)
-              return open(temp, 'wx', 0o600)
+              await handle.close()
+              return taskDestination(path)
             }),
-          ),
-          (file) =>
-            Effect.promise(async () => {
-              try {
-                await file.close()
-              } finally {
-                await rm(temp, { force: true })
-              }
-            }),
-        )
-        yield* transfer(path, source, expectedBytes, (part) =>
-          active(fileOperation(path, () => handle.writeFile(part))),
-        )
-        const name = yield* active(
-          fileOperation(path, async () => {
-            await handle.close()
-            return taskDestination(path)
-          }),
-        )
-        // Honor interruption during close or revalidation before committing.
-        yield* active(fileOperation(path, () => rename(temp, name)))
-      }),
-    )
+          )
+          // Only the filesystem knows which spellings name the same file.
+          // A handoff must never replace a file already restored under an alias.
+          yield* active(
+            fileOperation(relative, () =>
+              folder ? link(temp, name) : rename(temp, name),
+            ),
+          )
+        }),
+      )
   return {
     readTaskFile,
-    writeTaskFile,
+    writeTaskFile: writer(''),
+    prepareTaskFiles: active(
+      fileOperation(paths.workspace, async () => {
+        await locate(paths.workspace, 'directory')
+        const path = await mkdtemp(`${paths.workspace}/.nigel-files-`)
+        const { bavail, bsize } = await statfs(path)
+        return {
+          path,
+          availableBytes: bavail * bsize,
+          writeTaskFile: writer(`${path}/`),
+        }
+      }),
+    ),
     directory: (path: string) =>
       fileOperation(path, async () => (await locate(path, 'directory')).name),
     exists: (path: string) =>

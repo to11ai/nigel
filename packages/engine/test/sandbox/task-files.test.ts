@@ -35,6 +35,29 @@ for (const [name, provider] of Object.entries({
   local,
 })) {
   const create = Effect.flatMap(provider, (p) => p.create({ id: 'transfer' }))
+  it.effect(`${name} prepares an empty handoff separate from setup files`, () =>
+    Effect.gen(function* () {
+      const box = yield* create
+      yield* box.writeFile(path, Uint8Array.of(1))
+      const folder = yield* box.prepareTaskFiles
+      assert.isTrue(yield* box.exists(folder.path))
+      assert.isAtLeast(folder.availableBytes, recording.length)
+      yield* folder.writeTaskFile(
+        path,
+        Stream.succeed(recording),
+        recording.length,
+      )
+      const collision = yield* Effect.flip(
+        folder.writeTaskFile(path, Stream.empty, 0),
+      )
+      assert.strictEqual(collision.reason, 'already_exists')
+      assert.deepStrictEqual(
+        yield* box.readFile(`${folder.path}/${path}`, recording.length),
+        recording,
+      )
+      assert.deepStrictEqual(yield* box.readFile(path, 1), Uint8Array.of(1))
+    }),
+  )
   it.effect(`${name} checks sandbox lifetime on the EOF pull`, () =>
     Effect.gen(function* () {
       const scope = yield* Scope.fork(yield* Effect.scope)

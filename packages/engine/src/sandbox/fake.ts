@@ -82,6 +82,7 @@ function fileError(reason: SandboxFileError['reason'], path: string) {
   const detail = {
     outside: 'Path outside the sandbox',
     not_found: 'File not found',
+    already_exists: 'Handoff destination already exists',
     short_read: 'File ended early',
     not_a_file: 'Not a regular file or a parent is not a folder',
     too_large: 'File exceeds the byte limit',
@@ -256,38 +257,39 @@ function fakeFiles(
         )
       }),
     )
-  const writeTaskFile: Sandbox['writeTaskFile'] = (
-    path,
-    source,
-    expectedBytes,
-  ) =>
-    Effect.gen(function* () {
-      yield* checkTransfer(path, expectedBytes)
-      yield* regular(path)
-      const chunks: Uint8Array[] = []
-      let current = new Uint8Array(0)
-      yield* transfer(path, source, expectedBytes, (part, offset) =>
-        Effect.gen(function* () {
-          yield* active
-          const size = defaults.fileChunkBytes
-          let start = 0
-          while (start < part.length) {
-            const index = (offset + start) % size
-            if (!index) {
-              current = new Uint8Array(
-                Math.min(size, expectedBytes - offset - start),
-              )
-              chunks.push(current)
+  const writer =
+    (folder: string): Sandbox['writeTaskFile'] =>
+    (relative, source, expectedBytes) =>
+      Effect.gen(function* () {
+        yield* checkTransfer(relative, expectedBytes)
+        const path = folder + relative
+        yield* regular(path)
+        const chunks: Uint8Array[] = []
+        let current = new Uint8Array(0)
+        yield* transfer(path, source, expectedBytes, (part, offset) =>
+          Effect.gen(function* () {
+            yield* active
+            const size = defaults.fileChunkBytes
+            let start = 0
+            while (start < part.length) {
+              const index = (offset + start) % size
+              if (!index) {
+                current = new Uint8Array(
+                  Math.min(size, expectedBytes - offset - start),
+                )
+                chunks.push(current)
+              }
+              const end = Math.min(start + size - index, part.length)
+              current.set(part.subarray(start, end), index)
+              start = end
             }
-            const end = Math.min(start + size - index, part.length)
-            current.set(part.subarray(start, end), index)
-            start = end
-          }
-        }),
-      )
-      const name = yield* destination(path)
-      files.set(name, { size: expectedBytes, chunks })
-    })
+          }),
+        )
+        const name = yield* destination(path)
+        if (folder && files.has(name))
+          return yield* fileError('already_exists', relative)
+        files.set(name, { size: expectedBytes, chunks })
+      })
   const writeResult = Effect.fnUntraced(function* (
     path: string,
     answer: CommandAnswer,
@@ -325,7 +327,20 @@ function fakeFiles(
       readFile,
       writeFile,
       readTaskFile,
-      writeTaskFile,
+      writeTaskFile: writer(''),
+      prepareTaskFiles: Effect.gen(function* () {
+        yield* active
+        let index = 0
+        let path: string
+        do path = `${paths.workspace}/.nigel-files-${index++}`
+        while (yield* exists(path))
+        folders.add(path)
+        return {
+          path,
+          availableBytes: Infinity,
+          writeTaskFile: writer(`${path}/`),
+        }
+      }),
     },
     directory,
     writeResult,
