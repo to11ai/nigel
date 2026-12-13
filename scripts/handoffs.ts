@@ -104,24 +104,53 @@ function continuationLine(raw: string, itemIndent: number) {
   return relative <= 3 ? raw.slice(indent) : raw
 }
 
+function listPrefix(
+  raw: string,
+  paragraph: boolean,
+  list: RegExpExecArray | null,
+) {
+  if (thematicBreak.test(raw)) return null
+  const item = orderedItem.exec(raw)
+  if (!item) return bulletItem.exec(raw)
+  if (!paragraph || item[1] === '1') return item
+  return list && list[2] === item[2] && raw.search(/\S/) < list[0].length
+    ? item
+    : null
+}
+
 // Each closing fence saves the state of the lines after it for every width
 // it can close. Reading backwards lets all comment starts share one scan.
 function completeComments(lines: string[]) {
   const complete = new Set<number>()
   let itemIndent = 0
   let itemStart = -1
+  let paragraph = false
+  let list: RegExpExecArray | null = null
+  let open = ''
   const markers = lines.map((raw, index) => {
     let line = continuationLine(raw, itemIndent)
-    if (line === undefined) itemIndent = 0
-    if (!itemIndent && !thematicBreak.test(raw)) {
-      const prefix = bulletItem.exec(raw) ?? orderedItem.exec(raw)
-      if (prefix) {
-        itemStart = index
-        itemIndent = columns(prefix[0])
-        line = raw.slice(prefix[0].length)
-      }
+    if (line === undefined) {
+      itemIndent = 0
+      open = ''
+      line = raw
     }
-    const marker = fenceStart.exec(line ?? raw)?.[1]
+    const prefix = open ? null : listPrefix(raw, paragraph, list)
+    if (prefix) {
+      list = prefix
+      itemStart = index
+      itemIndent = columns(prefix[0])
+      line = raw.slice(prefix[0].length)
+    }
+    const marker = fenceStart.exec(line)?.[1]
+    if (!open) open = marker ?? ''
+    else if (closesFence(line, open)) open = ''
+    paragraph =
+      !open &&
+      !marker &&
+      !!raw.trim() &&
+      !headingStart.test(raw) &&
+      !thematicBreak.test(raw)
+    if (!paragraph) list = null
     return marker && { marker, item: itemIndent ? itemStart : -1 }
   })
   type Suffix = { paired: boolean; closer: boolean }
@@ -206,7 +235,6 @@ function sections(body: string | null) {
   const comments = completeComments(lines)
   for (const [i, raw] of lines.entries()) {
     if (!quote.test(raw)) quotedBlock = ''
-    const indent = raw.search(/\S/)
     let fenceLine = continuationLine(raw, itemIndent)
     if (fenceLine === undefined) {
       itemIndent = 0
@@ -219,20 +247,14 @@ function sections(body: string | null) {
       continue
     }
     // Only a comment outside a matched span can survive a paragraph break.
-    const item = orderedItem.exec(raw)
     const separator = !raw.trim() || thematicBreak.test(raw)
-    const bullet = separator ? null : bulletItem.exec(raw)
-    const listItem =
-      bullet ||
-      item?.[1] === '1' ||
-      (item && list && list[2] === item[2] && indent < list[0].length)
-    const prefix = bullet ?? item
-    if (prefix && !blockComment && (listItem || !paragraph.length)) {
+    const prefix = listPrefix(raw, !!paragraph.length, list)
+    if (prefix && !blockComment) {
       itemIndent = columns(prefix[0])
       fenceLine = raw.slice(prefix[0].length)
     }
     const marker = fenceStart.exec(fenceLine)?.[1]
-    if (marker || headingStart.test(raw) || listItem || separator) flush()
+    if (marker || headingStart.test(raw) || prefix || separator) flush()
     if (quote.test(raw) && paragraph.length) flush()
     if (comments.has(i)) flush()
     if (blockComment || (!paragraph.length && commentStart.test(raw))) {
@@ -270,7 +292,7 @@ function sections(body: string | null) {
     } else if (!separator && !quoted) {
       if (!paragraph.length && indented.test(raw)) example(raw)
       else {
-        if (!paragraph.length) list = item
+        if (!paragraph.length) list = prefix
         paragraph.push(raw)
       }
     }

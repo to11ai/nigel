@@ -671,6 +671,29 @@ test('a sole comment terminator in a list example stays literal', () => {
   }
 })
 
+test('an ordinary fence owns bullet text inside it', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const input = sample()
+  input.pr.body = input.pr.body.replace(
+    refs,
+    `Show \`a literal\n<!--\nend\` here.\n${refs}\n~~~\n- example\n  -->\n  ~~~`,
+  )
+  check(input, 0)
+})
+
+test('a noninitial number cannot interrupt prose to hide a comment end', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const input = sample()
+  input.pr.body = input.pr.body.replace(
+    refs,
+    `Show \`a literal\n<!--\nend\` here.\n${refs}\n2. ~~~\n    -->\n    ~~~`,
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+})
+
 test('a backtick inside a block comment cannot expose its references', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'
