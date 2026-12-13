@@ -338,6 +338,22 @@ exec /bin/cat "$PATH/response"
   }
   const clean = page()
   assert.equal(live(clean).status, 'eligible')
+  const unstable = { mergeStateStatus: 'UNSTABLE' }
+  for (const state of ['FAILURE', 'PENDING']) {
+    const checks = connection(check, {
+      context: 'preview',
+      isRequired: false,
+      state,
+    })
+    assert.equal(live(page({}, checks)).status, 'eligible')
+    const report = live(page(unstable, checks))
+    assert.equal(report.status, 'unknown')
+    assert.match(report.reasons[0].reason, /UNSTABLE/)
+    assert.equal(
+      live(page({ ...unstable, isDraft: true }, checks)).status,
+      'blocked',
+    )
+  }
   const greenNonHead = {
     ...clean.data.repository.pullRequest.headRef.target,
     oid: revision.base,

@@ -254,6 +254,8 @@ function observe(page: Page, number: number) {
     ['BEHIND', 'BLOCKED', 'DIRTY', 'DRAFT'].includes(pr.mergeStateStatus)
   )
     block(`GitHub merge state: ${pr.mergeStateStatus}`)
+  else if (pr.mergeStateStatus === 'UNSTABLE')
+    unknown('GitHub reports UNSTABLE without identifying the cause')
   else if (pr.mergeStateStatus !== 'CLEAN')
     unknown('GitHub has not established a clean merge')
   if (pr.reviewDecision === 'REVIEW_REQUIRED')
