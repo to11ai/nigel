@@ -48,6 +48,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const first = yield* checkAction
+        const closed = yield* Deferred.make<void>()
         let started = 0
         const { stop, sandboxes } = yield* runWithFakes([], {
           answer: (command) =>
@@ -62,10 +63,16 @@ it.effect(
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                spawn: (args, options) =>
-                  Effect.tap(sandbox.spawn(args, options), () =>
-                    started === 2 ? Effect.never : Effect.void,
-                  ),
+                spawn: Effect.fnUntraced(function* (args, options) {
+                  const process = yield* sandbox.spawn(args, options)
+                  if (started === 2) {
+                    yield* Effect.addFinalizer(() =>
+                      Deferred.succeed(closed, undefined),
+                    )
+                    yield* Deferred.await(closed)
+                  }
+                  return process
+                }, Effect.uninterruptible),
               })),
           }),
         })
@@ -81,8 +88,11 @@ it.effect(
         assert.isUndefined(stopping.pollUnsafe())
         assert.isFalse(sandboxes[1]?.ended)
         yield* TestClock.adjust(1)
-        yield* untilTask(second.id, () => !!sandboxes[1]?.ended)
+        const released = yield* Deferred.isDone(closed)
+        yield* Deferred.succeed(closed, undefined)
+        assert.isTrue(released)
         yield* Fiber.join(stopping)
+        assert.isTrue(sandboxes[1]?.ended)
         const done = yield* foldTask(db, first.id)
         assert.strictEqual(done.state, 'finished')
         assert.deepInclude(done.runs[first.run], {
