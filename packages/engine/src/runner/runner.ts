@@ -366,14 +366,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const variables = Object.fromEntries(
       claim.variables.map(({ name, value }) => [name, value]),
     )
-    let filesFolder: string | undefined
+    let fileVariables: Record<string, string> = {}
     const env = (names: ReadonlySet<string>) => ({
       PATH,
       LANG,
       TERM,
       ...variables,
       ...Object.fromEntries([...values].filter(([name]) => names.has(name))),
-      ...(filesFolder && { NIGEL_FILES: filesFolder }),
+      ...fileVariables,
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
@@ -430,7 +430,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             stop,
             Effect.result(
               Effect.timeout(
-                restoreFiles(sandbox, held.task, claim.files),
+                restoreFiles(sandbox, held.task, claim),
                 claim.timeLimitMs,
               ),
             ),
@@ -461,7 +461,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               claim.kind === 'action' ? 'timeout' : 'budget_time',
             )
           }
-          filesFolder = restored.success
+          fileVariables = restored.success
         }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),

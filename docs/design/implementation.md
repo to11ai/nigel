@@ -277,7 +277,7 @@ interface Event {
 type DecisionReason =
   | 'not_passed'             // a stage outside a loop did not pass, or a loop used up its rounds
   | 'stopped'                // `stops` was true
-  | 'file_fault'             // the stage could not keep a declared file
+  | 'file_fault'             // a required input is missing or the stage could not keep a declared file
   | 'max_visits' | 'expression_error' | 'gate_expired' | 'budget_time' | 'needed_task_cancelled'   // expression_error: also a value of `with` that a claim cannot work out
   | 'engine_fault'           // a background action failed every time
   | 'removed_content'        // the prompt of a run would hold a title, a body or a result that a removal emptied and no move has decided
@@ -311,7 +311,7 @@ The engine can record the tree of sub-agents before a real adapter may launch on
 
 **Declared files at the end of an attempt.** With `state: succeeded`, the runner sends `outcome.files`, a list in any order. Each item names `path` and gives either `digest` and `size` as for `artifact.added`, or `fault`: `missing`, `not_regular`, `too_large` or `secret`. The runner API refuses a repeated path, a report with both forms, a malformed digest or size, or a zero character in a path or digest with `RunnerInputError` at `outcome`. The engine takes only declared paths. An absent list reports no files. The reports go straight to the walk, never into the result or `run.ended`. **Why.** A second copy of a digest would survive removal of its artifact.
 
-With `file_fault`, `task.needs_decision` names the stage and holds `files` as content. Each item gives a `fault` and all its `paths` in declaration order. The fault is one of the runner's four, `unreported` for a path without a report, `paths` for a new path above the task limit or `task_size` for bytes above it. The engine checks the size of one file itself too. It counts the largest size reported for each digest once, including files that another file replaced. **Why a member of the decision.** One event tells a person where the task stopped and which files to fix. Grouping the paths keeps the event within its limit even when the runner reports no files.
+With `file_fault`, `task.needs_decision` names the stage and holds `files` as content. At claim, `missing` gives the unmatched [input selector](definitions.md#definition-files) in `paths`. At the end of a run each item gives a `fault` and all its `paths` in declaration order. The fault is one of the runner's four, `unreported` for a path without a report, `paths` for a new path above the task limit or `task_size` for bytes above it. The engine checks the size of one file itself too. It counts the largest size reported for each digest once, including files that another file replaced. **Why a member of the decision.** One event tells a person where the task stopped and which files to fix. Grouping the paths keeps the event within its limit even when the runner reports no files.
 
 The reason of a failed run comes from the closed list after `run_failed:`, which the code holds in one place ([`src/runs/reasons.ts`](../../packages/engine/src/runs/reasons.ts)). The runner API refuses another reason, and nothing is written. The payload schema of `run.ended` holds a pattern for a reason and no list, so a later release adds a reason without a new version of the event. **Why.** The reason never comes from text that a model wrote, and a decision of a person reads it. A run that succeeded has no reason, except a result by hand, which has the reason `by_hand` (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
@@ -395,6 +395,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | One file of a task | 100 MB |
 | The files of one task together | 1 GB |
 | The paths of one task | 200 |
+| File input selectors per stage, including optional selectors | 200 |
 | Usual chunk of a task file from 0.1-alpha | 256 KiB |
 | File section of a prompt from 0.1-alpha | At most 50 entries and 16 KiB including marks |
 | File catalogue entries on one page of `get_task` from 0.1-alpha | At most 100, fewer when the encoded size requires it |

@@ -6,6 +6,7 @@ import { Effect, Result } from 'effect'
 import { requestedCapabilities } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { pathFault } from '../definition/file-path.ts'
+import { compilePattern } from '../definition/pattern.ts'
 import type { Project } from '../definition/project.ts'
 import {
   agentGiven,
@@ -56,6 +57,45 @@ export interface BuiltSpec {
   readonly threadLines: ReadonlyArray<number>
 }
 
+// Quote literal text before translating the two wildcards. A non-final **
+// owns its slash so it can match no directories, even at the root.
+function matchesPath(selector: string) {
+  if (!selector.includes('*')) return (path: string) => path === selector
+  const parts = selector.split('/')
+  const source = parts
+    .map((part, index) => {
+      const last = index === parts.length - 1
+      if (part === '**') return last ? '(?:[^/]+/)*[^/]+' : '(?:[^/]+/)*'
+      const component = part
+        .replace(/[.+^$(){}|[\]\\?]/gu, '\\$&')
+        .replaceAll('*', '[^/]*')
+      return last ? component : `${component}/`
+    })
+    .join('')
+  return Result.getOrThrow(compilePattern(`^${source}$`)).test
+}
+
+const selectInputs = Effect.fnUntraced(function* (
+  stage: string,
+  selectors: AgentStage['files'],
+  paths: ReadonlyArray<string>,
+) {
+  if (selectors === undefined) return new Set(paths)
+  const selected = new Set<string>()
+  for (const item of selectors) {
+    const selector = typeof item === 'string' ? item : item.path
+    const matches = paths.filter(matchesPath(selector))
+    if (matches.length === 0 && (typeof item === 'string' || !item.optional))
+      return yield* new SpecRefusedError({
+        reason: 'file_fault',
+        stage,
+        missing: selector,
+      })
+    for (const path of matches) selected.add(path)
+  }
+  return selected
+})
+
 /**
  * Builds the spec of an attempt of a run under the lock of its task, from the
  * definition snapshot of the task and the rows of the database alone. It
@@ -98,8 +138,8 @@ export const buildSpec = Effect.fnUntraced(function* (
   const state = yield* readState(tx, task.id)
   const texts = yield* textTrust(tx, task.id)
   const entries = yield* filesOf(tx, task.id)
-  const files = entries.flatMap(({ file, event }) =>
-    file === undefined ? [] : [{ file, event }],
+  const files = entries.flatMap(({ file, event, stage, trust }) =>
+    file === undefined ? [] : [{ file, event, stage, trust }],
   )
   // Why check at claim: an event already in the thread may have bypassed
   // the tool that checks paths. Neither the prompt nor the runner can use it.
@@ -111,11 +151,18 @@ export const buildSpec = Effect.fnUntraced(function* (
       )
     }
   }
+  const inputs = selectInputs(
+    run.stage,
+    stage.files,
+    files.map(({ file }) => file.path),
+  )
+  let selected: ReadonlySet<string>
   let keys: RunStageKeys
   let events: ReadonlyArray<string>
   let threadLines: ReadonlyArray<number> = []
   let environmentName: string
   if (stage.kind === 'run') {
+    selected = yield* inputs
     events = files.map(({ event }) => event.cursor)
     keys = {
       ...stage,
@@ -140,6 +187,7 @@ export const buildSpec = Effect.fnUntraced(function* (
       requestedCapabilities(agent.capabilities)?.delegation ?? 'auto'
     const delegation = policy !== 'off' && subAgents.has(agent.harness.type)
     if (policy === 'required' && !delegation) return undefined
+    selected = yield* inputs
     const skills: Array<Skill> = []
     for (const name of skillNames(agent.skills, stage.skills)) {
       const files = definition.skills[name]
@@ -169,6 +217,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         },
         run.id,
         entries,
+        selected,
         limits,
       ),
       limits,
@@ -230,7 +279,19 @@ export const buildSpec = Effect.fnUntraced(function* (
       key: row.key,
     },
     given,
-    files.map(({ file }) => file),
+    {
+      files: files.flatMap(({ file }) =>
+        selected.has(file.path) ? [file] : [],
+      ),
+      catalogue: files.map(({ file, stage, trust, event }) => ({
+        path: file.path,
+        size: file.size,
+        stage,
+        trust,
+        cursor: event.cursor,
+        available: selected.has(file.path),
+      })),
+    },
   )
   return { spec, events, threadLines } satisfies BuiltSpec
 })
@@ -267,12 +328,15 @@ export const recordSpec = Effect.fnUntraced(function* (
   const record = recordOf(spec, {
     reference,
     events,
-    ...(spec.files.length === 0
+    ...(spec.catalogue.length === 0
       ? {}
       : {
-          files: yield* context.store(JSON.stringify(spec.files), {
-            salted: true,
-          }),
+          files: yield* context.store(
+            JSON.stringify({ catalogue: spec.catalogue, files: spec.files }),
+            {
+              salted: true,
+            },
+          ),
         }),
   })
   const held: Array<[string, string | ContentReference]> = []

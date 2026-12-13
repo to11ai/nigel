@@ -33,7 +33,7 @@
               "paths",
               "task_size"
             ],
-            "description": "What the runner found, a missing report, or the task limit exceeded."
+            "description": "A missing input at claim, or the fault of a declared output at the end of the run."
           },
           "paths": {
             "type": "array",
@@ -41,7 +41,7 @@
               "type": "string"
             },
             "minItems": 1,
-            "description": "The paths with this fault, in declaration order."
+            "description": "The first unmatched required selector at claim, or the output paths with this fault in declaration order."
           }
         },
         "required": [
@@ -51,7 +51,7 @@
         "additionalProperties": false
       },
       "minItems": 1,
-      "description": "The declared files the stage could not keep, grouped by fault, with file_fault."
+      "description": "With file_fault, the missing input selector or the declared outputs the stage could not keep, grouped by fault."
     },
     "subject": {
       "type": "object",

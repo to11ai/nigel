@@ -226,7 +226,9 @@ export function localFiles(
           0o600,
         )
         try {
-          if (!(await handle.stat()).isFile()) throw fault(path, 'not_a_file')
+          const stat = await handle.stat()
+          if (!stat.isFile() || stat.nlink !== 1)
+            throw fault(path, 'not_a_file')
           await handle.truncate()
           await handle.writeFile(data)
         } finally {
