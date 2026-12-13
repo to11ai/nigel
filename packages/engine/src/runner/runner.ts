@@ -1,4 +1,5 @@
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
@@ -35,6 +36,7 @@ import { RunnerApi } from './api.ts'
 import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
+import { restoreFiles } from './restore.ts'
 import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
@@ -163,6 +165,7 @@ interface Held {
     missing: ReturnType<RunnerApi['Service']['append']>
   }
   ready?: number
+  restoredMs: number
   stopped?: number
   idle?: number
   busy?: 'claim' | 'send' | 'closing'
@@ -177,11 +180,16 @@ interface Held {
   confirming?: Deferred.Deferred<void>
 }
 
-const beat = ({ run, attempt, ready, idle, stopped }: Held, now: number) => ({
+const beat = (
+  { run, attempt, ready, idle, stopped, restoredMs }: Held,
+  now: number,
+) => ({
   run,
   attempt,
   activeMs:
-    ready === undefined ? 0 : Math.max(0, (idle ?? stopped ?? now) - ready),
+    ready === undefined
+      ? restoredMs
+      : Math.max(0, (idle ?? stopped ?? now) - ready),
 })
 
 // Anchor the ends and find the intervening literals in order. Nothing
@@ -262,7 +270,7 @@ export function attemptEvents(
 
 const attemptWork = Effect.fn('runner.attemptWork')(function* (
   held: Held,
-  claim: Claimed['spec'],
+  { task, spec: claim }: Claimed,
   { PATH, LANG, TERM }: BaseEnvironment,
   events: ReturnType<typeof attemptEvents>,
 ) {
@@ -347,12 +355,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const variables = Object.fromEntries(
       claim.variables.map(({ name, value }) => [name, value]),
     )
+    let filesFolder: string | undefined
     const env = (names: ReadonlySet<string>) => ({
       PATH,
       LANG,
       TERM,
       ...variables,
       ...Object.fromEntries([...values].filter(([name]) => names.has(name))),
+      ...(filesFolder && { NIGEL_FILES: filesFolder }),
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
@@ -392,6 +402,40 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let actionEnd: ReportedOutcome | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
+        if (phase === 'start') {
+          held.ready = yield* Clock.currentTimeMillis
+          const restored = yield* Effect.raceFirst(
+            stop,
+            Effect.result(
+              Effect.timeout(
+                restoreFiles(sandbox, task, claim.files),
+                claim.timeLimitMs,
+              ),
+            ),
+          )
+          // Count the handoff, but pause the active clock for start commands.
+          held.restoredMs = beat(held, yield* Clock.currentTimeMillis).activeMs
+          delete held.ready
+          if (!restored) return { state: 'giveBack' } as const
+          if (
+            Result.isFailure(restored) ||
+            held.restoredMs >= claim.timeLimitMs
+          ) {
+            yield* finishOutput
+            if (
+              Result.isFailure(restored) &&
+              !Cause.isTimeoutError(restored.failure)
+            )
+              return yield* fault(
+                `Could not restore task files: ${restored.failure.message}`,
+              )
+            return yield* fault(
+              'Task file restoration reached the time limit.',
+              claim.kind === 'action' ? 'timeout' : 'budget_time',
+            )
+          }
+          filesFolder = restored.success
+        }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),
         )
@@ -412,7 +456,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return failed('setup_failed')
         }
       }
-      held.ready = yield* Clock.currentTimeMillis
+      held.ready = (yield* Clock.currentTimeMillis) - held.restoredMs
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
       const created = yield* Effect.raceFirst(
@@ -438,7 +482,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         { ...env(runSecrets), NIGEL_RESULT_FILE: path },
         'action',
         target.command,
-        target.timeLimitMs,
+        target.timeLimitMs - held.restoredMs,
         held.stop,
         masker,
         writeOutput,
@@ -1476,11 +1520,12 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
       return
     }
-    const { run, attempt, spec } = claimed
+    const { run, attempt } = claimed
     const events = attemptEvents(api, run, attempt)
     const one: Held = {
       run,
       attempt,
+      restoredMs: 0,
       stop: stopping,
       done: yield* Deferred.make<void>(),
       ended: yield* Deferred.make<void>(),
@@ -1507,7 +1552,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
           )
         : Effect.void
       let outcome = yield* Effect.raceFirst(
-        Effect.andThen(start, attemptWork(one, spec, environment, events)),
+        Effect.andThen(start, attemptWork(one, claimed, environment, events)),
         Deferred.await(one.ended),
       ).pipe(Effect.catchTag('AttemptRefusedError', () => Effect.void))
       one.stopped = yield* Clock.currentTimeMillis

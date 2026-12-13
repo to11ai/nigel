@@ -74,6 +74,15 @@ export interface Sandbox {
     path: string,
     maxBytes: number,
   ): Stream.Stream<Uint8Array, SandboxFileError | SandboxError>
+  /** A fresh workspace folder and a writer relative to it. */
+  readonly prepareTaskFiles: Effect.Effect<
+    {
+      readonly path: string
+      readonly availableBytes: number
+      readonly writeTaskFile: Sandbox['writeTaskFile']
+    },
+    SandboxFileError | SandboxError
+  >
   writeTaskFile<E, R>(
     path: string,
     source: Stream.Stream<Uint8Array, E, R>,

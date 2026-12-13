@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { join } from 'node:path'
-import { Cause, Effect, Schema, type Scope, Stream } from 'effect'
+import { Cause, Context, Effect, Schema, type Scope, Stream } from 'effect'
 import { isId } from '../store/ids.ts'
 
 export class BlobError extends Schema.TaggedError<BlobError>()('BlobError', {
@@ -28,6 +28,10 @@ export interface BlobStore {
     digest: string,
   ) => Effect.Effect<void, BlobError>
 }
+
+export class Blobs extends Context.Service<Blobs, BlobStore>()(
+  '@nigel/engine/runner/Blobs',
+) {}
 
 const io = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({
