@@ -4,6 +4,7 @@ import type {
   DatabaseError,
   NoAnswerError,
 } from '../store/database.ts'
+import { detachedRisk, type Recovery } from '../store/event-types.ts'
 import { AttemptRefusedError } from './errors.ts'
 import { outstandingExecutions } from './executions.ts'
 
@@ -22,6 +23,7 @@ export type Dispatch = <A, E, R>(
 export class Admission extends Context.Service<
   Admission,
   {
+    readonly recovery: typeof Recovery.Type
     /** Close before commit. The returned function retires this writer only. */
     hold(): () => void
     /** Take a generation before reading candidates and check it at claim. */
@@ -35,13 +37,32 @@ export class Admission extends Context.Service<
     readonly starting: Effect.Effect<readonly Launch[]>
   }
 >()('@nigel/engine/runs/Admission') {
-  static readonly layer = Layer.sync(Admission, () => {
+  static readonly layer = Layer.sync(Admission, () =>
+    Admission.makeController({ policy: 'verified' }),
+  )
+  static readonly trustedLocal = Layer.effect(
+    Admission,
+    Effect.gen(function* () {
+      yield* Effect.logWarning(
+        `Trusted-local best effort: ${detachedRisk} Uncertain termination requires a person.`,
+      )
+      return Admission.makeController({
+        policy: 'trusted_local',
+        risk: detachedRisk,
+      })
+    }),
+  )
+
+  private static makeController(
+    recovery: typeof Recovery.Type,
+  ): Admission['Service'] {
     const current = new Map<string, number>()
     const starting = new Set<Launch>()
     let writers = 0
     let generation = 0
     let open = false
     return Admission.of({
+      recovery,
       hold() {
         generation++
         open = false
@@ -91,5 +112,5 @@ export class Admission extends Context.Service<
           (launch) => Effect.sync(() => starting.delete(launch)),
         ),
     })
-  })
+  }
 }

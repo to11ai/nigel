@@ -128,7 +128,8 @@ export const claimRun = runnerInput(
         }
       }
       const subAgents = new Set(claim.subAgents)
-      const admit = yield* (yield* Admission).select
+      const admission = yield* Admission
+      const admit = yield* admission.select
       if (!admit) return undefined
       const candidates = yield* (yield* Database).query(
         `select id, task from runs
@@ -224,6 +225,7 @@ export const claimRun = runnerInput(
               type: 'run.started',
               payload: {
                 runner: claim.runner,
+                recovery: admission.recovery,
                 ...(built.spec.catalogue.length === 0
                   ? {}
                   : {

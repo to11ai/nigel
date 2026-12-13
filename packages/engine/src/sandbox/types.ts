@@ -34,6 +34,7 @@ export class SandboxFileError extends Schema.TaggedError<SandboxFileError>()(
 
 export interface SandboxProvider {
   readonly name: string
+  readonly recoveryCoverage: 'complete' | 'group_only'
   readonly capabilities: {
     readonly suspend: boolean
     readonly snapshot: boolean

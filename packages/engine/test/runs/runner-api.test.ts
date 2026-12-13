@@ -157,7 +157,7 @@ describe('a claim', () => {
           const [started, spec, ...more] = yield* writtenFrom(id, from)
           assert.deepStrictEqual(started, {
             type: 'run.started',
-            payload: { runner: 'runner-1' },
+            payload: { runner: 'runner-1', recovery: { policy: 'verified' } },
             actor: { kind: 'runner', id: 'runner-1' },
             trust: 'external',
             attempt: 1,
