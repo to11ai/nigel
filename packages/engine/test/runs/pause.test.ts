@@ -3,7 +3,7 @@ import { Context, DateTime, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { RunSpec } from '../../src/definition/run-spec.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
@@ -270,6 +270,11 @@ describe('the end of an attempt that waits', () => {
             deadline: null,
             lost_attempts: 0,
             active_ms: '4000',
+          })
+          const history = yield* inspectUsage({ task })
+          assert.deepInclude(history.attempts[0], {
+            outcome: 'paused',
+            activeMs: 4000,
           })
           assert.strictEqual((yield* taskRowOf(task))?.state, 'waiting')
         }),
@@ -769,6 +774,9 @@ describe('a run that kept a valid result while it waited', () => {
             const written = yield* writtenFrom(task, from)
             assert.deepInclude(written[0], { type: 'run.lease_expired' })
             assert.deepInclude(written[0]?.payload, { outcome: 'succeeded' })
+            const history = yield* inspectUsage({ task })
+            assert.lengthOf(history.attempts, 1)
+            assert.strictEqual(history.attempts[0]?.outcome, 'succeeded')
             assert.deepInclude(
               written.find((event) => event.type === 'question.skipped'),
               { payload: { number: 1, reason: 'result' } },

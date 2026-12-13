@@ -363,7 +363,10 @@ export function foldEvents(
       }
       case 'run.paused':
       case 'run.lease_expired': {
-        outcome = event.type === 'run.paused' ? 'paused' : 'lost'
+        const paused =
+          event.type === 'run.paused' || payload.outcome === 'paused'
+        const succeeded = payload.outcome === 'succeeded'
+        outcome = paused ? 'paused' : succeeded ? 'succeeded' : 'lost'
         const run = event.run === undefined ? undefined : runs.get(event.run)
         const spent = Number(payload.active_ms ?? 0)
         activeMs += spent
@@ -371,7 +374,7 @@ export function foldEvents(
         // A pause ends the attempt and not the run, and sets back the lost
         // attempts, the give-backs and the time for a next try. The run is
         // paused while a question of it is open, and queued otherwise.
-        if (event.type === 'run.paused' || payload.outcome === 'paused') {
+        if (paused) {
           const asks = Object.values(questions).some(
             (question) =>
               question.run === event.run && question.state === 'open',
@@ -393,8 +396,7 @@ export function foldEvents(
           ...run,
           state: payload.outcome === 'queued' ? 'queued' : run.state,
           holder: null,
-          lostAttempts:
-            run.lostAttempts + (payload.outcome === 'succeeded' ? 0 : 1),
+          lostAttempts: run.lostAttempts + (succeeded ? 0 : 1),
           activeMs: run.activeMs + spent,
           usage: Object.hasOwn(payload, 'usage') ? payload.usage : run.usage,
         })
