@@ -84,10 +84,12 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 
 ## Commits and pull requests
 
+- Before selecting implementation work, run [pnpm ready](docs/agents/issue-tracker.md#ticket-readiness). Refresh claims, blockers, base and decisions in the issue and discussion before starting. Get approval for the work or batch separately. Reports are advisory. An unknown result never grants permission.
 - Commit message: `<type>(<scope>): <summary in imperative mood, max 60 chars>`, a blank line, then why the change was needed. `type` is one of feat, fix, docs, refactor, test, chore. `scope` is the top-level folder or package.
 - A pull request names the issue it closes. A ticket of a spec also names the spec with `Part of #<spec>`.
 - Tickets that build on each other are stacked pull requests: each is based on the branch of the ticket before it and names that pull request. When the one below merges, the next is based on `main`. Each merges in the order of the stack.
 - An agent commits and pushes each finished fix to the branch of an open pull request, and does not ask again for each push.
+- Before landing, run `pnpm eligibility <pr> --json` from a trusted checkout. Follow [Merge eligibility](docs/agents/issue-tracker.md#merge-eligibility) to verify the exact integration, prerequisites, discussions and confirmations independently. Refresh on any change to the PR, head or base. Resolve gaps in the evidence and check authority separately under the rules below.
 - A pull request is merged, by a person or by an agent, when `pnpm check` passes on its last commit and every review comment is settled: its finding is fixed, or the answer says why it is not. An objection of a person stands until that person lifts it, and no answer of an agent settles it.
 - An agent may merge only while nigel is built as it is today: by agents that work under the login of a maintainer. When nigel builds nigel, its agents use an account of their own that has no right to merge, as the Fence check of the [roadmap](docs/roadmap.md#01-nigel-builds-nigel) says, and a person merges.
 - An agent does not force-push.

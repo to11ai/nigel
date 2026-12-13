@@ -9,10 +9,12 @@ metadata:
     url: "https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md"
 ---
 
-Use this template for writing the PR body:
+Use this template for writing the PR body. Omit `Part of` for a standalone ticket.
 
 ```markdown
 ## Summary
+
+Closes #<ticket>. Part of #<spec>.
 
 <diagram, diff-sketch, or tree>
 
@@ -35,6 +37,8 @@ Use this template for writing the PR body:
 
 <optional: potential ramifications of merge>
 ```
+
+After opening or updating a spec PR, run `pnpm handoffs < handoff.json` with the [independent decisions, approved split and fresh GitHub snapshot](../../../docs/skill-handoffs.md#keep-expectations-independent-of-observations). Investigate mismatches against the original records. If inputs are missing, report the check as incomplete and seek the originals. Never fill expectations from observed outputs. For a ticket without a spec, mark the spec check inapplicable and check the closing link directly. In every case a person must judge the evidence against the diff.
 
 ## Sections
 
