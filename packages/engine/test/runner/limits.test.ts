@@ -337,44 +337,96 @@ it.effect(
     ),
 )
 
-it.effect.each(['reminder', 'comment'])(
-  'a late %s refusal cannot replace a budget stop',
-  (kind) =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const { id, end } = yield* plan()
-        const { sessions } = yield* runWithFakes(
-          [
-            {
-              type: 'idle',
-              background: kind === 'comment' ? ['build'] : [],
-              after: 2500,
+for (const delay of ['notice', 'cleanup'])
+  it.effect.each(['reminder', 'comment'])(
+    `a late %s refusal cannot replace a budget stop: delayed ${delay}`,
+    (kind) =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, end } = yield* plan()
+          const api = yield* inProcess
+          const prompted = yield* Deferred.make<void>()
+          const sending = yield* Deferred.make<void>()
+          const closing = yield* Deferred.make<void>()
+          const delayed = yield* Deferred.make<void>()
+          const reported = yield* Deferred.make<number>()
+          let refused = false
+          const hold = Effect.andThen(
+            Deferred.succeed(delayed, undefined),
+            Effect.sleep(1000),
+          )
+          const { sessions } = yield* runWithFakes(
+            () => {
+              Deferred.doneUnsafe(prompted, Effect.void)
+              return [
+                {
+                  type: 'idle',
+                  background: kind === 'comment' ? ['build'] : [],
+                  after: 2500,
+                },
+                { type: 'say', text: 'Working again.' },
+                { type: 'stuck' },
+              ]
             },
-            { type: 'say', text: 'Working again.' },
-            { type: 'stuck' },
-          ],
-          {
-            secondSend: Effect.as(Effect.sleep(6000), 'not_delivered' as const),
-          },
-        )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
-        if (kind === 'comment') {
-          yield* commentTask({
-            task: id,
-            actor: alice,
-            writer: 'person',
-            text: 'Continue.',
-          })
-          yield* untilTask(id, () => sessions[0]?.interrupts === 1)
-        }
-        yield* TestClock.adjust(3000)
-        const task = yield* end
-        assert.strictEqual(task.reason, 'run_failed:budget_time')
-        assert.strictEqual(sessions[0]?.interrupts, 1)
-        assert.closeTo(task.activeMs, 20_000, 500)
-      }),
-    ),
-)
+            {
+              secondSend: Effect.gen(function* () {
+                yield* Deferred.succeed(sending, undefined)
+                yield* Effect.sleep(6000)
+                refused = true
+                return 'not_delivered' as const
+              }),
+              cleanup: Effect.asVoid(Deferred.succeed(closing, undefined)),
+              sandboxCleanup: delay === 'cleanup' ? hold : Effect.void,
+              overrides: {
+                append: (batch) =>
+                  Effect.tap(api.append(batch), () =>
+                    delay === 'notice' &&
+                    batch.events.some((e) => e.type === 'harness.notice')
+                      ? hold
+                      : Effect.void,
+                  ),
+                end: (report) =>
+                  Effect.tap(api.end(report), () =>
+                    Deferred.succeed(reported, report.activeMs),
+                  ),
+              },
+            },
+          )
+          yield* Deferred.await(prompted)
+          if (kind === 'comment') {
+            yield* commentTask({
+              task: id,
+              actor: alice,
+              writer: 'person',
+              text: 'Continue.',
+            })
+            yield* TestClock.adjust(1000)
+            yield* Deferred.await(sending)
+          }
+          yield* TestClock.adjust(kind === 'comment' ? 3999 : 4999)
+          assert.isTrue(yield* Deferred.isDone(sending))
+          assert.strictEqual(sessions[0]?.interrupts, 0)
+          yield* TestClock.adjust(1)
+          assert.strictEqual(sessions[0]?.interrupts, 1)
+          assert.isFalse(refused)
+          yield* TestClock.adjust(14_999)
+          assert.isTrue(refused)
+          assert.isFalse(yield* Deferred.isDone(closing))
+          yield* TestClock.adjust(1)
+          // Let the session close without advancing time for outstanding writes.
+          yield* Deferred.await(closing)
+          yield* Deferred.await(delayed)
+          assert.isTrue(sessions[0]?.ended)
+          yield* TestClock.adjust(1000)
+          const active = yield* Deferred.await(reported)
+          const task = yield* end
+          assert.strictEqual(task.reason, 'run_failed:budget_time')
+          assert.strictEqual(sessions[0]?.interrupts, 1)
+          assert.strictEqual(active, delay === 'cleanup' ? 21_000 : 20_000)
+          assert.strictEqual(task.activeMs, active)
+        }),
+      ),
+  )
 
 it.effect(
   'the budget interrupts the last setup receipt before harness start',
