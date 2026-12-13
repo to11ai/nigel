@@ -177,15 +177,26 @@ for (const at of [59_999, 60_000, 60_001]) {
     it.effect(
       `${first} first at ${at} ms, then both attempts are abandoned`,
       () => {
+        // Keep the last routine check before all three race times.
+        const before: Step[] = [
+          'check',
+          'claim',
+          ...until(55_000),
+          'check',
+          at - 55_000,
+          ['write', 1],
+        ]
+        assert.strictEqual(
+          predict(before).at(-1)?.deadline,
+          60_000,
+          JSON.stringify(before),
+        )
         const race: Step[] =
           first === 'heartbeat'
             ? [['heartbeat', 1], 'check']
             : ['check', ['heartbeat', 1]]
         return replay([
-          'check',
-          'claim',
-          ...until(at),
-          ['write', 1],
+          ...before,
           ...race,
           ['write', 1],
           'claim',
