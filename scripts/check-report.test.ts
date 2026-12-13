@@ -109,6 +109,13 @@ if (!existsSync('.turbo/pass')) {
     `console.log('❯ test/api.test.ts\\n× saves changes\\nprogress\\nError: first\\nError: second'); process.exitCode = 1`,
   )
   assert.equal(compare(report(1), passing), 'inconclusive')
+  commit(
+    'lint.js',
+    `console.log('test at test/api.test.ts:1:1\\n× waits 7ms\\nAssertionError: expected 20ms'); process.exitCode = 1`,
+  )
+  const untimed = report(1)
+  assert.equal(untimed.observed, '× waits 7ms: AssertionError: expected 20ms')
+  assert.equal(compare(untimed, passing), 'inconclusive')
   git('reset', '--hard', failure.revision)
   assert.deepEqual(passing.tasks, ['//#lint'])
   assert.equal(passing.conditions.node, process.version)

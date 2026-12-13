@@ -43,11 +43,16 @@ function text(value: unknown): value is string {
 function observation(row: CheckReport) {
   if (row.rule !== row.failedTasks[0] || !row.observed.startsWith('× '))
     return row.observed
-  // Vitest appends rounded milliseconds to the progress title, not the FAIL heading.
-  const parts = row.observed.split(/(: \w*Error(?: \[\w+\])?:)/)
-  const title = parts[0]?.match(/^(× .+) \d+ms$/)
-  if (parts.length !== 3 || !title) return null
-  return `${title[1]}${parts[1]}${parts[2]}`
+  const end = 'timedTitleLength' in row ? row.timedTitleLength : undefined
+  if (
+    typeof end !== 'number' ||
+    !Number.isSafeInteger(end) ||
+    end <= 0 ||
+    !row.observed.startsWith(': ', end)
+  )
+    return null
+  const title = row.observed.slice(0, end).match(/^(× .+) \d+ms$/)
+  return title ? title[1] + row.observed.slice(end) : null
 }
 
 function complete(row: CheckReport) {

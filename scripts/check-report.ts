@@ -133,7 +133,17 @@ function diagnosis(task: Task, log: string) {
       ? titles.length === 1 && titles[0] !== '✖ failing tests:'
       : paired !== '✖ failing tests:' &&
         titles.every((line) => line === paired || line === '✖ failing tests:')
+  // Why: a test name can itself end in milliseconds. Require Vitest's timed file summary.
+  const progress = paired ?? titles[0]
+  const timedTitleLength =
+    progress?.startsWith('× ') &&
+    /^❯ .*\.test\.ts \(\d+ tests? \| 1 failed(?: \| [^)]+)?\) \d+ms$/m.test(
+      detail,
+    )
+      ? progress.length
+      : undefined
   return {
+    timedTitleLength,
     specific:
       (named !== undefined || files.length === 1) &&
       uniqueTitle &&
