@@ -1,11 +1,14 @@
 import { assert, it } from '@effect/vitest'
-import { Effect, Fiber } from 'effect'
+import { Clock, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
+import { vi } from 'vitest'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
+import { appendEvents } from '../../src/runs/append.ts'
 import { Database } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import {
   applyProcess,
+  claimOf,
   readOpenGate,
   succeed,
   withProcess,
@@ -43,6 +46,49 @@ const example = {
   gates: {},
   expect: { state: 'finished', path: ['review', 'check', 'check'] },
 } as const
+
+it.effect(
+  'a late run start buys another 30 seconds, messages and polls do not',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(process)
+        const live = yield* TestClock.withLive(Clock.Clock)
+        let ms = 0
+        const now = vi
+          .spyOn(live, 'monotonicTimeNanosUnsafe')
+          .mockImplementation(() => BigInt(ms) * 1_000_000n)
+        yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()))
+        const run = yield* startCase(project, { ...example, stages: {} })
+        assert.isUndefined(yield* run.observe())
+        yield* TestClock.adjust(60_000)
+        ms = 29_999
+        const { run: id, attempt } = yield* claimOf(run.id)
+        assert.isUndefined(yield* run.observe())
+        for (ms of [30_000, 59_998]) {
+          yield* appendEvents({
+            run: id,
+            attempt,
+            key: String(ms),
+            events: [
+              { type: 'agent.message', payload: { text: 'still here' } },
+            ],
+          })
+          assert.isUndefined(yield* run.observe())
+        }
+        ms = 59_999
+        const stalled = yield* run.observe()
+        assert.deepStrictEqual(stalled?.actual, {
+          state: 'open',
+          stage: 'check',
+          path: ['review', 'check'],
+        })
+        assert.includeDeepMembers(stalled?.problems ?? [], [
+          { kind: 'stall', event: 'run.started' },
+        ])
+      }),
+    ),
+)
 
 it.effect(
   'one rejection leaves the revision waiting; a second answer approves it',

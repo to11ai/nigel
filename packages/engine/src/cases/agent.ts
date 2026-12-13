@@ -1,4 +1,5 @@
-import { Effect } from 'effect'
+import { Clock, Duration, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import type { DefinitionCase } from '../definition/cases.ts'
 import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
@@ -6,10 +7,15 @@ import { TaskRefusedError } from '../engine/errors.ts'
 import type { SessionRecord, Step } from '../harness/fake.ts'
 import type { Command, CommandAnswer } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
+import type { TaskState } from '../store/task.ts'
 import { readThread } from '../store/thread.ts'
 
+type Actual = Omit<DefinitionCase['expect'], 'state'> & { state: TaskState }
+
 type Problem =
+  | { kind: 'stall'; event: string }
   | { kind: 'missing' | 'unused'; stage: string; entry: number }
   | { kind: 'unused'; gate: string; opening: number }
   | { kind: 'path'; position: number }
@@ -92,13 +98,50 @@ export const startCase = Effect.fn('startCase')(function* (
   const db = yield* Database
   const path: string[] = []
   let after: string | undefined
-  let actual: DefinitionCase['expect'] | undefined
+  const live = yield* TestClock.withLive(Clock.Clock)
+  const limit = BigInt(defaults.cases.inactivityMs) * 1_000_000n
+  let deadline = live.monotonicTimeNanosUnsafe() + limit
+  let last = 'task.created'
+  let state: TaskState = 'open'
+  let actual: Actual | undefined
+  function stall() {
+    const stage = path.at(-1)
+    return report({ state, path, ...(stage !== undefined && { stage }) }, [
+      { kind: 'stall', event: last },
+    ])
+  }
+  // A blocked read or clock adjustment cannot check its own deadline.
+  const inactivity = Effect.gen(function* () {
+    for (;;) {
+      const left = deadline - live.monotonicTimeNanosUnsafe()
+      if (left <= 0n) return stall()
+      yield* live.sleep(Duration.nanos(left))
+    }
+  })
   const observe = Effect.fnUntraced(function* () {
     while (!actual) {
       const events = yield* readThread(db, id, { class: 'process', after })
+      const now = live.monotonicTimeNanosUnsafe()
+      if (now >= deadline) return stall()
       if (!events.length) return undefined
       for (const event of events) {
         after = event.cursor
+        const previous = state
+        if (event.type === 'task.blocked') state = 'blocked'
+        if (event.type === 'task.unblocked' || event.type === 'gate.answered')
+          state = 'open'
+        if (event.type === 'gate.opened') state = 'waiting'
+        if (
+          previous !== state ||
+          event.type === 'stage.entered' ||
+          event.type === 'run.started' ||
+          event.type === 'run.ended' ||
+          event.type === 'gate.opened' ||
+          event.type === 'gate.answered'
+        ) {
+          last = event.type
+          deadline = now + limit
+        }
         if (event.type === 'stage.entered')
           path.push((event.payload as PayloadOf<'stage.entered'>).stage)
         if (event.type === 'task.finished') actual = { state: 'finished', path }
@@ -143,7 +186,9 @@ export const startCase = Effect.fn('startCase')(function* (
         }
       }
     }
-    const problems: Problem[] = []
+    return report(actual, [])
+  })
+  function report(actual: Actual, problems: Problem[]) {
     for (let i = 0; i < Math.max(path.length, expected.path.length); i++) {
       if (path[i] !== expected.path[i]) {
         problems.push({ kind: 'path', position: i + 1 })
@@ -159,6 +204,12 @@ export const startCase = Effect.fn('startCase')(function* (
         problems.push({ kind: 'unused', gate, opening })
     }
     return { expected, actual, problems: problems.concat(stages.problems()) }
-  })
-  return { id, script: stages.script, answer: stages.answer, observe }
+  }
+  return {
+    id,
+    script: stages.script,
+    answer: stages.answer,
+    observe,
+    inactivity,
+  }
 })
