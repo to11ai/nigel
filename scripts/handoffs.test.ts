@@ -198,6 +198,19 @@ test('literal comment delimiters cannot hide real sections or expose fenced refe
   check(input, 0)
   input.pr.body = sample().pr.body.replace(
     '## Evidence',
+    'Show `a literal\n<!--` here.\n## Evidence',
+  )
+  check(input, 0)
+  input.pr.body = sample().pr.body.replace(
+    'Closes #12. Part of #10.',
+    'Show `an example\nCloses #12. Part of #10.\nend` here.',
+  )
+  assert.deepEqual(check(input).findings, [
+    '/pr: declare Closes #12',
+    '/pr: declare Part of #10',
+  ])
+  input.pr.body = sample().pr.body.replace(
+    '## Evidence',
     '\n    <!--\n\n## Evidence',
   )
   check(input, 0)

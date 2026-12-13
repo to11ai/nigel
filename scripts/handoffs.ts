@@ -22,8 +22,10 @@ function sections(body: string) {
   let section = ''
   let fence = ''
   let comment = false
+  let ticks = ''
   for (const raw of body.split(/\r?\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1]
+    if (marker || !raw.trim() || /^#{1,6}\s/.test(raw)) ticks = ''
     if (fence) {
       if (marker?.startsWith(fence) && raw.trim() === marker) fence = ''
       else if (raw.trim() && !result.get(section)?.trim())
@@ -37,22 +39,26 @@ function sections(body: string) {
     if (!comment && /^ {4}|^\t|^ *>/.test(raw)) continue
     let line = ''
     let start = 0
-    let ticks = ''
     for (const { index, 0: token } of raw.matchAll(/`+|<!--|-->/g)) {
       if (comment) {
         if (token === '-->') {
           comment = false
           start = index + token.length
         }
+      } else if (ticks) {
+        if (token === ticks) {
+          ticks = ''
+          start = index + token.length
+        }
       } else if (token.startsWith('`')) {
-        if (!ticks) ticks = token
-        else if (token === ticks) ticks = ''
-      } else if (!ticks && token === '<!--') {
+        line += `${raw.slice(start, index)}[code]`
+        ticks = token
+      } else if (token === '<!--') {
         line += raw.slice(start, index)
         comment = true
       }
     }
-    if (!comment) line += raw.slice(start)
+    if (!comment && !ticks) line += raw.slice(start)
     if (/^#{1,2}\s/.test(line))
       section = line.startsWith('## ') ? line.slice(3).trim() : ''
     else if (!/^#{3,6}\s/.test(line))
@@ -216,7 +222,7 @@ function check({
   const design = pull.get('Design')?.trim().replace(/\s+/g, ' ')
   if (
     pr.changesDesign &&
-    (!design || /^<only when the PR changes `docs\/design`:.*>$/.test(design))
+    (!design || /^<only when the PR changes \[code\]:.*>$/.test(design))
   )
     findings.push('/pr: fill in Design')
   const danger = pull.get('Merge Danger')
