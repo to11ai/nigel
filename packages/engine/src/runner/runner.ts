@@ -867,19 +867,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             if (pending.length >= defaults.runner.batchEvents) yield* flush
           }),
         )
-      const timings = turnTimings(time)
+      const timings = turnTimings(time, adapter.capabilities.injectMidTurn)
       const interruptSession = Effect.suspend(() => {
         timings.interrupt()
         return Effect.andThen(session.interrupt(), Effect.never)
       })
       const send = (text: string) => {
-        const discard = timings.send(expected)
-        return Effect.map(
+        const receipt = timings.send(expected)
+        return Effect.tap(
           session.send(text, `${key}:message:${++sends}`),
           (way) => {
-            if (way !== 'next_turn') discard()
             if (way !== 'not_delivered') prompted = true
-            return way
+            return receipt(way)
           },
         )
       }
@@ -927,7 +926,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         }
       })
       const remind = Effect.fnUntraced(function* (number: number) {
-        const discard = timings.send(number)
+        const received = timings.send(number)
         const message = resultReminder(spec.result)
         const id = `${key}:message:${++sends}`
         // A comment must not overtake a queued reminder. Interrupt the
@@ -945,6 +944,18 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             Effect.timeoutOrElse({
               duration: defaults.runner.reminderMs,
               orElse: () => Effect.succeed('timeout' as const),
+            }),
+            // A question or result can cancel the send before the steering
+            // loop checks the receipt. Settle its timing in the sender.
+            Effect.onExit((exit) => {
+              if (Exit.isFailure(exit))
+                return Exit.hasInterrupts(exit)
+                  ? received('not_delivered')
+                  : Effect.void
+              if (exit.value === 'timeout') return Effect.void
+              return received(
+                exit.value === 'wake' ? 'not_delivered' : exit.value,
+              )
             }),
           ),
           { startImmediately: true },
@@ -964,11 +975,6 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             yield* Deferred.fail(receiptFault, receipt.failure)
             return
           }
-          if (
-            receipt.success === 'not_delivered' ||
-            receipt.success === 'during_turn'
-          )
-            discard()
           if (receipt.success === 'not_delivered' && held.steering.length > 0) {
             reminder = 'due'
             return

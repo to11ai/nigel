@@ -32,9 +32,15 @@ export function recordDuration(
   )
 }
 
-export function turnTimings(time: Clock.Clock) {
+export function turnTimings(time: Clock.Clock, injectMidTurn: boolean) {
   // Several sends can precede the idle reports that separate their turns.
-  const starts = new Map<number, { start: bigint; output?: bigint }>()
+  type Start = {
+    start: bigint
+    output?: bigint
+    confirmed: boolean
+    idle?: Effect.Effect<void>
+  }
+  const starts = new Map<number, Start>()
   let interrupted: bigint | undefined
 
   const finish = (
@@ -52,18 +58,18 @@ export function turnTimings(time: Clock.Clock) {
             outcome === 'forced' ? 'timeout' : outcome,
             end - since,
           )
-    // A repeated idle can settle an interrupt without taking a queued send.
-    const first = starts.entries().next().value
-    if (!first || (delivered !== undefined && delivered < first[0])) return wait
-    const [, { start, output }] = first
-    for (const number of starts.keys()) {
+    const samples = [wait]
+    const missing = outcome === 'timeout' ? 'timeout' : 'incomplete'
+    let counted = false
+    for (const [number, sent] of starts) {
       if (delivered !== undefined && number > delivered) break
       starts.delete(number)
-    }
-    const missing = outcome === 'timeout' ? 'timeout' : 'incomplete'
-    return Effect.all(
-      [
-        wait,
+      // One idle covers the turn and its joins. At exit every outstanding
+      // turn lacks its own idle report.
+      if (delivered !== undefined && counted) continue
+      counted = true
+      const { start, output } = sent
+      const sample = Effect.andThen(
         recordDuration(
           'first_output',
           output === undefined ? missing : 'success',
@@ -76,19 +82,33 @@ export function turnTimings(time: Clock.Clock) {
             : outcome,
           end - start,
         ),
-      ],
-      { discard: true },
-    )
+      )
+      // Idle proves insertion, but a late receipt can still say the message
+      // joined a restart. Keep the observed end without waiting in the reader.
+      if (delivered !== undefined && !sent.confirmed) sent.idle = sample
+      else samples.push(sample)
+    }
+    return Effect.all(samples, { discard: true })
   }
 
   return {
     send(number: number) {
-      if (starts.size >= defaults.runner.timedTurns) return () => {}
-      const sent = { start: time.monotonicTimeNanosUnsafe() }
+      if (starts.size >= defaults.runner.timedTurns) return () => Effect.void
+      const sent: Start = {
+        start: time.monotonicTimeNanosUnsafe(),
+        confirmed: number === 1 || !injectMidTurn,
+      }
       starts.set(number, sent)
       // A later send can reuse the number of a refused message.
-      return () => {
+      return (way: 'next_turn' | 'during_turn' | 'not_delivered') => {
+        if (way === 'next_turn') {
+          sent.confirmed = true
+          const sample = sent.idle
+          delete sent.idle
+          return sample ?? Effect.void
+        }
         if (starts.get(number) === sent) starts.delete(number)
+        return Effect.void
       }
     },
     output() {

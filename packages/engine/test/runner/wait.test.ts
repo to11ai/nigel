@@ -2092,43 +2092,110 @@ it.effect('a refusal ahead of the queued turn end also retries', () =>
   ),
 )
 
-it.effect('two turns can start before the reader sees the first idle', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { id } = yield* asking()
-      const release = yield* Deferred.make<void>()
-      const { sessions } = yield* runWithFakes(
-        (turn) => (turn === 3 ? [{ type: 'stop', reason: 'quota' }] : []),
-        {
-          injectMidTurn: true,
-          adapter: (fake) => ({
-            ...fake,
-            start: (spec) =>
-              Effect.map(fake.start(spec), (session) => ({
-                ...session,
-                events: Stream.tap(session.events, () =>
-                  Deferred.await(release),
-                ),
-              })),
-          }),
-        },
-      )
-      yield* untilTask(id, () => sessions[0]?.messages.length === 1)
-      yield* comment(id, 'First.')
-      yield* untilTask(id, () => sessions[0]?.messages.length === 2)
-      yield* comment(id, 'Second.')
-      yield* untilTask(id, () => sessions[0]?.messages.length === 3)
-      assert.deepStrictEqual(sessions[0]?.joined, [])
-      yield* Deferred.succeed(release, undefined)
-      yield* untilTask(id, (task) => task.reason === 'run_failed:quota')
-      const turns = (yield* Metric.snapshot).filter(
-        (m) => m.attributes?.operation === 'turn',
-      )
-      assert.lengthOf(turns, 1)
-      assert.strictEqual(turns[0]?.attributes?.outcome, 'success')
-      assert.deepInclude(turns[0]?.state, { count: 3 })
-    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
-  ),
+it.effect.each([false, true])(
+  'two turns can start before the reader sees the first idle (stream lost: %s)',
+  (lost) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        const release = yield* Deferred.make<void>()
+        const { sessions } = yield* runWithFakes(
+          (turn) => (turn === 3 ? [{ type: 'stop', reason: 'quota' }] : []),
+          {
+            injectMidTurn: true,
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  events: lost
+                    ? Stream.drain(Stream.fromEffect(Deferred.await(release)))
+                    : Stream.tap(session.events, () => Deferred.await(release)),
+                })),
+            }),
+          },
+        )
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* comment(id, 'First.')
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        yield* comment(id, 'Second.')
+        yield* untilTask(id, () => sessions[0]?.messages.length === 3)
+        assert.deepStrictEqual(sessions[0]?.joined, [])
+        yield* Deferred.succeed(release, undefined)
+        yield* untilTask(
+          id,
+          (task) =>
+            task.reason ===
+            (lost ? 'run_failed:harness_protocol' : 'run_failed:quota'),
+        )
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.lengthOf(turns, 1)
+        assert.strictEqual(
+          turns[0]?.attributes?.outcome,
+          lost ? 'incomplete' : 'success',
+        )
+        assert.deepInclude(turns[0]?.state, { count: 3 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+)
+
+it.effect(
+  'an answer that joins a restart gets no turn even with a late receipt',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, waiting, answer } = yield* asking()
+        const { sessions } = yield* runWithFakes(
+          [
+            ask,
+            { type: 'idle', background: ['build'], after: 100 },
+            { type: 'wait', duration: 2500 },
+            submit,
+          ],
+          { injectMidTurn: true, ackDelay: 4000 },
+        )
+        yield* waiting
+        yield* TestClock.adjust(500)
+        yield* answer
+        yield* untilTask(id, (task) => task.state === 'finished')
+        assert.lengthOf(sessions[0]?.joined ?? [], 1)
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.lengthOf(turns, 1)
+        assert.deepInclude(turns[0]?.state, { count: 1 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+)
+
+it.effect(
+  'a result on restart cancels a queued reminder without adding a turn',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* asking()
+        let cancelled = false
+        yield* runWithFakes(
+          [{ type: 'idle', background: [], after: 1000 }, submit],
+          {
+            secondSend: Effect.onInterrupt(Effect.never, () =>
+              Effect.sync(() => {
+                cancelled = true
+              }),
+            ),
+          },
+        )
+        yield* untilTask(id, (task) => task.state === 'finished')
+        assert.isTrue(cancelled)
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.lengthOf(turns, 1)
+        assert.deepInclude(turns[0]?.state, { count: 1 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
 )
 
 it.effect('a refused mid-turn comment adds no turn or output sample', () =>
@@ -2766,7 +2833,14 @@ it.effect.each(['answer', 'reminder'])(
             : t.runs[run]?.state === 'failed',
         )
         assert.lengthOf(sessions[0]?.messages ?? [], kind === 'answer' ? 3 : 2)
-      }),
+        const turns = (yield* Metric.snapshot).filter(
+          (m) => m.attributes?.operation === 'turn',
+        )
+        assert.lengthOf(turns, 1)
+        assert.deepInclude(turns[0]?.state, {
+          count: kind === 'answer' ? 3 : 2,
+        })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )
 
