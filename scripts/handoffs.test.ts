@@ -712,6 +712,7 @@ test('only actual ordered item starts introduce declarations', () => {
     check(input, 0)
     for (const example of [
       `Prose\n2${mark} Closes #12\n3${mark} Part of #10`,
+      `> Example\n2${mark} ${refs}`,
       `1${mark} Example\n   2${mark} Closes #12\n   3${mark} Part of #10`,
       `~~~\n${items}\n~~~`,
       `<!--\n${items}\n-->`,
@@ -919,15 +920,17 @@ test('an ordinary fence owns bullet text inside it', () => {
 
 test('a noninitial number cannot interrupt prose to hide a comment end', () => {
   const refs = 'Closes #12. Part of #10.'
-  const input = sample()
-  input.pr.body = input.pr.body.replace(
-    refs,
-    `Show \`a literal\n<!--\nend\` here.\n${refs}\n2. ~~~\n    -->\n    ~~~`,
-  )
-  assert.deepEqual(check(input).findings, [
-    '/pr: declare Closes #12',
-    '/pr: declare Part of #10',
-  ])
+  for (const start of ['2.', '> Example\n2.', '> Example\n2)']) {
+    const input = sample()
+    input.pr.body = input.pr.body.replace(
+      refs,
+      `Show \`a literal\n<!--\nend\` here.\n${refs}\n${start} ~~~\n    -->\n    ~~~`,
+    )
+    assert.deepEqual(check(input).findings, [
+      '/pr: declare Closes #12',
+      '/pr: declare Part of #10',
+    ])
+  }
 })
 
 test('a backtick inside a block comment cannot expose its references', () => {

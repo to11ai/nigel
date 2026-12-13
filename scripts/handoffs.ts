@@ -111,6 +111,47 @@ function listPrefix(raw: string, itemIndent: number, paragraph: boolean) {
   return !paragraph || item[1] === '1' ? item : null
 }
 
+function afterComment(line: string) {
+  let tail = line
+  do {
+    const end = tail.indexOf('-->')
+    if (end === -1) return undefined
+    tail = tail.slice(end + 3).trimStart()
+  } while (tail.startsWith('<!--'))
+  return tail
+}
+
+function quoteLine(line: string, block: string, continuation: boolean) {
+  const content = line.replace(/^(?: {0,3}> ?)+/, '')
+  if (block && block !== '<!--') {
+    const closed = closesFence(content, block)
+    return {
+      block: closed ? '' : block,
+      paragraph: false,
+      text: closed ? '' : content,
+    }
+  }
+  if (block || commentStart.test(content)) {
+    const text = afterComment(content)
+    return {
+      block: text === undefined ? '<!--' : '',
+      paragraph: false,
+      text: text ?? '',
+    }
+  }
+  const fence = fenceStart.exec(content)?.[1] ?? ''
+  return {
+    block: fence,
+    text: fence ? '' : content,
+    paragraph:
+      !!content.trim() &&
+      (continuation || !indented.test(content)) &&
+      !fence &&
+      !headingStart.test(content) &&
+      !thematicBreak.test(content),
+  }
+}
+
 // Each closing fence saves the state of the lines after it for every width
 // it can close. Scan the document and each disjoint item backwards so an
 // item comment cannot borrow a terminator from a sibling or later paragraph.
@@ -119,10 +160,14 @@ function completeComments(lines: string[]) {
   let itemIndent = 0
   let itemStart = -1
   let paragraph = false
+  let quoted = false
+  let quotedBlock = ''
   let open = ''
   const markers = lines.map((raw, index) => {
     let line = continuationLine(raw, itemIndent)
     if (line === undefined) {
+      quoted = false
+      quotedBlock = ''
       paragraph = false
       itemIndent = 0
       open = ''
@@ -137,14 +182,22 @@ function completeComments(lines: string[]) {
     const marker = fenceStart.exec(line)?.[1]
     if (!open) open = marker ?? ''
     else if (closesFence(line, open)) open = ''
-    paragraph =
-      !open &&
-      !marker &&
-      !!raw.trim() &&
-      !quote.test(line) &&
-      (paragraph || !!prefix || !indented.test(line)) &&
-      (!!prefix || !headingStart.test(line)) &&
-      !thematicBreak.test(line)
+    if (!open && quote.test(line)) {
+      const next = quoteLine(line, prefix ? '' : quotedBlock, !prefix && quoted)
+      quotedBlock = next.block
+      quoted = next.paragraph
+      paragraph = quoted
+    } else {
+      quotedBlock = ''
+      paragraph =
+        !open &&
+        !marker &&
+        !!raw.trim() &&
+        (paragraph || !!prefix || !indented.test(line)) &&
+        (!!prefix || !headingStart.test(line)) &&
+        !thematicBreak.test(line)
+      if (!paragraph || prefix) quoted = false
+    }
     return {
       marker,
       item: itemIndent ? itemStart : -1,
@@ -227,15 +280,6 @@ function sections(body: string | null) {
     if (line.trim())
       result.set(section, `${result.get(section) ?? ''}[example]\n`)
   }
-  function afterComment(line: string) {
-    let tail = line
-    do {
-      const end = tail.indexOf('-->')
-      if (end === -1) return undefined
-      tail = tail.slice(end + 3).trimStart()
-    } while (tail.startsWith('<!--'))
-    return tail
-  }
   function flush() {
     quoted = false
     if (!paragraph.length) return
@@ -262,7 +306,7 @@ function sections(body: string | null) {
       continue
     }
     // Only a comment outside a matched span can survive a paragraph break.
-    const prefix = listPrefix(raw, itemIndent, !!paragraph.length)
+    const prefix = listPrefix(raw, itemIndent, quoted || !!paragraph.length)
     if (prefix) flush()
     if (prefix && !blockComment) {
       itemIndent = columns(prefix[0])
@@ -288,26 +332,11 @@ function sections(body: string | null) {
       if (/^#{1,2}\s/.test(heading))
         section = heading.startsWith('## ') ? heading.slice(3).trim() : ''
     } else if (isQuote) {
-      const continuation: boolean = quoted
+      const next = quoteLine(line, quotedBlock, quoted)
       flush()
-      const content = line.replace(/^(?: {0,3}> ?)+/, '')
-      if (quotedBlock && quotedBlock !== '<!--') {
-        if (closesFence(content, quotedBlock)) quotedBlock = ''
-        else example(content)
-      } else if (quotedBlock || commentStart.test(content)) {
-        const text = afterComment(content)
-        quotedBlock = text === undefined ? '<!--' : ''
-        if (text) example(text)
-      } else {
-        quotedBlock = fenceStart.exec(content)?.[1] ?? ''
-        if (!quotedBlock) example(content)
-        quoted =
-          !!content.trim() &&
-          (continuation || !indented.test(content)) &&
-          !quotedBlock &&
-          !headingStart.test(content) &&
-          !thematicBreak.test(content)
-      }
+      example(next.text)
+      quotedBlock = next.block
+      quoted = next.paragraph
     } else if (!separator && !quoted) {
       if (!paragraph.length && indented.test(line)) example(raw)
       else paragraph.push(line)
