@@ -232,6 +232,43 @@ test('only backtick fences forbid backticks in their info string', () => {
   }
 })
 
+test('list fences hide declarations and evidence until the fence or item ends', () => {
+  const refs = 'Closes #12. Part of #10.'
+  const evidence = '**Before:** lost\n**After:** restored'
+  for (const fence of ['~~~', '```']) {
+    for (const start of [
+      '- Example\n    ',
+      '10. Example\n\n    ',
+      '1) ',
+      '- Example\n\t',
+      '-\tExample\n      ',
+    ]) {
+      const input = sample()
+      const indent = start.endsWith('\t') ? '\t' : '    '
+      const example = `${start}${fence}text\n${indent}${refs}\n${indent}**Before:** lost\n${indent}**After:** restored`
+      const body = (content: string) =>
+        `## Summary\nOverview\n## Evidence\n${content}\n## Merge Danger\n**Door:** two-way\n**Blast Radius:** replay`
+      input.pr.body = body(`${example}\n${indent}${fence}`)
+      assert.deepEqual(check(input).findings, [
+        '/pr: declare Closes #12',
+        '/pr: declare Part of #10',
+        '/pr: fill in Before',
+        '/pr: fill in After',
+      ])
+      for (const end of [`${indent}${fence}\n`, '']) {
+        input.pr.body = body(`${example}\n${end}${refs}\n${evidence}`)
+        assert.equal(check(input, 0).semanticReview, 'required')
+      }
+    }
+  }
+  const input = sample()
+  input.pr.body = input.pr.body.replace(
+    refs,
+    `Overview\n    ~~~\n    ${refs}\n    ~~~`,
+  )
+  check(input, 0)
+})
+
 test('a quoted fence ends at the quote boundary or its matching delimiter', () => {
   const input = sample()
   const refs = 'Closes #12. Part of #10.'

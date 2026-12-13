@@ -132,6 +132,12 @@ function completeComments(lines: string[]) {
   return complete
 }
 
+function columns(prefix: string) {
+  let width = 0
+  for (const char of prefix) width += char === '\t' ? 4 - (width % 4) : 1
+  return width
+}
+
 // Decide block boundaries on the source before reading inline comments and code.
 function sections(body: string | null) {
   const result = new Map<string, string>()
@@ -142,6 +148,7 @@ function sections(body: string | null) {
   let quoted = false
   let quotedBlock = ''
   let list: RegExpExecArray | null = null
+  let itemIndent = 0
   const paragraph: string[] = []
   function example(line: string) {
     if (line.trim())
@@ -169,18 +176,33 @@ function sections(body: string | null) {
   const comments = completeComments(lines)
   for (const [i, raw] of lines.entries()) {
     if (!quote.test(raw)) quotedBlock = ''
-    const marker = fenceStart.exec(raw)?.[1]
+    const indent = raw.search(/\S/)
+    let fenceLine = raw
+    if (itemIndent && indent >= 0) {
+      const relative = columns(raw.slice(0, indent)) - itemIndent
+      if (relative < 0) {
+        itemIndent = 0
+        fence = ''
+      } else if (relative <= 3) fenceLine = raw.slice(indent)
+    }
     if (fence) {
-      if (closesFence(raw, fence)) fence = ''
+      if (closesFence(fenceLine, fence)) fence = ''
       else example(raw)
       continue
     }
     // Only a comment outside a matched span can survive a paragraph break.
     const item = orderedItem.exec(raw)
+    const bullet = /^ {0,3}[-+*]\s+(?=\S)/.exec(raw)
     const listItem =
-      /^ {0,3}[-+*]\s+\S/.test(raw) ||
+      bullet ||
       item?.[1] === '1' ||
-      (item && list && list[2] === item[2] && raw.search(/\S/) < list[0].length)
+      (item && list && list[2] === item[2] && indent < list[0].length)
+    const prefix = bullet ?? item
+    if (prefix && !blockComment && (listItem || !paragraph.length)) {
+      itemIndent = columns(prefix[0])
+      fenceLine = raw.slice(prefix[0].length)
+    }
+    const marker = fenceStart.exec(fenceLine)?.[1]
     const separator = !raw.trim() || thematicBreak.test(raw)
     if (marker || headingStart.test(raw) || listItem || separator) flush()
     if (quote.test(raw) && paragraph.length) flush()
