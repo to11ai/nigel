@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { Effect, Schema, Stream } from 'effect'
-import type { TaskFile } from '../definition/run-spec.ts'
+import type { RunSpec, TaskFile } from '../definition/run-spec.ts'
 import type { Sandbox } from '../sandbox/types.ts'
 import { Blobs } from './blobs.ts'
 
@@ -9,7 +9,12 @@ class RestoreError extends Schema.TaggedError<RestoreError>()('RestoreError', {
 }) {}
 
 export function handoffConflict(files: ReadonlyArray<TaskFile>) {
-  const selected = new Set(files.map(({ path }) => path))
+  const selected = new Set<string>()
+  for (const { path } of files) {
+    if (selected.has(path))
+      return `Cannot restore ${path}: conflicting versions.`
+    selected.add(path)
+  }
   for (const path of selected) {
     for (
       let slash = path.indexOf('/');
@@ -27,9 +32,22 @@ export function handoffConflict(files: ReadonlyArray<TaskFile>) {
 export const restoreFiles = Effect.fn('runner.restoreFiles')(function* (
   sandbox: Sandbox,
   task: string,
-  files: ReadonlyArray<TaskFile>,
+  { files, catalogue }: Pick<RunSpec, 'files' | 'catalogue'>,
 ) {
   const blobs = yield* Blobs
+  // Why before measuring space: temp and the workspace may share a filesystem.
+  const path = `${sandbox.temp}/file-catalogue.json`
+  const metadata = catalogue.map(({ path, size, stage, trust, available }) => ({
+    path,
+    size,
+    stage,
+    trust,
+    available,
+  }))
+  yield* sandbox.writeFile(
+    path,
+    new TextEncoder().encode(JSON.stringify(metadata)),
+  )
   const folder = yield* sandbox.prepareTaskFiles
   const total = files.reduce((sum, file) => sum + file.size, 0)
   if (total > folder.availableBytes)
@@ -65,5 +83,5 @@ export const restoreFiles = Effect.fn('runner.restoreFiles')(function* (
       ),
     )
   }
-  return folder.path
+  return { NIGEL_FILES: folder.path, NIGEL_FILE_CATALOGUE: path }
 })

@@ -180,6 +180,7 @@ describe('the spec of a run', () => {
           const reply = yield* claimed
           assert.deepStrictEqual(reply.spec, {
             kind: 'action',
+            catalogue: [],
             files: [],
             command: 'npm test',
             repeatable: true,
@@ -241,6 +242,7 @@ describe('the spec of a run', () => {
           assert.include(prompt, '\n# Stage: plan\n\nWrite a short plan.\n')
           assert.deepStrictEqual(reply.spec, {
             kind: 'agent',
+            catalogue: [],
             files: [],
             agent: 'planner',
             delegation: false,
@@ -457,8 +459,18 @@ describe('a definition that passes its check', () => {
             id,
             payload.files.digest,
           )
-          assert.deepStrictEqual(JSON.parse(stored), expected)
           const attached = yield* eventsOfType(id, 'artifact.added')
+          assert.deepStrictEqual(JSON.parse(stored), {
+            files: expected,
+            catalogue: expected.map(({ path, size }, index) => ({
+              path,
+              size,
+              cursor: attached[index]?.cursor,
+              stage: 'check',
+              trust: kind === 'agent' ? 'agent' : 'external',
+              available: true,
+            })),
+          })
           assert.deepStrictEqual(
             payload.events.slice(kind === 'agent' ? 1 : 0),
             attached.map((e) => e.cursor),
@@ -535,7 +547,13 @@ describe('run.spec', () => {
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const files = withProcess(yield* fixtureFiles, chain)
+          const files = withProcess(
+            yield* fixtureFiles,
+            chain.replace(
+              'agent: planner',
+              'agent: planner\n      files: [missing]',
+            ),
+          )
           for (const choice of [
             'files: read',
             'shell: false',
