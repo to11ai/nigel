@@ -26,9 +26,12 @@ From 0.1-alpha an agent file may name `capabilities` in its front matter. A stag
 | `files` | `none`, `read` (includes listing and file search), `write` (includes read) | `none` |
 | `shell` | `true` or `false` | `false` |
 | `web` | `none`, `search`, `fetch`, `both` | `none` |
+| `enforcement` | `report`, `required` | `report` |
 | `delegation` | `off`, `auto`, `required` | `off` |
 
 For example, `capabilities: { files: read }` asks for file search without a shell or web search. The snapshot keeps the original files and its parsed `capabilities` contains only the keys the author wrote. `requestedCapabilities` supplies the defaults separately. Neither the declaration nor the request proves which tools a harness grants or which restrictions a sandbox enforces.
+
+From 0.1 the [offline working tool check](plug-ins.md#plug-in-interfaces) warns about every restriction it cannot prove. For example, `capabilities: { files: read, shell: true, enforcement: required }` fails unless the environment prevents file writes even through the shell and also prevents web search and fetch. Without evidence, `required` fails even when the check would otherwise skip working tools.
 
 What the file can request is not what every installation can run. In 0.1-alpha the one pinned Claude Code configuration runs only the root agent. In 0.1 a single agent can use a selection of `files`, `shell` and `web` only where the [installed versions qualify](plug-ins.md#plug-in-interfaces) for it. Neither release accepts an external MCP server. An unsupported policy never falls back to a wider set of tools.
 
