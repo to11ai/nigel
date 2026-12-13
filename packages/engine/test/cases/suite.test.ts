@@ -3,10 +3,12 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Clock, Deferred, Duration, Effect, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
 import { inject, vi } from 'vitest'
 import { runSuite } from '../../src/cases/suite.ts'
 import * as moves from '../../src/engine/move.ts'
+import * as harness from '../../src/harness/fake.ts'
 import * as postgres from '../../src/local/postgres.ts'
 import { losing, RunnerApi } from '../../src/runner/api.ts'
 import * as runner from '../../src/runner/runner.ts'
@@ -273,6 +275,88 @@ it.effect(
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
   20000,
+)
+
+it.effect.each(['cancel', 'stuck stop', 'late finish'])(
+  'a stalled run keeps heartbeating; continue only after cleanup (%s)',
+  (cleanup) =>
+    Effect.gen(function* () {
+      const dir = yield* temporary
+      const live = yield* TestClock.withLive(Clock.Clock)
+      let beats = 0
+      vi.spyOn(live, 'monotonicTimeNanosUnsafe').mockImplementation(
+        () => BigInt(beats) * 10_000_000_000n,
+      )
+      const make = RunnerApi.make
+      const late = cleanup === 'late finish'
+      vi.spyOn(RunnerApi, 'make').mockImplementationOnce((api) =>
+        make({
+          ...api,
+          end: (input) =>
+            late ? Effect.delay(api.end(input), 6000) : api.end(input),
+          heartbeat: (input) =>
+            api.heartbeat(input).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (input.attempts.length) beats++
+                }),
+              ),
+            ),
+        }),
+      )
+      const fake = harness.fakeHarnessAdapter
+      if (!late)
+        vi.spyOn(harness, 'fakeHarnessAdapter').mockImplementationOnce(
+          (options) => fake({ ...options, script: () => [{ type: 'hang' }] }),
+        )
+      if (cleanup === 'stuck stop') {
+        const start = runner.startRunner
+        vi.spyOn(runner, 'startRunner').mockImplementationOnce((...args) =>
+          start(...args).pipe(Effect.as({ stop: Effect.never })),
+        )
+        const sleep = live.sleep.bind(live)
+        vi.spyOn(live, 'sleep').mockImplementation((duration) =>
+          sleep(
+            Duration.toMillis(duration) === 30_000
+              ? Duration.seconds(1)
+              : duration,
+          ),
+        )
+      }
+      const cancel = vi.spyOn(moves, 'cancelTask')
+      const result = yield* runSuite({
+        files,
+        cases: cases.map((c) => ({
+          ...c,
+          stages: { write: [{ ready: false }] },
+        })),
+      })
+      assert.isAtLeast(beats, 3, result.error)
+      assert.deepStrictEqual(result.cases[0]?.actual, {
+        state: 'open',
+        path: ['write'],
+        stage: 'write',
+      })
+      assert.includeDeepMembers(result.cases[0]?.problems ?? [], [
+        { kind: 'stall', event: 'run.started' },
+      ])
+      if (cleanup === 'stuck stop') {
+        assert.isFalse(result.complete)
+        assert.match(result.error ?? '', /cleanup/u)
+        assert.lengthOf(result.cases, 1)
+      } else {
+        assert.isTrue(result.complete, result.error)
+        assert.equal(cancel.mock.calls.length, late ? 0 : 1)
+        assert.deepStrictEqual(result.cases[1], {
+          name: 'z',
+          expected: finished,
+          actual: finished,
+          problems: [],
+        })
+      }
+      assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
+    }),
+  10000,
 )
 
 it.effect(

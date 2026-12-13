@@ -207,6 +207,68 @@ it.effect(
     ),
 )
 
+it.effect('publication after a forced close still spends active time', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(
+        `${plan}      artifacts: [{file: voice.wav}]\n`,
+      )
+      const { id } = yield* createTask(newTask(project))
+      const api = yield* inProcess
+      const submitted = yield* Deferred.make<void>()
+      const publishing = yield* Deferred.make<void>()
+      const reported = yield* Deferred.make<number>()
+      const forcedClose = 600_000 + 15_000
+      const transfer = 3000
+      const blobs = memoryBlobs()
+      const { sessions, beats } = yield* runWithFakes(
+        [submit, { type: 'stuck' }],
+        {
+          provider,
+          overrides: {
+            callTool: (input) =>
+              Effect.tap(api.callTool(input), () =>
+                Deferred.succeed(submitted, undefined),
+              ),
+            end: (report) =>
+              Effect.tap(api.end(report), () =>
+                Deferred.succeed(reported, report.activeMs),
+              ),
+          },
+          blobs: {
+            ...blobs,
+            put: (task, source, promoted) =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(publishing, undefined)
+                yield* Effect.sleep(transfer)
+                return yield* blobs.put(task, source, promoted)
+              }),
+          },
+        },
+      )
+      yield* Deferred.await(submitted)
+      yield* TestClock.adjust(forcedClose)
+      yield* Deferred.await(publishing)
+      assert.deepInclude(sessions[0], { ended: true, interrupts: 1 })
+      yield* beats.at(-1)?.settled ?? Effect.void
+      const before = beats.length
+      yield* TestClock.adjust(transfer)
+      assert.strictEqual(
+        yield* Deferred.await(reported),
+        forcedClose + transfer,
+      )
+      assert.isTrue(
+        beats
+          .slice(before)
+          .some((b) => b.attempts.some((a) => a.activeMs > forcedClose)),
+      )
+      const task = yield* untilTask(id, (t) => t.state === 'finished')
+      assert.strictEqual(task.activeMs, 618_000)
+      assert.isDefined(yield* blobs.read(id, hash('sha256', audio)))
+    }),
+  ),
+)
+
 it.effect(
   'declared files replace the tool attachment together once after a lost end answer',
   () =>
