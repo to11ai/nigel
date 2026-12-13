@@ -98,6 +98,12 @@ test('compare the first failure with checks of clean revisions', (t) => {
   const compare = (...args: Parameters<typeof classify>) =>
     classify(...args).classification
   const passing = report(0)
+  const spaced = `console.log('❯ api.test.ts fixtures/example.test.ts (1 test | 1 failed) 10ms\\n× saves 7ms\\nError: first\\n❯ api.test.ts fixtures/example.test.ts:12:5'); process.exitCode = 1`
+  commit('lint.js', spaced)
+  const before = report(1)
+  commit('lint.js', spaced.replace(':12:5', ':12:6'))
+  assert.equal(compare(report(1), before), 'inconclusive')
+  git('reset', '--hard', passing.revision)
   mkdirSync(join(cwd, 'first suite'))
   commit(
     'first suite/api.test.ts',

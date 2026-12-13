@@ -193,6 +193,7 @@ function diagnosis(task: Task, log: string) {
     summary?.[1] && !summary[1].split(/[\\/]/).includes('..')
       ? location(task.directory, summary[1])
       : undefined
+  const references = new Set<string>()
   const oneVitestFile =
     vitestFile !== undefined &&
     lines.every((line) => {
@@ -201,6 +202,7 @@ function diagnosis(task: Task, log: string) {
       const frame = line.match(/^❯ (?:\|[^|]+\| )?(.+\.test\.ts)(:\d+:\d+)?$/)
       const path = frame?.[1]
       if (!path || path.split(/[\\/]/).includes('..')) return false
+      if (frame?.[2]) references.add(vitestFile + frame[2])
       if (location(task.directory, path) === vitestFile) return true
       // Why: Vitest separates a method and path with a space, also legal in paths.
       const suffix = path.match(
@@ -212,16 +214,14 @@ function diagnosis(task: Task, log: string) {
         fileState(task.directory, path) === 'absent'
       )
     })
+  // Keep every possible display location alongside the complete frame coordinates.
+  if (oneVitestFile) {
+    for (const match of files)
+      references.add(location(task.directory, match[1] ?? ''))
+  }
   return {
     vitestFile,
-    // The first displayed reference depends on which output stream arrived first.
-    vitestLocations: oneVitestFile
-      ? [
-          ...new Set(
-            files.map((match) => location(task.directory, match[1] ?? '')),
-          ),
-        ].sort()
-      : undefined,
+    vitestLocations: oneVitestFile ? [...references].sort() : undefined,
     timedTitleLength:
       oneVitestFile || (nodeSummary && liveName !== paired)
         ? progress?.length
