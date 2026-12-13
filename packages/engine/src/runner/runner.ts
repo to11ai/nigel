@@ -1,4 +1,5 @@
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
@@ -38,6 +39,7 @@ import { captureTranscript } from './capture.ts'
 import { readResult, runCommand } from './command.ts'
 import { HarnessAdapters, SandboxProviders } from './plugins.ts'
 import { FileActions, publication } from './publication.ts'
+import { handoffConflict, restoreFiles } from './restore.ts'
 import { Secrets } from './secrets.ts'
 import {
   harnessNotice,
@@ -167,6 +169,7 @@ interface Held {
     missing: ReturnType<RunnerApi['Service']['append']>
   }
   ready?: number
+  restoredMs: number
   stopped?: number
   idle?: number
   busy?: 'claim' | 'send' | 'closing'
@@ -181,11 +184,16 @@ interface Held {
   confirming?: Deferred.Deferred<void>
 }
 
-const beat = ({ run, attempt, ready, idle, stopped }: Held, now: number) => ({
+const beat = (
+  { run, attempt, ready, idle, stopped, restoredMs }: Held,
+  now: number,
+) => ({
   run,
   attempt,
   activeMs:
-    ready === undefined ? 0 : Math.max(0, (idle ?? stopped ?? now) - ready),
+    ready === undefined
+      ? restoredMs
+      : Math.max(0, (idle ?? stopped ?? now) - ready),
 })
 
 // Anchor the ends and find the intervening literals in order. Nothing
@@ -296,6 +304,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     Effect.as(notice(text), failed(reason))
   if (missing !== undefined)
     return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
+  const conflict = handoffConflict(claim.files)
+  if (conflict) return yield* fault(conflict, 'setup_failed')
   let kept = false
   let expired: 'warm' | 'limit' | 'stop' | undefined
   const interrupting = () => expired === 'limit' || expired === 'stop'
@@ -356,12 +366,14 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     const variables = Object.fromEntries(
       claim.variables.map(({ name, value }) => [name, value]),
     )
+    let filesFolder: string | undefined
     const env = (names: ReadonlySet<string>) => ({
       PATH,
       LANG,
       TERM,
       ...variables,
       ...Object.fromEntries([...values].filter(([name]) => names.has(name))),
+      ...(filesFolder && { NIGEL_FILES: filesFolder }),
       HOME: sandbox.home,
       TMPDIR: sandbox.temp,
     })
@@ -402,6 +414,45 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     let resultNotice: string | undefined
     const commands = Effect.gen(function* () {
       for (const phase of ['setup', 'start'] as const) {
+        if (phase === 'start') {
+          held.ready = yield* Clock.currentTimeMillis
+          const restored = yield* Effect.raceFirst(
+            stop,
+            Effect.result(
+              Effect.timeout(
+                restoreFiles(sandbox, held.task, claim.files),
+                claim.timeLimitMs,
+              ),
+            ),
+          )
+          // Count the handoff, but pause the active clock for start commands.
+          held.restoredMs = beat(held, yield* Clock.currentTimeMillis).activeMs
+          delete held.ready
+          if (!restored) return { state: 'giveBack' } as const
+          if (
+            Result.isFailure(restored) ||
+            held.restoredMs >= claim.timeLimitMs
+          ) {
+            yield* finishOutput
+            if (
+              Result.isFailure(restored) &&
+              !Cause.isTimeoutError(restored.failure)
+            )
+              return yield* fault(
+                `Could not restore task files: ${restored.failure.message}`,
+                restored.failure._tag === 'SandboxFileError' &&
+                  (restored.failure.reason === 'already_exists' ||
+                    restored.failure.reason === 'not_a_file')
+                  ? 'setup_failed'
+                  : 'could_not_run',
+              )
+            return yield* fault(
+              'Task file restoration reached the time limit.',
+              claim.kind === 'action' ? 'timeout' : 'budget_time',
+            )
+          }
+          filesFolder = restored.success
+        }
         const environment = env(
           new Set(phase === 'setup' ? claim.environment.secrets : []),
         )
@@ -423,7 +474,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             return failed('setup_failed')
         }
       }
-      held.ready = yield* Clock.currentTimeMillis
+      held.ready = (yield* Clock.currentTimeMillis) - held.restoredMs
       if (target.kind === 'agent') return target
       const path = `${sandbox.temp}/result.json`
       const created = yield* Effect.raceFirst(
@@ -449,7 +500,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         { ...env(runSecrets), NIGEL_RESULT_FILE: path },
         'action',
         target.command,
-        target.timeLimitMs,
+        target.timeLimitMs - held.restoredMs,
         held.stop,
         masker,
         writeOutput,
@@ -886,9 +937,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               redirecting.closeUnsafe()
               redirected = undefined
               if (!ended || Option.isNone(ended)) {
-                forced = true
-                kept = false
-                return failed('interrupt_timeout')
+                return {
+                  state: 'redirectFailed',
+                  interrupted: adapter.capabilities.interrupt,
+                } as const
               }
               // Settle old replies before clearing the result and question.
               yield* clock.drained.await
@@ -1337,8 +1389,17 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     // A lost sandbox cannot answer a tool that still holds the permit.
     yield* Deferred.succeed(closing, undefined)
     // A missing batch receipt must not keep the harness alive past its limit.
-    if (closeBeforeDrain || forced) yield* Scope.close(sessionScope, Exit.void)
-    yield* finishOutput
+    if (closeBeforeDrain || forced) {
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* finishOutput
+    } else if ('state' in result && result.state === 'redirectFailed') {
+      // Send held events first, but do not wait for a receipt to end the turn.
+      const sending = yield* Effect.forkChild(finishOutput, {
+        startImmediately: true,
+      })
+      yield* Scope.close(sessionScope, Exit.void)
+      yield* Fiber.join(sending)
+    } else yield* finishOutput
     // A submission may have committed before the interrupt cancelled its
     // caller. Reuse its original id to get the same reply.
     if (interrupting() && submission && (yield* api.callTool(submission)).ok)
@@ -1349,6 +1410,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
         `Left out ${omitted} agent messages and tool calls above the limit of the attempt.`,
       )
     if (resultNotice !== undefined) yield* notice(resultNotice)
+    // The redirect dropped the kept result, so its files cannot be published.
+    if ('state' in result && result.state === 'redirectFailed') return result
     const paths = claim.declaredFiles
     const success = kept
       ? { state: 'succeeded' as const }
@@ -1429,12 +1492,26 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   )
   if (afterResult)
     yield* notice('The agent worked on after its result and was stopped.')
-  if (forced)
+  const forcedEnd =
+    'The turn did not end after the interrupt. The runner ended the harness process.'
+  // The redirect can win the race before the limit fiber records expiry.
+  const budgetExpired =
+    outcome.state === 'redirectFailed' &&
+    beat(held, yield* Clock.currentTimeMillis).activeMs >= claim.timeLimitMs
+  if (outcome.state === 'redirectFailed') {
+    const reason = outcome.interrupted
+      ? forcedEnd
+      : 'The harness cannot be interrupted.'
     yield* notice(
-      'The turn did not end after the interrupt. The runner ended the harness process.',
+      budgetExpired
+        ? reason
+        : `${reason} The run starts again with the redirect unless it has reached a limit.`,
     )
+  } else if (forced) yield* notice(forcedEnd)
   for (const name of cleanup)
     yield* notice(`Gave up waiting for ${name} cleanup.`)
+  if (outcome.state === 'redirectFailed')
+    return budgetExpired ? failed('budget_time') : ('giveBack' as const)
   if (kept)
     return outcome.state === 'succeeded'
       ? outcome
@@ -1572,6 +1649,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
       task: claimed.task,
       run,
       attempt,
+      restoredMs: 0,
       stop: stopping,
       done: yield* Deferred.make<void>(),
       ended: yield* Deferred.make<void>(),
