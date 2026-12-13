@@ -8,7 +8,11 @@ import { giveBack } from '../../src/runs/give-back.ts'
 import {
   acceptExecutionRisk,
   inspectExecution,
+  RecoveryOwner,
 } from '../../src/runs/recovery.ts'
+import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
+import { readThread } from '../../src/store/thread.ts'
 import { claimOf, createProjectAndTask, eventsOf } from '../helpers/engine.ts'
 import { claim } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -51,6 +55,121 @@ it.effect(
     ),
 )
 
+it.effect(
+  'a supplied actor cannot authorize a decision or choose its author',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const first = yield* lost
+        const check = inspectExecution({ ...first, evidence: 'unknown' })
+        yield* check
+        yield* TestClock.adjust(5000)
+        const { cursor } = yield* check
+        if (!cursor) return assert.fail('expected escalation')
+        const supplied = {
+          ...first,
+          cursor,
+          note: 'Checked.',
+          actor: { kind: 'user', id: 'bob' } as const,
+        }
+        const decide = acceptExecutionRisk(supplied)
+        assert.deepInclude(yield* Effect.flip(decide), { input: 'actor' })
+        assert.deepInclude(
+          yield* Effect.flip(
+            decide.pipe(
+              Effect.provideService(RecoveryOwner, {
+                kind: 'agent',
+                id: 'bob',
+              }),
+            ),
+          ),
+          { input: 'actor' },
+        )
+        assert.isUndefined(yield* claim())
+        assert.isTrue(
+          yield* decide.pipe(Effect.provideService(RecoveryOwner, alice)),
+        )
+        const event = (yield* readThread(yield* Database, first.task)).at(-1)
+        assert.deepStrictEqual(event?.actor, alice)
+      }),
+    ),
+)
+
+it.effect(
+  'an occupied group during the retry delay survives a failed probe at the original deadline',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const first = yield* lost
+        const check = inspectExecution({ ...first, evidence: 'unknown' })
+        yield* check
+        yield* TestClock.adjust(4000)
+        assert.deepStrictEqual(
+          yield* inspectExecution({ ...first, evidence: 'occupied' }),
+          { retryAfterMs: 1000 },
+        )
+        yield* TestClock.adjust(1000)
+        const { cursor } = yield* check
+        if (!cursor) return assert.fail('expected escalation')
+        assert.isFalse(
+          yield* acceptExecutionRisk({
+            ...first,
+            cursor,
+            note: 'Checked.',
+          }).pipe(Effect.provideService(RecoveryOwner, alice)),
+        )
+        assert.isUndefined(yield* claim())
+      }),
+    ),
+)
+
+it.effect(
+  'removing an inspection and its removal keeps the deadline and occupancy',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const first = yield* lost
+        yield* inspectExecution({ ...first, evidence: 'occupied' })
+        const db = yield* Database
+        const removeLast = Effect.fnUntraced(function* (reason: string) {
+          const event = (yield* readThread(db, first.task)).at(-1)
+          if (!event) return assert.fail('expected a thread event')
+          assert.isTrue(
+            (yield* removePayload(first.task, event.cursor, reason, alice))
+              .removed,
+          )
+        })
+        yield* removeLast('Private reason for removal.')
+        yield* removeLast('Remove the reason.')
+        yield* TestClock.adjust(4999)
+        const check = inspectExecution({ ...first, evidence: 'unknown' })
+        assert.deepStrictEqual(yield* check, { retryAfterMs: 1 })
+        yield* TestClock.adjust(1)
+        const { cursor } = yield* check
+        if (!cursor) return assert.fail('expected escalation')
+        yield* removeLast('Remove the escalation.')
+        assert.deepStrictEqual(yield* check, { cursor })
+        assert.isFalse(
+          yield* acceptExecutionRisk({
+            ...first,
+            cursor,
+            note: 'Checked.',
+          }).pipe(Effect.provideService(RecoveryOwner, alice)),
+        )
+        assert.isUndefined(yield* claim())
+        const history = yield* readThread(db, first.task)
+        assert.notInclude(
+          JSON.stringify(history),
+          'Private reason for removal.',
+        )
+        assert.hasAllKeys(
+          history.find((e) => e.cursor === cursor)?.payload as object,
+          ['removed'],
+        )
+      }),
+    ),
+)
+
 it.effect.each(['proof', 'person'] as const)(
   '%s wins the race to release one hold',
   (winner) =>
@@ -65,9 +184,8 @@ it.effect.each(['proof', 'person'] as const)(
         const accept = acceptExecutionRisk({
           ...first,
           cursor: answer.cursor,
-          actor: alice,
           note: 'Checked the machine console.',
-        })
+        }).pipe(Effect.provideService(RecoveryOwner, alice))
         const proof = inspectExecution({ ...first, evidence: 'verified_stop' })
         if (winner === 'person') {
           assert.isTrue(yield* accept)
@@ -170,9 +288,8 @@ it.effect('new evidence invalidates a decision even after cancellation', () =>
         acceptExecutionRisk({
           ...first,
           cursor,
-          actor: alice,
           note: 'Checked the machine.',
-        })
+        }).pipe(Effect.provideService(RecoveryOwner, alice))
       assert.isFalse(yield* decide(occupied.cursor))
       const missing = yield* check
       if (!missing.cursor) return assert.fail('expected a hold')

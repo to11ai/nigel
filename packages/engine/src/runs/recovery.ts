@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect'
+import { Context, DateTime, Effect, Schema } from 'effect'
 import { engine } from '../engine/enter.ts'
 import { TaskRefusedError } from '../engine/errors.ts'
 import { ownerInput } from '../engine/input.ts'
@@ -6,11 +6,23 @@ import { textFault } from '../engine/move.ts'
 import { defaults } from '../store/defaults.ts'
 import { ExecutionEvidence, type PayloadOf } from '../store/event-types.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
+import {
+  allowingRemoval,
+  isRemovalMark,
+  removalsByCursor,
+} from '../store/structure.ts'
+import { eventColumns, eventOf } from '../store/thread.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { lockRun, taskOfRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 
 const execution = { run: Name.run, attempt: Schema.Int }
+
+/** The control plane provides this only for an authorized human decision. */
+export class RecoveryOwner extends Context.Service<
+  RecoveryOwner,
+  typeof InputActor.Type
+>()('@nigel/engine/runs/RecoveryOwner') {}
 
 const pending = Effect.fnUntraced(function* (
   context: TaskContext,
@@ -27,17 +39,32 @@ const pending = Effect.fnUntraced(function* (
   )
   if (!row) return
   const [last] = yield* tx.query(
-    `select cursor, at, payload from events
+    `select ${eventColumns}, first_value(at) over (order by position) as first_at from events
       where task = $1 and run = $2 and attempt = $3 and type = 'execution.inspected'
       order by position desc limit 1`,
     [task.id, run, attempt],
   )
+  let payload = last?.payload
+  if (last && isRemovalMark(payload)) {
+    const removals = yield* tx.query(
+      `select ${eventColumns} from events
+        where task = $1 and type = 'payload.removed' and position > $2
+        order by position`,
+      [task.id, last.position],
+    )
+    const removal = allowingRemoval(
+      eventOf(last),
+      removalsByCursor(removals.map(eventOf)),
+    )
+    if (!removal) return
+    payload = removal.kept
+  }
   return {
     cleanup: Boolean(row.cleanup_pending),
     last: last && {
       cursor: String(last.cursor),
-      at: (last.at as Date).getTime(),
-      payload: last.payload as PayloadOf<'execution.inspected'>,
+      firstAt: (last.first_at as Date).getTime(),
+      payload: payload as PayloadOf<'execution.inspected'>,
     },
   }
 })
@@ -93,11 +120,18 @@ export const inspectExecution = runnerInput(
           )
             return { cursor: last.cursor }
           const delay = defaults.local.killDelayMs
-          if (last?.payload.outcome === 'retry') {
-            const retryAfterMs =
-              last.at + delay - DateTime.toEpochMillis(context.at)
-            if (retryAfterMs > 0) return { retryAfterMs }
-          }
+          const retryAfterMs = !last
+            ? delay
+            : last.payload.outcome === 'retry'
+              ? last.firstAt + delay - DateTime.toEpochMillis(context.at)
+              : 0
+          // Keep a newly occupied group without restarting the grace period.
+          if (
+            last &&
+            retryAfterMs > 0 &&
+            (observation !== 'occupied' || last.payload.evidence === 'occupied')
+          )
+            return { retryAfterMs }
           const event = yield* context.append({
             type: 'execution.inspected',
             run,
@@ -110,10 +144,10 @@ export const inspectExecution = runnerInput(
                 observation === 'groups_absent'
                   ? 'detached_work'
                   : 'may_still_act',
-              outcome: last ? 'needs_person' : 'retry',
+              outcome: retryAfterMs > 0 ? 'retry' : 'needs_person',
             },
           })
-          return last ? { cursor: event.cursor } : { retryAfterMs: delay }
+          return retryAfterMs > 0 ? { retryAfterMs } : { cursor: event.cursor }
         }),
       )
     }),
@@ -121,10 +155,16 @@ export const inspectExecution = runnerInput(
 
 /** Accept only the risk shown to this person, even when the task has ended. */
 export const acceptExecutionRisk = ownerInput(
-  Schema.Struct({ ...execution, cursor: Text, actor: InputActor, note: Text }),
-  ({ run, attempt, cursor, actor, note }) =>
+  Schema.Struct({ ...execution, cursor: Text, note: Text }),
+  ({ run, attempt, cursor, note }) =>
     Effect.gen(function* () {
-      if (actor.kind !== 'user')
+      const owner = yield* Effect.serviceOption(RecoveryOwner)
+      if (
+        owner._tag === 'None' ||
+        owner.value.kind !== 'user' ||
+        !Schema.is(InputActor)(owner.value) ||
+        !owner.value.id.trim()
+      )
         return yield* new TaskRefusedError({
           input: 'actor',
           message: 'Only a person can accept execution risk.',
@@ -150,7 +190,7 @@ export const acceptExecutionRisk = ownerInput(
             type: 'execution.risk_accepted',
             run,
             attempt,
-            actor,
+            actor: owner.value,
             trust: 'person',
             payload: {
               scope: 'machine',

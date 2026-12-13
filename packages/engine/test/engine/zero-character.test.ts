@@ -543,7 +543,6 @@ describe('a zero character in text that enters the engine', () => {
               acceptExecutionRisk({
                 ...of,
                 cursor: 'e1',
-                actor: alice,
                 note: 'Checked.',
               }),
             ],
