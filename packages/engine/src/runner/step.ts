@@ -107,7 +107,7 @@ const mended = (text: string) =>
  * The masker of the secret values of a run. A value or a form of fewer than
  * `defaults.runner.maskedChars` characters is not masked.
  */
-export const maskerOf = (values: Iterable<string>): Masker => {
+export const maskerOf = (values: Iterable<string>, binary = false): Masker => {
   const least = defaults.runner.maskedChars
   // The code units of the text that each pattern matches.
   const forms = new Map<string, number>()
@@ -116,7 +116,14 @@ export const maskerOf = (values: Iterable<string>): Masker => {
   for (const value of [...values].map(mended)) {
     if (characters(value) < least) continue
     for (const { text, source } of formsOf(value)) {
-      if (characters(text) >= least) forms.set(source, text.length)
+      if (characters(text) < least) continue
+      // In a file each code unit represents one byte, even for invalid UTF-8.
+      if (binary)
+        forms.set(
+          Buffer.from(source).toString('latin1'),
+          Buffer.byteLength(text),
+        )
+      else forms.set(source, text.length)
     }
   }
   // Why the longest first: at each place the pattern takes the first form
@@ -571,7 +578,7 @@ export function sessionEvents(
   masker: Masker,
   event: Exclude<
     HarnessEvent,
-    { type: 'turn_end' | 'permission' | 'sub_agent' }
+    { type: 'turn_end' | 'permission' | 'sub_agent' | 'tool_call' }
   >,
 ): SafeEvent[] {
   switch (event.type) {
@@ -581,22 +588,11 @@ export function sessionEvents(
       return harnessNotice(masker, event.text)
     case 'compaction':
       return [sessionCompacted(masker, event.summary)]
-    case 'tool_call': {
-      const { id, kind, title, status, subAgent } = event
-      return [
-        toolCall(masker, {
-          id,
-          kind,
-          title,
-          status,
-          ...(subAgent !== undefined && { sub_agent: subAgent }),
-        }),
-      ]
-    }
     case 'usage': {
       const { context, tokens, cost } = event
       return [
         made('usage', {
+          ...(event.partial && { partial: true }),
           ...(context && { context }),
           ...(tokens && {
             tokens: tokens.map(({ model, kind, count }) => ({

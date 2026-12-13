@@ -1,11 +1,16 @@
 import { Cause, Effect, Exit, type Layer, type Scope } from 'effect'
 import { AskablePeople } from '../../src/engine/people.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from './clock.ts'
-import { type TestDatabaseService, testDatabase } from './database.ts'
+import {
+  TestDatabase,
+  type TestDatabaseService,
+  testDatabase,
+} from './database.ts'
 
 /** The actor of the tests: the one local user. */
 export const alice: Actor = { kind: 'user', id: 'alice', name: 'alice' }
@@ -60,15 +65,21 @@ export const withStore = <A, E>(
   ) => Effect.Effect<
     A,
     E,
-    Database | TransactionClock | AskablePeople | Scope.Scope
+    | Database
+    | TestDatabase
+    | TransactionClock
+    | AskablePeople
+    | Admission
+    | Scope.Scope
   >,
   clock: Layer.Layer<TransactionClock> = testTransactionClock,
 ) =>
   Effect.gen(function* () {
     const database = yield* testDatabase
     return yield* test(database).pipe(
+      Effect.provideService(TestDatabase, database),
       Effect.provideService(Database, database.app),
-      Effect.provide([clock, testPeople]),
+      Effect.provide([clock, testPeople, Admission.layer]),
     )
   })
 
@@ -85,6 +96,7 @@ export const startAttempt = (
   run: string,
   attempt: number,
   actor: Actor = testRunner,
+  omittedFiles?: ReadonlyArray<string>,
 ) =>
   withTask(task, ({ tx, append }) =>
     Effect.andThen(
@@ -95,7 +107,10 @@ export const startAttempt = (
       ),
       append({
         type: 'run.started',
-        payload: { runner: testRunner.id },
+        payload: {
+          runner: testRunner.id,
+          ...(omittedFiles === undefined ? {} : { handoff: [], omittedFiles }),
+        },
         actor,
         run,
         attempt,

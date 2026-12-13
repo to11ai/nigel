@@ -1,12 +1,15 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Exit, Fiber, Layer, Scope } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Layer, Metric, Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type { HarnessAdapter } from '../../src/harness/types.ts'
 import { HarnessAdapters, SandboxProviders } from '../../src/runner/plugins.ts'
+import type { Dispatch } from '../../src/runs/admission.ts'
 import type { Claim } from '../../src/runs/claim.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import type { Process } from '../../src/sandbox/types.ts'
+
+const launch: Dispatch = (_, start) => start()
 
 it.effect(
   'looks up plug-ins and names only advertised versions in a claim',
@@ -104,7 +107,9 @@ it.effect(
     Effect.gen(function* () {
       const scope = yield* Scope.make()
       const fake = yield* provider(Effect.sleep(14_999))
-      const sandbox = yield* Scope.provide(scope)(fake.create({ id: 'one' }))
+      const sandbox = yield* Scope.provide(scope)(
+        fake.create(launch, { id: 'one' }),
+      )
       yield* closeAfter(scope, 14_999)
       assert.isTrue(yield* sandbox.cleanedUp)
       assert.deepStrictEqual(yield* sandbox.ended, { reason: 'destroyed' })
@@ -117,7 +122,9 @@ it.effect(
     Effect.gen(function* () {
       const scope = yield* Scope.make()
       const fake = yield* provider(Effect.never)
-      const sandbox = yield* Scope.provide(scope)(fake.create({ id: 'one' }))
+      const sandbox = yield* Scope.provide(scope)(
+        fake.create(launch, { id: 'one' }),
+      )
       const a = yield* sandbox.spawn(['a'], { env: {} })
       const b = yield* sandbox.spawn(['b'], { env: {} })
       const ends = yield* Effect.forkChild(
@@ -137,7 +144,7 @@ it.effect(
   'gives up on a session after 15 seconds and ends only its processes',
   () =>
     Effect.gen(function* () {
-      const sandbox = yield* (yield* provider(Effect.void)).create({
+      const sandbox = yield* (yield* provider(Effect.void)).create(launch, {
         id: 'one',
       })
       const other = yield* sandbox.spawn(['other'], { env: {} })
@@ -162,7 +169,7 @@ it.effect(
       const adapter = yield* adapters.get('fake')
       const scope = yield* Scope.make()
       const session = yield* Scope.provide(scope)(
-        adapter.start({
+        adapter.start(launch, {
           sandbox,
           instructions: '',
           delegation: false,
@@ -188,11 +195,13 @@ it.effect(
     }),
 )
 
-for (const separate of [false, true]) {
+for (const separate of [false, true, 'earlier'] as const) {
   it.effect(
-    separate
-      ? 'an owner closing during a stalled spawn close waits for the same stop'
-      : 'bounds the wait for a stalled process after the provider times out',
+    separate === 'earlier'
+      ? 'a previous spawn timeout does not time out the owner cleanup sample'
+      : separate
+        ? 'an owner closing during a stalled spawn close waits for the same stop'
+        : 'bounds the wait for a stalled process after the provider times out',
     () =>
       Effect.gen(function* () {
         const release = yield* Deferred.make<void>()
@@ -221,7 +230,9 @@ for (const separate of [false, true]) {
         ])
         const scope = yield* Scope.make()
         const slow = yield* providers.get('slow')
-        const sandbox = yield* Scope.provide(scope)(slow.create({ id: 'one' }))
+        const sandbox = yield* Scope.provide(scope)(
+          slow.create(launch, { id: 'one' }),
+        )
         const spawnScope = separate ? yield* Scope.make() : scope
         yield* Scope.provide(spawnScope)(sandbox.spawn(['slow'], { env: {} }))
         const closing = yield* Effect.forkChild(
@@ -229,6 +240,19 @@ for (const separate of [false, true]) {
         )
         if (!separate) yield* TestClock.adjust(15_000)
         yield* Deferred.await(stopping)
+        if (separate === 'earlier') {
+          yield* TestClock.adjust(15_000)
+          yield* Fiber.join(closing)
+          yield* Deferred.succeed(release, undefined)
+          yield* Scope.close(scope, Exit.void)
+          assert.isFalse(yield* sandbox.cleanedUp)
+          const sample = (yield* Metric.snapshot).find(
+            (m) => m.attributes?.operation === 'sandbox_cleanup',
+          )
+          assert.strictEqual(sample?.attributes?.outcome, 'success')
+          assert.deepInclude(sample?.state, { count: 1, sum: 0 })
+          return
+        }
         const ownerClosing = separate
           ? yield* Effect.forkChild(Scope.close(scope, Exit.void))
           : closing
@@ -243,7 +267,7 @@ for (const separate of [false, true]) {
         yield* Fiber.join(closing)
         yield* Fiber.join(ownerClosing)
         assert.isFalse(yield* sandbox.cleanedUp)
-      }),
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
   )
 }
 
@@ -284,7 +308,9 @@ it.effect(
       ])
       const scope = yield* Scope.make()
       const slow = yield* providers.get('slow')
-      const sandbox = yield* Scope.provide(scope)(slow.create({ id: 'one' }))
+      const sandbox = yield* Scope.provide(scope)(
+        slow.create(launch, { id: 'one' }),
+      )
       const spawning = yield* Effect.forkChild(
         sandbox.spawn(['slow'], { env: {} }),
       )

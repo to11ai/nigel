@@ -1,0 +1,34 @@
+task: { title: Correct a typo in the instructions }
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ head: bcdef0123456789abcdef0123456789abcdef012 }]
+  check:
+    - exit_code: 0
+      result:
+        classification: passed
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  measure:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        mergeBase: abcdef0123456789abcdef0123456789abcdef01
+        files: [{ path: AGENTS.md, additions: 1, deletions: 1, security: true }]
+        additions: 1
+        deletions: 1
+        small: false
+        security: true
+  standards_review: [{ exit_code: 0 }]
+gates:
+  no_plan: [approve]
+expect:
+  path: [triage, build, implement, check, measure, no_plan, standards_review]
+  state: needs_decision
+  stage: standards_review
+  reason: not_passed

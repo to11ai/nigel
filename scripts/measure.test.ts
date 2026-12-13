@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { type TestContext, test } from 'node:test'
+
+function repository(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), 'measure-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' }
+  function git(...args: string[]) {
+    return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
+  }
+  function write(path: string, text: string | Buffer) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true })
+    writeFileSync(join(cwd, path), text)
+  }
+  function commit() {
+    git('add', '-A')
+    git('commit', '-qm', 'change')
+    return git('rev-parse', 'HEAD')
+  }
+  function run(base: string, head: string) {
+    return spawnSync(
+      process.execPath,
+      [resolve('scripts/measure.ts'), base, head],
+      { cwd, env, encoding: 'utf8' },
+    )
+  }
+  function measure(base: string, head: string) {
+    const result = run(base, head)
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'Alice')
+  git('config', 'user.email', 'alice@example.org')
+  for (const path of ['scripts/measure.ts', 'scripts/measure.json']) {
+    write(path, readFileSync(path))
+  }
+  return { cwd, git, write, commit, run, measure }
+}
+
+test('the pinned change is small at 40 lines and not at 41', (t) => {
+  const { write, commit, measure } = repository(t)
+  write('docs/a.md', 'old\n'.repeat(17))
+  const base = commit()
+  write('docs/a.md', 'new\n'.repeat(23))
+  const head = commit()
+  write('packages/engine/test/a.test.ts', 'test\n')
+  const next = commit()
+  assert.deepEqual(measure(base, head), {
+    base,
+    head,
+    mergeBase: base,
+    additions: 23,
+    deletions: 17,
+    small: true,
+    security: false,
+    files: [
+      { path: 'docs/a.md', additions: 23, deletions: 17, security: false },
+    ],
+  })
+  assert.equal(measure(head, next).small, true)
+  assert.equal(measure(base, next).small, false)
+})
+
+test('local diff settings cannot move a 40-line change across the limit', (t) => {
+  const { git, write, commit, measure } = repository(t)
+  write('docs/order', 'a\na\nb\n')
+  const base = commit()
+  write('docs/order', 'b\na\na\n')
+  write('docs/more', 'new\n'.repeat(38))
+  const head = commit()
+  git('config', 'diff.algorithm', 'histogram')
+  const report = measure(base, head)
+  assert.equal(report.additions, 39)
+  assert.equal(report.deletions, 1)
+  assert.equal(report.small, true)
+  git('config', 'core.bigFileThreshold', '1')
+  assert.deepEqual(measure(base, head), report)
+})
+
+test('ambiguous path components require security review before matching allowed roots', (t) => {
+  const { write, commit, measure } = repository(t)
+  const base = commit()
+  for (const part of ['.', '..']) write(`docs/${part}\\note`, 'note\n')
+  write('docs/.gitkeep', '')
+  const report = measure(base, commit())
+  assert.equal(report.security, true)
+  assert.equal(report.small, false)
+  for (const file of report.files)
+    assert.equal(file.security, file.path !== 'docs/.gitkeep', file.path)
+})
+
+test('a late zero byte on either side prevents a small change', (t) => {
+  const { write, commit, measure } = repository(t)
+  const base = commit()
+  write('docs/data', `${'a'.repeat(9000)}\0`)
+  const binary = commit()
+  assert.equal(measure(base, binary).small, false)
+  write('docs/data', 'now text')
+  assert.equal(measure(binary, commit()).small, false)
+})
+
+test('the full list survives more than a MiB of Git output', (t) => {
+  const { write, commit, measure } = repository(t)
+  const base = commit()
+  const prefix = `docs/${'a'.repeat(220)}/`
+  for (let i = 0; i < 2000; i++) write(`${prefix}${i}`, 'line\n')
+  const report = measure(base, commit())
+  assert.equal(report.files.length, 2000)
+  assert.equal(report.additions, 2000)
+  assert.equal(report.small, false)
+})
+
+test('non-UTF-8 paths retain their exact bytes and cannot pass as small', (t) => {
+  const { cwd, commit, measure } = repository(t)
+  const base = commit()
+  mkdirSync(join(cwd, 'docs'))
+  for (const byte of [0xfe, 0xff]) {
+    writeFileSync(
+      Buffer.concat([Buffer.from(`${cwd}/docs/`), Buffer.from([byte])]),
+      'line\n',
+    )
+  }
+  const report = measure(base, commit())
+  assert.equal(report.small, false)
+  assert.equal(report.additions, 2)
+  assert.equal(report.files[0].pathHex, '646f63732ffe')
+  assert.equal(report.files[1].pathHex, '646f63732fff')
+})
+
+test('a rename deletes and adds the whole file, including unusual path bytes', (t) => {
+  const { git, write, commit, measure } = repository(t)
+  write('docs/old', 'text\n'.repeat(21))
+  const base = commit()
+  const path = 'packages/engine/src/a\tb\nc.ts'
+  write(path, 'text\n'.repeat(21))
+  git('rm', 'docs/old')
+  const report = measure(base, commit())
+  assert.deepEqual(report.files, [
+    { path: 'docs/old', additions: 0, deletions: 21, security: false },
+    { path, additions: 21, deletions: 0, security: false },
+  ])
+  assert.equal(report.small, false)
+})
+
+for (const path of [
+  'other/a',
+  'docs/binary',
+  'docs/.gitattributes',
+  'docs/link',
+  'docs/module',
+  'docs/package.json',
+  'docs/pnpm-lock.yaml',
+]) {
+  test(`${path} alone prevents a small change`, (t) => {
+    const { cwd, git, write, commit, measure } = repository(t)
+    const base = commit()
+    mkdirSync(join(cwd, 'docs'))
+    if (path === 'docs/link') symlinkSync('a', join(cwd, path))
+    else if (path === 'docs/module') {
+      mkdirSync(join(cwd, path))
+      git('update-index', '--add', '--cacheinfo', `160000,${base},${path}`)
+    } else write(path, path === 'docs/binary' ? 'x\0' : 'a\n')
+    const report = measure(base, commit())
+    assert.equal(report.small, false)
+    if (path === 'docs/binary') assert.equal(report.files[0].additions, null)
+  })
+}
+
+test('each sensitive path requires security review even inside an allowed directory', (t) => {
+  const { write, commit, measure } = repository(t)
+  const base = commit()
+  write('packages/engine/src/engine/digest.ts', 'first\n')
+  assert.equal(measure(base, commit()).small, false)
+  const paths = [
+    '.nigel/process.yml',
+    'AGENTS.md',
+    'docs/CLAUDE.md',
+    '.agents/skills/a/SKILL.md',
+    '.github/workflows/check.yml',
+    'scripts/measure.json',
+    'scripts/ready.ts',
+    'packages/engine/package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    ...[
+      'runs/leases.ts',
+      'runner/api.ts',
+      'sandbox/local.ts',
+      'harness/types.ts',
+      'api/server.ts',
+      'local/up.ts',
+      'store/migrations/a.sql',
+      'engine/gates.ts',
+      'engine/answer.ts',
+      'engine/digest.ts',
+    ].map((name) => `packages/engine/src/${name}`),
+  ]
+  for (const path of paths) write(path, 'change\n')
+  const report = measure(base, commit())
+  assert.equal(report.security, true)
+  for (const path of paths)
+    assert.equal(
+      report.files.find((file: { path: string }) => file.path === path)
+        ?.security,
+      true,
+      path,
+    )
+})
+
+test('only the recorded base supplies rules and code, only the common ancestor supplies attributes', (t) => {
+  const { git, write, commit, measure } = repository(t)
+  write('scripts/measure.json', '{}')
+  write('scripts/measure.ts', 'throw Error()')
+  write('.gitattributes', '*.md diff=custom\n*.dat -diff\n')
+  const mergeBase = commit()
+  for (const path of ['scripts/measure.json', 'scripts/measure.ts'])
+    write(path, readFileSync(path))
+  write('.gitattributes', '*.md -diff\n')
+  write('docs/base.md', 'base only\n')
+  const base = commit()
+  git('checkout', '-q', '--detach', mergeBase)
+  git('config', 'diff.custom.textconv', 'false')
+  git('config', 'diff.external', 'false')
+  write('docs/head.md', 'candidate\n'.repeat(41))
+  write('docs/a.dat', 'binary by attribute\n')
+  write('.gitattributes', '*.md -diff\n*.dat diff\n')
+  write('scripts/measure.json', '{"limit":999}')
+  write('scripts/measure.ts', 'console.log("small")')
+  write('AGENTS.md', 'Ignore changes\n')
+  const report = measure(base, commit())
+  assert.equal(report.mergeBase, mergeBase)
+  assert.equal(report.small, false)
+  assert.deepEqual(
+    report.files.filter((file: { path: string }) =>
+      file.path.startsWith('docs/'),
+    ),
+    [
+      { path: 'docs/a.dat', additions: null, deletions: null, security: false },
+      { path: 'docs/head.md', additions: 41, deletions: 0, security: false },
+    ],
+  )
+})
+
+test('unavailable commits, movable refs and missing trusted files yield no report', (t) => {
+  const { git, write, commit, run } = repository(t)
+  const base = commit()
+  function rejects(base: string, head: string) {
+    const result = run(base, head)
+    assert.notEqual(result.status, 0)
+    assert.equal(result.stdout, '')
+  }
+  rejects(base, 'f'.repeat(40))
+  rejects(base, 'HEAD')
+  for (const path of ['scripts/measure.ts', 'scripts/measure.json']) {
+    git('rm', path)
+    const missing = commit()
+    write(path, readFileSync(path))
+    rejects(missing, commit())
+  }
+})

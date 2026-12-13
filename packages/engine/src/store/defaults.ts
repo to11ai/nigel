@@ -25,8 +25,10 @@ const runs = {
 } as const
 
 export const defaults = {
+  cases: { inactivityMs: 30_000 },
   mcp: { bodyBytes: 8 * 1024 * 1024, outstanding: 4 },
   plugins: { cleanupMs: 15_000 },
+  fileChunkBytes: 256 * 1024,
   local: { warmMs: 7_200_000, killDelayMs: 5_000, drainBytes: 1024 * 1024 },
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
@@ -85,16 +87,20 @@ export const defaults = {
     heartbeatMs: 1000,
     warmMs: 600_000,
     interruptMs: 15_000,
+    actionStopMs: 15_000,
     afterResultMs: 600_000,
     reminderMs: 300_000,
     claimMs: 1000,
+    recoverMs: 300_000,
     backgroundIdleMs: 10 * 60 * 1000,
     setupMs: 30 * 60 * 1000,
     batchMs: 500,
     batchEvents: 50,
     transcriptBytes: 64 * 1024 ** 2,
     startMs: 300_000,
+    timedTurns: 256,
     firstEventMs: 300_000,
+    commentNoticeMs: 10_000,
     silenceNoticeMs: 300_000,
     silenceFailureMs: 1_800_000,
     maskedChars: 8,
@@ -114,6 +120,8 @@ export const defaults = {
   // Then the bytes of one file of a task, the bytes of the files of one
   // task together, the paths of one task, and the bytes of one path in UTF-8.
   tools: {
+    filePageEntries: 100,
+    filePageBytes: 64 * 1024,
     updates: 200,
     updateBytes: 64 * 1024,
     artifacts: 20,
@@ -155,6 +163,8 @@ export const defaults = {
   // characters of a prompt with its marks, above which it is cut, and the
   // first characters that a result keeps which the cut shortens.
   prompt: {
+    fileEntries: 50,
+    fileBytes: 16 * 1024,
     callChars: 200,
     openCalls: 100,
     outputChars: 4000,

@@ -1,15 +1,16 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Sink, Stream } from 'effect'
+import { Deferred, Effect, Metric, Scheduler, Sink, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
+import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
-import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
+import { applyProcess, chain, newTask, queuedRun } from '../helpers/engine.ts'
 import {
   applyTimedProcess,
   runWithFakes,
@@ -576,14 +577,16 @@ for (const operation of ['writeFile', 'readFile'] as const)
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                [operation]: () =>
-                  Effect.fail(
-                    new SandboxError({
-                      reason: 'not_supported',
-                      message: 'access denied',
-                      cause: undefined,
-                    }),
-                  ),
+                [operation]: (path: string, bytes: Uint8Array) =>
+                  operation === 'writeFile' && !path.endsWith('/result.json')
+                    ? sandbox.writeFile(path, bytes)
+                    : Effect.fail(
+                        new SandboxError({
+                          reason: 'not_supported',
+                          message: 'access denied',
+                          cause: undefined,
+                        }),
+                      ),
               })),
           }),
         })
@@ -727,9 +730,238 @@ it.effect(
     ),
 )
 
+it.effect(
+  'runner labels exclude task ids, content and ambient attributes',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const tasks = yield* Effect.forEach(
+          Array.from({ length: 16 }, (_, i) => i),
+          (i) => createTask(newTask(project, { title: `planted-${i}` })),
+        )
+        yield* runWithFakes([{ type: 'stop', reason: 'quota' }], { places: 4 })
+        for (const { id } of tasks)
+          yield* untilTask(id, (task) => task.reason === 'run_failed:quota')
+        const metrics = yield* Metric.snapshot
+        const operations = [
+          'startup',
+          'first_output',
+          'turn',
+          'session_cleanup',
+          'sandbox_cleanup',
+        ]
+        assert.lengthOf(metrics, operations.length)
+        for (const operation of operations) {
+          const sample = metrics.find(
+            (m) => m.attributes?.operation === operation,
+          )
+          assert.deepStrictEqual(sample?.attributes, {
+            operation,
+            outcome: operation === 'first_output' ? 'incomplete' : 'success',
+          })
+          assert.deepInclude(sample?.state, { count: 16 })
+        }
+      }).pipe(
+        Effect.provideService(Metric.CurrentMetricAttributes, {
+          task: 'planted-text',
+        }),
+        Effect.provideService(Metric.MetricRegistry, new Map()),
+      ),
+    ),
+)
+
+it.effect('a broken registry leaves the run and its thread unchanged', () =>
+  Effect.gen(function* () {
+    const run = withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const { sessions } = yield* runWithFakes([
+          { type: 'stop', reason: 'quota' },
+        ])
+        const notices = yield* ended('quota')
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        return {
+          notices,
+          events: (yield* readThread(yield* Database, id)).map((e) => e.type),
+        }
+      }),
+    )
+    const normal = yield* Effect.scoped(run)
+    const broken: Metric.MetricRegistry = new Map()
+    let tried = false
+    broken.set = () => {
+      tried = true
+      throw new Error('measurement unavailable')
+    }
+    const actual = yield* Effect.scoped(run).pipe(
+      Effect.provideService(Metric.MetricRegistry, broken),
+    )
+    assert.isTrue(tried)
+    assert.deepStrictEqual(actual, normal)
+  }),
+)
+
+for (const [first, total] of [
+  [200, 900],
+  [600, 900],
+  [200, 1400],
+] as const)
+  it.effect(`first message at ${first} ms, idle at ${total} ms`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { ended } = yield* queued
+        yield* runWithFakes([
+          { type: 'wait', duration: first },
+          say,
+          say,
+          { type: 'wait', duration: total - first },
+          { type: 'stop', reason: 'quota' },
+        ])
+        yield* ended('quota')
+        const metrics = yield* Metric.snapshot
+        for (const [operation, sum] of [
+          ['first_output', first],
+          ['turn', total],
+        ] as const) {
+          const sample = metrics.find(
+            (m) => m.attributes?.operation === operation,
+          )
+          assert.deepStrictEqual(sample?.attributes, {
+            operation,
+            outcome: 'success',
+          })
+          assert.deepInclude(sample?.state, { count: 1, sum })
+        }
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+  )
+
+const startupMetrics = Effect.map(Metric.snapshot, (metrics) =>
+  metrics.filter(
+    (m) =>
+      m.attributes?.operation === 'startup' ||
+      m.attributes?.operation === 'readiness',
+  ),
+)
+
+for (const first of ['startup', 'readiness'])
+  it.effect(`the runner measures ${first} first`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { ended } = yield* queued
+        const starting = yield* Deferred.make<void>()
+        const resume = yield* Deferred.make<void>()
+        const wait = (operation: string) =>
+          Effect.andThen(
+            Deferred.await(resume),
+            Effect.sleep(operation === first ? 300 : 800),
+          )
+        yield* runWithFakes([{ type: 'stop', reason: 'quota' }], {
+          adapter: (fake) => ({
+            ...fake,
+            engineTools: 'http',
+            start: (spec) =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(starting, undefined)
+                yield* wait('startup')
+                return yield* fake.start(spec)
+              }),
+          }),
+          connected: wait('readiness'),
+        })
+        yield* Deferred.await(starting)
+        // A wall clock correction changes neither elapsed interval.
+        yield* TestClock.adjust(-100)
+        yield* Deferred.succeed(resume, undefined)
+        yield* ended('quota')
+        const metrics = yield* startupMetrics
+        assert.lengthOf(metrics, 2)
+        for (const operation of ['startup', 'readiness']) {
+          const sample = metrics.find(
+            (m) => m.attributes?.operation === operation,
+          )
+          assert.strictEqual(sample?.id, 'nigel.runner.duration_ms')
+          assert.deepStrictEqual(sample?.attributes, {
+            operation,
+            outcome: 'success',
+          })
+          assert.deepInclude(sample?.state, {
+            count: 1,
+            sum: operation === first ? 300 : 800,
+          })
+        }
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+  )
+
+it.effect('a metric write cannot change the other endpoint', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, ended } = yield* queued
+      const ready = yield* Deferred.make<void>()
+      const registry = yield* Metric.MetricRegistry
+      const set = registry.set.bind(registry)
+      registry.set = (key, value) => {
+        if (value.attributes?.operation === 'startup')
+          Deferred.doneUnsafe(ready, Effect.void)
+        return set(key, value)
+      }
+      const { sandboxes } = yield* runWithFakes([], {
+        places: 1,
+        adapter: (fake) => ({
+          ...fake,
+          engineTools: 'http',
+          start: () => Effect.never,
+        }),
+        connected: Deferred.await(ready),
+      }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 5))
+      yield* untilTask(id, () => sandboxes.length === 1)
+      yield* TestClock.adjust('5 minutes')
+      yield* ended('could_not_run')
+      const metrics = yield* startupMetrics
+      assert.deepStrictEqual(
+        metrics.map((m) => m.attributes?.outcome),
+        ['timeout', 'timeout'],
+      )
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  ),
+)
+
+it.effect(
+  'discovery during interrupted startup cleanup misses the deadline',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, ended } = yield* queued
+        const { sandboxes } = yield* runWithFakes([], {
+          places: 1,
+          adapter: (fake) => ({
+            ...fake,
+            engineTools: 'http',
+            start: () =>
+              Effect.onInterrupt(Effect.never, () => Effect.sleep(2000)),
+          }),
+          connected: Effect.sleep(301000),
+        })
+        yield* untilTask(id, () => sandboxes.length === 1)
+        yield* TestClock.adjust(302000)
+        yield* ended('could_not_run')
+        const metrics = yield* startupMetrics
+        assert.lengthOf(metrics, 2)
+        assert.deepStrictEqual(
+          metrics.map((m) => m.attributes?.outcome),
+          ['timeout', 'timeout'],
+        )
+        for (const sample of metrics)
+          assert.deepInclude(sample.state, { count: 1, sum: 300000 })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+    ),
+)
+
 for (const stalled of [true, false])
   it.effect(
-    `startup and HTTP share five minutes: ${stalled ? 'stalled start' : 'four plus two'}`,
+    `startup and HTTP share five minutes: ${stalled ? 'stalled start' : 'late discovery'}`,
     () =>
       withStore(() =>
         Effect.gen(function* () {
@@ -745,7 +977,7 @@ for (const stalled of [true, false])
                   fake.start(spec),
                 ),
             }),
-            connected: Effect.sleep('2 minutes'),
+            connected: Effect.sleep(stalled ? '2 minutes' : '6 minutes'),
           })
           yield* untilTask(id, () => sandboxes.length === 1)
           yield* TestClock.adjust('5 minutes')
@@ -753,7 +985,24 @@ for (const stalled of [true, false])
           assert.isTrue(sandboxes[0]?.ended)
           if (!stalled)
             assert.deepInclude(sessions[0], { ended: true, messages: [] })
-        }),
+          const metrics = yield* startupMetrics
+          assert.lengthOf(metrics, 2)
+          const timeout = metrics.find(
+            (m) => m.attributes?.outcome === 'timeout',
+          )
+          assert.strictEqual(
+            timeout?.attributes?.operation,
+            stalled ? 'startup' : 'readiness',
+          )
+          assert.deepInclude(timeout?.state, { count: 1, sum: 300000 })
+          const success = metrics.find(
+            (m) => m.attributes?.outcome === 'success',
+          )
+          assert.deepInclude(success?.state, {
+            count: 1,
+            sum: stalled ? 120000 : 240000,
+          })
+        }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
       ),
   )
 
@@ -948,7 +1197,15 @@ it.effect(
         assert.isFalse(sessions[0]?.ended)
         yield* TestClock.adjust('1 minute')
         yield* ended('harness_silent')
-      }),
+        const metrics = yield* Metric.snapshot
+        for (const operation of ['first_output', 'turn']) {
+          const sample = metrics.find(
+            (m) => m.attributes?.operation === operation,
+          )
+          assert.strictEqual(sample?.attributes?.outcome, 'timeout')
+          assert.deepInclude(sample?.state, { count: 1, sum: 300000 })
+        }
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )
 
@@ -972,7 +1229,21 @@ it.effect(
         assert.lengthOf(notices, 2)
         assert.match(notices[0] ?? '', /session/)
         assert.match(notices[1] ?? '', /sandbox/)
-      }),
+        const metrics = yield* Metric.snapshot
+        for (const operation of ['session_cleanup', 'sandbox_cleanup']) {
+          const sample = metrics.find(
+            (m) => m.attributes?.operation === operation,
+          )
+          assert.strictEqual(sample?.attributes?.outcome, 'timeout')
+          assert.deepInclude(sample?.state, { count: 1, sum: 15000 })
+        }
+        assert.deepInclude((yield* outstandingExecutions)[0], {
+          task: id,
+          held: false,
+          terminationPending: true,
+          cleanupPending: true,
+        })
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )
 
@@ -1030,7 +1301,7 @@ it.effect('a tool waiting behind a full batch prevents silence', () =>
 )
 
 it.effect(
-  'a cancelled tool flush keeps both the original batch and later events',
+  'a disconnected tool call survives a lost batch receipt and keeps later events',
   () =>
     withStore(() =>
       Effect.gen(function* () {
@@ -1040,7 +1311,7 @@ it.effect(
         yield* runWithFakes(
           [
             say,
-            { type: 'call', name: 'post_update', args: { text: 'cancelled' } },
+            { type: 'call', name: 'post_update', args: { text: 'posted' } },
             { type: 'say', text: 'later' },
             { type: 'stop', reason: 'quota' },
           ],
@@ -1053,7 +1324,15 @@ it.effect(
                     return Effect.void
                   return Effect.flatMap(
                     Deferred.succeed(committed, undefined),
-                    (first) => (first ? Effect.never : Effect.void),
+                    (first) =>
+                      first
+                        ? Effect.fail(
+                            new NoAnswerError({
+                              message: 'Lost batch receipt',
+                              cause: undefined,
+                            }),
+                          )
+                        : Effect.void,
                   )
                 }),
             },
@@ -1082,9 +1361,11 @@ it.effect(
         const events = yield* readThread(yield* Database, id)
         assert.deepStrictEqual(
           events
-            .filter((e) => e.type === 'agent.message')
+            .filter(
+              (e) => e.type === 'agent.message' || e.type === 'update.posted',
+            )
             .map((e) => e.payload),
-          [{ text: 'working' }, { text: 'later' }],
+          [{ text: 'working' }, { text: 'posted' }, { text: 'later' }],
         )
       }),
     ),

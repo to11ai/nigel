@@ -52,8 +52,18 @@ mock.method(
       control.cork()
       guard.kill('SIGKILL')
     }
-    if (request) breakPipe()
-    else control.once('data', breakPipe)
+    if (request) {
+      const write = control.write.bind(control)
+      mock.method(
+        control,
+        'write',
+        (chunk: string) => {
+          breakPipe()
+          return write(chunk)
+        },
+        { times: 1 },
+      )
+    } else control.once('data', breakPipe)
     return guard
   },
 )

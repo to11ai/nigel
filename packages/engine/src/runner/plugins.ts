@@ -1,8 +1,9 @@
 import {
+  Clock,
   Context,
   Deferred,
   Effect,
-  type Exit,
+  Exit,
   Fiber,
   Layer,
   Option,
@@ -15,13 +16,16 @@ import type {
   Session,
   SessionSpec,
 } from '../harness/types.ts'
+import type { Dispatch } from '../runs/admission.ts'
 import type { Claim } from '../runs/claim.ts'
+import type { AttemptRefusedError } from '../runs/errors.ts'
 import {
   type Sandbox,
   SandboxError,
   type SandboxProvider,
 } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
+import { recordDuration } from './timings.ts'
 
 const fields = {
   plugin: Schema.String,
@@ -66,9 +70,14 @@ const byName = Effect.fnUntraced(function* <
 
 type Adapter = Omit<HarnessAdapter, 'start'> & {
   start(
+    dispatch: Dispatch,
     spec: SessionSpec,
     onAbandoned?: Effect.Effect<void>,
-  ): Effect.Effect<Managed<Session>, HarnessStartError, Scope.Scope>
+  ): Effect.Effect<
+    Managed<Session>,
+    HarnessStartError | AttemptRefusedError,
+    Scope.Scope
+  >
 }
 
 export class HarnessAdapters extends Context.Service<
@@ -95,13 +104,16 @@ export class HarnessAdapters extends Context.Service<
         list.map(
           (adapter): Adapter => ({
             ...adapter,
-            start: (spec, onAbandoned) =>
+            start: (dispatch, spec, onAbandoned) =>
               managed(
+                'session_cleanup',
                 (track) =>
-                  adapter.start({
-                    ...spec,
-                    sandbox: track(spec.sandbox),
-                  }),
+                  dispatch('session', () =>
+                    adapter.start({
+                      ...spec,
+                      sandbox: track(spec.sandbox),
+                    }),
+                  ),
                 onAbandoned,
               ),
           }),
@@ -169,14 +181,17 @@ function trackProcesses(
         Scope.provide(child)(sandbox.spawn(command, options)),
         child,
       )
+      // The provider may need a process finalizer to return from spawn.
+      // Close the scope that owns both, with the same bounded wait as cleanup.
       return yield* Fiber.join(spawning).pipe(
-        Effect.onInterrupt(() => Fiber.interrupt(spawning)),
+        Effect.onInterrupt(() => close(Exit.interrupt())),
       )
     }),
   }
 }
 
 const managed = Effect.fnUntraced(function* <A, E>(
+  operation: 'session_cleanup' | 'sandbox_cleanup',
   open: (
     track: (sandbox: Sandbox) => Sandbox,
   ) => Effect.Effect<A, E, Scope.Scope>,
@@ -188,14 +203,24 @@ const managed = Effect.fnUntraced(function* <A, E>(
   const done = yield* Deferred.make<boolean>()
   yield* Effect.addFinalizer((exit) =>
     Effect.gen(function* () {
+      const start = yield* Clock.monotonicTimeNanos
       const cleanup = yield* closeWithinLimit(plugin, exit)
       const stopped = yield* closeWithinLimit(processes, exit)
-      yield* Deferred.succeed(
-        done,
-        Option.isSome(cleanup) && Option.isSome(stopped),
-      )
+      const elapsed = (yield* Clock.monotonicTimeNanos) - start
+      const withinLimit = Option.isSome(cleanup) && Option.isSome(stopped)
+      yield* Deferred.succeed(done, withinLimit)
       // A failed or interrupted open leaves no handle to read cleanedUp from.
-      if (onAbandoned && !(yield* Deferred.await(done))) yield* onAbandoned
+      const complete = yield* Deferred.await(done)
+      if (onAbandoned && !complete) yield* onAbandoned
+      yield* recordDuration(
+        operation,
+        !withinLimit
+          ? 'timeout'
+          : Exit.isFailure(cleanup.value) || Exit.isFailure(stopped.value)
+            ? 'incomplete'
+            : 'success',
+        elapsed,
+      )
       if (Option.isSome(cleanup)) yield* cleanup.value
       if (Option.isSome(stopped)) yield* stopped.value
     }),
@@ -206,11 +231,36 @@ const managed = Effect.fnUntraced(function* <A, E>(
   return { ...resource, cleanedUp: Deferred.await(done) }
 })
 
+// Gate the raw spawn inside its owning fiber, after both scopes have
+// registered cleanup. The plug-in sees a closed attempt as an ended sandbox.
+function admitted(sandbox: Sandbox, dispatch: Dispatch): Sandbox {
+  return {
+    ...sandbox,
+    spawn: (command, options) =>
+      dispatch('spawn', () => sandbox.spawn(command, options)).pipe(
+        Effect.catchTag('AttemptRefusedError', (cause) =>
+          Effect.fail(
+            new SandboxError({
+              reason: 'ended',
+              message: cause.message,
+              cause,
+            }),
+          ),
+        ),
+      ),
+  }
+}
+
 type Provider = Omit<SandboxProvider, 'create'> & {
   create(
+    dispatch: Dispatch,
     spec: Parameters<SandboxProvider['create']>[0],
     onAbandoned?: Effect.Effect<void>,
-  ): Effect.Effect<Managed<Sandbox>, SandboxError, Scope.Scope>
+  ): Effect.Effect<
+    Managed<Sandbox>,
+    SandboxError | AttemptRefusedError,
+    Scope.Scope
+  >
 }
 
 export class SandboxProviders extends Context.Service<
@@ -229,9 +279,14 @@ export class SandboxProviders extends Context.Service<
         list.map(
           (provider): Provider => ({
             ...provider,
-            create: (spec, onAbandoned) =>
+            create: (dispatch, spec, onAbandoned) =>
               managed(
-                (track) => Effect.map(provider.create(spec), track),
+                'sandbox_cleanup',
+                (track) =>
+                  Effect.map(
+                    dispatch('sandbox', () => provider.create(spec)),
+                    (sandbox) => track(admitted(sandbox, dispatch)),
+                  ),
                 onAbandoned,
               ),
           }),

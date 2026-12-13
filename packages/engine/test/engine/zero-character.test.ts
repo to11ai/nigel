@@ -4,7 +4,7 @@ import { decideGate, signalGate } from '../../src/engine/answer.ts'
 import { armActions, runAction } from '../../src/engine/background.ts'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
@@ -12,19 +12,30 @@ import { redirectTask } from '../../src/engine/redirect.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
 import { readSteering } from '../../src/engine/steering.ts'
 import { walkTask } from '../../src/engine/walk.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
+import {
+  acceptExecutionRisk,
+  inspectExecution,
+  inspectionDelay,
+} from '../../src/runs/recovery.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
-import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
+import {
+  readFileVersions,
+  readThread,
+  threadHead,
+  verifyThread,
+} from '../../src/store/thread.ts'
 import {
   deletedTranscripts,
   transcriptDeleted,
@@ -513,6 +524,7 @@ describe('a zero character in text that enters the engine', () => {
             ['move', moveTask({ task: zero, stage: 'plan', ...who })],
             ['cancel', cancelTask({ task: zero, ...who })],
             ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+            ['inspect usage', inspectUsage({ task: zero })],
             ['read steering', readSteering({ task: zero })],
             ['walk', walkTask(zero)],
             [
@@ -532,6 +544,16 @@ describe('a zero character in text that enters the engine', () => {
             )
           }
           const noRun = [
+            ['inspection delay', inspectionDelay(of)],
+            ['inspect', inspectExecution({ ...of, evidence: 'unknown' })],
+            [
+              'accept risk',
+              acceptExecutionRisk({
+                ...of,
+                cursor: 'e1',
+                note: 'Checked.',
+              }),
+            ],
             ['append', appendEvents({ ...of, key: 'k', events: [] })],
             ['heartbeat', heartbeat({ attempts: [{ ...of, activeMs: 1 }] })],
             ['give back', giveBack({ ...of, activeMs: 1 })],
@@ -612,7 +634,7 @@ describe('a zero character in text that enters the engine', () => {
           query: () => Effect.die(new Error('a statement ran')),
           transaction: () => Effect.die(new Error('a transaction began')),
         }),
-        Effect.provide(testTransactionClock),
+        Effect.provide([testTransactionClock, Admission.layer]),
       ),
   )
 
@@ -654,6 +676,7 @@ describe('a zero character in text that enters the engine', () => {
           ['decide', decideGate({ ...answer, decision: 'approved' })],
           ['signal', signalGate({ ...answer, gate: 'merged', payload: {} })],
           ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
+          ['inspect usage', inspectUsage({ task: zero })],
           ['read steering', readSteering({ task: zero })],
           ['walk', walkTask(zero)],
           [
@@ -678,7 +701,7 @@ describe('a zero character in text that enters the engine', () => {
           query: () => Effect.die(new Error('a statement ran')),
           transaction: () => Effect.die(new Error('a transaction began')),
         }),
-        Effect.provide(testTransactionClock),
+        Effect.provide([testTransactionClock, Admission.layer]),
       ),
   )
 
@@ -812,6 +835,7 @@ describe('a zero character in text that enters the engine', () => {
             reason: 'It fails one run in ten.',
           }
           const calls = [
+            ['get_task', 'files.after', { files: { after: zero } }],
             ['post_update', 'text', { text: zero }],
             [
               'ask',
@@ -1015,6 +1039,18 @@ describe('a zero character in text that enters the engine', () => {
             {},
           ],
           [
+            'file versions',
+            readFileVersions(none, zero, []),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'file versions: cursor',
+            readFileVersions(none, task, [zero]),
+            'CursorError',
+            {},
+          ],
+          [
             'head',
             threadHead(none, zero),
             'NotFoundError',
@@ -1060,7 +1096,7 @@ describe('a zero character in text that enters the engine', () => {
         )
       }).pipe(
         Effect.provideService(Database, nothing),
-        Effect.provide(testTransactionClock),
+        Effect.provide([testTransactionClock, Admission.layer]),
       )
     },
   )
