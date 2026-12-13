@@ -97,7 +97,7 @@ export function localFiles(
   }
 
   const safe = constants.O_NOFOLLOW | constants.O_NONBLOCK
-  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes) =>
+  const readTaskFile: Sandbox['readTaskFile'] = (path, maxBytes, beforeRead) =>
     Stream.unwrap(
       Effect.gen(function* () {
         yield* checkTransfer(path, maxBytes)
@@ -115,6 +115,7 @@ export function localFiles(
         if (!stat.isFile() || stat.nlink > 1)
           return yield* fault(path, 'not_a_file')
         if (stat.size > maxBytes) return yield* fault(path, 'too_large')
+        if (beforeRead) yield* beforeRead(stat.size)
         return Stream.unfold(0, (offset) =>
           active(
             fileOperation(path, async () => {

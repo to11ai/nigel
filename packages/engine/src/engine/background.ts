@@ -147,6 +147,46 @@ export const fileActions = Effect.gen(function* () {
   const permits = yield* RcMap.make({
     lookup: (_task: string) => Semaphore.make(1),
   })
+  const context = yield* Effect.context<Database | TransactionClock>()
+  // The sandbox closes before the report. Keep the permit in the scope
+  // that owns both, including retries after an uncertain commit.
+  const publish = Effect.fnUntraced(function* (
+    task: string,
+    remove: DeleteFile,
+  ) {
+    const permit = yield* RcMap.get(permits, task)
+    yield* Effect.acquireRelease(permit.take(1), () => permit.release(1), {
+      interruptible: true,
+    })
+    const written = new Set<string>()
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        if (!written.size) return
+        const kept = yield* withTask(task, ({ tx }) =>
+          tx.query(
+            `select payload ->> 'digest' as digest from events
+          where task = $1 and type = 'artifact.added' and not removed
+            and payload ->> 'digest' = any($2::text[])`,
+            [task, [...written]],
+          ),
+        ).pipe(Effect.provideContext(context))
+        for (const row of kept) written.delete(String(row.digest))
+        for (const digest of written)
+          yield* remove(task, digest).pipe(
+            Effect.catch(() =>
+              Effect.logError('Could not remove unreferenced file', { task }),
+            ),
+          )
+      }).pipe(
+        Effect.catch(() =>
+          Effect.logError('Could not check file references', { task }),
+        ),
+      ),
+    )
+    return (digest: string) => {
+      written.add(digest)
+    }
+  })
   const exclusive = <A, E, R>(task: string, act: Effect.Effect<A, E, R>) =>
     Effect.scoped(
       Effect.flatMap(RcMap.get(permits, task), (permit) =>
@@ -162,7 +202,7 @@ export const fileActions = Effect.gen(function* () {
       deleteFile(task, String(row.key), Number(row.attempts), remove),
     )
   })
-  return { publish: exclusive, deleteFileStep }
+  return { publish, deleteFileStep }
 })
 
 // A crash between the delete and its record leaves the row due again.
