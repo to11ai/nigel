@@ -93,6 +93,32 @@ test('a link at an inventory root counts without following its target', (t) => {
   ])
 })
 
+test('a replacement parent counts alongside the named rules it hides in either direction', (t) => {
+  const { git, write, commit, run } = repository(t)
+  write('docs/design/review-verdict.md', 'review')
+  write('src/nested/AGENTS.md', 'guidance')
+  const base = commit()
+  const oid = git('rev-parse', `${base}:src/nested/AGENTS.md`)
+  git('rm', '-qr', 'docs/design', 'src')
+  git('update-index', '--add', '--cacheinfo', `120000,${oid},docs/design`)
+  git('update-index', '--add', '--cacheinfo', `100644,${oid},src`)
+  git('commit', '-qm', 'replace parents')
+  const head = git('rev-parse', 'HEAD')
+  for (const result of [run(base, head), run(head, base)]) {
+    assert.deepEqual(
+      JSON.parse(result.stdout).changes.map(
+        (change: { path: string }) => change.path,
+      ),
+      [
+        'docs/design',
+        'docs/design/review-verdict.md',
+        'src',
+        'src/nested/AGENTS.md',
+      ],
+    )
+  }
+})
+
 test('nested Biome rules count outside inventory roots', (t) => {
   const { write, commit, run } = repository(t)
   const base = commit()

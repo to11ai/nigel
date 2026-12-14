@@ -52,7 +52,7 @@ function git(args: string[], input?: string) {
   })
 }
 
-function inventory(id: string) {
+function tree(id: string) {
   if (
     !/^[0-9a-f]{40}$/.test(id) ||
     git(['cat-file', '-t', id]).toString() !== 'commit\n'
@@ -66,34 +66,50 @@ function inventory(id: string) {
   for (const entry of entries) {
     const tab = entry.indexOf('\t')
     const path = entry.slice(tab + 1)
-    // Why: ls-tree stops at a link in place of a directory, including a parent of a root.
-    if (
-      !roots.some(
-        (root) => path.startsWith(root) || root.startsWith(`${path}/`),
-      ) &&
-      !names.has(basename(path)) &&
-      path !== 'docs/design/review-verdict.md'
-    )
-      continue
-    const [mode, type, oid] = entry.slice(0, tab).split(' ')
-    if (!mode || !oid || type !== 'blob' || files.has(path))
+    const [mode, , oid] = entry.slice(0, tab).split(' ')
+    if (!mode || !oid || files.has(path) || path.length > 4096)
       throw new Error('Unsupported input')
     files.set(path, { mode, oid })
   }
-  // Why: ls-tree can name a missing blob even when both trees agree.
-  const ids = [...files.values()].map((file) => file.oid)
-  const types = git(
-    ['cat-file', '--batch-check=%(objecttype)'],
-    ids.map((id) => `${id}\n`).join(''),
-  )
-  if (types.toString() !== 'blob\n'.repeat(ids.length))
-    throw new Error('Incomplete inventory')
   return files
 }
 
+function inventory(paths: Set<string>) {
+  const inputs = new Set<string>()
+  // Why: ls-tree stops at a file or link replacing a directory. A rule on
+  // either side identifies the parent that can hide it on the other side.
+  function include(path: string) {
+    if (paths.has(path)) inputs.add(path)
+    for (let i = path.indexOf('/'); i !== -1; i = path.indexOf('/', i + 1)) {
+      const parent = path.slice(0, i)
+      if (paths.has(parent)) inputs.add(parent)
+    }
+  }
+  for (const root of roots) include(root)
+  include('docs/design/review-verdict.md')
+  for (const path of paths) {
+    if (
+      names.has(basename(path)) ||
+      roots.some((root) => path.startsWith(root))
+    )
+      include(path)
+  }
+  return [...inputs].sort()
+}
+
+function checkBlobs(ids: Set<string>) {
+  // Why: ls-tree can name a missing blob even when both trees agree.
+  const types = git(
+    ['cat-file', '--batch-check=%(objecttype)'],
+    [...ids].map((id) => `${id}\n`).join(''),
+  )
+  if (types.toString() !== 'blob\n'.repeat(ids.size))
+    throw new Error('Incomplete inventory')
+}
+
 function compare(base: string, head: string) {
-  const before = inventory(base)
-  const after = inventory(head)
+  const before = tree(base)
+  const after = tree(head)
   const source = before.get(observer)
   if (
     source?.mode !== '100644' ||
@@ -103,14 +119,22 @@ function compare(base: string, head: string) {
   )
     throw new Error('Run the observer from the base')
 
-  const paths = new Set([...before.keys(), ...after.keys()])
+  const paths = inventory(new Set([...before.keys(), ...after.keys()]))
+  const ids = new Set<string>()
   const changes = []
-  for (const path of [...paths].sort()) {
+  for (const path of paths) {
     const old = before.get(path) ?? null
     const current = after.get(path) ?? null
+    for (const file of [old, current]) {
+      if (!file) continue
+      if (!['100644', '100755', '120000'].includes(file.mode))
+        throw new Error('Unsupported input mode')
+      ids.add(file.oid)
+    }
     if (old?.oid !== current?.oid || old?.mode !== current?.mode)
       changes.push({ path, old, new: current })
   }
+  checkBlobs(ids)
   return { base, head, status: 'complete', changes }
 }
 

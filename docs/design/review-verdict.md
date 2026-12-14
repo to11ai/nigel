@@ -15,11 +15,11 @@ The input has two objects, `current` and `reports`. The caller supplies `current
 
 From the trusted base checkout run `node scripts/verification-inputs.ts BASE HEAD` with two full local GitHub commit ids. Fetch the head without checking it out. The command checks its own bytes against the base and compares the two trees directly. **Why.** A review needs to see every difference from the trusted rules, even when the branch forked before a rule changed. [Measurement](implementation.md#measuring-a-pushed-change-01) separately selects reviews for the pushed change.
 
-The [inventory](../../scripts/verification-inputs.ts) covers repository automation, scripts including the observer, review instructions and rules, evaluations, engine tests and entry points, and check configuration. It matches paths independently on both sides. It does not follow links or discover dependencies by running code. Extend it when adding a new place for verification rules.
+The [inventory](../../scripts/verification-inputs.ts) covers repository automation, scripts including the observer, review instructions and rules, evaluations, engine tests and entry points, and check configuration. It matches paths from both trees and includes files or links occupying a parent of any matched input or explicitly listed location. It does not follow links or discover dependencies by running code. Extend it when adding a new place for verification rules.
 
 Exit 0 gives JSON with `status: complete`, `base`, `head` and `changes` in path order. Each path has `old` and `new` Git modes and object ids (`oid`), with `null` for absence. A move between covered names gives a deletion and an addition. Treat paths as untrusted data. A difference calls for inspection. An empty list grants no approval.
 
-Missing commits or inventoried objects, a different observer, invalid UTF-8 paths, unsupported entries or a Git read over 4 MiB or 10 seconds give `status: unknown` and exit 1 without partial results. The command reads local object metadata and the base observer only.
+Missing commits or inventoried objects, a different observer, invalid UTF-8 paths, paths longer than 4,096 UTF-16 units, unsupported entries or a Git read over 4 MiB or 10 seconds give `status: unknown` and exit 1 without partial results. The command reads local object metadata and the base observer only.
 
 ## Specialist selection
 
