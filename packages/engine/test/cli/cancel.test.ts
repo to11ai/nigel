@@ -194,10 +194,38 @@ it('help and argument checks are offline', async () => {
     ['--comment', ' '],
     ['--comment', 'one', '--comment', 'two'],
     ['--comment', '--yes'],
+    ['--comment', '--'],
+    ['--comment', '--', '- note', '--json'],
     ['--timeout', '1s'],
   ]) {
     assert.equal((await invoke([task, '--yes', ...args], { env })).code, 2)
   }
+})
+
+it('takes a dash-prefixed comment literally after -- without treating it as confirmation', async () => {
+  const bodies: unknown[] = []
+  await using api = await local((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => {
+      body += chunk
+    })
+    req.on('end', () => {
+      bodies.push(JSON.parse(body))
+      res.end(JSON.stringify({ cursor: '9', head }))
+    })
+  })
+  const args = [task, '--comment', '--']
+  assert.equal((await invoke([...args, '--yes'], { env: api.env })).code, 2)
+  assert.equal(
+    (await invoke([task, '--comment', '--yes'], { env: api.env })).code,
+    2,
+  )
+  assert.deepEqual(api.writes, [])
+  for (const comment of ['- duplicate', '--yes']) {
+    const result = await invoke(['-y', ...args, comment], { env: api.env })
+    assert.equal(result.code, 0)
+  }
+  assert.deepEqual(bodies, [{ comment: '- duplicate' }, { comment: '--yes' }])
 })
 
 it('returns one JSON receipt without prompting or adding a comment', async () => {

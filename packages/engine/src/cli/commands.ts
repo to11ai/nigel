@@ -72,7 +72,10 @@ const wait = {
   commands: [],
 }
 const commentOption = {
-  ...flag('--comment', 'Save <text> with the cancellation'),
+  ...flag(
+    '--comment',
+    'Save <text> with the cancellation. Use --comment -- <text> for a leading dash.',
+  ),
   type: 'text',
   default: null,
 }
@@ -167,10 +170,14 @@ export function parse(argv: string[]) {
           error ??= 'Use --comment after task cancel.'
           continue
         }
+        if (argv[i + 1] === '--') {
+          literal = true
+          i++
+        }
         comment = argv[i + 1]
         if (
           !comment?.trim() ||
-          comment.startsWith('-') ||
+          (!literal && comment.startsWith('-')) ||
           comment.includes('\0')
         )
           error ??= 'Expected nonblank text after --comment.'
