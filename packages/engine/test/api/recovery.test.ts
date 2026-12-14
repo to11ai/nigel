@@ -246,6 +246,15 @@ it.effect(
         const { task } = yield* createProjectAndTask
         const { run, attempt } = yield* claimed
         const api = yield* client
+        const invalid = yield* Effect.flip(
+          api.cancel(task, { comment: 'stop\u0000' }),
+        )
+        assert.include(invalid, { _tag: 'ApiError', status: 422 })
+        if (invalid._tag === 'ApiError')
+          assert.include(invalid.error, {
+            code: 'invalid_input',
+            field: 'comment',
+          })
         const reply = yield* api.cancel('issue-to-pr#1', {
           comment: `stop ${token}`,
         })

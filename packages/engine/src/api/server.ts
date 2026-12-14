@@ -697,6 +697,7 @@ export function apiRoutes(
           case 'NotFoundError':
             return c.json(failure('not_found', 'Task not found.'), 404)
           case 'ContentError':
+            if (error.code === 'invalid_input') return invalid('comment')
             return c.json(
               failure(error.code, error.message, error.field),
               error.status,
