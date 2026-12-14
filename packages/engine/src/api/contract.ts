@@ -24,6 +24,29 @@ export function fileTag(task: string, cursor: string, digest: string) {
 
 const text = Schema.String
 const integer = Schema.Int
+const Head = Schema.Struct({ task: text, cursor: text, hash: text })
+const recoveryFields = {
+  comment: Schema.optionalKey(text),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}
+const recoveryKeys = { keepPossibleSecrets: 'keep_possible_secrets' } as const
+export const Recovery = Schema.Struct(recoveryFields).pipe(
+  Schema.encodeKeys(recoveryKeys),
+)
+export const Raise = Schema.Struct({
+  ...recoveryFields,
+  // Why accept all numbers here: a nonfinite client value travels as JSON null
+  // and gets the same field refusal as any other invalid limit.
+  durationMs: Schema.Number,
+}).pipe(Schema.encodeKeys({ ...recoveryKeys, durationMs: 'duration_ms' }))
+
+export const Recovered = Schema.Struct({
+  cursor: text,
+  head: Head,
+  run: Schema.optionalKey(text),
+  masking: Schema.optionalKey(Schema.Struct({ replacements: integer })),
+})
+
 const source = { stage: text, visit: integer, cursor: text }
 const run = {
   ...source,
@@ -127,7 +150,7 @@ export const TaskDetail = Schema.Struct({
     }),
   ),
   timeLimitMs: Schema.NullOr(integer),
-  head: Schema.Struct({ task: text, cursor: text, hash: text }),
+  head: Head,
   streamCursor: text,
 }).pipe(
   Schema.encodeKeys({

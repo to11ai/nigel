@@ -1,0 +1,271 @@
+import { assert, it } from '@effect/vitest'
+import { Clock, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
+import { apiClient } from '../../src/api/client.ts'
+import { ContentCheck } from '../../src/api/content.ts'
+import { apiRoutes, listenForApi } from '../../src/api/server.ts'
+import { workStep } from '../../src/engine/background.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { Admission } from '../../src/runs/admission.ts'
+import { confirmOver } from '../../src/runs/confirm.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
+import { readThread } from '../../src/store/thread.ts'
+import { TransactionClock } from '../../src/store/transaction-clock.ts'
+import {
+  applyProcess,
+  chain,
+  createProjectAndTask,
+  newTask,
+  queuedRun,
+  succeed,
+} from '../helpers/engine.ts'
+import { claimed, report } from '../helpers/runner.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const token = 'local-control'
+it('authenticates every recovery action and refuses unexpected fields before execution', async () => {
+  const app = apiRoutes(4321, token, {
+    query: () => Effect.die('Unexpected query'),
+    transaction: () => Effect.die('Unexpected transaction'),
+  })
+  const headers = { host: '127.0.0.1:4321', 'content-type': 'application/json' }
+  for (const action of ['raise', 'retry', 'cancel']) {
+    const path = `/tasks/example/${action}`
+    const input = action === 'raise' ? { duration_ms: 10 } : {}
+    const post = (body: object) =>
+      app.request(path, {
+        method: 'POST',
+        headers: { ...headers, authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      })
+    assert.equal(
+      (await app.request(path, { method: 'POST', headers })).status,
+      401,
+    )
+    const reply = await post({ ...input, actor: alice })
+    assert.equal(reply.status, 422)
+    assert.equal((await reply.json()).error.field, 'actor')
+    assert.equal((await post(input)).status, 503)
+    const bad = await post(action === 'raise' ? {} : { duration_ms: 10 })
+    assert.equal(bad.status, 422)
+    assert.equal((await bad.json()).error.field, 'duration_ms')
+  }
+})
+
+const client = Effect.gen(function* () {
+  const clock = yield* TransactionClock
+  const time = yield* Clock.Clock
+  const port = yield* listenForApi(token, yield* Database, {
+    writes: {
+      user: alice,
+      clock: {
+        time: (tx) =>
+          clock.time(tx).pipe(Effect.provideService(Clock.Clock, time)),
+      },
+      admission: yield* Admission,
+      content: ContentCheck.local(
+        Effect.succeed({
+          token,
+          stored: new Map(),
+          declared: [],
+          environment: {},
+        }),
+      ),
+    },
+  })
+  return apiClient(port, token)
+})
+
+it.effect('returns the new run and both ends of the retry change', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { task } = yield* createProjectAndTask
+      const api = yield* client
+      const attempt = yield* claimed
+      yield* report(attempt, { state: 'failed', reason: 'setup_failed' })
+      yield* TestClock.adjust(1)
+      const before = (yield* api.task(task)).head
+      const reply = yield* api.retry(task, { comment: `again ${token}` })
+      const events = yield* readThread(yield* Database, task, {
+        after: before.cursor,
+      })
+      assert.deepEqual(
+        events.map((e) => e.type),
+        ['task.retried', 'comment.added', 'run.queued'],
+      )
+      assert.deepEqual(events[1]?.payload, { text: 'again ***' })
+      assert.isDefined(events[0])
+      assert.deepEqual(reply, {
+        cursor: events[0].cursor,
+        head: (yield* api.task(task)).head,
+        run: yield* queuedRun(task),
+        masking: { replacements: 1 },
+      })
+      assert.notEqual(reply.run, attempt.run)
+    }),
+  ),
+)
+
+it.effect('rearms a failed unblock without reporting a queued run', () =>
+  withStore(({ owner }) =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(chain)
+      const needed = yield* createTask(newTask(project, { start: 'triage' }))
+      const { id } = yield* createTask(newTask(project, { needs: [needed.id] }))
+      yield* succeed(needed.id, { ok: true, exit_code: 0 })
+      yield* owner.query('revoke select on definitions from nigel_app')
+      for (let attempt = 1; attempt <= 8; attempt++) {
+        yield* workStep
+        yield* TestClock.adjust('11 minutes')
+      }
+      yield* owner.query('grant select on definitions to nigel_app')
+      const api = yield* client
+      assert.equal((yield* api.task(id)).reason, 'engine_fault')
+      const reply = yield* api.retry(id, { comment: 'resume' })
+      const view = yield* api.task(id)
+      assert.equal(view.state, 'blocked')
+      const armed = (yield* readThread(yield* Database, id)).at(-2)
+      assert.isDefined(armed)
+      assert.equal(armed.type, 'background.armed')
+      assert.deepEqual(reply, { cursor: armed.cursor, head: view.head })
+      yield* workStep
+      assert.equal((yield* api.task(id)).state, 'open')
+    }),
+  ),
+)
+
+it.effect(
+  'retry cannot spend more time until the new limit exceeds active time',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const api = yield* client
+        yield* api.raise(task, { durationMs: 1000 })
+        yield* report(
+          yield* claimed,
+          { state: 'failed', reason: 'setup_failed' },
+          1000,
+        )
+        yield* TestClock.adjust(1)
+        assert.notProperty(yield* api.retry(task), 'run')
+        const before = yield* api.task(task)
+        assert.equal(before.reason, 'budget_time')
+        assert.include(
+          yield* Effect.flip(api.retry(task, { comment: 'again' })),
+          { status: 409 },
+        )
+        for (const durationMs of [999, 1000, 1000.5, Number.NaN]) {
+          const refused = yield* Effect.flip(
+            api.raise(task, { durationMs, comment: 'more' }),
+          )
+          assert.equal(refused._tag, 'ApiError')
+          if (refused._tag === 'ApiError') {
+            assert.equal(refused.status, 422)
+            assert.include(refused.error, {
+              field: 'duration_ms',
+              code: 'invalid_input',
+            })
+          }
+        }
+        assert.include(
+          yield* Effect.flip(
+            api.raise(task, { durationMs: 1001, comment: ' ' }),
+          ),
+          { status: 422 },
+        )
+        assert.deepEqual((yield* api.task(task)).head, before.head)
+        const reply = yield* api.raise(task, {
+          durationMs: 1001,
+          comment: `more ${token}`,
+        })
+        const view = yield* api.task(task)
+        assert.equal(view.timeLimitMs, 1001)
+        const events = yield* readThread(yield* Database, task, {
+          after: before.head.cursor,
+        })
+        assert.deepEqual(
+          events.map((e) => e.type),
+          ['budget.raised', 'comment.added', 'run.queued'],
+        )
+        assert.deepEqual(events[1]?.payload, { text: 'more ***' })
+        assert.equal(reply.cursor, events[0]?.cursor)
+        assert.deepEqual(reply.head, view.head)
+        assert.deepEqual(reply.masking, { replacements: 1 })
+      }),
+    ),
+)
+
+it.effect(
+  'distinguishes an unavailable lookup from a lost commit acknowledgement',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const lost = Effect.fail(
+          new NoAnswerError({ message: 'lost connection', cause: null }),
+        )
+        let writes = 0
+        const api = yield* client.pipe(
+          Effect.provideService(Database, {
+            query: () => lost,
+            transaction: () => Effect.die('Unexpected write'),
+          }),
+        )
+        assert.include(yield* Effect.flip(api.cancel(task)), {
+          _tag: 'ApiError',
+          status: 503,
+        })
+        const uncertain = yield* client.pipe(
+          Effect.provideService(Database, {
+            ...app,
+            transaction: (body) => {
+              writes++
+              return app.transaction(body).pipe(Effect.andThen(lost))
+            },
+          }),
+        )
+        assert.equal(
+          (yield* Effect.flip(uncertain.cancel(task)))._tag,
+          'OutcomeUnknownError',
+        )
+        assert.equal(writes, 1)
+        assert.equal((yield* (yield* client).task(task)).state, 'cancelled')
+      }),
+    ),
+)
+
+it.effect(
+  'cancels a held attempt and returns the cancellation head before run.over',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const { run, attempt } = yield* claimed
+        const api = yield* client
+        const reply = yield* api.cancel('issue-to-pr#1', {
+          comment: `stop ${token}`,
+        })
+        const view = yield* api.task(task)
+        assert.equal(view.state, 'cancelled')
+        assert.deepEqual(reply, {
+          cursor: view.head.cursor,
+          head: view.head,
+          masking: { replacements: 1 },
+        })
+        const events = yield* readThread(yield* Database, task)
+        assert.equal(events.at(-1)?.type, 'task.cancelled')
+        assert.deepInclude(events.at(-2), {
+          type: 'comment.added',
+          actor: alice,
+          trust: 'person',
+          payload: { text: 'stop ***' },
+        })
+        assert.isTrue((yield* confirmOver({ run, attempt, activeMs: 42 })).held)
+        assert.notEqual((yield* api.task(task)).head.cursor, reply.cursor)
+        assert.deepInclude(yield* api.verify(task, reply.head), { fits: true })
+        const refused = yield* Effect.flip(api.cancel(task))
+        assert.include(refused, { _tag: 'ApiError', status: 409 })
+      }),
+    ),
+)

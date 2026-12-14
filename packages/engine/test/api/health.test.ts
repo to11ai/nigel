@@ -254,9 +254,41 @@ it.effect('distinguishes a closed listener from an invalid reply', () =>
   Effect.gen(function* () {
     const port = yield* Effect.scoped(listenForApi(token, unused))
     assert.equal(
+      (yield* Effect.flip(apiClient(port, token).cancel('task')))._tag,
+      'ConnectionError',
+    )
+    assert.equal(
       (yield* Effect.flip(apiClient(port, token).health))._tag,
       'ConnectionError',
     )
+  }),
+)
+
+it.effect('never repeats a recovery write after a lost or unusable reply', () =>
+  Effect.gen(function* () {
+    let requests = 0
+    const client = yield* responder((res) => {
+      requests++
+      if (requests === 1) return res.destroy()
+      res.writeHead(requests === 2 ? 503 : 200, {
+        'Content-Type': 'application/json',
+      })
+      res.end(
+        requests === 2
+          ? JSON.stringify({
+              error: { code: 'outcome_unknown', message: 'Commit uncertain.' },
+            })
+          : '{}',
+      )
+    })
+    for (const write of [
+      client.retry('task'),
+      client.cancel('task'),
+      client.raise('task', { durationMs: 123 }),
+    ]) {
+      assert.equal((yield* Effect.flip(write))._tag, 'OutcomeUnknownError')
+    }
+    assert.equal(requests, 3)
   }),
 )
 

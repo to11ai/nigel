@@ -5,24 +5,33 @@ import { getRequestListener } from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
+import { cancelTask, raiseBudget } from '../engine/move.ts'
+import { retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
+import { Admission } from '../runs/admission.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { findTask } from '../store/task.ts'
 import { verifyThread } from '../store/thread.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import {
   CurrentResult,
   Failure,
   Health,
+  Raise,
+  Recovered,
+  Recovery,
   TaskDetail,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
+import type { WriteOptions } from './writes.ts'
 
 interface ApiOptions {
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
+  readonly writes?: WriteOptions
 }
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
@@ -82,10 +91,14 @@ const jsonType =
 // Name an unexpected member in full, but report an incomplete input as a unit.
 function invalidField(issue: SchemaIssue.Issue) {
   const path: PropertyKey[] = []
-  while (issue._tag === 'Composite' || issue._tag === 'Pointer') {
+  while (
+    issue._tag === 'Composite' ||
+    issue._tag === 'Pointer' ||
+    issue._tag === 'Encoding'
+  ) {
     if (issue._tag === 'Composite') issue = issue.issues[0]
     else {
-      path.push(...issue.path)
+      if (issue._tag === 'Pointer') path.push(...issue.path)
       issue = issue.issue
     }
   }
@@ -151,7 +164,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs }: ApiOptions = {},
+  { full, blobs, writes }: ApiOptions = {},
 ) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
@@ -257,6 +270,94 @@ export function apiRoutes(
     ),
   )
   const limits = defaults.controlBytes
+  for (const action of ['retry', 'cancel', 'raise'] as const) {
+    app.post(`/tasks/:id/${action}`, controlBody(limits.other), async (c) => {
+      const invalid = (field?: string) =>
+        c.json(failure('invalid_input', 'Invalid recovery input.', field), 422)
+      const query = new URL(c.req.url).searchParams.keys().next().value
+      if (query !== undefined)
+        return invalid(query.replaceAll('\u0000', '\ufffd'))
+      const decoded =
+        action === 'raise'
+          ? Schema.decodeUnknownResult(Raise)(c.var.body, {
+              onExcessProperty: 'error',
+            })
+          : Schema.decodeUnknownResult(Recovery)(c.var.body, {
+              onExcessProperty: 'error',
+            })
+      if (Result.isFailure(decoded))
+        return invalid(invalidField(decoded.failure.issue))
+      const unavailable = () =>
+        c.json(failure('unavailable', 'Recovery unavailable.'), 503)
+      if (!writes) return unavailable()
+      const {
+        comment,
+        keepPossibleSecrets,
+        durationMs,
+      }: typeof Recovery.Type & { durationMs?: number } = decoded.success
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const task = yield* findTask(database, c.req.param('id')).pipe(
+            Effect.catchTag('NoAnswerError', () => Effect.undefined),
+          )
+          if (!task) return unavailable()
+          const { content, masking } = yield* writes.content.check(
+            comment === undefined ? {} : { comment },
+            keepPossibleSecrets,
+          )
+          const input = {
+            task,
+            actor: { ...writes.user, kind: 'user' as const },
+            writer: 'person' as const,
+            comment: content.comment,
+          }
+          const evidence =
+            durationMs !== undefined
+              ? yield* raiseBudget({ ...input, durationMs })
+              : action === 'retry'
+                ? yield* retryTask(input)
+                : yield* cancelTask(input)
+          return c.json(
+            Recovered.make({ ...evidence, ...(masking && { masking }) }),
+          )
+        }).pipe(
+          Effect.provideService(Database, database),
+          Effect.provideService(TransactionClock, writes.clock),
+          Effect.provideService(Admission, writes.admission),
+          Effect.result,
+        ),
+        { signal: c.req.raw.signal },
+      )
+      if (Result.isSuccess(result)) return result.success
+      const error = result.failure
+      switch (error._tag) {
+        case 'NotFoundError':
+          return c.json(failure('not_found', 'Task not found.'), 404)
+        case 'ContentError':
+          return c.json(
+            failure(error.code, error.message, error.field),
+            error.status,
+          )
+        case 'TaskRefusedError':
+          return error.input === 'state'
+            ? c.json(
+                failure(
+                  'invalid_state',
+                  'Task state does not allow this change.',
+                ),
+                409,
+              )
+            : invalid(error.input === 'duration' ? 'duration_ms' : error.input)
+        case 'NoAnswerError':
+          return c.json(
+            failure('outcome_unknown', 'The change may have committed.'),
+            503,
+          )
+        default:
+          return c.json(failure('internal', 'Internal API error.'), 500)
+      }
+    })
+  }
   app.post('/definitions', controlBody(limits.definition))
   app.post('/tasks', controlBody(limits.task))
   app.post('/tasks/:id/gates/:name/signal', controlBody(limits.signal))

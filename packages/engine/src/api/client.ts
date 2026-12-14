@@ -9,6 +9,9 @@ import {
   FileHeaders,
   fileTag,
   Health,
+  Raise,
+  Recovered,
+  Recovery,
   TaskDetail,
   Verdict,
   type Verify,
@@ -25,6 +28,11 @@ export class ApiError extends Schema.TaggedError<ApiError>()('ApiError', {
   status: Schema.Int,
   error: Failure.fields.error,
 }) {}
+
+export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>()(
+  'OutcomeUnknownError',
+  { message: Schema.String },
+) {}
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()(
   'ConnectionError',
@@ -48,7 +56,7 @@ export function apiClient(port: number, token: string) {
     path: string,
     format: 'json' | 'file',
     limit: number,
-    input?: typeof Verify.Type,
+    input?: unknown,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -57,6 +65,7 @@ export function apiClient(port: number, token: string) {
       (controller) => Effect.sync(() => controller.abort()),
     )
     let received = false
+    let connected = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
         const response = await new Promise<IncomingMessage>(
@@ -66,17 +75,24 @@ export function apiClient(port: number, token: string) {
                 hostname: '127.0.0.1',
                 port,
                 path,
-                method: input ? 'POST' : 'GET',
+                method: input !== undefined ? 'POST' : 'GET',
                 signal: AbortSignal.any([signal, controller.signal]),
                 // Why a private connection: the global agent can use an environment proxy.
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(input && { 'Content-Type': 'application/json' }),
+                  ...(input !== undefined && {
+                    'Content-Type': 'application/json',
+                  }),
                 },
               },
               resolve,
             )
+              .once('socket', (socket) =>
+                socket.once('connect', () => {
+                  connected = true
+                }),
+              )
               .on('error', reject)
               .end(JSON.stringify(input))
           },
@@ -110,11 +126,11 @@ export function apiClient(port: number, token: string) {
         return { status, body: JSON.parse(text) as unknown } as const
       },
       catch: () =>
-        received
+        received || (connected && input !== undefined)
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
-    const reply = yield* input
+    const reply = yield* input !== undefined
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
@@ -208,13 +224,29 @@ export function apiClient(port: number, token: string) {
     path: string,
     schema: Schema.Codec<A, I>,
     limit: number,
-    input?: typeof Verify.Type,
+    input?: unknown,
   ) {
     const { body } = yield* Effect.scoped(exchange(path, 'json', limit, input))
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(invalidReply),
     )
   })
+  const write = <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    limit: number,
+    input: unknown,
+  ) =>
+    read(path, schema, limit, input).pipe(
+      Effect.mapError((error) =>
+        error._tag === 'ConnectionError' ||
+        (error._tag === 'ApiError' && error.error.code !== 'outcome_unknown')
+          ? error
+          : new OutcomeUnknownError({
+              message: 'The change may have committed.',
+            }),
+      ),
+    )
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
       `${taskPath(task)}/verify`,
@@ -224,6 +256,27 @@ export function apiClient(port: number, token: string) {
     )
   return {
     health: read('/health', Health, defaults.health.replyBytes),
+    raise: (id: string, input: typeof Raise.Type) =>
+      write(
+        `${taskPath(id)}/raise`,
+        Recovered,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Raise)(input),
+      ),
+    retry: (id: string, input: typeof Recovery.Type = {}) =>
+      write(
+        `${taskPath(id)}/retry`,
+        Recovered,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Recovery)(input),
+      ),
+    cancel: (id: string, input: typeof Recovery.Type = {}) =>
+      write(
+        `${taskPath(id)}/cancel`,
+        Recovered,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Recovery)(input),
+      ),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
     result: (id: string, stage: string) =>
