@@ -146,7 +146,10 @@ it.effect(
         (res) => {
           calls++
           if (calls === 2) return res.destroy()
+          if (calls === 3) res.setHeader('Content-Length', '100')
           res.writeHead(503, { 'Content-Type': 'application/json' })
+          if (calls === 3) return res.end('{')
+          if (calls === 4) return res.end('{}')
           res.end(
             JSON.stringify({
               error: { code: 'capacity_exceeded', message: 'Busy.' },
@@ -162,7 +165,25 @@ it.effect(
       if (refused._tag === 'ApiError')
         assert.equal(refused.error.code, 'capacity_exceeded')
       assert.equal((yield* Effect.flip(apply))._tag, 'ConnectionError')
-      assert.equal(calls, 2)
+      assert.equal((yield* Effect.flip(apply))._tag, 'ProtocolError')
+      assert.equal((yield* Effect.flip(apply))._tag, 'ProtocolError')
+      assert.equal(calls, 4)
+    }),
+)
+
+it.effect(
+  'reports a possible commit if the connection drops during upload',
+  () =>
+    Effect.gen(function* () {
+      const client = yield* responder((res) => {
+        res.req.once('data', () => res.destroy())
+      })
+      const error = yield* Effect.flip(
+        client.apply({
+          files: { 'tests/large.yaml': 'a'.repeat(8 * 1024 * 1024) },
+        }),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
     }),
 )
 

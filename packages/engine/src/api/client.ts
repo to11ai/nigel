@@ -55,7 +55,7 @@ export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>
   { message: Schema.String },
 ) {}
 
-type Post = { input: unknown; write: boolean }
+type Post = { input: unknown; onSend?: () => void }
 
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
@@ -71,11 +71,11 @@ export function apiClient(port: number, token: string) {
       (controller) => Effect.sync(() => controller.abort()),
     )
     let received = false
-    let sent = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
         const body = JSON.stringify(post?.input)
-        const waitForContinue = post?.write && body !== undefined
+        const onSend = post?.onSend
+        const waitForContinue = onSend !== undefined && body !== undefined
         const response = await new Promise<IncomingMessage>(
           (resolve, reject) => {
             const req = request(
@@ -98,13 +98,18 @@ export function apiClient(port: number, token: string) {
               },
               resolve,
             ).on('error', reject)
-            req.once('finish', () => {
-              sent = true
-            })
+            // Why mark before sending: the socket can fail before Node emits finish.
             if (waitForContinue) {
-              req.once('continue', () => req.end(body))
+              req.once('continue', () => {
+                onSend()
+                req.end(body)
+              })
               req.flushHeaders()
-            } else req.end(body)
+            } else {
+              if (onSend)
+                req.once('socket', (socket) => socket.once('connect', onSend))
+              req.end(body)
+            }
           },
         )
         received = true
@@ -143,7 +148,7 @@ export function apiClient(port: number, token: string) {
         } as const
       },
       catch: () =>
-        received || (post?.write && sent)
+        received
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
@@ -248,26 +253,32 @@ export function apiClient(port: number, token: string) {
       Effect.mapError(invalidReply),
     )
   })
-  const write = <A, I>(
+  const write = Effect.fnUntraced(function* <A, I>(
     path: string,
     schema: Schema.Codec<A, I>,
     limit: number,
     input: unknown,
-  ) =>
-    read(path, schema, limit, { input, write: true }).pipe(
+  ) {
+    let started = false
+    const onSend = () => {
+      started = true
+    }
+    const result = yield* read(path, schema, limit, { input, onSend }).pipe(
       Effect.mapError((error) =>
-        error._tag === 'ProtocolError' ||
-        (error._tag === 'ApiError' && error.error.code === 'outcome_unknown')
+        started &&
+        (error._tag !== 'ApiError' || error.error.code === 'outcome_unknown')
           ? new OutcomeUnknownError({
               message: 'The change may have committed.',
             })
           : error,
       ),
     )
+    if (!started) return yield* invalidReply()
+    return result
+  })
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(`${taskPath(task)}/verify`, Verdict, defaults.verificationReplyBytes, {
       input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
-      write: false,
     })
   const events = Effect.fnUntraced(function* (
     task: string,
