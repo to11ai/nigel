@@ -25,10 +25,12 @@ import {
   Failure,
   Health,
   PageQuery,
+  SteeringText,
   TaskDetail,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
+import { steer } from './steering.ts'
 import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
@@ -113,10 +115,14 @@ const jsonType =
 // Name an unexpected member in full, but report an incomplete input as a unit.
 function invalidField(issue: SchemaIssue.Issue) {
   const path: PropertyKey[] = []
-  while (issue._tag === 'Composite' || issue._tag === 'Pointer') {
+  while (
+    issue._tag === 'Composite' ||
+    issue._tag === 'Pointer' ||
+    issue._tag === 'Encoding'
+  ) {
     if (issue._tag === 'Composite') issue = issue.issues[0]
     else {
-      path.push(...issue.path)
+      if (issue._tag === 'Pointer') path.push(...issue.path)
       issue = issue.issue
     }
   }
@@ -126,10 +132,13 @@ function invalidField(issue: SchemaIssue.Issue) {
   ).replaceAll('\u0000', '\ufffd')
 }
 
-function controlBody(limit: number): MiddlewareHandler<Control> {
+function controlBody(
+  limit: number,
+  bodyless = false,
+): MiddlewareHandler<Control> {
   return async (c, next) => {
     if (
-      !jsonType.test(c.req.header('Content-Type') ?? '') ||
+      (!bodyless && !jsonType.test(c.req.header('Content-Type') ?? '')) ||
       (c.req.header('Content-Encoding') ?? 'identity').toLowerCase() !==
         'identity'
     )
@@ -161,6 +170,12 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
         reader.releaseLock()
       }
     }
+    if (bodyless && !bytes) return next()
+    if (bodyless && !jsonType.test(c.req.header('Content-Type') ?? ''))
+      return c.json(
+        failure('invalid_input', 'Skip takes no body.', 'body'),
+        422,
+      )
     let raw: unknown
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(
@@ -350,6 +365,61 @@ export function apiRoutes(
     ),
   )
   const limits = defaults.controlBytes
+  const withText =
+    (action: 'comment' | 'answer' | 'redirect') =>
+    async (c: Context<Control>) => {
+      const decoded = Schema.decodeUnknownResult(SteeringText)(c.var.body, {
+        onExcessProperty: 'error',
+      })
+      if (Result.isFailure(decoded))
+        return c.json(
+          failure(
+            'invalid_input',
+            'Invalid steering input.',
+            invalidField(decoded.failure.issue),
+          ),
+          422,
+        )
+      return steer(c, database, writes, { action, ...decoded.success })
+    }
+  app.post(
+    '/tasks/:id/comments',
+    controlBody(limits.other),
+    withText('comment'),
+  )
+  app.post(
+    '/tasks/:id/redirect',
+    controlBody(limits.other),
+    withText('redirect'),
+  )
+  app.post(
+    '/tasks/:id/questions/:number/answer',
+    controlBody(limits.other),
+    withText('answer'),
+  )
+  app.post(
+    '/tasks/:id/questions/:number/skip',
+    controlBody(limits.other, true),
+    async (c) => {
+      if (c.var.body !== undefined) {
+        const field =
+          c.var.body &&
+          typeof c.var.body === 'object' &&
+          !Array.isArray(c.var.body)
+            ? Object.keys(c.var.body)[0]
+            : undefined
+        return c.json(
+          failure(
+            'invalid_input',
+            'Skip takes no body.',
+            field?.replaceAll('\u0000', '\ufffd') ?? 'body',
+          ),
+          422,
+        )
+      }
+      return steer(c, database, writes, { action: 'skip' })
+    },
+  )
   let applying = 0
   const capacity: MiddlewareHandler<Control> = async (c, next) => {
     if (applying >= defaults.applications.concurrent) {

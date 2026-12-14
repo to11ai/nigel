@@ -8,14 +8,19 @@ import { isId } from '../store/ids.ts'
 import {
   Applied,
   Apply,
+  Closure,
+  Comment,
   CurrentResult,
   Evidence,
   Failure,
   FileHeaders,
   fileTag,
   Health,
+  LateComment,
   Page,
   type PageQuery,
+  Steering,
+  SteeringText,
   TaskDetail,
   Verdict,
   type Verify,
@@ -276,6 +281,35 @@ export function apiClient(port: number, token: string) {
     if (!started) return yield* invalidReply()
     return result
   })
+  const question = (
+    task: string,
+    number: number,
+    action: 'answer' | 'skip',
+    input?: typeof SteeringText.Encoded,
+  ) =>
+    write(
+      `${taskPath(task)}/questions/${number}/${action}`,
+      Steering,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.mapError((error) => {
+        if (error._tag !== 'ApiError' || error.error.code !== 'not_open')
+          return error
+        const { details, committed } = error.error
+        if (
+          error.status !== 409 ||
+          !Schema.is(Closure)(details) ||
+          (action === 'answer'
+            ? !Schema.is(LateComment)(committed)
+            : committed !== undefined)
+        )
+          return new OutcomeUnknownError({
+            message: 'The change may have committed.',
+          })
+        return error
+      }),
+    )
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(`${taskPath(task)}/verify`, Verdict, defaults.verificationReplyBytes, {
       input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
@@ -340,6 +374,23 @@ export function apiClient(port: number, token: string) {
     return body
   })
   return {
+    answer: (task: string, number: number, input: typeof SteeringText.Type) =>
+      question(task, number, 'answer', Schema.encodeSync(SteeringText)(input)),
+    skip: (task: string, number: number) => question(task, number, 'skip'),
+    redirect: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/redirect`,
+        Steering,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
+    comment: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/comments`,
+        Comment,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
     apply: (input: typeof Apply.Type) =>
       write(
         '/definitions',

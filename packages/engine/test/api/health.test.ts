@@ -136,6 +136,33 @@ const responder = Effect.fnUntraced(function* (
   return apiClient(address.port, token)
 })
 
+it.effect('never repeats an answer on a dropped or unusable reply', () =>
+  Effect.gen(function* () {
+    for (const status of [0, 200, 409]) {
+      let requests = 0
+      const client = yield* responder((res) => {
+        requests++
+        if (!status) return res.destroy()
+        res.writeHead(status, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: {
+              code: 'not_open',
+              message: 'Closed',
+              details: { state: 'answered' },
+            },
+          }),
+        )
+      })
+      const error = yield* Effect.flip(
+        client.answer('task', 1, { text: 'Yes' }),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
+      assert.equal(requests, 1)
+    }
+  }),
+)
+
 it.effect(
   'distinguishes an early refusal and a disconnect before upload from a lost write',
   () =>
