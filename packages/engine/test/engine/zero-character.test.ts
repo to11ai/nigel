@@ -30,6 +30,7 @@ import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
+import { findTask } from '../../src/store/task.ts'
 import {
   readFileVersions,
   readThread,
@@ -1049,6 +1050,12 @@ describe('a zero character in text that enters the engine', () => {
             readFileVersions(none, task, [zero]),
             'CursorError',
             {},
+          ],
+          [
+            'find task',
+            findTask(none, zero),
+            'NotFoundError',
+            { what: 'task', id: zero },
           ],
           [
             'head',
