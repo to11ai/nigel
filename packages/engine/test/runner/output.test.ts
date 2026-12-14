@@ -409,8 +409,9 @@ for (const end of [
       agent: planner
       prompt: Plan.
 `)
-          const interrupt = end === 'stop' || end === 'cancel'
-          if (interrupt) Object.assign(defaults.runner, { batchEvents: 1 })
+          // Why hold: even a successful preparation can finish before the head receipt.
+          const short = end !== 'timeout'
+          if (short) Object.assign(defaults.runner, { batchEvents: 1 })
           const { sessions, sandboxes, batches, stop } = yield* runWithFakes(
             [submit],
             {
@@ -422,17 +423,17 @@ for (const end of [
                 command === 'prepare'
                   ? {
                       stdout: '12345678discardABCD',
-                      takes: end === 'timeout' ? '31 minutes' : '5 seconds',
+                      takes: short ? '5 seconds' : '31 minutes',
                       end: { kind: 'exited', code: end === 'failure' ? 1 : 0 },
                     }
                   : { stderr: 'ok' },
             },
           )
-          // Only uninterrupted commands wait for the periodic flush.
+          // The long command still exercises the periodic flush.
           yield* untilTask(
             id,
             () => batches.length > 0,
-            interrupt ? 'hold' : 'advance',
+            short ? 'hold' : 'advance',
           )
           const head = { ...setup, text: '12345678' }
           assert.deepStrictEqual(
