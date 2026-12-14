@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, networkInterfaces, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 if (process.argv.length !== 3 || process.argv[2] !== '0') {
   console.error(
@@ -22,10 +22,20 @@ const revisions = [
   'bdaaa09879da06f7288610356db7584d8087be71',
 ]
 const probe = readFileSync(join(import.meta.dirname, 'observe.ts'))
+// Resolve provisioned paths before pnpm changes directory and HOME.
+const mac = process.platform === 'darwin'
+const { PNPM_HOME, PNPM_CONFIG_STORE_DIR, XDG_DATA_HOME, XDG_CACHE_HOME } =
+  process.env
 const tools = {
   PATH: process.env.PATH,
-  XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'),
-  XDG_CACHE_HOME: process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'),
+  PNPM_HOME: PNPM_HOME ? resolve(PNPM_HOME) : undefined,
+  PNPM_CONFIG_STORE_DIR: PNPM_CONFIG_STORE_DIR
+    ? resolve(PNPM_CONFIG_STORE_DIR)
+    : undefined,
+  XDG_DATA_HOME:
+    XDG_DATA_HOME || join(homedir(), mac ? 'Library' : '.local/share'),
+  XDG_CACHE_HOME:
+    XDG_CACHE_HOME || join(homedir(), mac ? 'Library/Caches' : '.cache'),
 }
 const loopbackOnly = Object.values(networkInterfaces())
   .flat()

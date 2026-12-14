@@ -42,7 +42,7 @@ Both pins share the lockfile. After provisioning, the replay installs offline in
 
 ## Save and rescore a controlled pair
 
-The [saved pair](pair.json) reproduced the superseded plan before the fix and its rejection on the control. The two observations took 4,315 and 4,400 ms through the end of the probe, excluding cleanup. This is one public regression in fixed order. No reviewer, skill, model or random sampling participated. Calls, tokens and API charges were zero. Compute price is unknown (`null`). These results say nothing about model quality.
+The [saved pair](pair.json) reproduced the superseded plan before the fix and its rejection on the control. Each duration includes provisioning from the local store through the end of the probe, excluding cleanup. This is one public regression in fixed order. No reviewer, skill, model or random sampling participated. Calls, tokens and API charges were zero. Compute price is unknown (`null`). These results say nothing about model quality.
 
 For this run on Linux, after provisioning, we used a new network namespace with only loopback for PostgreSQL. Use an offline machine if namespaces are unavailable. Run only the trusted pins. `loopbackOnly` records the interfaces seen at startup; the runner itself does not isolate the network or prevent access to other files on the host.
 
@@ -51,12 +51,16 @@ set -euo pipefail
 unshare -U --map-current-user -n --keep-caps sh -ec '
   ip link set lo up
   ip -br link >&2
-  exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" NIGEL_TEST_DATABASE_URL=invalid node evaluations/redirect/run.ts 0
+  exec env -i PATH="$PATH" HOME="$HOME" PNPM_HOME="${PNPM_HOME-}" \
+    PNPM_CONFIG_STORE_DIR="${PNPM_CONFIG_STORE_DIR-}" XDG_DATA_HOME="${XDG_DATA_HOME-}" \
+    XDG_CACHE_HOME="${XDG_CACHE_HOME-}" NIGEL_TEST_DATABASE_URL=invalid node evaluations/redirect/run.ts 0
 ' > observations.json
 node evaluations/redirect/score.ts < observations.json
 ```
 
-The argument estimates API spend in millionths of a US dollar for the whole pair. `node evaluations/redirect/run.ts 84000` refuses the [illustrative paid estimate](../../docs/evaluation-runners.md) with exit 2 before any tool starts. Only `0` runs, and there is no paid or live write path. The installer uses the provisioned caches. The probe gets only PATH, a disposable HOME and CI, so the invalid database address cannot reach it. The runner removes each archive before starting the next. It includes the engine, build inputs, test helpers, setup, process fixture and probe, without historical tests, history, answer key or scorer. Keep private validation cases off this host.
+The argument estimates API spend in millionths of a US dollar for the whole pair. `node evaluations/redirect/run.ts 84000` refuses the [illustrative paid estimate](../../docs/evaluation-runners.md) with exit 2 before any tool starts. Only `0` runs, and there is no paid or live write path.
+
+The saved run used a nondefault `PNPM_HOME`. The installer gets a disposable HOME, so export `PNPM_CONFIG_STORE_DIR` if only your personal configuration names the store. With no overrides, pnpm on macOS uses `~/Library/pnpm` and `~/Library/Caches/pnpm`. The probe gets only PATH, a disposable HOME and CI, so the invalid database address cannot reach it. The runner removes each archive before starting the next. It includes the engine, build inputs, test helpers, setup, process fixture and probe, without historical tests, history, answer key or scorer. Keep private validation cases off this host.
 
 Copy just `score.ts` and `pair.json` to another directory. Run `node score.ts < pair.json` with Node alone. The scorer checks the record structure, both pins and exits and the observed labels against its own key. It does not authenticate the export. Compare the recorded SHA-256 values against trusted copies of the files before attributing a result to a particular version.
 
