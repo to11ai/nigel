@@ -1,17 +1,24 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
-import { Effect, Schema, Stream } from 'effect'
+import { Effect, Option, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
+import { Actor } from '../store/event.ts'
+import { eventTypeOf } from '../store/event-types.ts'
 import { isId } from '../store/ids.ts'
 import {
+  Applied,
+  Apply,
   Closure,
   Comment,
   CurrentResult,
+  Evidence,
   Failure,
   FileHeaders,
   fileTag,
   Health,
   LateComment,
+  Page,
+  type PageQuery,
   Steering,
   SteeringText,
   TaskDetail,
@@ -53,16 +60,14 @@ export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>
   { message: Schema.String },
 ) {}
 
-const uncertain = () =>
-  new OutcomeUnknownError({ message: 'The change may have committed.' })
+type Post = { input: unknown; onSend?: () => void }
 
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
     path: string,
-    format: 'json' | 'file',
+    format: 'json' | 'file' | 'text',
     limit: number,
-    input?: unknown,
-    write = false,
+    post?: Post,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -71,36 +76,45 @@ export function apiClient(port: number, token: string) {
       (controller) => Effect.sync(() => controller.abort()),
     )
     let received = false
-    let connected = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
+        const body = JSON.stringify(post?.input)
+        const onSend = post?.onSend
+        const waitForContinue = onSend !== undefined && body !== undefined
         const response = await new Promise<IncomingMessage>(
           (resolve, reject) => {
-            request(
+            const req = request(
               {
                 hostname: '127.0.0.1',
                 port,
                 path,
-                method: write || input ? 'POST' : 'GET',
+                method: post ? 'POST' : 'GET',
                 signal: AbortSignal.any([signal, controller.signal]),
                 // Why a private connection: the global agent can use an environment proxy.
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(input !== undefined && {
+                  ...(body !== undefined && {
                     'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(body),
                   }),
+                  ...(waitForContinue && { Expect: '100-continue' }),
                 },
               },
               resolve,
-            )
-              .on('socket', (socket) =>
-                socket.once('connect', () => {
-                  connected = true
-                }),
-              )
-              .on('error', reject)
-              .end(JSON.stringify(input))
+            ).on('error', reject)
+            // Why mark before sending: the socket can fail before Node emits finish.
+            if (waitForContinue) {
+              req.once('continue', () => {
+                onSend()
+                req.end(body)
+              })
+              req.flushHeaders()
+            } else {
+              if (onSend)
+                req.once('socket', (socket) => socket.once('connect', onSend))
+              req.end(body)
+            }
           },
         )
         received = true
@@ -111,7 +125,10 @@ export function apiClient(port: number, token: string) {
           ?.trim()
           .toLowerCase()
         if (
-          media !== 'application/json' ||
+          media !==
+            (status === 200 && format === 'text'
+              ? 'text/plain'
+              : 'application/json') ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
           (status !== 200 && (status < 400 || status > 599))
@@ -126,17 +143,21 @@ export function apiClient(port: number, token: string) {
           if (bytes > limit) throw invalidReply()
           chunks.push(chunk)
         }
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(
-          Buffer.concat(chunks, bytes),
-        )
-        return { status, body: JSON.parse(text) as unknown } as const
+        const text = new TextDecoder('utf-8', {
+          fatal: true,
+          ignoreBOM: media === 'text/plain',
+        }).decode(Buffer.concat(chunks, bytes))
+        return {
+          status,
+          body: media === 'text/plain' ? text : (JSON.parse(text) as unknown),
+        } as const
       },
       catch: () =>
-        received || (write && connected)
+        received
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
-    const reply = yield* write || input
+    const reply = yield* post
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
@@ -230,9 +251,9 @@ export function apiClient(port: number, token: string) {
     path: string,
     schema: Schema.Codec<A, I>,
     limit: number,
-    input?: typeof Verify.Type,
+    post?: Post,
   ) {
-    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, input))
+    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, post))
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(invalidReply),
     )
@@ -243,19 +264,22 @@ export function apiClient(port: number, token: string) {
     limit: number,
     input: unknown,
   ) {
-    const { body } = yield* Effect.scoped(
-      exchange(path, 'json', limit, input, true),
-    ).pipe(
+    let started = false
+    const onSend = () => {
+      started = true
+    }
+    const result = yield* read(path, schema, limit, { input, onSend }).pipe(
       Effect.mapError((error) =>
-        error._tag === 'ProtocolError' ||
-        (error._tag === 'ApiError' && error.error.code === 'outcome_unknown')
-          ? uncertain()
+        started &&
+        (error._tag !== 'ApiError' || error.error.code === 'outcome_unknown')
+          ? new OutcomeUnknownError({
+              message: 'The change may have committed.',
+            })
           : error,
       ),
     )
-    return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
-      Effect.mapError(uncertain),
-    )
+    if (!started) return yield* invalidReply()
+    return result
   })
   const question = (
     task: string,
@@ -280,17 +304,75 @@ export function apiClient(port: number, token: string) {
             ? !Schema.is(LateComment)(committed)
             : committed !== undefined)
         )
-          return uncertain()
+          return new OutcomeUnknownError({
+            message: 'The change may have committed.',
+          })
         return error
       }),
     )
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
-    read(
-      `${taskPath(task)}/verify`,
-      Verdict,
-      defaults.verificationReplyBytes,
-      head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
+    read(`${taskPath(task)}/verify`, Verdict, defaults.verificationReplyBytes, {
+      input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
+    })
+  const events = Effect.fnUntraced(function* (
+    task: string,
+    options: typeof PageQuery.Type = {},
+  ) {
+    const query = new URLSearchParams()
+    if (options.after !== undefined) query.set('after', options.after)
+    if (options.class !== undefined) query.set('class', options.class)
+    const page = yield* read(
+      `${taskPath(task)}/events?${query}`,
+      Page,
+      defaults.thread.replyBytes,
     )
+    const next = page.events.at(-1)?.cursor
+    if (
+      page.nextCursor !== (next ?? options.after ?? null) ||
+      (page.hasMore && (!next || next === options.after)) ||
+      page.events.length > defaults.thread.page
+    )
+      return yield* invalidReply()
+    return page
+  })
+  const history = (task: string, options: typeof PageQuery.Type = {}) =>
+    Stream.paginate(
+      options.after,
+      Effect.fnUntraced(function* (after: string | undefined) {
+        const page = yield* events(task, { ...options, after })
+        const known = page.events
+          .filter((event) => eventTypeOf(event.type)?.v === event.v)
+          .map((event) =>
+            Schema.is(Actor.fields.kind)(event.actor.kind)
+              ? event
+              : { ...event, actor: { ...event.actor, kind: 'unknown' } },
+          )
+        return [
+          known,
+          page.hasMore ? Option.fromNullishOr(page.nextCursor) : Option.none(),
+        ] as const
+      }),
+    )
+  const event = Effect.fnUntraced(function* (task: string, cursor: string) {
+    const evidence = yield* read(
+      `${taskPath(task)}/events/${segment(cursor)}`,
+      Evidence,
+      defaults.thread.replyBytes,
+    )
+    if (evidence.cursor !== cursor) return yield* invalidReply()
+    return evidence
+  })
+  const content = Effect.fnUntraced(function* (task: string, digest: string) {
+    const { body } = yield* Effect.scoped(
+      exchange(
+        `${taskPath(task)}/contents/${segment(digest)}`,
+        'text',
+        defaults.content.bytes,
+      ),
+    )
+    if (typeof body !== 'string') return yield* invalidReply()
+    return body
+  })
   return {
     answer: (task: string, number: number, input: typeof SteeringText.Type) =>
       question(task, number, 'answer', Schema.encodeSync(SteeringText)(input)),
@@ -309,6 +391,13 @@ export function apiClient(port: number, token: string) {
         defaults.health.replyBytes,
         Schema.encodeSync(SteeringText)(input),
       ),
+    apply: (input: typeof Apply.Type) =>
+      write(
+        '/definitions',
+        Applied,
+        defaults.controlBytes.definition,
+        Schema.encodeSync(Apply)(input),
+      ),
     health: read('/health', Health, defaults.health.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
@@ -320,5 +409,9 @@ export function apiClient(port: number, token: string) {
       ),
     verify,
     download,
+    events,
+    history,
+    event,
+    content,
   }
 }

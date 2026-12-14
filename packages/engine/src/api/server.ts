@@ -1,31 +1,42 @@
 import { timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { getRequestListener } from '@hono/node-server'
+import {
+  getRequestListener,
+  type Http2Bindings,
+  type HttpBindings,
+} from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
+import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { applyDefinition } from '../store/snapshots.ts'
 import { findTask } from '../store/task.ts'
-import { verifyThread } from '../store/thread.ts'
+import { readEvent, readPage, verifyThread } from '../store/thread.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  Applied,
+  Apply,
   CurrentResult,
   Failure,
   Health,
+  PageQuery,
   SteeringText,
   TaskDetail,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
-import { steer, type WriteOptions } from './writes.ts'
+import { steer } from './steering.ts'
+import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
-  readonly writes?: WriteOptions
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
+  readonly writes?: WriteOptions
 }
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
@@ -64,10 +75,11 @@ export const listenForApi = Effect.fnUntraced(function* (
   const bound = listener.address()
   if (!bound || typeof bound === 'string')
     return yield* Effect.die('Expected a TCP listener')
-  listener.on(
-    'request',
-    getRequestListener(apiRoutes(bound.port, token, database, options).fetch),
+  const handle = getRequestListener(
+    apiRoutes(bound.port, token, database, options).fetch,
   )
+  listener.on('request', handle)
+  listener.on('checkContinue', handle)
   return bound.port
 })
 
@@ -77,7 +89,25 @@ function failure(code: string, message: string, field?: string) {
   })
 }
 
-type Control = { Variables: { body: unknown } }
+type Control = {
+  Bindings: HttpBindings | Http2Bindings
+  Variables: { body: unknown }
+}
+
+function readFailure(
+  c: Context<Control>,
+  error: { _tag: string },
+  field?: string,
+) {
+  switch (error._tag) {
+    case 'CursorError':
+      return c.json(failure('invalid_cursor', 'Invalid cursor.', field), 400)
+    case 'NotFoundError':
+      return c.json(failure('not_found', 'Resource not found.'), 404)
+    default:
+      return c.json(failure('internal', 'Internal API error.'), 500)
+  }
+}
 
 const jsonType =
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i
@@ -119,6 +149,9 @@ function controlBody(
     const tooLarge = () =>
       c.json(failure('body_too_large', 'Request exceeds the byte limit.'), 413)
     if (Number(c.req.header('Content-Length')) > limit) return tooLarge()
+    // Why wait: an upload still in flight can obscure an early refusal when the socket closes.
+    if (c.req.header('Expect')?.toLowerCase() === '100-continue')
+      c.env?.outgoing.writeContinue()
     const chunks: Uint8Array[] = []
     let bytes = 0
     const stream = c.req.raw.body
@@ -200,6 +233,65 @@ export function apiRoutes(
     c.json(failure('internal', 'Internal API error.'), 500),
   )
   app.get('/health', (c) => c.json(Health.make({ ok: true })))
+  const readTask = <A, E>(
+    c: Context<Control, `/tasks/:id/${string}`>,
+    read: (task: string) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      findTask(database, c.req.param('id')).pipe(
+        Effect.flatMap(read),
+        Effect.result,
+      ),
+      { signal: c.req.raw.signal },
+    )
+  const noQuery: MiddlewareHandler<Control> = async (c, next) => {
+    const field = new URL(c.req.url).searchParams.keys().next().value
+    if (field !== undefined)
+      return c.json(failure('invalid_input', 'Unexpected field.', field), 422)
+    await next()
+  }
+  app.get('/tasks/:id/events/:cursor', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      readEvent(database, task, c.req.param('cursor')),
+    )
+    if (Result.isFailure(result))
+      return readFailure(c, result.failure, 'cursor')
+    return result.success
+      ? c.json(result.success)
+      : c.json(failure('not_found', 'Event not retained.'), 404)
+  })
+  app.get('/tasks/:id/contents/:digest', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      readContent(database, task, c.req.param('digest')),
+    )
+    return Result.isFailure(result)
+      ? readFailure(c, result.failure)
+      : c.text(result.success)
+  })
+  app.get('/tasks/:id/events', async (c) => {
+    const query = new URL(c.req.url).searchParams
+    const decoded = Schema.decodeResult(PageQuery)(Object.fromEntries(query), {
+      onExcessProperty: 'error',
+    })
+    if (Result.isFailure(decoded))
+      return c.json(
+        failure(
+          'invalid_input',
+          'Invalid event query.',
+          invalidField(decoded.failure.issue),
+        ),
+        422,
+      )
+    for (const field of query.keys()) {
+      if (query.getAll(field).length > 1)
+        return c.json(failure('invalid_input', 'Repeated field.', field), 422)
+    }
+    const result = await readTask(c, (task) =>
+      readPage(database, task, decoded.success),
+    )
+    if (Result.isSuccess(result)) return c.json(result.success)
+    return readFailure(c, result.failure, 'after')
+  })
   if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
   const inspect = async (
     c: Context<Control>,
@@ -328,7 +420,92 @@ export function apiRoutes(
       return steer(c, database, writes, { action: 'skip' })
     },
   )
-  app.post('/definitions', controlBody(limits.definition))
+  let applying = 0
+  const capacity: MiddlewareHandler<Control> = async (c, next) => {
+    if (applying >= defaults.applications.concurrent) {
+      c.header('Retry-After', '1')
+      return c.json(
+        failure('capacity_exceeded', 'Too many definition applications.'),
+        503,
+      )
+    }
+    applying++
+    try {
+      await next()
+    } finally {
+      applying--
+    }
+  }
+  app.post(
+    '/definitions',
+    capacity,
+    controlBody(limits.definition),
+    async (c) => {
+      if (!writes)
+        return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
+      const input = Schema.decodeUnknownResult(Apply)(c.var.body, {
+        onExcessProperty: 'error',
+      })
+      if (Result.isFailure(input))
+        return c.json(
+          failure(
+            'invalid_input',
+            'Invalid definition input.',
+            invalidField(input.failure.issue),
+          ),
+          422,
+        )
+      const { files, project, keepPossibleSecrets } = input.success
+      const commit = trackCommit(database)
+      const result = await Effect.runPromise(
+        writes.content.check({ files }, keepPossibleSecrets).pipe(
+          Effect.flatMap(() =>
+            applyDefinition(
+              files,
+              { ...writes.user, kind: 'user' },
+              { project },
+            ),
+          ),
+          Effect.provideService(Database, commit.database),
+          Effect.provideService(TransactionClock, writes.clock),
+          Effect.result,
+        ),
+        { signal: c.req.raw.signal },
+      )
+      if (Result.isFailure(result)) {
+        const error = result.failure
+        switch (error._tag) {
+          case 'ContentError':
+            return c.json(
+              failure(error.code, error.message, error.field),
+              error.status,
+            )
+          case 'NotFoundError':
+            return c.json(
+              failure('not_found', 'Project not found.', 'project'),
+              404,
+            )
+          case 'NoAnswerError':
+            return commit.noAnswer()
+          default:
+            return c.json(failure('internal', 'Internal API error.'), 500)
+        }
+      }
+      const reply = result.success
+      if (!reply.applied)
+        return c.json(
+          Failure.make({
+            error: {
+              code: 'invalid_definition',
+              message: 'Invalid definition.',
+              problems: reply.problems,
+            },
+          }),
+          422,
+        )
+      return c.json(Schema.encodeSync(Applied)(reply))
+    },
+  )
   app.post('/tasks', controlBody(limits.task))
   app.post('/tasks/:id/gates/:name/signal', controlBody(limits.signal))
   app.post('/tasks/:id/verify', controlBody(limits.other), async (c) => {
@@ -345,12 +522,8 @@ export function apiRoutes(
         422,
       )
     const { head } = decoded.success
-    const result = await Effect.runPromise(
-      findTask(database, c.req.param('id')).pipe(
-        Effect.flatMap((task) => verifyThread(database, task, head)),
-        Effect.result,
-      ),
-      { signal: c.req.raw.signal },
+    const result = await readTask(c, (task) =>
+      verifyThread(database, task, head),
     )
     if (Result.isSuccess(result)) {
       const verdict = result.success
@@ -358,17 +531,7 @@ export function apiRoutes(
         ? c.json({ fits: false, cursor: verdict.cursor, field: 'head' })
         : c.json(verdict)
     }
-    switch (result.failure._tag) {
-      case 'CursorError':
-        return c.json(
-          failure('invalid_cursor', 'Invalid retained cursor.', 'head'),
-          400,
-        )
-      case 'NotFoundError':
-        return c.json(failure('not_found', 'Task not found.'), 404)
-      default:
-        return c.json(failure('internal', 'Internal API error.'), 500)
-    }
+    return readFailure(c, result.failure, 'head')
   })
   return app
 }

@@ -33,7 +33,9 @@ import { removePayload } from '../../src/store/removal.ts'
 import { activeDefinition, applyDefinition } from '../../src/store/snapshots.ts'
 import { findTask } from '../../src/store/task.ts'
 import {
+  readEvent,
   readFileVersions,
+  readPage,
   readThread,
   threadHead,
   verifyThread,
@@ -1043,6 +1045,25 @@ describe('a zero character in text that enters the engine', () => {
             'CursorError',
             {},
           ],
+          [
+            'page',
+            readPage(nothing, zero, {}),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'page: cursor',
+            readPage(nothing, task, { after: zero }),
+            'CursorError',
+            {},
+          ],
+          [
+            'event',
+            readEvent(none, zero, 'cursor'),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          ['event: cursor', readEvent(none, task, zero), 'CursorError', {}],
           [
             'resolve short task',
             findTask(none, `${zero}#1`),
