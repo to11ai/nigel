@@ -73,7 +73,33 @@ it.live(
 )
 
 it.live(
-  'the handshake can finish before capture starts, but a stalled transcript pauses stdout',
+  'a startup transcript over the limit fails instead of waiting for capture',
+  () =>
+    Effect.gen(function* () {
+      const reply =
+        '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"peer","version":"0.117.1"}}}\n'
+      const provider = yield* fakeSandboxProvider({
+        name: 'peer',
+        answer: () => ({ stdout: [' '.repeat(1024 * 1024), ' ', reply] }),
+      })
+      const box = yield* provider.create({ id: 'acp' })
+      const pipe = yield* openAcpStdio(installation, { sandbox: box, env: {} })
+      const reader = pipe.input.getReader()
+      const first = yield* Effect.promise(() => reader.read())
+      assert.strictEqual(first.value?.length, 1024 * 1024)
+      const failure = yield* Effect.promise(() =>
+        reader.read().catch((error: unknown) => error),
+      )
+      assert.include(failure, { _tag: 'HarnessStartError', reason: 'protocol' })
+      assert.strictEqual(
+        Buffer.concat(yield* Stream.runCollect(pipe.raw)).length,
+        1024 * 1024,
+      )
+    }),
+)
+
+it.live(
+  'capture preserves fragmented startup output and a stalled reader pauses live stdout',
   () =>
     Effect.gen(function* () {
       const stdout = [
@@ -89,18 +115,29 @@ it.live(
       const pipe = yield* openAcpStdio(installation, { sandbox: box, env: {} })
       const reader = pipe.input.getReader()
       const read = Effect.promise(() => reader.read())
-      for (let i = 0; i < 129; i++) {
+      for (let i = 0; i < 125; i++) {
         const { value } = yield* read
         assert.strictEqual(new TextDecoder().decode(value), stdout[i])
       }
-      const next = yield* Effect.forkScoped(read)
-      yield* Effect.sleep(50)
-      assert.isUndefined(next.pollUnsafe())
-      const raw = yield* Effect.forkScoped(Stream.runCollect(pipe.raw))
-      assert.strictEqual(
-        new TextDecoder().decode((yield* Fiber.join(next)).value),
-        'tail',
+      const resume = yield* Deferred.make<void>()
+      const raw = yield* Effect.forkScoped(
+        Stream.runCollect(Stream.tap(pipe.raw, () => Deferred.await(resume))),
+        { startImmediately: true },
       )
+      const remaining = yield* Effect.forkScoped(
+        Effect.gen(function* () {
+          for (const expected of stdout.slice(125)) {
+            assert.strictEqual(
+              new TextDecoder().decode((yield* read).value),
+              expected,
+            )
+          }
+        }),
+      )
+      yield* Effect.sleep(50)
+      assert.isUndefined(remaining.pollUnsafe())
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(remaining)
       assert.isTrue((yield* read).done)
       assert.strictEqual(
         Buffer.concat(yield* Fiber.join(raw)).toString(),

@@ -74,13 +74,21 @@ export const openAcpStdio = Effect.fnUntraced(function* (
     Stream.runForEach(
       Stream.interruptWhen(peer.stdout, Fiber.join(startup)),
       (bytes) => {
-        if (prefix && used + bytes.length <= prefix.length) {
+        if (prefix) {
+          // The runner cannot drain raw until negotiation returns.
+          if (used + bytes.length > prefix.length) {
+            return Effect.fail(
+              new HarnessStartError({
+                reason: 'protocol',
+                message: `ACP startup output exceeded ${prefix.length} bytes.`,
+                cause: undefined,
+              }),
+            )
+          }
           prefix.set(bytes, used)
           used += bytes.length
           return Queue.offer(frames, bytes)
         }
-        // Once a chunk enters the queue, no later chunk can join the prefix.
-        if (prefix) prefix = prefix.subarray(0, used)
         return Effect.andThen(
           Queue.offer(raw, bytes),
           Queue.offer(frames, bytes),
