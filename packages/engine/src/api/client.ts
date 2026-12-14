@@ -1,16 +1,21 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
-import { Effect, Schema, Stream } from 'effect'
+import { Effect, Option, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
+import { Actor } from '../store/event.ts'
+import { eventTypeOf } from '../store/event-types.ts'
 import { isId } from '../store/ids.ts'
 import {
   Applied,
   Apply,
   CurrentResult,
+  Evidence,
   Failure,
   FileHeaders,
   fileTag,
   Health,
+  Page,
+  type PageQuery,
   TaskDetail,
   Verdict,
   type Verify,
@@ -55,7 +60,7 @@ type Post = { input: unknown; write: boolean }
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
     path: string,
-    format: 'json' | 'file',
+    format: 'json' | 'file' | 'text',
     limit: number,
     post?: Post,
   ) {
@@ -110,7 +115,10 @@ export function apiClient(port: number, token: string) {
           ?.trim()
           .toLowerCase()
         if (
-          media !== 'application/json' ||
+          media !==
+            (status === 200 && format === 'text'
+              ? 'text/plain'
+              : 'application/json') ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
           (status !== 200 && (status < 400 || status > 599))
@@ -125,10 +133,14 @@ export function apiClient(port: number, token: string) {
           if (bytes > limit) throw invalidReply()
           chunks.push(chunk)
         }
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(
-          Buffer.concat(chunks, bytes),
-        )
-        return { status, body: JSON.parse(text) as unknown } as const
+        const text = new TextDecoder('utf-8', {
+          fatal: true,
+          ignoreBOM: media === 'text/plain',
+        }).decode(Buffer.concat(chunks, bytes))
+        return {
+          status,
+          body: media === 'text/plain' ? text : (JSON.parse(text) as unknown),
+        } as const
       },
       catch: () =>
         received || (post?.write && sent)
@@ -257,6 +269,65 @@ export function apiClient(port: number, token: string) {
       input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
       write: false,
     })
+  const events = Effect.fnUntraced(function* (
+    task: string,
+    options: typeof PageQuery.Type = {},
+  ) {
+    const query = new URLSearchParams()
+    if (options.after !== undefined) query.set('after', options.after)
+    if (options.class !== undefined) query.set('class', options.class)
+    const page = yield* read(
+      `${taskPath(task)}/events?${query}`,
+      Page,
+      defaults.thread.replyBytes,
+    )
+    const next = page.events.at(-1)?.cursor
+    if (
+      page.nextCursor !== (next ?? options.after ?? null) ||
+      (page.hasMore && (!next || next === options.after)) ||
+      page.events.length > defaults.thread.page
+    )
+      return yield* invalidReply()
+    return page
+  })
+  const history = (task: string, options: typeof PageQuery.Type = {}) =>
+    Stream.paginate(
+      options.after,
+      Effect.fnUntraced(function* (after: string | undefined) {
+        const page = yield* events(task, { ...options, after })
+        const known = page.events
+          .filter((event) => eventTypeOf(event.type)?.v === event.v)
+          .map((event) =>
+            Schema.is(Actor.fields.kind)(event.actor.kind)
+              ? event
+              : { ...event, actor: { ...event.actor, kind: 'unknown' } },
+          )
+        return [
+          known,
+          page.hasMore ? Option.fromNullishOr(page.nextCursor) : Option.none(),
+        ] as const
+      }),
+    )
+  const event = Effect.fnUntraced(function* (task: string, cursor: string) {
+    const evidence = yield* read(
+      `${taskPath(task)}/events/${segment(cursor)}`,
+      Evidence,
+      defaults.thread.replyBytes,
+    )
+    if (evidence.cursor !== cursor) return yield* invalidReply()
+    return evidence
+  })
+  const content = Effect.fnUntraced(function* (task: string, digest: string) {
+    const { body } = yield* Effect.scoped(
+      exchange(
+        `${taskPath(task)}/contents/${segment(digest)}`,
+        'text',
+        defaults.content.bytes,
+      ),
+    )
+    if (typeof body !== 'string') return yield* invalidReply()
+    return body
+  })
   return {
     apply: (input: typeof Apply.Type) =>
       write(
@@ -276,5 +347,9 @@ export function apiClient(port: number, token: string) {
       ),
     verify,
     download,
+    events,
+    history,
+    event,
+    content,
   }
 }

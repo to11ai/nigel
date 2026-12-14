@@ -11,11 +11,12 @@ import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
+import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { applyDefinition } from '../store/snapshots.ts'
 import { findTask } from '../store/task.ts'
-import { verifyThread } from '../store/thread.ts'
+import { readEvent, readPage, verifyThread } from '../store/thread.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import {
   Applied,
@@ -23,6 +24,7 @@ import {
   CurrentResult,
   Failure,
   Health,
+  PageQuery,
   TaskDetail,
   Verify,
 } from './contract.ts'
@@ -88,6 +90,21 @@ function failure(code: string, message: string, field?: string) {
 type Control = {
   Bindings: HttpBindings | Http2Bindings
   Variables: { body: unknown }
+}
+
+function readFailure(
+  c: Context<Control>,
+  error: { _tag: string },
+  field?: string,
+) {
+  switch (error._tag) {
+    case 'CursorError':
+      return c.json(failure('invalid_cursor', 'Invalid cursor.', field), 400)
+    case 'NotFoundError':
+      return c.json(failure('not_found', 'Resource not found.'), 404)
+    default:
+      return c.json(failure('internal', 'Internal API error.'), 500)
+  }
 }
 
 const jsonType =
@@ -201,6 +218,65 @@ export function apiRoutes(
     c.json(failure('internal', 'Internal API error.'), 500),
   )
   app.get('/health', (c) => c.json(Health.make({ ok: true })))
+  const readTask = <A, E>(
+    c: Context<Control, `/tasks/:id/${string}`>,
+    read: (task: string) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      findTask(database, c.req.param('id')).pipe(
+        Effect.flatMap(read),
+        Effect.result,
+      ),
+      { signal: c.req.raw.signal },
+    )
+  const noQuery: MiddlewareHandler<Control> = async (c, next) => {
+    const field = new URL(c.req.url).searchParams.keys().next().value
+    if (field !== undefined)
+      return c.json(failure('invalid_input', 'Unexpected field.', field), 422)
+    await next()
+  }
+  app.get('/tasks/:id/events/:cursor', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      readEvent(database, task, c.req.param('cursor')),
+    )
+    if (Result.isFailure(result))
+      return readFailure(c, result.failure, 'cursor')
+    return result.success
+      ? c.json(result.success)
+      : c.json(failure('not_found', 'Event not retained.'), 404)
+  })
+  app.get('/tasks/:id/contents/:digest', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      readContent(database, task, c.req.param('digest')),
+    )
+    return Result.isFailure(result)
+      ? readFailure(c, result.failure)
+      : c.text(result.success)
+  })
+  app.get('/tasks/:id/events', async (c) => {
+    const query = new URL(c.req.url).searchParams
+    const decoded = Schema.decodeResult(PageQuery)(Object.fromEntries(query), {
+      onExcessProperty: 'error',
+    })
+    if (Result.isFailure(decoded))
+      return c.json(
+        failure(
+          'invalid_input',
+          'Invalid event query.',
+          invalidField(decoded.failure.issue),
+        ),
+        422,
+      )
+    for (const field of query.keys()) {
+      if (query.getAll(field).length > 1)
+        return c.json(failure('invalid_input', 'Repeated field.', field), 422)
+    }
+    const result = await readTask(c, (task) =>
+      readPage(database, task, decoded.success),
+    )
+    if (Result.isSuccess(result)) return c.json(result.success)
+    return readFailure(c, result.failure, 'after')
+  })
   if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
   const inspect = async (
     c: Context<Control>,
@@ -381,12 +457,8 @@ export function apiRoutes(
         422,
       )
     const { head } = decoded.success
-    const result = await Effect.runPromise(
-      findTask(database, c.req.param('id')).pipe(
-        Effect.flatMap((task) => verifyThread(database, task, head)),
-        Effect.result,
-      ),
-      { signal: c.req.raw.signal },
+    const result = await readTask(c, (task) =>
+      verifyThread(database, task, head),
     )
     if (Result.isSuccess(result)) {
       const verdict = result.success
@@ -394,17 +466,7 @@ export function apiRoutes(
         ? c.json({ fits: false, cursor: verdict.cursor, field: 'head' })
         : c.json(verdict)
     }
-    switch (result.failure._tag) {
-      case 'CursorError':
-        return c.json(
-          failure('invalid_cursor', 'Invalid retained cursor.', 'head'),
-          400,
-        )
-      case 'NotFoundError':
-        return c.json(failure('not_found', 'Task not found.'), 404)
-      default:
-        return c.json(failure('internal', 'Internal API error.'), 500)
-    }
+    return readFailure(c, result.failure, 'head')
   })
   return app
 }

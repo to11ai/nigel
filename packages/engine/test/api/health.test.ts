@@ -208,6 +208,54 @@ it.effect(
 )
 
 it.effect(
+  'passes opaque cursors back unchanged and rejects unrelated evidence',
+  () =>
+    Effect.gen(function* () {
+      const cursor = 'new +&/#?%'
+      const event = {
+        task: 'tsk_01m8xj3jm0ebsacsd61g9d528r',
+        cursor,
+        class: 'process',
+        type: 'comment.added',
+        v: 1,
+        actor: { kind: 'future', id: 'alice' },
+        trust: 'person',
+        payload: { user_key: 'text' },
+        hash_v: 1,
+        hash: '0'.repeat(64),
+        prev_hash: '0'.repeat(64),
+        payload_hash: '0'.repeat(64),
+        at: '2026-01-01T00:00:00.000Z',
+      }
+      const urls: string[] = []
+      const client = yield* responder((res) => {
+        urls.push(res.req.url ?? '')
+        res.setHeader('Content-Type', 'application/json')
+        res.end(
+          JSON.stringify(
+            urls.length === 1
+              ? { events: [event], next_cursor: cursor, has_more: true }
+              : urls.length === 2
+                ? { events: [], next_cursor: cursor, has_more: false }
+                : event,
+          ),
+        )
+      })
+      const [received] = yield* Stream.runCollect(client.history(event.task))
+      assert.equal(received?.actor.kind, 'unknown')
+      assert.deepEqual(received?.payload, { user_key: 'text' })
+      assert.equal(
+        new URL(urls[1] ?? '', 'http://localhost').searchParams.get('after'),
+        cursor,
+      )
+      assert.equal(
+        (yield* Effect.flip(client.event(event.task, 'other')))._tag,
+        'ProtocolError',
+      )
+    }),
+)
+
+it.effect(
   'invalid file headers release the connection before the caller leaves its scope',
   () =>
     Effect.gen(function* () {
