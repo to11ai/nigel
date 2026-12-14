@@ -572,6 +572,8 @@ An empty component, `.`, `..` or `.git` in any case makes a path sensitive befor
 
 The rules match exact paths, directory prefixes ending in `/` and sensitive file names at any depth. A nonempty change is small only within the inclusive line limit, with every path allowed, no sensitive path and only countable regular files. A zero byte anywhere on either side rules it out, even beyond the part Git samples. A sensitive path calls for security review regardless of the line count.
 
+The report selects [specialist reviews and skill evaluation](review-verdict.md#specialist-selection) in `specialists` and `evaluateSkills` from the same diff as the counts. The runnable definition requires both fields even while it stops before review.
+
 ## Testing
 
 - **HTTP API (from 0.1-alpha).** `pnpm check` exercises the Hono routes in process and the typed client against a real Node listener on loopback. Check headers, chunked request limits, backpressure, disconnects and reconnection. Use Postgres for concurrent writes, consistent snapshots, notifications and listener recovery. Check that notifying readers of one task does not block writes to another. Check binary fixtures for exact bytes, interruption, removal and integrity. With the fake harness and sandbox, create and follow a task, answer a question, inspect and approve a gate, report the merge and verify the final thread against a retained head. No test in this group needs an account or a model.

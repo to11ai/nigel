@@ -74,7 +74,8 @@ export function review(input: unknown) {
   if (!object(input) || !object(input.current) || !object(input.reports))
     return { verdict: 'ask', reason: 'Missing review input' }
   const { current, reports } = input
-  const { entry, round, head, base, approval, securityRequired } = current
+  const { entry, round, head, base, approval, securityRequired, specialists } =
+    current
   if (
     ![entry, round].every(
       (n) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0,
@@ -82,7 +83,18 @@ export function review(input: unknown) {
     !revision(head) ||
     !revision(base) ||
     !text(approval) ||
-    typeof securityRequired !== 'boolean'
+    typeof securityRequired !== 'boolean' ||
+    !Array.isArray(specialists) ||
+    new Set(specialists).size !== specialists.length ||
+    !specialists.every((source) =>
+      [
+        'adversarial_review',
+        'ux_review',
+        'comment_review',
+        'ci_security_review',
+        'integrity_review',
+      ].includes(source),
+    )
   )
     return { verdict: 'ask', reason: 'Invalid current build' }
   const counts = { critical: 0, high: 0, medium: 0, low: 0 }
@@ -94,7 +106,7 @@ export function review(input: unknown) {
     route: string
     evidence: string
   }[] = []
-  const sources = ['standards_review', 'requirements_review']
+  const sources = ['standards_review', 'requirements_review', ...specialists]
   if (securityRequired) sources.push('security')
   for (const source of sources) {
     const report = reports[source]

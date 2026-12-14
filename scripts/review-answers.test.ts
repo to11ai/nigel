@@ -10,7 +10,12 @@ const build = {
   approval: 'plan-1',
 }
 const answerHead = 'c'.repeat(40)
-const current = { ...build, requirements: ['retry'], securityRequired: true }
+const current = {
+  ...build,
+  requirements: ['retry'],
+  securityRequired: true,
+  specialists: [],
+}
 const finding = {
   id: 'retry',
   severity: 'high',
@@ -81,6 +86,31 @@ test('one correction answers two sources without mixing their evidence or metada
       findings: source === 'security' ? [] : [{ ...expected, answer: fix }],
     })
   }
+})
+
+test('a selected specialist receives only its own answered findings', () => {
+  const source = 'integrity_review'
+  const selected = {
+    ...input,
+    current: { ...current, specialists: [source] },
+    reports: {
+      ...reports,
+      [source]: { ...report, source, findings: [finding] },
+    },
+  }
+  assert.deepEqual(run(selected), { status: 'ask' })
+  const answered = {
+    ...selected,
+    answers: { ...answers, items: [...answers.items, { ...fix, source }] },
+  }
+  assert.deepEqual(run(answered, source), {
+    version: 1,
+    ...build,
+    answerHead,
+    source,
+    findings: [{ ...finding, answer: fix }],
+  })
+  assert.deepEqual(run({ ...answered, current }, source), { status: 'ask' })
 })
 
 test('invalid answers never produce even a partial handoff', () => {

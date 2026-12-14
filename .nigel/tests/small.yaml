@@ -25,6 +25,8 @@ stages:
         deletions: 1
         small: true
         security: false
+        specialists: []
+        evaluateSkills: false
   standards_review: [{ exit_code: 0 }]
 expect:
   path: [triage, build, implement, check, measure, standards_review]
