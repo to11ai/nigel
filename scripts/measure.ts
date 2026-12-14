@@ -38,7 +38,7 @@ async function containsZero(blobs: Set<string>) {
   return found
 }
 
-async function measure(base: string, head: string) {
+export async function measure(base: string, head: string) {
   for (const id of [base, head]) {
     if (
       !/^[a-f0-9]{40}$/.test(id) ||
@@ -71,23 +71,46 @@ async function measure(base: string, head: string) {
   return { base, head, mergeBase, ...report }
 }
 
+function diff(mergeBase: string) {
+  return [
+    ...gitOptions,
+    `--attr-source=${mergeBase}`,
+    'diff',
+    '--diff-algorithm=myers',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-relative',
+    '--ignore-submodules=none',
+  ]
+}
+
+export function patch(mergeBase: string, head: string) {
+  const bytes = execFileSync(
+    'git',
+    [
+      ...diff(mergeBase),
+      '--patch',
+      '--no-color',
+      '--submodule=short',
+      mergeBase,
+      head,
+      '--',
+    ],
+    { env, maxBuffer: 16 * 1024 * 1024 },
+  )
+  return new TextDecoder('utf8', { fatal: true }).decode(bytes)
+}
+
 async function* diffRecords(mergeBase: string, head: string) {
   const child = spawn(
     'git',
     [
-      ...gitOptions,
-      `--attr-source=${mergeBase}`,
-      'diff',
+      ...diff(mergeBase),
       '--raw',
       '--no-abbrev',
       '--numstat',
       '-z',
-      '--diff-algorithm=myers',
-      '--no-renames',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-relative',
-      '--ignore-submodules=none',
       mergeBase,
       head,
       '--',
@@ -225,6 +248,8 @@ async function changes(
   }
 }
 
-const [base, head] = process.argv.slice(2)
-if (!base || !head) throw new Error('Expected base and head')
-console.log(JSON.stringify(await measure(base, head)))
+if (import.meta.main) {
+  const [base, head] = process.argv.slice(2)
+  if (!base || !head) throw new Error('Expected base and head')
+  console.log(JSON.stringify(await measure(base, head)))
+}

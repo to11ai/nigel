@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { type TestContext, test } from 'node:test'
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), 'review-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cwd = join(home, 'repo')
+  mkdirSync(join(cwd, 'scripts'), { recursive: true })
+  const env = {
+    HOME: home,
+    PATH: `${home}:${process.env.PATH}`,
+    ANTHROPIC_API_KEY: 'unused',
+    OPENAI_API_KEY: 'unused',
+  }
+  function git(...args: string[]) {
+    return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'Alice')
+  git('config', 'user.email', 'alice@example.org')
+  for (const file of ['scripts/measure.ts', 'scripts/measure.json'])
+    copyFileSync(file, join(cwd, file))
+  git('add', '.')
+  git('commit', '-qm', 'base')
+  const base = git('rev-parse', 'HEAD')
+  writeFileSync(join(cwd, 'scripts/change.ts'), 'measured change\n')
+  git('add', '.')
+  git('commit', '-qm', 'head')
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  writeFileSync(join(cwd, 'scripts/change.ts'), 'untracked')
+  const build = { entry: 1, round: 2, base, head, approval: 'approved' }
+  const current = {
+    ...build,
+    requirements: ['R1'],
+    securityRequired: true,
+    specialists: ['comment_review', 'integrity_review'],
+  }
+  function fake(name: string, code: string) {
+    writeFileSync(
+      join(home, name),
+      `#!${process.execPath}
+      const fs = require('node:fs')
+      const args = process.argv.slice(2)
+      const send = value => console.log(JSON.stringify(value))
+      const log = value => fs.appendFileSync(process.env.HOME+'/calls',JSON.stringify(value)+'\\n')
+      log({args,cwd:process.cwd(),keys:Object.keys(process.env)})
+      ${code}`,
+      { mode: 0o755 },
+    )
+  }
+  fake('claude', 'process.exit(1)')
+  fake('codex', 'process.exit(1)')
+  function run(options = {}) {
+    const result = spawnSync(
+      process.execPath,
+      [resolve('scripts/local-review.ts')],
+      {
+        cwd,
+        env,
+        encoding: 'utf8',
+        input: JSON.stringify({
+          current,
+          builder: 'astra',
+          source: 'standards_review',
+          evidence: 'approved criteria',
+          reports: { private: 'other review' },
+          ...options,
+        }),
+      },
+    )
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const calls = () =>
+    readFileSync(join(home, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+  return { build, current, fake, run, calls, cwd }
+}
+
+test('Astra changes get fresh Claude sessions with only the measured patch and own evidence', (t) => {
+  const { build, fake, run, calls, cwd } = fixture(t)
+  fake(
+    'claude',
+    `
+    if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      log(fs.readFileSync(0,'utf8'))
+      const model = args[args.indexOf('--model')+1]
+      const source = model==='claude-sonnet-5-5'?'comment_review':'standards_review'
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:12,outputTokens:0}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings:[]})})
+    }`,
+  )
+  for (const [source, model] of [
+    ['standards_review', 'claude-opus-5-5'],
+    ['comment_review', 'claude-sonnet-5-5'],
+  ]) {
+    const result = run({ source })
+    assert.deepEqual(result.report, {
+      version: 1,
+      ...build,
+      source,
+      status: 'complete',
+      findings: [],
+    })
+    assert.equal(result.model, model)
+    assert.deepEqual(result.usage, { inputTokens: 12, outputTokens: 0 })
+    assert.ok(result.durationMs >= 0)
+    const [auth, call, prompt] = calls().slice(-3)
+    assert.deepEqual(auth.args.slice(0, 2), ['auth', 'status'])
+    assert.notEqual(call.cwd, cwd)
+    assert.ok(call.args.includes('--no-session-persistence'))
+    assert.ok(!call.keys.some((key: string) => key.endsWith('_API_KEY')))
+    assert.match(prompt, /approved criteria/)
+    assert.match(prompt, /\+measured change/)
+    assert.doesNotMatch(prompt, /other review|untracked/)
+  }
+  assert.notEqual(calls()[1].cwd, calls()[4].cwd)
+})
+
+function codex(
+  report: unknown,
+  account = 'chatgpt',
+  status = 'completed',
+  extra = '',
+) {
+  return `
+    const lines = require('node:readline').createInterface({input:process.stdin})
+    lines.on('line',line=>{
+      const {id,method,params} = JSON.parse(line)
+      log({method,params})
+      const reply = result=>send({id,result})
+      const threadId='fresh',turnId='first'
+      if(method==='initialize')reply({})
+      if(method==='account/read')reply({account:{type:'${account}',planType:'plus'}})
+      if(method==='thread/start')reply({thread:{id:threadId,ephemeral:true},model:params.model,modelProvider:'openai',sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',instructionSources:[]})
+      if(method==='turn/start'){
+        reply({turn:{id:turnId}})
+        ${extra}
+        send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:'final_answer',text:${JSON.stringify(JSON.stringify(report))}}}})
+        send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'${status}',error:null}}})
+      }
+    })`
+}
+
+test('Claude work and explicit Astra reviews use one ephemeral ChatGPT turn with unknown usage distinct from zero', (t) => {
+  const { build, run, fake, calls } = fixture(t)
+  const source = 'requirements_review'
+  const report = {
+    ...build,
+    source,
+    version: 1,
+    status: 'complete',
+    findings: [],
+    coverage: [{ id: 'R1', status: 'met', evidence: 'change.ts:1' }],
+  }
+  fake('codex', codex(report))
+  const result = run({ builder: 'claude', source })
+  assert.deepEqual(result.report, report)
+  assert.equal(result.model, 'gpt-6.3-astra')
+  assert.equal(result.usage, null)
+  const [processCall, ...requests] = calls()
+  assert.equal(processCall.args[0], 'app-server')
+  assert.ok(!processCall.keys.includes('OPENAI_API_KEY'))
+  assert.deepEqual(
+    requests.map((r) => r.method),
+    ['initialize', 'initialized', 'account/read', 'thread/start', 'turn/start'],
+  )
+  assert.equal(requests[3].params.ephemeral, true)
+  assert.equal(requests[3].params.sandbox, 'read-only')
+  assert.match(requests[4].params.input[0].text, /R1/)
+  fake(
+    'codex',
+    codex(
+      report,
+      'chatgpt',
+      'completed',
+      `send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:0,outputTokens:0}}}})`,
+    ),
+  )
+  assert.deepEqual(
+    run({ builder: 'unknown', reviewer: 'astra', source }).usage,
+    { inputTokens: 0, outputTokens: 0 },
+  )
+})
+
+test('no session starts for unknown authorship, a stale selection or a paid login', (t) => {
+  const { run, current, calls, fake } = fixture(t)
+  assert.equal(run().status, 'incomplete')
+  assert.equal(run({ builder: 'claude' }).status, 'incomplete')
+  fake(
+    'claude',
+    `send({loggedIn:true,authMethod:'api_key',subscriptionType:'max'})`,
+  )
+  fake('codex', codex({}, 'apiKey'))
+  for (const options of [
+    { builder: 'unknown' },
+    { current: { ...current, specialists: [] } },
+    { source: 'ux_review' },
+    { builder: 'unknown', reviewer: 'claude' },
+    { builder: 'claude' },
+  ]) {
+    assert.equal(run(options).status, 'incomplete')
+  }
+  assert.equal(calls().length, 7)
+  assert.equal(calls()[0].args[0], 'auth')
+  assert.equal(calls().at(-1).method, 'account/read')
+})
+
+test('reject failed turns, provider rerouting, quota errors and stale reports without losing observed usage', (t) => {
+  const { run, build, fake } = fixture(t)
+  const report = {
+    ...build,
+    version: 1,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  for (const script of [
+    codex(report, 'chatgpt', 'failed'),
+    codex(report, 'chatgpt', 'completed', `send({method:'model/rerouted'})`),
+    codex({ ...report, round: 1 }),
+    codex({ ...report, source: 'security' }),
+    codex({ ...report, findings: [{}] }),
+  ]) {
+    fake('codex', script)
+    const result = run({ builder: 'claude' })
+    assert.equal(result.status, 'incomplete')
+    assert.equal(result.report, undefined)
+  }
+  const usage = { inputTokens: 4, outputTokens: 2 }
+  const response = {
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    stop_reason: 'end_turn',
+    modelUsage: { 'claude-opus-5-5': usage },
+    result: JSON.stringify(report),
+  }
+  for (const change of [
+    { is_error: true, error: 'rate_limit' },
+    { stop_reason: 'max_tokens' },
+    { result: '{' },
+    { result: JSON.stringify({ ...report, head: build.base }) },
+    { result: JSON.stringify({ ...report, status: 'incomplete' }) },
+  ]) {
+    fake(
+      'claude',
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'pro'});else send(${JSON.stringify({ ...response, ...change })})`,
+    )
+    const result = run()
+    assert.equal(result.status, 'incomplete')
+    assert.equal(result.report, undefined)
+    assert.deepEqual(result.usage, usage)
+  }
+})
