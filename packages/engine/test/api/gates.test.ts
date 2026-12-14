@@ -5,7 +5,7 @@ import { ContentCheck } from '../../src/api/content.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { Admission } from '../../src/runs/admission.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread, threadHead } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
@@ -45,11 +45,7 @@ it('authenticates every gate route and refuses caller attribution', async () => 
     assert.equal((await post(input)).status, 503)
   }
 })
-const waiting = Effect.gen(function* () {
-  const { project } = yield* applyFiles(yield* fixtureFiles)
-  const { id } = yield* createTask(newTask(project))
-  yield* succeed(id, { plan: 'Go' })
-  const db = yield* Database
+const client = Effect.fnUntraced(function* (db: Database['Service']) {
   const port = yield* listenForApi('local-control', db, {
     writes: {
       user: alice,
@@ -65,8 +61,56 @@ const waiting = Effect.gen(function* () {
       ),
     },
   })
-  return { id, db, api: apiClient(port, 'local-control') }
+  return apiClient(port, 'local-control')
 })
+
+const waiting = Effect.gen(function* () {
+  const { project } = yield* applyFiles(yield* fixtureFiles)
+  const { id } = yield* createTask(newTask(project))
+  yield* succeed(id, { plan: 'Go' })
+  const db = yield* Database
+  return { id, db, api: yield* client(db) }
+})
+
+it.effect(
+  'distinguishes lookup and transaction failures from a lost gate commit',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, db, api } = yield* waiting
+        const { digest } = yield* api.gate(id, gate)
+        const lost = new NoAnswerError({ message: 'private', cause: null })
+        let transactions = 0
+        for (const point of ['lookup', 'transaction', 'commit']) {
+          const caller = yield* client({
+            query: point === 'lookup' ? () => Effect.fail(lost) : db.query,
+            transaction: (body) => {
+              transactions++
+              return point === 'transaction'
+                ? Effect.fail(lost)
+                : db.transaction(body).pipe(Effect.andThen(Effect.fail(lost)))
+            },
+          })
+          const error = yield* Effect.flip(
+            caller.decideGate(id, gate, { digest, decision: 'approved' }),
+          )
+          if (point === 'commit')
+            assert.equal(error._tag, 'OutcomeUnknownError')
+          else {
+            if (error._tag !== 'ApiError')
+              return assert.fail('expected an explicit failure')
+            assert.equal(error.status, 503)
+            assert.equal(error.error.code, 'unavailable')
+          }
+        }
+        assert.equal(transactions, 2)
+        assert.lengthOf(
+          (yield* readThread(db, id)).filter((e) => e.type === 'gate.answered'),
+          1,
+        )
+      }),
+    ),
+)
 
 it.effect('checks the complete opening and keeps legacy digests', () =>
   withStore(({ owner: db }) =>

@@ -51,6 +51,13 @@ const asking = (...questions: ReadonlyArray<string>) =>
 const threadOf = (task: string) =>
   Effect.flatMap(Database, (db) => readThread(db, task))
 
+const headOf = (task: string) =>
+  Effect.map(threadOf(task), (events) => {
+    const last = events.findLast((event) => event.class === 'process')
+    assert.isDefined(last)
+    return { task, cursor: last.cursor, hash: last.hash }
+  })
+
 // The events of a thread from a position on, with who wrote them.
 const writtenFrom = (task: string, from: number) =>
   Effect.map(threadOf(task), (events) =>
@@ -153,7 +160,11 @@ describe('an answer', () => {
               text: '8080.',
               ...byAlice,
             }),
-            { closed: 'answered' },
+            {
+              closed: 'answered',
+              cursor: yield* cursorOf(task, 'question.answered', 1),
+              head: yield* headOf(task),
+            },
           )
           assert.deepStrictEqual(yield* writtenFrom(task, from), [
             {
@@ -259,14 +270,19 @@ describe('an answer', () => {
           )
           assert.strictEqual(yield* countOf(task), cancelled)
           yield* confirmOver({ ...attempt, activeMs: 0 })
+          const next = yield* asking('Which port?')
           assert.deepStrictEqual(
             yield* answerQuestion({
-              task: (yield* asking('Which port?')).task,
+              task: next.task,
               question: 1,
               text: 'é'.repeat(limit / 2),
               ...byAlice,
             }),
-            { closed: 'answered' },
+            {
+              closed: 'answered',
+              cursor: yield* cursorOf(next.task, 'question.answered', 1),
+              head: yield* headOf(next.task),
+            },
           )
         }),
       ),
@@ -288,7 +304,15 @@ describe('an answer', () => {
             const from = yield* countOf(task)
             assert.deepStrictEqual(
               yield* answerQuestion({ task, question: 1, text, ...byBob }),
-              { refused: 'not_open', state: 'answered', by: alice },
+              {
+                refused: 'not_open',
+                state: 'answered',
+                by: alice,
+                comment: {
+                  cursor: (yield* headOf(task)).cursor,
+                  destination: 'run',
+                },
+              },
             )
             assert.deepStrictEqual(yield* writtenFrom(task, from), [
               {
@@ -342,7 +366,11 @@ describe('a skip', () => {
           const from = yield* countOf(task)
           assert.deepStrictEqual(
             yield* skipQuestion({ task, question: 2, ...byBob }),
-            { closed: 'skipped' },
+            {
+              closed: 'skipped',
+              cursor: yield* cursorOf(task, 'question.skipped', 2),
+              head: yield* headOf(task),
+            },
           )
           assert.deepStrictEqual(yield* writtenFrom(task, from), [
             {

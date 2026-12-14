@@ -10,7 +10,7 @@ import { RedirectRefusedError, TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
 import { addSteering, textFault } from './move.ts'
 import { retoldRedirect } from './prompt.ts'
-import { redirectWait } from './questions.ts'
+import { redirectWait, steeringEvidence } from './questions.ts'
 
 /** A redirect of an owner. */
 export const TaskRedirect = Schema.Struct({
@@ -88,6 +88,7 @@ export const redirectTask = ownerInput(TaskRedirect, (input) =>
           cursor: requested.cursor,
         })
       }
+      return yield* steeringEvidence(context, requested.cursor)
     }),
   ),
 )
