@@ -53,13 +53,14 @@ export async function applyDefinition(
   out: ReturnType<typeof renderer>,
   err: ReturnType<typeof renderer>,
 ) {
-  let submitting = false
+  let dispatched = false
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
-      submitting = true
       return yield* client
-        .apply({ files, ...(project !== undefined && { project }) })
+        .apply({ files, ...(project !== undefined && { project }) }, () => {
+          dispatched = true
+        })
         .pipe(
           Effect.mapError((error) => {
             if (error._tag === 'OutcomeUnknownError') return uncertain
@@ -75,7 +76,7 @@ export async function applyDefinition(
     const error: ApiError['error'] = Option.getOrElse(
       Cause.findErrorOption(result.cause),
       () =>
-        submitting
+        dispatched
           ? uncertain
           : {
               code: stopped ? 'interrupted' : 'failed',

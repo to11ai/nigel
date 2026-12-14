@@ -456,6 +456,40 @@ async function applyServer(reply: unknown, status = 200) {
   }
 }
 
+test.each([false, true])(
+  'interrupting apply reports uncertainty only after dispatch (sent: %s)',
+  async (sent) => {
+    const stop = new AbortController()
+    await using server = createServer()
+    let bodies = 0
+    server.on('checkContinue', (req, res) => {
+      req.on('end', () => {
+        bodies++
+        stop.abort('SIGINT')
+      })
+      req.resume()
+      if (sent) res.writeContinue()
+      else stop.abort('SIGINT')
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('No port')
+    const result = await invoke(['apply', dir, '--json'], {
+      env: {
+        NIGEL_URL: `http://127.0.0.1:${address.port}`,
+        NIGEL_TOKEN: 'local-control',
+      },
+      signal: stop.signal,
+    })
+    expect(bodies).toBe(sent ? 1 : 0)
+    expect(result.code).toBe(130)
+    expect(JSON.parse(result.text).error.code).toBe(
+      sent ? 'outcome_unknown' : 'interrupted',
+    )
+  },
+)
+
 const project = 'prj_01m904g9m0fparxt416r4hcvvb'
 test.each([
   [undefined, true, undefined, 'Created editorial'],
