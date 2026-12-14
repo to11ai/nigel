@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "initial": { "run": "queued", "timeMs": 0, "retries": 1 },
+  "seed": null,
+  "schedule": "serial",
+  "operations": [
+    "check",
+    "claim",
+    10000,
+    "check",
+    10000,
+    "check",
+    10000,
+    "check",
+    10000,
+    "check",
+    10000,
+    "check",
+    10000,
+    "check",
+    "verify stop",
+    "claim",
+    ["write", 1]
+  ],
+  "fault": "attribute final write to current attempt",
+  "rule": "retry cannot restore write authority",
+  "expected": "superseded",
+  "observed": "stored"
+}
