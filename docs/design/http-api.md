@@ -13,7 +13,8 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | `POST /tasks` | `project`, `title` and optional `body`, `labels`, `start`, `needs`, `creation_ref`. See [creation and replay](#creation-references). |
 | `GET /tasks/:id` | [Current snapshot](#task-inspection) with a verification head and stream cursor |
 | `GET /tasks/:id/results/:stage` | Current result and source |
-| `GET /tasks/:id/events` | [Historical page](#reading-events) with optional `after` and `class` (`process` or `stream`) |
+| `GET /tasks/:id/events` | [Historical page](#reading-events) by class or activity view |
+| `GET /tasks/:id/events/:cursor/reads` | Values read by one condition |
 | `GET /tasks/:id/events/stream` | [Live events](#live-reads-and-waits) after the selected cursor |
 | `GET /tasks/:id/events/:cursor` | One retained event |
 | `GET /tasks/:id/contents/:digest` | `text/plain` only for content still referenced by this task, otherwise 404 `not_found` |
@@ -118,6 +119,12 @@ The client reads `task(id)` and `result(id, stage)` under the [inspection limits
 `GET /tasks/:id/events/:cursor` returns one event, including its removal mark if the payload was removed. A malformed or foreign cursor gives 400 `invalid_cursor`. A valid cursor with no retained event gives 404 `not_found`.
 
 `GET /tasks/:id/events` reads oldest first, optionally after a cursor and filtered by class. It returns `events`, `next_cursor` and `has_more`. The cursor is that of the last event returned. An empty page keeps the supplied cursor or gives `null` on an initial read. `has_more` says whether another matching event existed at the time of the read. The client's historical `Stream` walks the pages without collecting the thread.
+
+From 0.1-alpha, choose `view=activity` for supported updates, transitions, questions, decisions, conditions and outcomes, or `view=all` for every event. Neither takes `class`. Use `recent=N` for the last N matches (a non-negative safe integer), `after` for an exclusive start, or neither for all retained matches. Reject both together with 422. Seek back over matching positions before reading payloads. Return the same forward pages with `through`, the inclusive cursor of either class at the start of the read, even for zero matches. Pass it back with `after` instead of `recent` on later pages. A caller can supply the task snapshot's stream cursor as `through` on the first page. Include `actions`, the action run ids among the page's run ends. **Why.** An agent result can also have fields named `ok` and `exit_code`.
+
+The client's `activity` read validates each envelope without dropping extra fields. A malformed envelope fails the read. Advance past unfamiliar types and versions without interpreting their payloads. Default text omits them, verbose text identifies only type, version and cursor, and JSON Lines keeps each entire wire event. An unfamiliar actor appears as `unknown` in text. The typed history stream keeps its own skip rules.
+
+`GET /tasks/:id/events/:cursor/reads` returns a list of `read` names with their `value` at that evaluation, `missing: true` for an absent field, or neither for removed evidence. Return an empty list for a removed condition and 404 for any other event. Fold the relevant history only up to that condition, using later removal records for structure. Never store the reconstructed values or substitute current results.
 
 Read incrementally from the database for both historical pages and the live stream. Apply the class filter before the [page limits](implementation.md#default-numbers). Only matching events count towards either limit. Never split an event. If the first matching event alone exceeds the byte budget, send it alone so the reader can advance. Check for one more matching event to set `has_more` without advancing the cursor past it. An empty page always has `has_more: false`.
 

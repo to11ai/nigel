@@ -14,6 +14,7 @@ import {
   type Terminal,
 } from './render.ts'
 import { showTask } from './show.ts'
+import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { waitForTask } from './wait.ts'
 
@@ -40,8 +41,13 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp, id, timeout, project } =
-    parse(argv)
+  const parsed = parse(argv)
+  const { name, flags, dir, help, showHelp, id, timeout, project } = parsed
+  const error =
+    parsed.error ??
+    (io.tty && flags.has('--raw')
+      ? 'Use --raw only with redirected output.'
+      : undefined)
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -53,7 +59,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   })
   if (error) {
     if (json)
-      io.stdout(
+      (name === 'tail' ? io.stderr : io.stdout)(
         jsonLine({
           error: { code: 'usage', message: error },
           usage: help.usage,
@@ -72,6 +78,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   if (!showHelp && id !== undefined && name === 'show')
     return showTask(id, flags.has('--verbose'), io, json, out, err)
+  if (!showHelp && id !== undefined && name === 'tail')
+    return tailTask(id, parsed, io, out, err)
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (showHelp || dir === undefined) {

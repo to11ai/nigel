@@ -124,15 +124,14 @@ function usage(
   return lines
 }
 
-function renderTask(
+export function taskSummary(
   task: Task,
-  next: string[],
-  body: string | null | undefined,
   out: Style,
+  verbose = false,
+  next = actions(task),
 ) {
-  const verbose = body !== undefined
   const quote = (text: string) => text.split('\n').map(out.quote).join('\n')
-  const { id, projectName, number, state, stage, questions, run, files } = task
+  const { projectName, number, state, stage, questions } = task
   const lines = [
     `> ${out.heading(summary(`${projectName}#${number}`))}  ${state}  ${summary(stage ?? '(no stage)')}`,
     `  ${summary(task.title) || '(removed)'}`,
@@ -190,6 +189,19 @@ function renderTask(
     )
   }
   if (task.reason) lines.push(`  [${summary(task.reason)}]`)
+  return lines
+}
+
+function renderTask(
+  task: Task,
+  next: string[],
+  body: string | null | undefined,
+  out: Style,
+) {
+  const { id, run, files, state, stage } = task
+  const verbose = body !== undefined
+  const lines = taskSummary(task, out, verbose, next)
+  const quote = (text: string) => text.split('\n').map(out.quote).join('\n')
   lines.push('', out.heading('Task'), `  Definition: ${task.definitionVersion}`)
   if (task.labels.length)
     lines.push(`  Labels: ${summary(task.labels.join(', '))}`)
@@ -269,6 +281,15 @@ function renderTask(
   return lines.join('\n')
 }
 
+export function matchesTask(task: Task, reference: string) {
+  return (
+    isId('tsk', task.id) &&
+    task.head.task === task.id &&
+    (reference === task.id ||
+      reference === `${task.projectName}#${task.number}`)
+  )
+}
+
 export async function showTask(
   reference: string,
   verbose: boolean,
@@ -286,13 +307,7 @@ export async function showTask(
       const incompatible = readFault(
         new ProtocolError({ message: 'Unexpected task or creation event' }),
       )
-      if (
-        !isId('tsk', task.id) ||
-        task.head.task !== task.id ||
-        (reference !== task.id &&
-          reference !== `${task.projectName}#${task.number}`)
-      )
-        return yield* Effect.fail(incompatible)
+      if (!matchesTask(task, reference)) return yield* Effect.fail(incompatible)
       if (!verbose) return { task, body: undefined }
       const event = yield* client
         .event(task.id, task.createdCursor)

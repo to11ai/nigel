@@ -71,18 +71,19 @@ const timeoutOption = {
   type: 'duration',
   default: null,
 }
+const taskArguments = [
+  {
+    name: 'id',
+    type: 'task id or project#number',
+    required: true,
+    default: null,
+  },
+]
 const wait = {
   name: 'wait',
   description:
     'Wait for one outcome. Exit: 0 finished, 1 fault or usage, 2 cancelled, 3 needs decision, 4 waiting for a person, 5 timeout.',
-  arguments: [
-    {
-      name: 'id',
-      type: 'task id or project#number',
-      required: true,
-      default: null,
-    },
-  ],
+  arguments: taskArguments,
   options: [...globalOptions, timeoutOption],
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
@@ -90,7 +91,7 @@ const wait = {
 const show = {
   name: 'show',
   description: 'Inspect a task and see who can act next',
-  arguments: wait.arguments,
+  arguments: taskArguments,
   options: [
     ...globalOptions,
     flag(
@@ -102,19 +103,55 @@ const show = {
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
   commands: [],
 }
+const recentCount = 20
+const tail = {
+  name: 'tail',
+  description:
+    'Read recent task activity and exit. Choose one of --lines, --after or --from-start.',
+  arguments: taskArguments,
+  options: [
+    ...globalOptions.map((o) =>
+      o.name === '--json'
+        ? flag('--json', 'Write one complete event per line without a snapshot')
+        : o,
+    ),
+    {
+      ...flag(
+        '--lines',
+        `Read the last <number> matching events (default ${recentCount}, zero skips history)`,
+        '-n',
+      ),
+      type: 'count',
+      default: recentCount,
+    },
+    {
+      ...flag('--after', 'Start strictly after <cursor>'),
+      type: 'cursor',
+      default: null,
+    },
+    flag('--from-start', 'Read all retained history'),
+    flag('--verbose', 'Include command output and internal events', '-v'),
+    flag(
+      '--raw',
+      'Print stored text directly on redirected stdout only, without --json',
+    ),
+  ],
+  examples: ['nigel task tail api#42', 'nigel task tail api#42 -n 5 --json'],
+  commands: [],
+}
 const task = {
   name: 'task',
   description: 'Check task progress',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [show, wait],
+  commands: [show, tail, wait],
 }
 interface Command {
   name: string
   description: string
-  arguments: ((typeof directory)[number] | (typeof wait.arguments)[number])[]
-  options: (ReturnType<typeof flag> | typeof timeoutOption)[]
+  arguments: ((typeof directory)[number] | (typeof taskArguments)[number])[]
+  options: (typeof tail.options)[number][]
   examples: string[]
   commands: Command[]
 }
@@ -135,6 +172,8 @@ export function parse(argv: string[]) {
   let error: string | undefined
   let timeout: number | undefined
   let project: string | undefined
+  let lines: number | undefined
+  let after: string | undefined
   let current: Command = root
   let command = release.name
   for (let i = 0; i < argv.length; i++) {
@@ -159,7 +198,21 @@ export function parse(argv: string[]) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
-      if (arg === timeoutOption.name) {
+      if (
+        current === tail &&
+        (arg === '--lines' || arg === '-n' || arg === '--after')
+      ) {
+        const value = argv[i + 1]
+        if (!value || value.startsWith('-'))
+          error ??= `Expected a value after ${arg}.`
+        else {
+          i++
+          if (arg === '--after') after = value
+          else if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)))
+            lines = Number(value)
+          else error ??= 'Expected a non-negative whole number after --lines.'
+        }
+      } else if (arg === timeoutOption.name) {
         if (current !== wait) {
           error ??= 'Use --timeout after task wait.'
           continue
@@ -199,7 +252,14 @@ export function parse(argv: string[]) {
   }
   const [value] = args
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait || current === show) {
+  else if (current.arguments === taskArguments) {
+    if (
+      ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
+        .length > 1
+    )
+      error ??= 'Choose one of --lines, --after or --from-start.'
+    if (flags.has('--raw') && flags.has('--json'))
+      error ??= 'Cannot use --raw with --json.'
     if (
       value === undefined
         ? !flags.has('--help') && !flags.has('--version')
@@ -239,7 +299,12 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait || current === show ? value : undefined,
+    id: current.arguments === taskArguments ? value : undefined,
+    after,
+    lines:
+      after === undefined && !flags.has('--from-start')
+        ? (lines ?? recentCount)
+        : undefined,
     project,
     timeout,
   }
