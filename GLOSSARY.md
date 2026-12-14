@@ -6,6 +6,12 @@ The words that nigel's documents, code, commands and issues use for its concepts
 
 ### Projects and definitions
 
+**Deployment**:
+One instance of nigel with its own control plane and data. Several projects can share a deployment.
+
+**Team**:
+A group of people who work on one or more projects. A person can belong to several teams, and teams can share a project. A person's role in the project determines what they can do there.
+
 **Project**:
 One product built on nigel. It has one active definition, an id that never changes and a name that can change.
 _Avoid_: factory, except in the README

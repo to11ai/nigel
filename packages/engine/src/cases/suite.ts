@@ -201,6 +201,11 @@ export const runSuite = Effect.fn('runSuite')(function* (
     } as const
   }
   if (exit.value === 'interrupted')
-    return { complete: false, cases: results, error: exit.value } as const
+    return {
+      complete: false,
+      cases: results,
+      error: exit.value,
+      interrupted: true,
+    } as const
   return { complete: true, cases: results } as const
 })
