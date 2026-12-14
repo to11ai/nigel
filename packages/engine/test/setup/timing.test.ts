@@ -1,5 +1,60 @@
 import { spawnSync } from 'node:child_process'
-import { assert, it } from 'vitest'
+import { assert, it, vi } from 'vitest'
+import type { TestModule } from 'vitest/node'
+import TimingReporter from '../helpers/timing-reporter.ts'
+
+it('keeps started pending cases and ranks passes by overlap before truncating', async () => {
+  const sample = (
+    id: string,
+    state: string,
+    startTime?: number,
+    duration?: number,
+  ) => ({
+    id,
+    module: {
+      relativeModuleId: 'cases.ts',
+      diagnostic: () => ({ workerId: 1 }),
+    },
+    result: () => ({ state }),
+    meta: () => ({}),
+    attempts: () => (duration === undefined ? [] : [{ duration }]),
+    diagnostic: () =>
+      startTime === undefined
+        ? undefined
+        : { startTime, duration: duration ?? 0 },
+  })
+  const cases = [
+    ...Array.from({ length: 16 }, (_, i) => sample(`1_${i}`, 'passed', i, 1)),
+    sample('2_0', 'pending'),
+    sample('3_0', 'passed', 10, 100),
+    sample('4_0', 'passed', 150, 60),
+    sample('5_0', 'pending', 120),
+    sample('-6_0', 'failed', 100, 100),
+    sample('7_0', 'failed', 110),
+    sample('8_0', 'failed', 115, 0),
+  ]
+  const file = {
+    project: { name: 'database' },
+    children: { allTests: () => cases },
+  } as unknown as TestModule
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    await new TimingReporter(false).onTestRunEnd?.([file], [], 'failed')
+    const [summary, ...rows] = log.mock.calls.map(([, json]) =>
+      JSON.parse(json),
+    )
+    assert.equal(summary.omittedCases, 7)
+    assert.deepEqual(
+      rows.slice(0, 6).map((row) => row.id),
+      ['-6_0', '7_0', '8_0', '5_0', '4_0', '3_0'],
+    )
+    assert.isNull(rows[1].ms)
+    assert.equal(rows[2].ms, 0)
+    assert.isNull(rows[3].ms)
+  } finally {
+    log.mockRestore()
+  }
+})
 
 it('keeps the failed case and interrupted phase without printing private text', () => {
   const run = spawnSync(
@@ -32,6 +87,9 @@ it('keeps the failed case and interrupted phase without printing private text', 
   )
   assert.deepEqual(summary, { reason: 'failed', omittedCases: 2 })
   assert.equal(failure.state, 'failed')
+  assert.isString(failure.id)
+  assert.isString(timeout.id)
+  assert.notEqual(failure.id, timeout.id)
   assert.isAbove(failure.worker, 0)
   assert.equal(failure.omitted, 1)
   assert.lengthOf(failure.spans, 16)

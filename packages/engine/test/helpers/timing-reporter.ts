@@ -11,9 +11,10 @@ function record(test: TestCase) {
     worker: test.module.diagnostic().workerId || null,
     state,
     start: diagnostic?.startTime ?? null,
-    // Why: Vitest substitutes zero for a missing duration after worker loss.
+    // Why: Vitest can mark a case failed before cleanup finishes. Its
+    // diagnostic gives zero even if the worker never recorded an attempt.
     ms:
-      diagnostic && state !== 'pending'
+      diagnostic && state !== 'pending' && test.attempts().length > 0
         ? Math.round(diagnostic.duration)
         : null,
     omitted: timing?.omitted ?? null,
