@@ -132,6 +132,7 @@ it.effect(
         '@agentclientprotocol/claude-agent-acp@0.117.1',
         'wrapper:@agentclientprotocol/sdk@2.14.0',
         '@anthropic-ai/claude-agent-sdk@0.3.341',
+        `${native}@0.3.341`,
         'claude-code@2.1.341',
       ])
       yield* claude.start(input)
@@ -239,6 +240,11 @@ it.effect.each([
     )
     if (part === 'code')
       assert.include(after.versions ?? [], 'claude-code@2.1.342')
+    if (part === 'platform') {
+      const { harnesses } = yield* HarnessAdapters.fromList([after])
+      assert.include(harnesses['claude-code'] ?? [], `${native}@0.3.342`)
+      assert.notDeepEqual(harnesses['claude-code'], before.versions)
+    }
     for (const adapter of [before, after]) {
       const error = yield* Effect.flip(adapter.start(yield* spec))
       assert.strictEqual(error.reason, 'harness_version')

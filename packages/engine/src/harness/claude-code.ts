@@ -111,11 +111,11 @@ function inspect(root: string, wrapperRoot: string) {
     wrapper: agent.manifest.version,
     wrapperClient: peer.manifest.version,
     sdk: library.manifest.version,
+    platform: platform.manifest.version,
     code: library.manifest.claudeCodeVersion,
   }
   return {
     actual,
-    nativeVersion: platform.manifest.version,
     installation: {
       command: [process.execPath, bin],
       executable,
@@ -124,12 +124,13 @@ function inspect(root: string, wrapperRoot: string) {
   }
 }
 
-function versions(found: typeof shipped) {
+function versions(found: typeof shipped & { platform: string }) {
   return [
     `${client}@${found.client}`,
     `${wrapper}@${found.wrapper}`,
     `wrapper:${client}@${found.wrapperClient}`,
     `${sdk}@${found.sdk}`,
+    `${native}@${found.platform}`,
     `claude-code@${found.code}`,
   ]
 }
@@ -152,7 +153,7 @@ const adapter = Effect.fnUntraced(function* (
   candidate?: Candidate,
 ): Effect.fn.Return<HarnessAdapter> {
   const selected = { ...(candidate ?? shipped), client: shipped.client }
-  const expected = versions(selected)
+  const expected = versions({ ...selected, platform: selected.sdk })
   const wrapperRoot = candidate ? candidate.root : root
   const fault = (cause: unknown, detail: string) =>
     new HarnessStartError({
@@ -171,14 +172,8 @@ const adapter = Effect.fnUntraced(function* (
     : undefined
   const validate = (local: ReturnType<typeof inspect>) => {
     const observed = versions(local.actual)
-    if (
-      local.nativeVersion !== selected.sdk ||
-      observed.some((value, i) => value !== expected[i])
-    )
-      return fault(
-        undefined,
-        `Found ${observed.join(', ')}, platform package ${local.nativeVersion}.`,
-      )
+    if (observed.some((value, i) => value !== expected[i]))
+      return fault(undefined, `Found ${observed.join(', ')}.`)
   }
   const refused = Result.isFailure(checked)
     ? checked.failure
