@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer, get, type ServerResponse } from 'node:http'
 import { promisify } from 'node:util'
 import { assert, it } from '@effect/vitest'
-import { Effect, Exit, Fiber } from 'effect'
+import { Effect, Exit, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
@@ -12,7 +12,10 @@ import { ToolServer } from '../../src/runner/tools.ts'
 const token = 'local-control'
 const host = '127.0.0.1:4321'
 const authorization = `Bearer ${token}`
-const unused = { query: () => Effect.die('Unexpected query') }
+const unused = {
+  query: () => Effect.die('Unexpected query'),
+  transaction: () => Effect.die('Unexpected transaction'),
+}
 
 it('checks Host and Origin before credentials on every route', async () => {
   const app = apiRoutes(4321, token, unused)
@@ -132,6 +135,52 @@ const responder = Effect.fnUntraced(function* (
 })
 
 it.effect(
+  'invalid file headers release the connection before the caller leaves its scope',
+  () =>
+    Effect.gen(function* () {
+      const closed = Promise.withResolvers<void>()
+      const client = yield* responder((res) => {
+        res.on('close', () => closed.resolve())
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+        res.write('partial')
+      })
+      const error = yield* Effect.flip(client.download('task', 'cursor'))
+      assert.equal(error._tag, 'ProtocolError')
+      yield* Effect.promise(() => closed.promise)
+    }),
+)
+
+it.effect('the client rejects truncated files and same-length corruption', () =>
+  Effect.gen(function* () {
+    const digest =
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    let content = 'abc'
+    const client = yield* responder((res) => {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': 3,
+        'Content-Disposition': 'attachment',
+        'Cache-Control': 'private, no-store',
+        'Content-Security-Policy': 'sandbox',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Digest':
+          'sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:',
+        ETag: `"task:cursor:${digest}"`,
+      })
+      res.end(content)
+    })
+    const read = Effect.scoped(
+      Effect.flatMap(client.download('task', 'cursor'), (file) =>
+        Stream.runDrain(file.bytes),
+      ),
+    )
+    yield* read
+    for (content of ['abd', 'ab'])
+      assert.equal((yield* Effect.flip(read))._tag, 'IntegrityError')
+  }),
+)
+
+it.effect(
   'validates verification replies and reads retention beyond the health limit',
   () =>
     Effect.gen(function* () {
@@ -235,6 +284,42 @@ it.effect(
       for (mode of ['streamed', 'declared']) {
         assert.equal((yield* Effect.flip(health))._tag, 'ProtocolError')
       }
+    }),
+)
+
+it.effect(
+  'accepts large results but closes oversized inspection replies before EOF',
+  () =>
+    Effect.gen(function* () {
+      const value = { user_key: 'x'.repeat(70 * 1024) }
+      let oversized = false
+      const api = yield* responder((res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (oversized) {
+          res.setHeader('Content-Length', 64 * 1024 * 1024 + 1)
+          res.flushHeaders()
+          return
+        }
+        res.end(
+          JSON.stringify({
+            value,
+            stage: 'plan',
+            type: 'run.ended',
+            visit: 1,
+            cursor: 'one',
+            run: 'run',
+            by_hand: false,
+            extra: true,
+          }),
+        )
+      })
+      const result = api.result('task', 'plan')
+      const reply = yield* result
+      assert.deepEqual(reply.value, value)
+      assert.notProperty(reply, 'extra')
+      oversized = true
+      assert.equal((yield* Effect.flip(result))._tag, 'ProtocolError')
+      assert.equal((yield* Effect.flip(api.task('task')))._tag, 'ProtocolError')
     }),
 )
 

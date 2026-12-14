@@ -372,9 +372,11 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Wait for a harness to take a reminder | 5 min |
 | Concurrent definition applications per control plane | 2 |
 | Concurrent binary downloads per control plane | 8 |
+| Interval between removal checks during a download | 250 ms |
 | Concurrent live thread subscriptions per control plane | 64 |
 | Outstanding long waits per control plane | 64 |
 | Health client reply and total wait | 64 KiB and 5 s |
+| Task and result inspection client reply and total wait | 64 MiB and 5 s |
 | Verification client reply including retention | 4 MiB |
 | HTTP body to apply a definition | 32 MiB |
 | HTTP body to create a task | 2 MiB |

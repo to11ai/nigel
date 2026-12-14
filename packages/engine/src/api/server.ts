@@ -3,13 +3,27 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { getRequestListener } from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
-import { Hono, type MiddlewareHandler } from 'hono'
+import { type Context, Hono, type MiddlewareHandler } from 'hono'
+import { currentResult, inspectTask } from '../engine/inspection.ts'
+import type { BlobStore } from '../runner/blobs.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
-import type { Statements } from '../store/database.ts'
+import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { findTask } from '../store/task.ts'
 import { verifyThread } from '../store/thread.ts'
-import { Failure, Health, Verify } from './contract.ts'
+import {
+  CurrentResult,
+  Failure,
+  Health,
+  TaskDetail,
+  Verify,
+} from './contract.ts'
+import { downloads } from './files.ts'
+
+interface ApiOptions {
+  readonly full?: (() => boolean) | undefined
+  readonly blobs?: BlobStore
+}
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
   'ApiListenerError',
@@ -22,7 +36,8 @@ export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
 
 export const listenForApi = Effect.fnUntraced(function* (
   token: string,
-  database: Statements,
+  database: Database['Service'],
+  options?: ApiOptions,
 ) {
   const listener = createServer()
   yield* Effect.acquireRelease(
@@ -48,7 +63,7 @@ export const listenForApi = Effect.fnUntraced(function* (
     return yield* Effect.die('Expected a TCP listener')
   listener.on(
     'request',
-    getRequestListener(apiRoutes(bound.port, token, database).fetch),
+    getRequestListener(apiRoutes(bound.port, token, database, options).fetch),
   )
   return bound.port
 })
@@ -132,7 +147,12 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
   }
 }
 
-export function apiRoutes(port: number, token: string, database: Statements) {
+export function apiRoutes(
+  port: number,
+  token: string,
+  database: Database['Service'],
+  { full, blobs }: ApiOptions = {},
+) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
   const expected = Buffer.from(token)
@@ -164,6 +184,78 @@ export function apiRoutes(port: number, token: string, database: Statements) {
     c.json(failure('internal', 'Internal API error.'), 500),
   )
   app.get('/health', (c) => c.json(Health.make({ ok: true })))
+  if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
+  const inspect = async (
+    c: Context<Control>,
+    read: Effect.Effect<
+      Response,
+      Effect.Error<ReturnType<typeof currentResult | typeof inspectTask>>,
+      Database
+    >,
+  ) => {
+    const invalid = (field: string) =>
+      c.json(
+        failure(
+          'invalid_input',
+          'Invalid request field.',
+          field.replaceAll('\u0000', '\ufffd'),
+        ),
+        422,
+      )
+    const field = new URL(c.req.url).searchParams.keys().next().value
+    if (field !== undefined) return invalid(field)
+    return Effect.runPromise(
+      read.pipe(
+        Effect.provideService(Database, database),
+        Effect.catchTags({
+          NotFoundError: () =>
+            Effect.succeed(
+              c.json(failure('not_found', 'Task not found.'), 404),
+            ),
+          TaskRefusedError: (e) => Effect.succeed(invalid(e.input)),
+        }),
+      ),
+      { signal: c.req.raw.signal },
+    )
+  }
+  app.get('/tasks/:id/results/:stage', (c) =>
+    inspect(
+      c,
+      currentResult({
+        task: c.req.param('id'),
+        stage: c.req.param('stage'),
+      }).pipe(
+        Effect.map((result) => {
+          if (result.refused === undefined)
+            return c.json(Schema.encodeSync(CurrentResult)(result))
+          if (result.refused === 'result_removed')
+            return c.json(failure(result.refused, 'Result removed.'), 409)
+          return c.json(
+            failure(result.refused, 'No result for this stage.'),
+            404,
+          )
+        }),
+      ),
+    ),
+  )
+  app.get('/tasks/:id', (c) =>
+    inspect(
+      c,
+      inspectTask({ task: c.req.param('id') }).pipe(
+        Effect.map((view) =>
+          c.json(
+            Schema.encodeSync(TaskDetail)({
+              ...view,
+              queuedRun:
+                view.run?.state === 'queued'
+                  ? { id: view.run.id, waitsForPlace: full?.() ?? null }
+                  : null,
+            }),
+          ),
+        ),
+      ),
+    ),
+  )
   const limits = defaults.controlBytes
   app.post('/definitions', controlBody(limits.definition))
   app.post('/tasks', controlBody(limits.task))

@@ -2177,16 +2177,18 @@ export const startRunner = Effect.fn('startRunner')(function* (
       }
     }
   })
-  const claim = Effect.gen(function* () {
-    if (Deferred.isDoneUnsafe(stopping)) return
-    let chosen: Held | undefined
-    // Both leases need a heartbeat. Count their shared place once, even
-    // if the replacement is cancelled before its predecessor closes.
-    const occupied = Array.from(held).filter(
+  // Both leases need a heartbeat. Count their shared place once, even
+  // if the replacement is cancelled before its predecessor closes.
+  const occupiedPlaces = () =>
+    Array.from(held).filter(
       (one) =>
         !Deferred.isDoneUnsafe(one.released) &&
         (!one.predecessor || Deferred.isDoneUnsafe(one.predecessor)),
     )
+  const claim = Effect.gen(function* () {
+    if (Deferred.isDoneUnsafe(stopping)) return
+    let chosen: Held | undefined
+    const occupied = occupiedPlaces()
     if (occupied.length >= places) {
       for (const one of occupied) {
         if (
@@ -2346,5 +2348,5 @@ export const startRunner = Effect.fn('startRunner')(function* (
     yield* Fiber.interrupt(beats)
     yield* Fiber.interrupt(recovery)
   })
-  return { stop }
+  return { stop, full: () => occupiedPlaces().length >= places }
 })
