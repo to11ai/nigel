@@ -102,13 +102,70 @@ const show = {
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
   commands: [],
 }
+const files = {
+  name: 'files',
+  description: 'List every current file, producing stage and size',
+  arguments: wait.arguments,
+  options: [
+    ...globalOptions,
+    flag('--verbose', 'Include cursors, trust and SHA-256 digests', '-v'),
+  ],
+  examples: ['nigel task files api#42', 'nigel task files api#42 --verbose'],
+  commands: [],
+}
+const download = {
+  name: 'download',
+  description: 'Verify one file by current path or retained attachment cursor',
+  constraints: {
+    requiredOneOf: ['path', '--cursor'],
+    incompatible: [
+      ['path', '--cursor'],
+      ['--output -', '--json'],
+    ],
+  },
+  arguments: [
+    ...wait.arguments,
+    {
+      name: 'path',
+      type: 'current file path (omit with --cursor)',
+      required: false,
+      default: null,
+    },
+  ],
+  options: [
+    ...globalOptions,
+    {
+      ...flag('--cursor', 'Select an exact attachment instead of a path'),
+      type: 'cursor',
+      default: null,
+    },
+    {
+      ...flag(
+        '--output',
+        'Save to <file> (default: basename in current directory); - streams to a pipe without JSON. Check exit status for late failures.',
+        '-o',
+      ),
+      type: 'file',
+      default: null,
+    },
+    flag(
+      '--force',
+      'Replace a regular file without asking (default: ask at a terminal)',
+    ),
+  ],
+  examples: [
+    'nigel task download api#42 out/report.bin',
+    'nigel task download api#42 --cursor ea.12345678 -o saved.bin',
+  ],
+  commands: [],
+}
 const task = {
   name: 'task',
   description: 'Check task progress',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [show, wait],
+  commands: [show, wait, files, download],
 }
 interface Command {
   name: string
@@ -127,7 +184,7 @@ const root = {
   commands: [validate, test, apply, task],
 }
 
-export function parse(argv: string[]) {
+export function parse(argv: string[], tty = false) {
   const flags = new Set<string>()
   const args: string[] = []
   const switches: string[] = []
@@ -135,6 +192,8 @@ export function parse(argv: string[]) {
   let error: string | undefined
   let timeout: number | undefined
   let project: string | undefined
+  let cursor: string | undefined
+  let output: string | undefined
   let current: Command = root
   let command = release.name
   for (let i = 0; i < argv.length; i++) {
@@ -159,7 +218,19 @@ export function parse(argv: string[]) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
-      if (arg === timeoutOption.name) {
+      if (
+        current === download &&
+        ['--cursor', '--output', '-o'].includes(arg)
+      ) {
+        const value = argv[i + 1]
+        if (!value || (value.startsWith('-') && value !== '-'))
+          error ??= `Expected a value after ${arg}.`
+        else {
+          i++
+          if (arg === '--cursor') cursor = value
+          else output = value
+        }
+      } else if (arg === timeoutOption.name) {
         if (current !== wait) {
           error ??= 'Use --timeout after task wait.'
           continue
@@ -197,21 +268,37 @@ export function parse(argv: string[]) {
       flags.add(option.name)
     }
   }
-  const [value] = args
+  const [value, path] = args
+  const taskCommand = task.commands.some((c) => c === current)
+  const offline = flags.has('--help') || flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait || current === show) {
+  else if (taskCommand) {
     if (
       value === undefined
-        ? !flags.has('--help') && !flags.has('--version')
+        ? !offline
         : !isId('tsk', value) && !/^.+#[1-9][0-9]{0,9}$/u.test(value)
     )
       error ??= 'Expected a task id or project#number.'
+    if (current === download) {
+      if (
+        path === '' ||
+        (path !== undefined && cursor !== undefined) ||
+        (!offline && !path && !cursor)
+      )
+        error ??= 'Choose a file path or --cursor, not both.'
+      if (output === '-' && (tty || flags.has('--json')))
+        error ??= 'Use -o - only with redirected stdout and without --json.'
+    }
   } else if (value === '') error ??= 'Expected a directory.'
   const usage = [
     command,
     ...(current.commands.length ? ['[command]'] : []),
     ...current.arguments.map((a) =>
-      a.required ? `<${a.name}>` : `[<${a.name}>]`,
+      a.name === 'path'
+        ? '(<path> | --cursor <cursor>)'
+        : a.required
+          ? `<${a.name}>`
+          : `[<${a.name}>]`,
     ),
     '[options]',
   ].join(' ')
@@ -223,6 +310,7 @@ export function parse(argv: string[]) {
     arguments: current.arguments,
     options,
     requiredTogether: [],
+    ...(current === download && download.constraints),
     examples: current.examples,
     commands: current.commands.map(({ name, description }) => ({
       name,
@@ -239,7 +327,10 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait || current === show ? value : undefined,
+    id: taskCommand ? value : undefined,
+    path,
+    cursor,
+    output,
     project,
     timeout,
   }

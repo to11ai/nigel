@@ -58,7 +58,7 @@ export function renderHelp(
     ...help.commands.map((c) => `  ${style.command(c.name)}  ${c.description}`),
     ...help.arguments.map(
       (a) =>
-        `  ${a.name}  ${a.type} ${a.required ? '(required)' : `(default: ${a.default} in the current directory)`}`,
+        `  ${a.name}  ${a.type}${a.required ? ' (required)' : a.default === null ? '' : ` (default: ${a.default} in the current directory)`}`,
     ),
     '',
     style.heading('Options (each at most once, before --; all off by default)'),

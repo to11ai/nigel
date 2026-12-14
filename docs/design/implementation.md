@@ -535,6 +535,8 @@ nigel apply [<dir>] [--project <id or name>] # --project names the project to ap
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
 nigel task list [--project <name>] [--state <state>]
 nigel task show <id> [--verbose]
+nigel task files <id> [--verbose]
+nigel task download <id> (<path> | --cursor <cursor>) [-o <file>] [--force]
 nigel task tail <id> [--from-start] [--follow] [--raw]
 nigel task answer <id> <number> <text>
 nigel task skip <id> <number>
@@ -576,6 +578,12 @@ Before rendering an apply reply in text or JSON, replace the configured token wi
 An interruption before the client starts sending the definition body reports `interrupted`. Once it starts sending the body, an interruption or lost reply can leave the write unconfirmed. Report `outcome_unknown` and ask the operator to check the active name and version before applying again. **Why.** Even an identical apply creates another version.
 
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
+
+`task files` lists every current path, producing stage and size. `--verbose` adds the attachment cursor, trust and full SHA-256 digest. JSON returns the stable task `id` and complete `files` array.
+
+`task download` selects a path once from that snapshot or reads the retained `artifact.added` event at `--cursor`. Fetch [that exact version](http-api.md#downloading-a-file-version) by stable task id and cursor. Save the basename in the current directory unless `-o` or `--output` names a file. Never follow a destination symlink. Replace a regular file only with `--force` or terminal confirmation `(y/N)` outside CI and JSON. Declining exits with 1. Check the staged file's size and SHA-256 before publishing it. Never open it automatically. Report the destination, size and verification. JSON adds `id`, `destination` and `verified: true` to the file evidence.
+
+Only explicit `-o -` streams bytes to redirected stdout. Send diagnostics to stderr. A late failure exits nonzero even if bytes have already arrived. Reject terminal stdout or `--json` with this mode before connecting.
 
 `task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
 

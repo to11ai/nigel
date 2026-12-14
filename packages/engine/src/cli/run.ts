@@ -5,6 +5,7 @@ import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
 import { applyDefinition } from './apply.ts'
 import { parse, release } from './commands.ts'
+import { downloadFile } from './download.ts'
 import {
   jsonLine,
   renderCase,
@@ -22,6 +23,10 @@ export interface CliIo extends Terminal {
   dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
+  inputTty?: boolean
+  readLine?: () => Promise<string | undefined>
+  writeBytes?: (chunk: Uint8Array) => Promise<void>
+  progress?: (line: string) => void
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -40,8 +45,9 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  const parsed = parse(argv, io.tty)
   const { name, flags, dir, error, help, showHelp, id, timeout, project } =
-    parse(argv)
+    parsed
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -70,8 +76,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
-  if (!showHelp && id !== undefined && name === 'show')
-    return showTask(id, flags.has('--verbose'), io, json, out, err)
+  if (!showHelp && id !== undefined && (name === 'show' || name === 'files'))
+    return showTask(id, flags.has('--verbose'), io, json, out, err, name)
+  if (!showHelp && id !== undefined && name === 'download')
+    return downloadFile(id, parsed, io, out, err)
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (showHelp || dir === undefined) {
