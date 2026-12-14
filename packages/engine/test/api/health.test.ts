@@ -135,6 +135,43 @@ const responder = Effect.fnUntraced(function* (
 })
 
 it.effect(
+  'never repeats a write after a lost, malformed or uncertain reply',
+  () =>
+    Effect.gen(function* () {
+      let calls = 0
+      const client = yield* responder((res) => {
+        calls++
+        if (calls === 1) return res.destroy()
+        res.setHeader('Content-Type', 'application/json')
+        if (calls === 2) return res.end('{"version":1}')
+        res.statusCode = 503
+        res.end(
+          JSON.stringify({
+            error: {
+              code: calls === 3 ? 'outcome_unknown' : 'unavailable',
+              message: 'Unavailable.',
+            },
+          }),
+        )
+      })
+      const apply = client.apply({ files: {} })
+      for (const tag of [
+        'OutcomeUnknownError',
+        'OutcomeUnknownError',
+        'OutcomeUnknownError',
+        'ApiError',
+      ]) {
+        assert.equal((yield* Effect.flip(apply))._tag, tag)
+      }
+      assert.equal(calls, 4)
+      assert.equal(
+        (yield* Effect.flip(apiClient(-1, token).apply({ files: {} })))._tag,
+        'ConnectionError',
+      )
+    }),
+)
+
+it.effect(
   'invalid file headers release the connection before the caller leaves its scope',
   () =>
     Effect.gen(function* () {

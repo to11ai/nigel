@@ -9,9 +9,13 @@ import type { BlobStore } from '../runner/blobs.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { applyDefinition } from '../store/snapshots.ts'
 import { findTask } from '../store/task.ts'
 import { verifyThread } from '../store/thread.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  Applied,
+  Apply,
   CurrentResult,
   Failure,
   Health,
@@ -19,10 +23,12 @@ import {
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
+import type { WriteOptions } from './writes.ts'
 
 interface ApiOptions {
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
+  readonly writes?: WriteOptions
 }
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
@@ -151,7 +157,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs }: ApiOptions = {},
+  { full, blobs, writes }: ApiOptions = {},
 ) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
@@ -257,7 +263,97 @@ export function apiRoutes(
     ),
   )
   const limits = defaults.controlBytes
-  app.post('/definitions', controlBody(limits.definition))
+  let applying = 0
+  const capacity: MiddlewareHandler<Control> = async (c, next) => {
+    if (applying >= defaults.applications.concurrent) {
+      c.header('Retry-After', '1')
+      return c.json(
+        failure('capacity_exceeded', 'Too many definition applications.'),
+        503,
+      )
+    }
+    applying++
+    try {
+      await next()
+    } finally {
+      applying--
+    }
+  }
+  app.post(
+    '/definitions',
+    capacity,
+    controlBody(limits.definition),
+    async (c) => {
+      if (!writes)
+        return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
+      const input = Schema.decodeUnknownResult(Apply)(c.var.body, {
+        onExcessProperty: 'error',
+      })
+      if (Result.isFailure(input))
+        return c.json(
+          failure(
+            'invalid_input',
+            'Invalid definition input.',
+            invalidField(input.failure.issue),
+          ),
+          422,
+        )
+      const { files, project, keepPossibleSecrets } = input.success
+      const result = await Effect.runPromise(
+        writes.content.check({ files }, keepPossibleSecrets).pipe(
+          Effect.flatMap(() =>
+            applyDefinition(
+              files,
+              { ...writes.user, kind: 'user' },
+              { project },
+            ),
+          ),
+          Effect.provideService(Database, database),
+          Effect.provideService(TransactionClock, writes.clock),
+          Effect.result,
+        ),
+        { signal: c.req.raw.signal },
+      )
+      if (Result.isFailure(result)) {
+        const error = result.failure
+        switch (error._tag) {
+          case 'ContentError':
+            return c.json(
+              failure(error.code, error.message, error.field),
+              error.status,
+            )
+          case 'NotFoundError':
+            return c.json(
+              failure('not_found', 'Project not found.', 'project'),
+              404,
+            )
+          case 'NoAnswerError':
+            return c.json(
+              failure(
+                'outcome_unknown',
+                'The definition may have been applied.',
+              ),
+              503,
+            )
+          default:
+            return c.json(failure('internal', 'Internal API error.'), 500)
+        }
+      }
+      const reply = result.success
+      if (!reply.applied)
+        return c.json(
+          Failure.make({
+            error: {
+              code: 'invalid_definition',
+              message: 'Invalid definition.',
+              problems: reply.problems,
+            },
+          }),
+          422,
+        )
+      return c.json(Schema.encodeSync(Applied)(reply))
+    },
+  )
   app.post('/tasks', controlBody(limits.task))
   app.post('/tasks/:id/gates/:name/signal', controlBody(limits.signal))
   app.post('/tasks/:id/verify', controlBody(limits.other), async (c) => {

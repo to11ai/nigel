@@ -4,6 +4,8 @@ import { Effect, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import {
+  Applied,
+  Apply,
   CurrentResult,
   Failure,
   FileHeaders,
@@ -43,12 +45,19 @@ export class ProtocolError extends Schema.TaggedError<ProtocolError>()(
 const invalidReply = () =>
   new ProtocolError({ message: 'Invalid local API reply.' })
 
+export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>()(
+  'OutcomeUnknownError',
+  { message: Schema.String },
+) {}
+
+type Post = { input: unknown; write: boolean }
+
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
     path: string,
     format: 'json' | 'file',
     limit: number,
-    input?: typeof Verify.Type,
+    post?: Post,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -57,6 +66,7 @@ export function apiClient(port: number, token: string) {
       (controller) => Effect.sync(() => controller.abort()),
     )
     let received = false
+    let connected = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
         const response = await new Promise<IncomingMessage>(
@@ -66,19 +76,26 @@ export function apiClient(port: number, token: string) {
                 hostname: '127.0.0.1',
                 port,
                 path,
-                method: input ? 'POST' : 'GET',
+                method: post ? 'POST' : 'GET',
                 signal: AbortSignal.any([signal, controller.signal]),
                 // Why a private connection: the global agent can use an environment proxy.
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(input && { 'Content-Type': 'application/json' }),
+                  ...(post?.input !== undefined && {
+                    'Content-Type': 'application/json',
+                  }),
                 },
               },
               resolve,
             )
+              .once('socket', (socket) =>
+                socket.once('connect', () => {
+                  connected = true
+                }),
+              )
               .on('error', reject)
-              .end(JSON.stringify(input))
+              .end(JSON.stringify(post?.input))
           },
         )
         received = true
@@ -110,11 +127,11 @@ export function apiClient(port: number, token: string) {
         return { status, body: JSON.parse(text) as unknown } as const
       },
       catch: () =>
-        received
+        received || (post?.write && connected)
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
-    const reply = yield* input
+    const reply = yield* post
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
@@ -208,21 +225,42 @@ export function apiClient(port: number, token: string) {
     path: string,
     schema: Schema.Codec<A, I>,
     limit: number,
-    input?: typeof Verify.Type,
+    post?: Post,
   ) {
-    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, input))
+    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, post))
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(invalidReply),
     )
   })
-  const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
-    read(
-      `${taskPath(task)}/verify`,
-      Verdict,
-      defaults.verificationReplyBytes,
-      head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
+  const write = <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    limit: number,
+    input: unknown,
+  ) =>
+    read(path, schema, limit, { input, write: true }).pipe(
+      Effect.mapError((error) =>
+        error._tag === 'ProtocolError' ||
+        (error._tag === 'ApiError' && error.error.code === 'outcome_unknown')
+          ? new OutcomeUnknownError({
+              message: 'The change may have committed.',
+            })
+          : error,
+      ),
     )
+  const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
+    read(`${taskPath(task)}/verify`, Verdict, defaults.verificationReplyBytes, {
+      input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
+      write: false,
+    })
   return {
+    apply: (input: typeof Apply.Type) =>
+      write(
+        '/definitions',
+        Applied,
+        defaults.controlBytes.definition,
+        Schema.encodeSync(Apply)(input),
+      ),
     health: read('/health', Health, defaults.health.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
