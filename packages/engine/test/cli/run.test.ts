@@ -204,6 +204,19 @@ Edit.
   ])
   const strict = await both(1, ['validate', dir, '--strict'])
   expect(strict.json.problems).toEqual(normal.json.problems)
+  const args = ['validate', dir, '--strict', '--json']
+  const omitted = await invoke(args)
+  expect(omitted.code).toBe(0)
+  expect(JSON.parse(omitted.text).problems).toEqual([])
+  const empty = await invoke(args, { dataDir: () => join(dir, 'empty') })
+  expect(empty.code).toBe(1)
+  expect(JSON.parse(empty.text).problems).toEqual([
+    expect.objectContaining({
+      code: 'secret_not_stored',
+      path: '/harness/auth',
+    }),
+    expect.objectContaining({ code: 'secret_not_stored', path: '/secrets/0' }),
+  ])
 })
 
 test('strict rejects an unchecked command alone and reports repeatability', async () => {

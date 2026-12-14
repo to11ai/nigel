@@ -39,13 +39,16 @@ export async function checkLocal(
   root: string,
   dataDir?: () => string,
 ) {
-  const storedSecrets = dataDir ? await storedNames(dataDir) : []
+  const deployment = dataDir
+    ? { storedSecrets: await storedNames(dataDir) }
+    : {}
   return readDefinitionDir(top, { root }).pipe(
     Effect.map((files) => {
       const parsed = parseDefinition(files)
-      const { definition, problems } = validateParsedDefinition(parsed, {
-        storedSecrets,
-      })
+      const { definition, problems } = validateParsedDefinition(
+        parsed,
+        deployment,
+      )
       const stages = definition ? processGraph(parsed.read).stages : []
       return { definition, problems, stages }
     }),
