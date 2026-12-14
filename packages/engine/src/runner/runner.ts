@@ -1086,7 +1086,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
       })
       let redirected: Deferred.Deferred<void> | undefined
       let pendingComment: number | undefined
+      const refused = new Set<number>()
+      let offered: readonly SteeringMessage[] = []
       held.offered = (messages) => {
+        offered = messages
         // The queue omits a send awaiting its receipt. A removal also drops
         // it from the heartbeat, even if the send has not settled yet.
         const sending =
@@ -1275,6 +1278,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           held.busy = 'send'
           held.sent = last.id
           const batch = messages.splice(0, count)
+          // A settled refusal is behind the send cursor. Only carry it on a
+          // redirect, and use the current offer so removals stay out.
+          if (last.kind === 'redirect' && refused.size) {
+            batch.unshift(...offered.filter((m) => refused.has(m.id)))
+            refused.clear()
+          }
           const texts = batch.map((m) => m.text)
           if (first) texts.unshift(prompt)
           delivery = {
@@ -1424,6 +1433,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           }
           if (way === 'not_delivered' && delivery.startsTurn && !expired)
             return failed('could_not_run')
+          if (way === 'not_delivered' && last.kind === 'comment')
+            refused.add(last.id)
           if (commentState !== 'redirect')
             yield* Deferred.succeed(delivery.received, 'settled')
           delivery = undefined
