@@ -64,7 +64,14 @@ it.effect(
         assert.equal(blocked.id, id)
         assert.deepInclude(yield* api.verify(id, blocked.head), { fits: true })
         assert.equal(blocked.state, 'blocked')
-        assert.deepEqual(blocked.needs, [{ id: task, state: 'open' }])
+        assert.equal(blocked.projectName, 'issue-to-pr')
+        assert.deepEqual(blocked.needs, [
+          { id: task, state: 'open', reference: 'issue-to-pr#1' },
+        ])
+        assert.equal(
+          (yield* api.event(id, blocked.createdCursor)).type,
+          'task.created',
+        )
         assert.isNull(blocked.queuedRun)
         const run = yield* queuedRun(task)
         const head = yield* threadHead(yield* Database, task)
@@ -76,6 +83,7 @@ it.effect(
         const connected = yield* client(() => full)
         for (full of [true, false]) {
           const view = yield* connected.task(task)
+          assert.equal(view.run?.agent, 'planner')
           assert.deepEqual(view.queuedRun, { id: run, waitsForPlace: full })
           assert.deepEqual(view.head, head)
           assert.equal(view.streamCursor, head?.cursor)
@@ -168,6 +176,11 @@ it.effect(
         yield* succeed(id, { plan: 'Do it' })
         const before = yield* api.task(id)
         assert.equal(before.state, 'waiting')
+        assert.deepInclude(before.gates[0], {
+          role: 'approver',
+          subject: { stage: 'plan' },
+          fileCount: 0,
+        })
         assert.equal(
           before.gates[0]?.digest,
           (yield* readOpenGate(id, gate)).digest,
@@ -314,6 +327,10 @@ it.effect(
           value,
         })
         yield* succeed(task, { ok: true, exit_code: 0 })
+        assert.deepInclude(
+          (yield* api.task(task)).results.find((r) => r.stage === 'check'),
+          { verdict: { ok: true, exitCode: 0 } },
+        )
         assert.deepInclude(yield* api.result(task, 'check'), {
           type: 'run.ended',
           byHand: false,

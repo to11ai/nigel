@@ -13,6 +13,7 @@ import {
   renderProblem,
   type Terminal,
 } from './render.ts'
+import { showTask } from './show.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { waitForTask } from './wait.ts'
 
@@ -69,6 +70,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (!showHelp && id !== undefined && name === 'show')
+    return showTask(id, flags.has('--verbose'), io, json, out, err)
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (showHelp || dir === undefined) {

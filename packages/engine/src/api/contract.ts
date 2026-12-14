@@ -150,6 +150,11 @@ export const Signal = Schema.Struct({ ...answer, payload: Schema.Json }).pipe(
 )
 export const GateReply = Steering
 const source = { stage: text, visit: integer, cursor: text }
+const verdict = Schema.optionalKey(
+  Schema.Struct({ ok: Schema.Boolean, exitCode: integer }).pipe(
+    Schema.encodeKeys({ exitCode: 'exit_code' }),
+  ),
+)
 const run = {
   ...source,
   type: Schema.Literal('run.ended'),
@@ -199,13 +204,15 @@ export const TaskDetail = Schema.Struct({
   ),
   results: Schema.Array(
     Schema.Union([
-      Schema.Struct(run).pipe(Schema.encodeKeys(byHand)),
+      Schema.Struct({ ...run, verdict }).pipe(Schema.encodeKeys(byHand)),
       Schema.Struct(gate),
     ]),
   ),
   removedResults: Schema.Array(text),
   id: text,
   project: text,
+  projectName: text,
+  createdCursor: text,
   number: integer,
   definitionVersion: integer,
   title: text,
@@ -214,7 +221,13 @@ export const TaskDetail = Schema.Struct({
   reason: Schema.NullOr(text),
   stage: Schema.NullOr(text),
   visits: Schema.Record(text, integer),
-  needs: Schema.Array(Schema.Struct({ id: text, state: TaskState })),
+  needs: Schema.Array(
+    Schema.Struct({
+      id: text,
+      state: TaskState,
+      reference: Schema.optionalKey(text),
+    }),
+  ),
   questions: Schema.Array(
     Schema.Struct({
       number: integer,
@@ -224,7 +237,18 @@ export const TaskDetail = Schema.Struct({
     }),
   ),
   gates: Schema.Array(
-    Schema.Struct({ gate: text, entry: integer, kind: text, digest: text }),
+    Schema.Struct({
+      gate: text,
+      entry: integer,
+      kind: text,
+      digest: text,
+      role: text,
+      subject: Schema.NullOr(
+        Schema.Struct({ stage: text, field: Schema.optionalKey(text) }),
+      ),
+      removed: Schema.Boolean,
+      fileCount: integer,
+    }).pipe(Schema.encodeKeys({ fileCount: 'file_count' })),
   ),
   run: Schema.NullOr(
     Schema.Struct({
@@ -232,6 +256,7 @@ export const TaskDetail = Schema.Struct({
       stage: text,
       entry: integer,
       kind: text,
+      agent: Schema.NullOr(text),
       state: text,
       attempt: Schema.NullOr(integer),
     }),
@@ -258,6 +283,8 @@ export const TaskDetail = Schema.Struct({
 }).pipe(
   Schema.encodeKeys({
     removedResults: 'removed_results',
+    projectName: 'project_name',
+    createdCursor: 'created_cursor',
     definitionVersion: 'definition_version',
     queuedRun: 'queued_run',
     timeLimitMs: 'time_limit_ms',
