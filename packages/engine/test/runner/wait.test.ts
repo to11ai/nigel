@@ -2433,17 +2433,35 @@ it.effect('a refused comment gets no confirmation with the next one', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const release = yield* Deferred.make<void>()
       const { sessions } = yield* runWithFakes(
-        [{ type: 'wait', duration: 3000 }, submit],
+        [{ ...permission, allow: [submit] }],
         {
+          // A result accepted before the steering reply stops mid-turn delivery.
+          adapter: holdPermission((answer) =>
+            Effect.andThen(Deferred.await(release), answer),
+          ),
+          harness: {
+            delivery: (_, text) =>
+              text.endsWith('Refused.') ? { insert } : {},
+          },
           injectMidTurn: true,
-          secondSend: Effect.succeed('not_delivered'),
         },
       )
       yield* untilTask(id, () => sessions[0]?.messages.length === 1)
       yield* comment(id, 'Refused.')
       yield* comment(id, 'Accepted.')
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+      assert.strictEqual(
+        sessions[0]?.attempts[1]?.message,
+        'Comment from alice:\n\nRefused.',
+      )
+      yield* Deferred.succeed(insert, 'reject')
+      yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+      yield* Deferred.succeed(release, undefined)
       yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.attempts ?? [], 3)
       assert.deepStrictEqual(sessions[0]?.joined, [
         'Comment from alice:\n\nAccepted.',
       ])
