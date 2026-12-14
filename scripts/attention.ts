@@ -290,6 +290,7 @@ function reconcile(
     repo.nameWithOwner !== name ||
     pr?.number !== number ||
     pr.state !== 'MERGED' ||
+    !pr.baseRefName ||
     pulls.some((p) => p.number === number)
   )
     throw Error(`Missing or inconsistent merge for ${url}`)
@@ -376,7 +377,7 @@ function reconcile(
       if (!completed.has(Number(marker[1]))) continue
       queue.stack.push({
         url,
-        reason: `Recheck stack base #${marker[1]} against ${base}`,
+        reason: `Recheck stack base #${marker[1]} against ${pr.baseRefName}`,
       })
       break
     }
@@ -394,7 +395,7 @@ function reconcile(
       active = true
       queue.stack.push({
         url,
-        reason: `Revalidate ${branch} against ${base} before retargeting`,
+        reason: `Revalidate ${branch} against ${pr.baseRefName} before retargeting`,
       })
     }
     if (!pull.isCrossRepository && pull.headRef?.name === branch) active = true

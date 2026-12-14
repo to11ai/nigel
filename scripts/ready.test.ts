@@ -358,6 +358,32 @@ test('preserve changed tips, open heads, dependent bases and declared stacks', (
   }
 })
 
+test('both stack reviews name the merge target even off the default branch', () => {
+  const snapshot = afterMerge()
+  snapshot.merged.data.repository.pullRequest.baseRefName = 'release'
+  const repo = snapshot.pages[0]?.data.repository
+  assert.ok(repo)
+  repo.issues.nodes[4] = {
+    ...ticket(6),
+    blockedBy: connection(blocker(2, 'CLOSED')),
+    body: 'Stack base: #2',
+  }
+  repo.pullRequests = connection({
+    ...blocker(11),
+    body: '',
+    isCrossRepository: false,
+    headRef: { name: 'next' },
+    baseRefName: 'topic',
+  })
+  const result = reconcile(snapshot)
+  assert.equal(result.status, 0, result.stdout)
+  const queue = JSON.parse(result.stdout)
+  assert.equal(queue.stack.length, 2)
+  for (const action of queue.stack)
+    assert.match(action.reason, /against release/)
+  assert.deepEqual(queue.cleanup, [])
+})
+
 test('a mention cannot explain a completion, even when it unblocks a ticket', () => {
   const snapshot = afterMerge()
   const pr = snapshot.merged.data.repository.pullRequest
@@ -424,6 +450,7 @@ test('missing, repeated or contradictory evidence yields no candidates', () => {
   for (const change of [
     { number: 12 },
     { state: 'OPEN' },
+    { baseRefName: '' },
     { closingIssuesReferences: { ...links, totalCount: 2 } },
     { closingIssuesReferences: connection(...links.nodes, ...links.nodes) },
     {
