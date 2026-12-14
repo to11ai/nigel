@@ -232,6 +232,44 @@ test('early items and usage count only for the turn the server confirms', (t) =>
   }
 })
 
+test('early failures retain usage only after turn confirmation', (t) => {
+  const { fake, run, build } = fixture(t)
+  const report = {
+    ...build,
+    source: 'standards_review',
+    version: 1,
+    status: 'complete',
+    findings: [],
+  }
+  for (const failure of [
+    {
+      method: 'turn/completed',
+      params: { threadId: 'fresh', turn: { id: 'first', status: 'failed' } },
+    },
+    {
+      method: 'error',
+      params: { threadId: 'fresh', turnId: 'first', error: 'quota' },
+    },
+  ]) {
+    for (const id of ['first', 'other']) {
+      fake(
+        'codex',
+        codex(report, {
+          early: `
+        send({method:'thread/tokenUsage/updated',params:{threadId,turnId:'${id}',tokenUsage:{total:{inputTokens:7,outputTokens:1}}}})
+        send(${JSON.stringify(failure)})`,
+        }),
+      )
+      const result = run({ builder: 'claude' })
+      assert.equal(result.status, 'incomplete')
+      assert.deepEqual(
+        result.usage,
+        id === 'first' ? { inputTokens: 7, outputTokens: 1 } : null,
+      )
+    }
+  }
+})
+
 test('a rejected thread retains its resolved model and receives no evidence', (t) => {
   const { fake, run, calls } = fixture(t)
   for (const change of [
