@@ -137,10 +137,17 @@ for (const change of ['move', 'cancel']) {
       run: check
       environment: docker-node
 `)
-          const { stop, sandboxes, batches } = yield* runWithFakes([], {
+          const { stop, sandboxes, batches, beats } = yield* runWithFakes([], {
             answer: longCheck,
           })
-          yield* untilTask(id, () => batches.length > 0)
+          // Why hold: waiting for a batch receipt must not add active time.
+          yield* untilTask(
+            id,
+            () => sandboxes[0]?.commands.at(-1)?.command[2] === 'check',
+            'hold',
+          )
+          yield* TestClock.adjust(defaults.runner.batchMs)
+          yield* untilTask(id, () => batches.length > 0, 'hold')
           yield* TestClock.adjust(2000)
           const stopping = yield* Effect.forkChild(stop, {
             startImmediately: true,
@@ -148,7 +155,14 @@ for (const change of ['move', 'cancel']) {
           const input = { task: id, writer: 'person', actor: alice } as const
           if (change === 'move') yield* moveTask({ ...input, stage: 'check' })
           else yield* cancelTask(input)
-          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          // Let a heartbeat sent before cancellation finish, then send one more.
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(defaults.runner.heartbeatMs)
+          const task = yield* untilTask(
+            id,
+            (t) => t.runs[run]?.over === true,
+            'hold',
+          )
           yield* Fiber.join(stopping)
           assert.isTrue(sandboxes[0]?.ended)
           assert.strictEqual(
@@ -413,7 +427,14 @@ for (const end of [
                   : { stderr: 'ok' },
             },
           )
-          yield* untilTask(id, () => batches.length > 0)
+          // Why hold: prepare must still be running when its head arrives.
+          yield* untilTask(
+            id,
+            () => sandboxes[0]?.commands.at(-1)?.command[2] === 'prepare',
+            'hold',
+          )
+          yield* TestClock.adjust(defaults.runner.batchMs)
+          yield* untilTask(id, () => batches.length > 0, 'hold')
           const head = { ...setup, text: '12345678' }
           assert.deepStrictEqual(
             batches.flatMap((b) => b.events.map((e) => e.payload)),
