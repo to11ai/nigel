@@ -176,6 +176,32 @@ async function changes(
     files.push(file)
   }
   const security = files.some((file) => file.security)
+  const paths = files.map((file) => file.path)
+  const touches = (pattern: RegExp) => paths.some((path) => pattern.test(path))
+  const guidance = touches(/(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/)
+  const evaluateSkills =
+    guidance ||
+    touches(
+      /^(\.agents\/skills|\.claude\/skills|\.nigel\/(agents|skills)|evaluations)\//,
+    )
+  const ci = touches(/^\.github\/(workflows|actions)\//)
+  const specialists = []
+  if (
+    touches(
+      /^packages\/engine\/src\/(definition|engine|store|runs|runner|harness|sandbox)\//,
+    )
+  )
+    specialists.push('adversarial_review')
+  if (touches(/^packages\/engine\/(src\/(cli|api|local)|bin)\//))
+    specialists.push('ux_review')
+  if (
+    guidance ||
+    touches(/^(packages\/engine\/(src|test|bin)|scripts)\/.*\.(ts|tsx|mjs)$/s)
+  )
+    specialists.push('comment_review')
+  if (ci) specialists.push('ci_security_review')
+  if (ci || evaluateSkills || touches(/^(\.nigel|scripts|docs\/agents)\//))
+    specialists.push('integrity_review')
   const small =
     files.length > 0 &&
     regular &&
@@ -188,7 +214,15 @@ async function changes(
         matches(file.path, rules.allowed),
     ) &&
     !(await containsZero(blobs))
-  return { additions, deletions, small, security, files }
+  return {
+    additions,
+    deletions,
+    small,
+    security,
+    specialists,
+    evaluateSkills,
+    files,
+  }
 }
 
 const [base, head] = process.argv.slice(2)

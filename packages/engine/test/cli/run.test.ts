@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
   mkdir,
@@ -11,11 +11,12 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import { Effect } from 'effect'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import * as suite from '../../src/cases/suite.ts'
-import { runCli } from '../../src/cli/run.ts'
+import { type CliIo, runCli } from '../../src/cli/run.ts'
 import { publishedSchemas } from '../../src/definition/json-schema.ts'
 
 const valid = new Ajv2020().compile(publishedSchemas.case)
@@ -226,17 +227,216 @@ test('only the nearest repository can supply linked definition files', async () 
   expect((await read()).text).toContain('[link_outside]')
 })
 
-test('usage errors name the command on stderr', async () => {
-  for (const args of [
-    ['test'],
-    ['test', '--unknown'],
-    ['test', dir, dir],
-    ['other', dir],
+async function invoke(args: string[], options: Partial<CliIo> = {}) {
+  const out: string[] = []
+  const err: string[] = []
+  const code = await runCli(args, {
+    stdout: (line) => out.push(line),
+    stderr: (line) => err.push(line),
+    ...options,
+  })
+  return { code, text: out.join('\n'), error: err.join('\n') }
+}
+
+test('an incomplete suite quotes the reason without printing a stack trace', async () => {
+  const error =
+    'Case review cleanup timed out\u001b\n    at cleanup (suite.ts:1:2)'
+  vi.spyOn(suite, 'runSuite').mockReturnValue(
+    Effect.succeed({ complete: false, cases: [], error }),
+  )
+  const result = await invoke(['test', dir])
+  expect(result.code).toBe(1)
+  expect(result.error).toContain('\n  │ Case review cleanup timed out�')
+  expect(result.error).not.toContain('at cleanup')
+  expect(
+    JSON.parse((await invoke(['test', dir, '--json'])).text),
+  ).toMatchObject({ code: 'failed', error })
+})
+
+test('a late abort cannot replace a suite failure', async () => {
+  const stop = new AbortController()
+  vi.spyOn(suite, 'runSuite').mockReturnValue(
+    Effect.sync(() => {
+      const result = {
+        complete: false as const,
+        cases: [],
+        error: 'Cleanup failed',
+      }
+      stop.abort()
+      return result
+    }),
+  )
+  const result = await invoke(['test', dir], { signal: stop.signal })
+  expect(result.code).toBe(1)
+  expect(result.error).toContain('Cleanup failed')
+})
+
+test('bare root, help and version discover only installed commands offline', async () => {
+  const root = await invoke([])
+  expect(root.code).toBe(0)
+  expect(root.text).toContain('nigel test')
+  expect(root.text).not.toMatch(/task|validate/)
+  expect(await invoke(['--help'])).toEqual(root)
+  const version = await invoke(['test', '-V'])
+  expect(version.code).toBe(0)
+  expect(root.text).toContain(version.text)
+  expect(JSON.parse((await invoke(['--json', '--version'])).text)).toEqual({
+    name: 'nigel',
+    version: version.text.split(' ')[1],
+  })
+  const help = await invoke(['-h', 'test'])
+  const data = JSON.parse((await invoke(['test', '--help', '--json'])).text)
+  expect(data).toMatchObject({
+    command: 'nigel test',
+    arguments: [
+      { name: 'dir', type: 'directory', default: '.nigel', required: false },
+    ],
+    requiredTogether: [],
+    examples: ['nigel test', 'nigel test ./example'],
+  })
+  expect(data.options[0]).toMatchObject({
+    name: '--help',
+    aliases: ['-h'],
+    type: 'boolean',
+    repeatable: false,
+    default: false,
+  })
+  for (const fact of [
+    data.usage,
+    ...data.examples,
+    '.nigel',
+    '-V',
+    '--no-color',
+    'once',
+  ])
+    expect(help.text).toContain(fact)
+})
+
+test.each([
+  [['test', '--jsn'], '--json'],
+  [['tes'], 'Did you mean "test"?'],
+  [['test', 'one', 'two'], 'Too many'],
+  [['-h', 'test', '--help'], 'Repeated'],
+  [['--version', '-V'], 'Repeated'],
+  [['test', '--quiet'], 'Unknown'],
+  [['--no-color', '--no-color'], 'Repeated'],
+  [['test', '--json=true'], 'Unknown'],
+  [['test', '-v'], 'Unknown'],
+] as const)(
+  'usage gives local syntax and example for %j',
+  async (args, reason) => {
+    const result = await invoke([...args])
+    expect(result.code).toBe(2)
+    expect(result.error).toContain(reason)
+    expect(result.error).toContain(
+      args.some((a) => a === 'test') ? 'Usage: nigel test' : 'Usage: nigel ',
+    )
+    expect(result.error).toContain('Example: nigel')
+    const json = await invoke([...args, '--json'])
+    expect(json).toMatchObject({ code: 2, error: '' })
+    expect(JSON.parse(json.text).error).toMatchObject({
+      code: 'usage',
+      message: expect.stringContaining(reason),
+    })
+  },
+)
+
+test('the executable ignores broken configuration and never inherits a parent definition', async () => {
+  const executable = fileURLToPath(
+    new URL('../../bin/nigel.mjs', import.meta.url),
+  )
+  const cwd = join(dir, 'child')
+  await mkdir(cwd)
+  await symlink(dir, join(dir, '.nigel'))
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [executable, ...args], {
+      cwd,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: dir,
+        CI: 'true',
+        NIGEL_URL: 'invalid',
+        NIGEL_DATA: join(dir, 'project.yaml'),
+      },
+    })
+  expect(run('--version')).toMatchObject({ status: 0, stderr: '' })
+  const root = run('--json')
+  expect(root.status).toBe(0)
+  expect(
+    JSON.parse(root.stdout).commands.map((c: { name: string }) => c.name),
+  ).toEqual(['test'])
+  expect(run('test').status).toBe(1)
+  await symlink(dir, join(cwd, '.nigel'))
+  const local = run('test', '--json')
+  expect(local.status, local.stdout).toBe(0)
+  expect(JSON.parse(local.stdout).passed).toBe(1)
+}, 30000)
+
+test('an interrupted definition read takes precedence over a missing directory', async () => {
+  const result = await invoke(['test', join(dir, 'missing'), '--json'], {
+    signal: AbortSignal.abort(),
+  })
+  expect(result.code).toBe(130)
+  expect(JSON.parse(result.text)).toMatchObject({
+    complete: false,
+    error: 'interrupted',
+  })
+})
+
+test('only an explicit flag before the terminator selects JSON', async () => {
+  const literal = await invoke(['test', '--', '--json'])
+  expect(literal.code).toBe(1)
+  expect(literal.text).toBe('')
+  expect(literal.error).toContain('--json')
+  const failed = await invoke(['--json', 'test', '--', '--help'])
+  expect(failed).toMatchObject({ code: 1, error: '' })
+  expect(JSON.parse(failed.text)).toMatchObject({
+    code: 'failed',
+    error: expect.stringContaining('--help'),
+  })
+  expect(
+    JSON.parse((await invoke(['--json', 'test', '--json'])).text).error.code,
+  ).toBe('usage')
+})
+
+test('a terminal quotes every wrapped line and JSON restores the original path', async () => {
+  const path = join(
+    dir,
+    '界'.repeat(15) + '\n? Approve?\t\u001b\u009f\u202e\u2069\ufeff',
+  )
+  const args = ['test', path]
+  const terminal = { tty: true, columns: 24 }
+  const narrow = (await invoke(args, terminal)).error
+  expect(narrow).toContain('\x1b[31m✗')
+  const quote = narrow.split('\n').filter((line) => line.includes('│'))
+  expect(quote.length).toBeGreaterThan(3)
+  expect(quote.map((line) => line.slice(4)).join('')).toContain(
+    '? Approve? �����',
+  )
+  for (const line of quote) expect(line).toMatch(/^ {2}│ /)
+  const wide = (
+    await invoke([...args, '--no-color'], {
+      ...terminal,
+      columns: 500,
+      ascii: true,
+    })
+  ).error
+  expect(wide).toMatch(/^Error:/)
+  expect(wide).toContain('\n  | ')
+  expect(wide).not.toContain('\x1b')
+  for (const options of [
+    { tty: false },
+    { tty: true, ci: true },
+    { tty: true, noColor: true },
   ]) {
-    const { errors, json } = await both(2, args)
-    expect(errors).toEqual(['usage: nigel test <dir> [--json]'])
-    expect(json.error.code).toBe('usage')
+    expect((await invoke(['-h'], options)).text).not.toContain('\x1b')
   }
+  expect((await invoke(['-h'], terminal)).text).toContain('\x1b[36m')
+  const json = await invoke([...args, '--json'], terminal)
+  expect(json.text).not.toMatch(/[\u009f\u202e\u2069\ufeff]/u)
+  expect(JSON.parse(json.text).error).toContain(path)
 })
 
 test('a path ending early reports each difference and leaves the next case visible', async () => {
@@ -289,9 +489,13 @@ test('a path ending early reports each difference and leaves the next case visib
   ])
 }, 30000)
 
-test.each([true, false])(
-  'Ctrl-C reports an incomplete suite after cleanup (json: %s)',
-  async (json) => {
+test.each([
+  ['SIGINT', true, 130],
+  ['SIGINT', false, 130],
+  ['SIGTERM', true, 143],
+] as const)(
+  '%s reports an incomplete suite after cleanup (json: %s)',
+  async (signal, json, status) => {
     const temp = join(dir, 'temp')
     await mkdir(temp)
     const child = spawn(
@@ -317,13 +521,14 @@ test.each([true, false])(
       if (
         (await readdir(temp)).some((name) => name.startsWith('nigel-suite-'))
       ) {
-        child.kill('SIGINT')
+        child.kill(signal)
         break
       }
       await setTimeout(10)
     }
-    expect((await closed)[0], err).toBe(1)
-    expect(err).toBe('error: incomplete suite: interrupted\n')
+    expect((await closed)[0], err).toBe(status)
+    if (json) expect(err).toBe('')
+    else expect(err).toContain('incomplete suite: interrupted')
     if (json)
       expect(JSON.parse(out)).toMatchObject({
         ok: false,

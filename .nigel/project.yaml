@@ -171,6 +171,8 @@ process:
                   deletions,
                   small,
                   security,
+                  specialists,
+                  evaluateSkills,
                 ]
               properties:
                 base: { type: string }
@@ -181,6 +183,8 @@ process:
                 deletions: { type: integer, minimum: 0 }
                 small: { type: boolean }
                 security: { type: boolean }
+                specialists: { type: array, items: { type: string } }
+                evaluateSkills: { type: boolean }
             stops: "!result.ok || result.base != task.results.check.base || result.head != task.results.check.head"
           no_plan:
             needs: measure
