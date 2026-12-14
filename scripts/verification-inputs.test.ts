@@ -16,11 +16,11 @@ function repository(t: TestContext) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const cwd = mkdtempSync('.amp/in/orb-backup/inputs-')
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
-  const env = {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-  }
+  const env = { ...process.env }
+  // Why: a hook can point fixture commits at the caller's index or worktree.
+  for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key]
+  env.GIT_CONFIG_GLOBAL = '/dev/null'
+  env.GIT_CONFIG_NOSYSTEM = '1'
   function git(...args: string[]) {
     return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   }
@@ -78,6 +78,20 @@ test('the base inventory sees its own rewrite, removed guidance and both names o
       { path: observer, old: file(base, observer), new: file(head, observer) },
     ],
   })
+})
+
+test('making a check executable changes its mode but preserves its blob id', (t) => {
+  const { git, write, commit, run } = repository(t)
+  const path = 'scripts/check.sh'
+  write(path, 'exit 0')
+  const base = commit()
+  const oid = git('rev-parse', `${base}:${path}`)
+  git('update-index', '--chmod=+x', path)
+  git('commit', '-qm', 'make executable')
+  const head = git('rev-parse', 'HEAD')
+  assert.deepEqual(JSON.parse(run(base, head).stdout).changes, [
+    { path, old: { mode: '100644', oid }, new: { mode: '100755', oid } },
+  ])
 })
 
 test('only complete pinned trees can establish an empty inventory change', (t) => {
