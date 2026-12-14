@@ -22,7 +22,7 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
   const masked = (count: number) =>
     `  ${attention} Masked possible secrets: ${count.toLocaleString('en-US')}`
 
-  function quote(text: string, offset = 0) {
+  function quoteAt(text: string, offset: number) {
     const gutter = ascii ? '  | ' : '  │ '
     const below = tty && offset > 0 && offset + gutter.length + 2 > columns
     let result = below ? `\n${gutter}` : gutter
@@ -40,7 +40,18 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     return result
   }
 
-  return { error, success, attention, command, heading, quote, dim, masked }
+  const quote = (text: string) => quoteAt(text, 0)
+  return {
+    error,
+    success,
+    attention,
+    command,
+    heading,
+    quote,
+    quoteAt,
+    dim,
+    masked,
+  }
 }
 
 export function renderHelp(

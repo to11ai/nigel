@@ -48,7 +48,7 @@ export async function listTasks(
         out.command(summary(task.reference)) +
         ' '.repeat(ref - task.reference.length)
       const current = summary(task.stage ?? '-').padEnd(stage)
-      const title = out.quote(task.title, ref + state + stage + 4)
+      const title = out.quoteAt(task.title, ref + state + stage + 4)
       lines.push(
         `${reference}  ${task.state.padEnd(state)}  ${current}${title}`,
       )
