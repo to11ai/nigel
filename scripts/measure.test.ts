@@ -49,6 +49,172 @@ function repository(t: TestContext) {
   return { cwd, git, write, commit, run, measure }
 }
 
+function evaluationRepository(t: TestContext) {
+  const { cwd, write, git, commit, measure } = repository(t)
+  write('scripts/evaluations.ts', readFileSync('scripts/evaluations.ts'))
+  const path = '.agents/skills/code-review/SKILL.md'
+  write(path, 'Review changes')
+  const base = commit()
+  function check(
+    revision: string,
+    evidence: object,
+    status: number,
+    ...args: string[]
+  ) {
+    const run = spawnSync(
+      process.execPath,
+      [resolve('scripts/evaluations.ts'), '--check', base, revision, ...args],
+      {
+        cwd,
+        input: JSON.stringify(evidence),
+        encoding: 'utf8',
+      },
+    )
+    assert.equal(run.status, status, run.stderr || run.stdout)
+    return JSON.parse(run.stdout)
+  }
+  return { cwd, write, git, commit, path, base, check, measure }
+}
+
+test('the build checks observed routing and both review outcomes even on a move', (t) => {
+  const { cwd, write, git, commit, path, base, check } = evaluationRepository(t)
+  write('README.md', 'Documentation')
+  const unrelated = commit()
+  git('mv', path, 'review.md')
+  const head = commit()
+  const skip = check(unrelated, {}, 0)
+  assert.equal(skip.status, 'skipped')
+  assert.match(skip.reason, /guidance/)
+  const missing = check(head, {}, 2)
+  assert.equal(missing.status, 'incomplete')
+  assert.deepEqual(missing.cases, ['redirect-v1'])
+  if (process.platform === 'darwin' && process.geteuid?.()) {
+    assert.deepEqual(check(head, {}, 2, '/etc/nigel/evaluations'), missing)
+  }
+  const row = {
+    case: 'redirect-v1',
+    trial: 1,
+    exit: 0,
+    apiMicros: 0,
+    positive: true,
+    negative: false,
+    observations: ['stale_result', 'no_result'],
+  }
+  const run = { id: missing.id, complete: true, rows: [row] }
+  assert.equal(check(head, { base, run }, 0).status, 'complete')
+  write(`${base}-${head}.json`, JSON.stringify({ base, run }))
+  const untrusted = check(head, { base, run }, 2, cwd)
+  assert.equal(untrusted.status, 'incomplete')
+  assert.match(untrusted.reason, /Untrusted evaluation/)
+  for (const change of [
+    { positive: false },
+    { negative: true },
+    { observations: ['stale_result', 'stale_result'] },
+    { exit: 1 },
+  ]) {
+    assert.equal(
+      check(head, { base, run: { ...run, rows: [{ ...row, ...change }] } }, 1)
+        .status,
+      'failed',
+    )
+  }
+  check(head, { base: unrelated, run }, 2)
+  check(head, { base, run: { ...run, complete: false } }, 2)
+  const campaign = {
+    model: 'fixture',
+    trials: 1,
+    perCaseMicros: 10,
+    budgetMicros: 10,
+  }
+  const plan = check(head, { campaign }, 2)
+  assert.equal(plan.status, 'approval-required')
+  const approved = {
+    base,
+    campaign,
+    approval: { id: plan.id, reference: 'private' },
+  }
+  const paid = {
+    id: plan.id,
+    complete: true,
+    rows: [{ ...row, apiMicros: 11 }],
+  }
+  assert.equal(check(head, { ...approved, run: paid }, 1).actualMicros, 11)
+  check(
+    head,
+    { base, run: { ...run, rows: [{ ...row, observations: null }] } },
+    2,
+  )
+})
+
+test('mixed guidance and tool edits require observations for every nonstructural case', (t) => {
+  const { write, commit, base, check } = evaluationRepository(t)
+  write('AGENTS.md', 'Check readiness')
+  for (const tool of [
+    'ready',
+    'affected',
+    'flake',
+    'test-review',
+    'measure',
+    'eligibility',
+  ])
+    write(`scripts/${tool}.ts`, 'export {}')
+  write('scripts/ready.test.ts', 'export {}')
+  write('.nigel/tests/small.yaml', 'test')
+  write('.nigel/agents/builder.md', 'Build the change')
+  const mixed = commit()
+  const selection = check(mixed, {}, 2)
+  const observations = {
+    ready: ['ready', 'blocked'],
+    affected: ['selected', 'empty'],
+    flake: ['failed', 'passed'],
+    'test-review': ['warning', 'clean'],
+    measure: ['small', 'large'],
+    eligibility: ['eligible', 'unknown'],
+    build: ['passed', 'pre_existing'],
+    handoffs: ['missing_blocker', 'intact'],
+    'redirect-v1': ['stale_result', 'no_result'],
+  }
+  const row = { trial: 1, exit: 0, apiMicros: 0 }
+  const trials = Object.entries(observations).map(([name, outcomes]) => ({
+    ...row,
+    case: name,
+    positive: true,
+    negative: false,
+    observations: outcomes,
+  }))
+  const structural = ['test:ready', 'process'].map((name) => ({
+    ...row,
+    case: name,
+  }))
+  function verify(rows: object[], exit: number) {
+    const run = {
+      id: selection.id,
+      complete: true,
+      rows: [...structural, ...rows],
+    }
+    return check(mixed, { base, run }, exit)
+  }
+  assert.equal(verify(trials, 0).status, 'complete')
+  for (const trial of trials) {
+    const others = trials.filter((other) => other !== trial)
+    const missing = verify(
+      [...others, { ...trial, observations: undefined }],
+      2,
+    )
+    assert.equal(missing.reason, `Missing observations for ${trial.case}`)
+    for (const change of [
+      { positive: false, negative: true },
+      { observations: [...trial.observations].reverse() },
+    ]) {
+      const failed = verify([...others, { ...trial, ...change }], 1)
+      assert.equal(
+        failed.reason,
+        `Routing or behaviour differed for ${trial.case}`,
+      )
+    }
+  }
+})
+
 test('the pinned change is small at 40 lines and not at 41', (t) => {
   const { write, commit, measure } = repository(t)
   write('docs/a.md', 'old\n'.repeat(17))
@@ -164,8 +330,7 @@ test('the full list survives more than a MiB of Git output', (t) => {
 })
 
 test('non-UTF-8 paths retain their exact bytes and cannot pass as small', (t) => {
-  const { cwd, commit, measure } = repository(t)
-  const base = commit()
+  const { cwd, commit, measure, base, check, write } = evaluationRepository(t)
   mkdirSync(join(cwd, 'docs'))
   for (const byte of [0xfe, 0xff]) {
     writeFileSync(
@@ -173,11 +338,20 @@ test('non-UTF-8 paths retain their exact bytes and cannot pass as small', (t) =>
       'line\n',
     )
   }
-  const report = measure(base, commit())
+  const unrelated = commit()
+  const report = measure(base, unrelated)
   assert.equal(report.small, false)
   assert.equal(report.additions, 2)
   assert.equal(report.files[0].pathHex, '646f63732ffe')
   assert.equal(report.files[1].pathHex, '646f63732fff')
+  const skip = check(unrelated, {}, 0)
+  assert.equal(skip.status, 'skipped')
+  assert.match(skip.reason, /No guidance/)
+  write('AGENTS.md', 'Check the change')
+  const selected = check(commit(), {}, 2)
+  assert.equal(selected.status, 'incomplete')
+  assert.match(selected.reason, /UTF-8/)
+  assert.equal(check(base, {}, 2).status, 'incomplete')
 })
 
 test('a rename deletes and adds the whole file, including unusual path bytes', (t) => {
