@@ -303,6 +303,20 @@ test('manual, repeated and delayed refresh use current closing links and readine
   assert.equal(reconcile(snapshot).stdout, delayed.stdout)
 })
 
+test('cleanup accepts a full SHA-256 head but not an abbreviation', () => {
+  const snapshot = afterMerge()
+  const pr = snapshot.merged.data.repository.pullRequest
+  for (const length of [63, 64]) {
+    pr.headRefOid = 'b'.repeat(length)
+    pr.headRef.target.oid = pr.headRefOid
+    const result = reconcile(snapshot)
+    assert.equal(result.status, 0, result.stdout)
+    const queue = JSON.parse(result.stdout)
+    if (length === 64) assert.equal(queue.cleanup[0]?.head, pr.headRefOid)
+    else assert.deepEqual(queue.cleanup, [])
+  }
+})
+
 test('preserve changed tips, open heads, dependent bases and declared stacks', () => {
   for (const kind of ['tip', 'head', 'base', 'marker', 'fork', 'default']) {
     const snapshot = afterMerge()
@@ -368,6 +382,35 @@ test('a conflicting child observation cannot release work after a merge', () => 
   assert.equal(result.status, 1, result.stdout)
   assert.equal(JSON.parse(result.stdout).status, 'unknown')
 })
+
+for (const state of ['OPEN', 'NOT_PLANNED']) {
+  test(`closing issues still require complete claims when ${state}`, () => {
+    const snapshot = afterMerge()
+    const links =
+      snapshot.merged.data.repository.pullRequest.closingIssuesReferences
+    const issue = links.nodes[0]
+    assert.ok(issue)
+    if (state === 'OPEN') {
+      Object.assign(issue, {
+        number: 5,
+        url: 'https://github.com/acme/api/issues/5',
+        state,
+        stateReason: null,
+      })
+    } else issue.stateReason = 'NOT_PLANNED'
+    const complete = reconcile(snapshot)
+    assert.equal(complete.status, 0, complete.stdout)
+    assert.match(
+      JSON.stringify(JSON.parse(complete.stdout).human),
+      /without completion/,
+    )
+    issue.closedByPullRequestsReferences.totalCount = 101
+    const partial = reconcile(snapshot)
+    assert.equal(partial.status, 1, partial.stdout)
+    assert.equal(JSON.parse(partial.stdout).status, 'unknown')
+    assert.match(JSON.parse(partial.stdout).reason, /Incomplete claims/)
+  })
+}
 
 test('missing, repeated or contradictory evidence yields no candidates', () => {
   const snapshot = afterMerge()

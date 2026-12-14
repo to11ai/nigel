@@ -319,16 +319,6 @@ function reconcile(
       (closures.has(url) && closures.get(url) !== stateReason)
     )
       throw Error(`External or inconsistent closing issue ${url}`)
-    if (state === 'CLOSED' && stateReason) closures.set(url, stateReason)
-    if (state !== 'CLOSED' || stateReason !== 'COMPLETED') {
-      queue.human.push({
-        url,
-        reason: `Closing link from #${number} without completion`,
-      })
-      continue
-    }
-    completed.add(id)
-    completions.set(url, `Completed issue linked to merged PR #${number}`)
     if (
       !Number.isInteger(assignees.totalCount) ||
       !Array.isArray(claims.nodes) ||
@@ -339,6 +329,16 @@ function reconcile(
       new Set(claims.nodes.map((p) => p.url)).size !== claims.totalCount
     )
       throw Error(`Incomplete claims for ${url}`)
+    if (state === 'CLOSED' && stateReason) closures.set(url, stateReason)
+    if (state !== 'CLOSED' || stateReason !== 'COMPLETED') {
+      queue.human.push({
+        url,
+        reason: `Closing link from #${number} without completion`,
+      })
+      continue
+    }
+    completed.add(id)
+    completions.set(url, `Completed issue linked to merged PR #${number}`)
     if (assignees.totalCount)
       queue.stale.push({
         url,
@@ -404,7 +404,7 @@ function reconcile(
     branch &&
     branch !== base &&
     pr.baseRefName === base &&
-    /^[a-f0-9]{40}$/.test(pr.headRefOid) &&
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(pr.headRefOid) &&
     pr.headRef?.target?.oid === pr.headRefOid &&
     !active
   )
