@@ -810,14 +810,18 @@ for (const [first, total] of [
   it.effect(`first message at ${first} ms, idle at ${total} ms`, () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { ended } = yield* queued
-        yield* runWithFakes([
+        const { id, ended } = yield* queued
+        const { sessions } = yield* runWithFakes([
           { type: 'wait', duration: first },
           say,
           say,
           { type: 'wait', duration: total - first },
           { type: 'stop', reason: 'quota' },
         ])
+        // Why: timing starts at dispatch, but the fake starts waiting at receipt.
+        yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
+        yield* TestClock.adjust(first)
+        yield* TestClock.adjust(total - first)
         yield* ended('quota')
         const metrics = yield* Metric.snapshot
         for (const [operation, sum] of [

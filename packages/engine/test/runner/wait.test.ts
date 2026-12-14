@@ -1579,7 +1579,13 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
               })),
           }),
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        // Early loss needs the first heartbeat to offer both messages.
+        // A comment alone can fail before the runner sees the redirect.
+        yield* untilTask(
+          id,
+          () => sessions[0]?.messages.length === 1,
+          failure === 'early loss' ? 'hold' : 'advance',
+        )
         yield* comment(id, 'Pending.')
         if (failure !== 'early loss')
           yield* untilTask(id, () => sessions[0]?.joined.length === 1)
@@ -2834,7 +2840,12 @@ it.effect.each(['early', 'late'])(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined))
-        yield* a.waiting
+        // Why hold: the session must restart before the first claim tick.
+        yield* untilTask(
+          a.id,
+          (t) => t.runs[a.run]?.state === 'waiting',
+          'hold',
+        )
         const b = yield* asking()
         yield* TestClock.adjust(2200)
         assert.strictEqual(claims, 1)

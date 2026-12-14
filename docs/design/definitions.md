@@ -240,6 +240,16 @@ Rules for definitions:
 - `nigel validate` says what it did not check, for example a host that only a connector instance knows, or a command whose text it read and whose effect it cannot see. Each such part is a problem with the level `unchecked`: `command_unchecked` stands at the `run` of each action stage and at the `setup` and the `start` of each environment that has commands.
 - Against a deployment, `nigel validate` also names each secret that the definition names and the deployment has not stored (`secret_not_stored`, a warning at `harness.auth` and `secrets` of an agent file, `secrets` of an action stage and `secrets` of an environment), and each environment that no connected runner can serve. The caller passes the names of the stored secrets; without them nothing is said about stored secrets.
 
+## External tool servers
+
+From 0.2 each project owns its external MCP servers, catalogue approvals and grants. The deployment can restrict a grant but cannot make one for the project. The name `nigel` belongs to the engine. Import personal configuration only on explicit request for review. Never load it at startup.
+
+Discovery grants nothing. A refresh outside task execution shows the differences to a person and in machine-readable form. Publish a complete revision per server or keep the previous one. Reject duplicates, incomplete listings, repeated cursors and changes during enumeration. An outage does not prove a removal. Approval binds the server identity and each tool's name, description, schemas and other model-visible semantics. A changed or reintroduced tool needs renewed approval. An unrelated addition leaves existing approvals intact.
+
+Project grants and agent selections name exact tools or `*` with optional exact exclusions on one server. The wildcard selects eligible tools in the approved snapshot. A narrower selection cannot undo an exclusion or exceed its grant. A project can opt to follow additions. Even then a new tool stays hidden until the project classifies it as a read or a write and binds each write to an [approved recovery contract](external-effects.md). A trusted integration manifest can supply these decisions for a matching server and tool definition. Server hints alone cannot.
+
+`nigel validate` checks the declarations and shows the selection without contacting a server. `nigel apply` snapshots the catalogue, grants, transport, endpoint or command, arguments, environment declarations and credential references. A revision applies to future tasks. Selecting an earlier revision cannot undo a revocation or roll back the server. The [runner](runs-and-sandboxes.md#external-mcp-sessions) checks each call separately.
+
 ## Tests of a definition
 
 A definition folder can hold cases in `tests/<name>.yaml`. A case runs the process through the real engine, with the fake harness and the fake sandbox, and without a model.

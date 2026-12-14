@@ -101,10 +101,14 @@ const submit = {
   args: { result: {} },
 } as const
 const prepare = Effect.fnUntraced(function* (process: string) {
-  const { outputHeadBytes, outputTailBytes } = defaults.runner
+  const { outputHeadBytes, outputTailBytes, batchEvents } = defaults.runner
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      Object.assign(defaults.runner, { outputHeadBytes, outputTailBytes })
+      Object.assign(defaults.runner, {
+        outputHeadBytes,
+        outputTailBytes,
+        batchEvents,
+      })
     }),
   )
   Object.assign(defaults.runner, { outputHeadBytes: 8, outputTailBytes: 6 })
@@ -137,10 +141,12 @@ for (const change of ['move', 'cancel']) {
       run: check
       environment: docker-node
 `)
-          const { stop, sandboxes, batches } = yield* runWithFakes([], {
+          // Why one event: the head fills a batch without a timer racing the reader.
+          Object.assign(defaults.runner, { batchEvents: 1 })
+          const { stop, sandboxes, batches, beats } = yield* runWithFakes([], {
             answer: longCheck,
           })
-          yield* untilTask(id, () => batches.length > 0)
+          yield* untilTask(id, () => batches.length > 0, 'hold')
           yield* TestClock.adjust(2000)
           const stopping = yield* Effect.forkChild(stop, {
             startImmediately: true,
@@ -148,7 +154,14 @@ for (const change of ['move', 'cancel']) {
           const input = { task: id, writer: 'person', actor: alice } as const
           if (change === 'move') yield* moveTask({ ...input, stage: 'check' })
           else yield* cancelTask(input)
-          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          // Let a heartbeat sent before cancellation finish, then send one more.
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(defaults.runner.heartbeatMs)
+          const task = yield* untilTask(
+            id,
+            (t) => t.runs[run]?.over === true,
+            'hold',
+          )
           yield* Fiber.join(stopping)
           assert.isTrue(sandboxes[0]?.ended)
           assert.strictEqual(
@@ -396,6 +409,9 @@ for (const end of [
       agent: planner
       prompt: Plan.
 `)
+          // Why hold: even a successful preparation can finish before the head receipt.
+          const short = end !== 'timeout'
+          if (short) Object.assign(defaults.runner, { batchEvents: 1 })
           const { sessions, sandboxes, batches, stop } = yield* runWithFakes(
             [submit],
             {
@@ -407,13 +423,18 @@ for (const end of [
                 command === 'prepare'
                   ? {
                       stdout: '12345678discardABCD',
-                      takes: end === 'timeout' ? '31 minutes' : '5 seconds',
+                      takes: short ? '5 seconds' : '31 minutes',
                       end: { kind: 'exited', code: end === 'failure' ? 1 : 0 },
                     }
                   : { stderr: 'ok' },
             },
           )
-          yield* untilTask(id, () => batches.length > 0)
+          // The long command still exercises the periodic flush.
+          yield* untilTask(
+            id,
+            () => batches.length > 0,
+            short ? 'hold' : 'advance',
+          )
           const head = { ...setup, text: '12345678' }
           assert.deepStrictEqual(
             batches.flatMap((b) => b.events.map((e) => e.payload)),
