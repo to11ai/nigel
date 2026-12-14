@@ -63,10 +63,10 @@ function fixture(t: TestContext, change = 'measured change\n') {
   }
   fake('claude', 'process.exit(1)')
   fake('codex', 'process.exit(1)')
-  function run(options = {}) {
+  function run(options = {}, ...args: string[]) {
     const result = spawnSync(
       process.execPath,
-      [resolve('scripts/local-review.ts')],
+      [resolve('scripts/local-review.ts'), ...args],
       {
         cwd,
         env,
@@ -91,6 +91,112 @@ function fixture(t: TestContext, change = 'measured change\n') {
       .map((line) => JSON.parse(line))
   return { build, current, fake, run, calls, cwd, home }
 }
+
+const sources = [
+  'standards_review',
+  'requirements_review',
+  'comment_review',
+  'integrity_review',
+  'security',
+]
+const evidence = Object.fromEntries(
+  sources.map((source) => [source, `only-${source}!`]),
+)
+
+test('all measured reviews overlap, see only their own brief and finish in reverse order', (t) => {
+  const { build, current, fake, run, calls } = fixture(t)
+  const deferrals = [
+    { id: 'R1', owner: 'alice', authority: 'approved-exception' },
+  ]
+  fake(
+    'claude',
+    `
+    if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const prompt = fs.readFileSync(0,'utf8')
+      const source = prompt.match(/only-(\\w+)!/)[1]
+      const sources = ${JSON.stringify(sources)}
+      const home = process.env.HOME+'/'
+      log({source,prompt,dir:process.cwd()})
+      fs.writeFileSync(home+source,'')
+      const next = sources[sources.indexOf(source)+1]
+      const deadline = Date.now()+5000
+      while(!sources.every(s=>fs.existsSync(home+s)) || (next && !fs.existsSync(home+next+'.done'))) {
+        if(Date.now()>deadline) process.exit(1)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
+      }
+      const model = args[args.indexOf('--model')+1]
+      const findings = [{id:'one',severity:source==='security'?'high':'low',route:'correct',evidence:'private-'+source}]
+      const coverage = [{id:'R1',status:'met',evidence:'verified'}]
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
+      log({finished:source})
+      fs.writeFileSync(home+source+'.done','')
+    }`,
+  )
+  const result = run(
+    {
+      current: { ...current, deferrals },
+      source: undefined,
+      evidence,
+      narrative: 'builder account',
+    },
+    '--round',
+  )
+  assert.equal(result.verdict, 'correct')
+  assert.deepEqual(result.counts, { critical: 0, high: 1, medium: 0, low: 4 })
+  assert.deepEqual(Object.keys(result.sessions), sources)
+  const events = calls()
+  assert.deepEqual(
+    events.flatMap((e) => e.finished ?? []),
+    sources.toReversed(),
+  )
+  const dirs = new Set()
+  for (const source of sources) {
+    const { prompt, dir } = events.find((e) => e.source === source)
+    dirs.add(dir)
+    assert.equal(existsSync(dir), false)
+    assert.deepEqual(prompt.match(/only-\w+!/g), [evidence[source]])
+    assert.equal(
+      prompt.includes('approved-exception'),
+      source === 'requirements_review',
+    )
+    assert.equal(prompt.includes('"R1"'), source === 'requirements_review')
+    assert.match(prompt, /\+measured change/)
+    assert.doesNotMatch(prompt, /private-|other review|builder account/)
+    assert.equal(result.sessions[source].report.source, source)
+  }
+  assert.equal(dirs.size, sources.length)
+})
+
+test('a missing brief stops dispatch and no partial round can pass', (t) => {
+  const { build, fake, run, home } = fixture(t)
+  const round = (briefs = evidence) =>
+    run({ source: undefined, evidence: briefs }, '--round')
+  assert.equal(round({ ...evidence, security: '' }).verdict, 'ask')
+  assert.equal(existsSync(join(home, 'calls')), false)
+  for (const action of [
+    '',
+    'process.exit(1)',
+    'process.kill(process.ppid,"SIGTERM"); setTimeout(()=>fs.writeFileSync(process.env.HOME+"/survived",""),1000)',
+  ]) {
+    fake(
+      'claude',
+      `
+      if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        const source = fs.readFileSync(0,'utf8').match(/only-(\\w+)!/)[1]
+        const model = args[args.indexOf('--model')+1]
+        const coverage = [{id:'R1',status:'met',evidence:'verified'}]
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings:[],coverage})})
+        if(source==='security'){${action}}
+      }`,
+    )
+    const result = round()
+    assert.equal(result.verdict, action ? 'ask' : 'pass')
+    assert.equal(existsSync(join(home, 'survived')), false)
+    if (action) assert.equal(result.sessions.security.report, undefined)
+  }
+})
 
 test('a late zero stops review even for sensitive files, while large text reaches the reviewer', (t) => {
   const prefix = 'a'.repeat(9000)
