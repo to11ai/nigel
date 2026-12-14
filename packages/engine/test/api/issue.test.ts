@@ -105,6 +105,8 @@ it.effect(
           for (let step = 0; step < 200; step++) {
             const view = yield* api.task(id)
             if (view.state === state) return view
+            // Give the runner and Postgres real time before advancing the fake clock.
+            yield* TestClock.withLive(Effect.sleep(5))
             yield* TestClock.adjust(100)
           }
           return assert.fail(`Task did not reach ${state}`)
