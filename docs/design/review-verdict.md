@@ -2,6 +2,8 @@
 
 Local contributors and the software factory run `node scripts/review-verdict.ts < evidence.json` from the trusted base. The command prints one JSON result and writes the same result to `NIGEL_RESULT_FILE` when the [action runner](tasks-and-process.md#the-process) sets it. Exit 0 means the command delivered a verdict. Only `verdict: pass` clears review. **Why.** A failed action inside `build` starts another round, even when a person must decide.
 
+The [offline attestation contract](attestation.md) describes how a confirmed round references these reviews without including private reports.
+
 ## The caller selects the reviews
 
 The input has two objects, `current` and `reports`. The caller supplies `current` independently of the reviewers:

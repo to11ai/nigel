@@ -1,0 +1,24 @@
+# Offline attestation examples (0.1)
+
+Run `node scripts/attestation.ts < docs/design/attestation.example.json` from the trusted checkout. The [synthetic example](attestation.example.json) needs no publisher, credentials, network or model. Exit 0 and `{"structure":"valid","origin":"unverified"}` mean only that the content matches. Exit 1 gives `structure: invalid` and a `reason` without quoting input. Origin always stays unverified. No example, digest, aggregate result or exit status grants approval or merge authority. See [Verification and merge authority](../roadmap.md#verification-and-merge-authority).
+
+## The caller supplies two independent inputs
+
+`record` is the producer's version 1 claim about a confirmed build. `expected` is the reader's independently specified context, with the same fields except `version` and `result`. Match every value exactly, including array order. Object member order does not matter. Use stable list order on replay. The fixture spells out both sides by hand. Never copy expectations from a candidate record.
+
+The reader needs the current revision, approved requirements, rules and selected work from trusted sources, and the actual results and confirmation references from independent evidence. If these are unavailable, leave verification incomplete. Matching content cannot establish freshness, authorship, the meaning of a skip or the source of a record. Authenticated lookup remains separate.
+
+## Version 1 describes a final passing round
+
+The input is one JSON object. All fields shown in the example are required except the conditional skip reason. No extra fields or duplicate keys. Use JSON.stringify spelling for strings and numbers, with optional formatting whitespace. **Why.** A parser can silently keep only the last of two conflicting fields.
+
+Use public opaque ids of 1 to 128 ASCII characters, starting with a letter or digit and continuing with letters, digits or `_.:-`. Never encode private evidence, removed content, names, prompts, logs or finding text in these fields. The producer must enforce this: syntax alone cannot detect sensitive values.
+
+- `version` is the number 1. `result` must be `pass`. A failure cannot be overridden by the summary.
+- `repository` is `owner/name`. `target` is the target branch, with slash-separated components. Components use ASCII letters, digits, `_`, `.` and `-`. `pr`, `entry` and `round` are positive safe integers. `base`, `head` and the integration `tree` are full lowercase Git ids (40 or 64 hex digits).
+- `approval` identifies the immutable approval. `requirements` lists all distinct approved ids, including constraints, even without a plan. Use the [review build identity](review-verdict.md#the-caller-selects-the-reviews).
+- `rules` names each trusted input by `id` and `sha256` (64 lowercase hex digits). `checks` names each check by `id`. A required check has `status: pass`. Only an independently expected unselected check has `status: skip` with `reason: not_selected`.
+- `reviewers` contains `standards_review`, `requirements_review` and every other selected source. Each `id` names the source, `model` identifies the actual version used, and `findings` lists its final findings. Each has an `id`, `severity` of `medium` or `low` and the settled `answer` (`fixed`, `follow_up` or `not_applicable`). A high or critical finding blocks this round. Keep dispute evidence and earlier rounds outside the record.
+- `decision.id` references the person's immutable confirmation of this entire build, its reports and any deviations. `actor` is a public actor id. Repeat `head`, `entry` and `round` from this build. `plan` is `confirmed_with_plan` or `confirmed_without_plan`. A changed build needs a fresh confirmation.
+
+Lists must be nonempty except for `findings`. Each list has distinct ids within its scope, so two reviewers may use the same finding id.
