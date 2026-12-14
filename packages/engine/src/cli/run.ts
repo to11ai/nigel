@@ -12,7 +12,7 @@ import {
   renderProblem,
   type Terminal,
 } from './render.ts'
-import { checkLocal, reportValidation } from './validate.ts'
+import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 
 export interface CliIo extends Terminal {
   dataDir?: string
@@ -71,7 +71,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   const { signal } = io
   const interruptionStatus = () => (signal?.reason === 'SIGTERM' ? 143 : 130)
-  function readFailure(message: string, stopped = false) {
+  function readFailure(error: unknown, stopped = false) {
+    const message = error instanceof Error ? error.message : String(error)
     if (json)
       io.stdout(
         jsonLine({
@@ -90,6 +91,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       io.stderr(
         `${err.error} Definition ${name === 'validate' ? 'validation' : 'test'} interrupted [failed]`,
       )
+    else if (error instanceof SecretListingError)
+      io.stderr(`${err.error} ${message} [failed]`)
     else
       io.stderr(
         `${err.error} Cannot read definition. Check the directory.\n${err.quote(message)}\n  [failed]`,
@@ -108,7 +111,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
     checked = await Effect.runPromise(checkSuite(top, { root }))
   } catch (error) {
-    return readFailure(error instanceof Error ? error.message : String(error))
+    return readFailure(error)
   }
   const { suite, problems } = checked
   if (suite && signal?.aborted) return readFailure('interrupted', true)

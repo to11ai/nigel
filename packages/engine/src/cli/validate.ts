@@ -8,6 +8,8 @@ import { validateParsedDefinition } from '../definition/validate.ts'
 import { jsonLine, type renderer, renderProblem, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
+export class SecretListingError extends Error {}
+
 async function storedNames(data: string) {
   const dir = join(data, 'secrets')
   try {
@@ -17,7 +19,7 @@ async function storedNames(data: string) {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return []
-    throw new Error(
+    throw new SecretListingError(
       'Cannot list stored secret names. Check access to the data folder.',
       { cause: error },
     )

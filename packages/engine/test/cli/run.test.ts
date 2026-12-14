@@ -148,6 +148,26 @@ process:
   expect(terminal.text).toContain('  │ unchecked: /process/stages/write/run')
 })
 
+test('validate identifies a failed secret listing without blaming the definition', async () => {
+  const dataDir = join(dir, 'data')
+  await symlink('data', dataDir)
+  const result = await invoke(['validate', dir], { dataDir })
+  expect(result).toMatchObject({ code: 1, text: '' })
+  expect(result.error).toContain('Cannot list stored secret names')
+  expect(result.error).not.toContain('Cannot read definition')
+  const json = await invoke(['validate', dir, '--json'], { dataDir })
+  expect(json).toMatchObject({ code: 1, error: '' })
+  expect(JSON.parse(json.text).error).toContain(
+    'Check access to the data folder',
+  )
+  expect(JSON.stringify([result, json])).not.toContain(dataDir)
+
+  const missing = await invoke(['validate', join(dir, 'missing')], { dataDir })
+  expect(missing).toMatchObject({ code: 1, text: '' })
+  expect(missing.error).toContain('Cannot read definition')
+  expect(missing.error).not.toContain('stored secret names')
+})
+
 test('validate checks only stored names and strict rejects a warning alone', async () => {
   await mkdir(join(dir, 'environments'))
   await writeFile(join(dir, 'environments/paper.yaml'), 'sandbox: notebook')
