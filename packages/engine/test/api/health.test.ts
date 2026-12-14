@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer, get, type ServerResponse } from 'node:http'
 import { promisify } from 'node:util'
 import { assert, it } from '@effect/vitest'
-import { Effect, Exit, Fiber } from 'effect'
+import { Effect, Exit, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
@@ -12,7 +12,10 @@ import { ToolServer } from '../../src/runner/tools.ts'
 const token = 'local-control'
 const host = '127.0.0.1:4321'
 const authorization = `Bearer ${token}`
-const unused = { query: () => Effect.die('Unexpected query') }
+const unused = {
+  query: () => Effect.die('Unexpected query'),
+  transaction: () => Effect.die('Unexpected transaction'),
+}
 
 it('checks Host and Origin before credentials on every route', async () => {
   const app = apiRoutes(4321, token, unused)
@@ -130,6 +133,54 @@ const responder = Effect.fnUntraced(function* (
     return yield* Effect.die('Expected a TCP listener')
   return apiClient(address.port, token)
 })
+
+it.effect(
+  'passes opaque cursors back unchanged and rejects unrelated evidence',
+  () =>
+    Effect.gen(function* () {
+      const cursor = 'new +&/#?%'
+      const event = {
+        task: 'tsk_01m8xj3jm0ebsacsd61g9d528r',
+        cursor,
+        class: 'process',
+        type: 'comment.added',
+        v: 1,
+        actor: { kind: 'future', id: 'alice' },
+        trust: 'person',
+        payload: { user_key: 'text' },
+        hash_v: 1,
+        hash: '0'.repeat(64),
+        prev_hash: '0'.repeat(64),
+        payload_hash: '0'.repeat(64),
+        at: '2026-01-01T00:00:00.000Z',
+      }
+      const urls: string[] = []
+      const client = yield* responder((res) => {
+        urls.push(res.req.url ?? '')
+        res.setHeader('Content-Type', 'application/json')
+        res.end(
+          JSON.stringify(
+            urls.length === 1
+              ? { events: [event], next_cursor: cursor, has_more: true }
+              : urls.length === 2
+                ? { events: [], next_cursor: cursor, has_more: false }
+                : event,
+          ),
+        )
+      })
+      const [received] = yield* Stream.runCollect(client.history(event.task))
+      assert.equal(received?.actor.kind, 'unknown')
+      assert.deepEqual(received?.payload, { user_key: 'text' })
+      assert.equal(
+        new URL(urls[1] ?? '', 'http://localhost').searchParams.get('after'),
+        cursor,
+      )
+      assert.equal(
+        (yield* Effect.flip(client.event(event.task, 'other')))._tag,
+        'ProtocolError',
+      )
+    }),
+)
 
 it.effect(
   'validates verification replies and reads retention beyond the health limit',

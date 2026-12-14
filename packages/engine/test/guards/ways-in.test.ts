@@ -48,6 +48,10 @@ const noText: Listed = {
     withHalvesReplaced:
       'gives a value back with its texts mended, and asks the database nothing',
   },
+  'src/store/event-types.ts': {
+    eventTypeOf:
+      'looks up an event type in the registry without reaching the database',
+  },
   'src/store/hash.ts': {
     sha256: 'hashes a text without reaching the database',
   },

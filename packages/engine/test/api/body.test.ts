@@ -9,8 +9,26 @@ const headers = {
   authorization: `Bearer ${token}`,
   'content-type': 'application/json',
 }
-const unused = { query: () => Effect.die('Unexpected query') }
+const unused = {
+  query: () => Effect.die('Unexpected query'),
+  transaction: () => Effect.die('Unexpected transaction'),
+}
 const verify = '/tasks/missing/verify'
+
+it('rejects unknown, repeated and invalid history fields before reading', async () => {
+  const app = apiRoutes(4321, token, unused)
+  for (const [path, field] of [
+    ['events?actor=a', 'actor'],
+    ['events?after=a&after=b', 'after'],
+    ['events?class=all', 'class'],
+    ['events/a?after=b', 'after'],
+    ['contents/a?owner=a', 'owner'],
+  ] as const) {
+    const response = await app.request(`/tasks/missing/${path}`, { headers })
+    assert.equal(response.status, 422)
+    assert.equal((await response.json()).error.field, field)
+  }
+})
 
 it('rejects invalid bytes, incomplete heads and unknown fields without echoing values', async () => {
   const app = apiRoutes(4321, token, unused)

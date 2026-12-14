@@ -3,13 +3,14 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { getRequestListener } from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
-import { Hono, type MiddlewareHandler } from 'hono'
+import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { withHalvesReplaced } from '../store/canonical.ts'
-import type { Statements } from '../store/database.ts'
+import { readContent } from '../store/content.ts'
+import type { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { findTask } from '../store/task.ts'
-import { verifyThread } from '../store/thread.ts'
-import { Failure, Health, Verify } from './contract.ts'
+import { readEvent, readPage, verifyThread } from '../store/thread.ts'
+import { Failure, Health, PageQuery, Verify } from './contract.ts'
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
   'ApiListenerError',
@@ -22,7 +23,7 @@ export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
 
 export const listenForApi = Effect.fnUntraced(function* (
   token: string,
-  database: Statements,
+  database: Database['Service'],
 ) {
   const listener = createServer()
   yield* Effect.acquireRelease(
@@ -60,6 +61,21 @@ function failure(code: string, message: string, field?: string) {
 }
 
 type Control = { Variables: { body: unknown } }
+
+function readFailure(
+  c: Context<Control>,
+  error: { _tag: string },
+  field?: string,
+) {
+  switch (error._tag) {
+    case 'CursorError':
+      return c.json(failure('invalid_cursor', 'Invalid cursor.', field), 400)
+    case 'NotFoundError':
+      return c.json(failure('not_found', 'Resource not found.'), 404)
+    default:
+      return c.json(failure('internal', 'Internal API error.'), 500)
+  }
+}
 
 const jsonType =
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i
@@ -132,7 +148,11 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
   }
 }
 
-export function apiRoutes(port: number, token: string, database: Statements) {
+export function apiRoutes(
+  port: number,
+  token: string,
+  database: Database['Service'],
+) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
   const expected = Buffer.from(token)
@@ -164,6 +184,65 @@ export function apiRoutes(port: number, token: string, database: Statements) {
     c.json(failure('internal', 'Internal API error.'), 500),
   )
   app.get('/health', (c) => c.json(Health.make({ ok: true })))
+  const readTask = <A, E>(
+    c: Context<Control, `/tasks/:id/${string}`>,
+    read: (task: string) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      findTask(database, c.req.param('id')).pipe(
+        Effect.flatMap(read),
+        Effect.result,
+      ),
+      { signal: c.req.raw.signal },
+    )
+  const noQuery: MiddlewareHandler<Control> = async (c, next) => {
+    const field = new URL(c.req.url).searchParams.keys().next().value
+    if (field !== undefined)
+      return c.json(failure('invalid_input', 'Unexpected field.', field), 422)
+    await next()
+  }
+  app.get('/tasks/:id/events/:cursor', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      readEvent(database, task, c.req.param('cursor')),
+    )
+    if (Result.isFailure(result))
+      return readFailure(c, result.failure, 'cursor')
+    return result.success
+      ? c.json(result.success)
+      : c.json(failure('not_found', 'Event not retained.'), 404)
+  })
+  app.get('/tasks/:id/contents/:digest', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      readContent(database, task, c.req.param('digest')),
+    )
+    return Result.isFailure(result)
+      ? readFailure(c, result.failure)
+      : c.text(result.success)
+  })
+  app.get('/tasks/:id/events', async (c) => {
+    const query = new URL(c.req.url).searchParams
+    const decoded = Schema.decodeResult(PageQuery)(Object.fromEntries(query), {
+      onExcessProperty: 'error',
+    })
+    if (Result.isFailure(decoded))
+      return c.json(
+        failure(
+          'invalid_input',
+          'Invalid event query.',
+          invalidField(decoded.failure.issue),
+        ),
+        422,
+      )
+    for (const field of query.keys()) {
+      if (query.getAll(field).length > 1)
+        return c.json(failure('invalid_input', 'Repeated field.', field), 422)
+    }
+    const result = await readTask(c, (task) =>
+      readPage(database, task, decoded.success),
+    )
+    if (Result.isSuccess(result)) return c.json(result.success)
+    return readFailure(c, result.failure, 'after')
+  })
   const limits = defaults.controlBytes
   app.post('/definitions', controlBody(limits.definition))
   app.post('/tasks', controlBody(limits.task))
@@ -182,12 +261,8 @@ export function apiRoutes(port: number, token: string, database: Statements) {
         422,
       )
     const { head } = decoded.success
-    const result = await Effect.runPromise(
-      findTask(database, c.req.param('id')).pipe(
-        Effect.flatMap((task) => verifyThread(database, task, head)),
-        Effect.result,
-      ),
-      { signal: c.req.raw.signal },
+    const result = await readTask(c, (task) =>
+      verifyThread(database, task, head),
     )
     if (Result.isSuccess(result)) {
       const verdict = result.success
@@ -195,17 +270,7 @@ export function apiRoutes(port: number, token: string, database: Statements) {
         ? c.json({ fits: false, cursor: verdict.cursor, field: 'head' })
         : c.json(verdict)
     }
-    switch (result.failure._tag) {
-      case 'CursorError':
-        return c.json(
-          failure('invalid_cursor', 'Invalid retained cursor.', 'head'),
-          400,
-        )
-      case 'NotFoundError':
-        return c.json(failure('not_found', 'Task not found.'), 404)
-      default:
-        return c.json(failure('internal', 'Internal API error.'), 500)
-    }
+    return readFailure(c, result.failure, 'head')
   })
   return app
 }

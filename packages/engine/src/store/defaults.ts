@@ -47,10 +47,11 @@ export const defaults = {
   local: { warmMs: 7_200_000, killDelayMs: 5_000, drainBytes: 1024 * 1024 },
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
-  // The events in one page of a thread, the bytes of the canonical form of
-  // the payload of one event, and the characters of the longest cursor.
+  // Page and reply limits, canonical payload bytes and the longest cursor.
   thread: {
     page: 500,
+    pageBytes: 4 * 1024 * 1024,
+    replyBytes: 8 * 1024 * 1024,
     payload: eventLimits.payloadBytes,
     cursorChars: eventLimits.cursorChars,
   },

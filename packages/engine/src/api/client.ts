@@ -1,7 +1,17 @@
 import { type IncomingMessage, request } from 'node:http'
-import { Effect, Schema } from 'effect'
+import { Effect, Option, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
-import { Failure, Health, Verdict, type Verify } from './contract.ts'
+import { Actor } from '../store/event.ts'
+import { eventTypeOf } from '../store/event-types.ts'
+import {
+  Evidence,
+  Failure,
+  Health,
+  Page,
+  type PageQuery,
+  Verdict,
+  type Verify,
+} from './contract.ts'
 
 export class ApiError extends Schema.TaggedError<ApiError>()('ApiError', {
   status: Schema.Int,
@@ -29,13 +39,12 @@ export function apiClient(port: number, token: string) {
   const read = Effect.fnUntraced(function* <A, I>(
     path: string,
     schema: Schema.Codec<A, I>,
+    limit: number,
     input?: typeof Verify.Type,
+    mediaType = 'application/json',
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
-    const limit = input
-      ? defaults.verificationReplyBytes
-      : defaults.health.replyBytes
     // Why one promise: interruption must abort the body read too.
     let received = false
     const receive = Effect.tryPromise({
@@ -69,7 +78,7 @@ export function apiClient(port: number, token: string) {
           ?.trim()
           .toLowerCase()
         if (
-          media !== 'application/json' ||
+          media !== (status === 200 ? mediaType : 'application/json') ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
           (status !== 200 && (status < 400 || status > 599))
@@ -84,17 +93,21 @@ export function apiClient(port: number, token: string) {
           if (bytes > limit) throw invalidReply()
           chunks.push(chunk)
         }
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(
-          Buffer.concat(chunks, bytes),
-        )
-        return { status, body: JSON.parse(text) as unknown }
+        const text = new TextDecoder('utf-8', {
+          fatal: true,
+          ignoreBOM: media === 'text/plain',
+        }).decode(Buffer.concat(chunks, bytes))
+        return {
+          status,
+          body: media === 'text/plain' ? text : (JSON.parse(text) as unknown),
+        }
       },
       catch: () =>
         received
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
-    const { status, body } = yield* input
+    const { status, body } = yield* path !== '/health'
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
@@ -119,11 +132,76 @@ export function apiClient(port: number, token: string) {
       Effect.mapError(invalidReply),
     )
   })
+  const segment = (value: string) => encodeURIComponent(value.toWellFormed())
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
-      `/tasks/${encodeURIComponent(task.toWellFormed())}/verify`,
+      `/tasks/${segment(task)}/verify`,
       Verdict,
+      defaults.verificationReplyBytes,
       head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
     )
-  return { health: read('/health', Health), verify }
+  const events = Effect.fnUntraced(function* (
+    task: string,
+    options: typeof PageQuery.Type = {},
+  ) {
+    const query = new URLSearchParams()
+    if (options.after !== undefined) query.set('after', options.after)
+    if (options.class !== undefined) query.set('class', options.class)
+    const page = yield* read(
+      `/tasks/${segment(task)}/events?${query}`,
+      Page,
+      defaults.thread.replyBytes,
+    )
+    const next = page.events.at(-1)?.cursor
+    if (
+      page.nextCursor !== (next ?? options.after ?? null) ||
+      (page.hasMore && (!next || next === options.after)) ||
+      page.events.length > defaults.thread.page
+    )
+      return yield* invalidReply()
+    return page
+  })
+  const history = (task: string, options: typeof PageQuery.Type = {}) =>
+    Stream.paginate(
+      options.after,
+      Effect.fnUntraced(function* (after: string | undefined) {
+        const page = yield* events(task, { ...options, after })
+        const known = page.events
+          .filter((event) => eventTypeOf(event.type)?.v === event.v)
+          .map((event) =>
+            Schema.is(Actor.fields.kind)(event.actor.kind)
+              ? event
+              : { ...event, actor: { ...event.actor, kind: 'unknown' } },
+          )
+        return [
+          known,
+          page.hasMore ? Option.fromNullishOr(page.nextCursor) : Option.none(),
+        ] as const
+      }),
+    )
+  const event = Effect.fnUntraced(function* (task: string, cursor: string) {
+    const evidence = yield* read(
+      `/tasks/${segment(task)}/events/${segment(cursor)}`,
+      Evidence,
+      defaults.thread.replyBytes,
+    )
+    if (evidence.cursor !== cursor) return yield* invalidReply()
+    return evidence
+  })
+  const content = (task: string, digest: string) =>
+    read(
+      `/tasks/${segment(task)}/contents/${segment(digest)}`,
+      Schema.String,
+      defaults.content.bytes,
+      undefined,
+      'text/plain',
+    )
+  return {
+    health: read('/health', Health, defaults.health.replyBytes),
+    verify,
+    events,
+    history,
+    event,
+    content,
+  }
 }
