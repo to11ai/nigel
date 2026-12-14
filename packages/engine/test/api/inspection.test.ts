@@ -28,12 +28,15 @@ import { alice, withStore } from '../helpers/store.ts'
 
 const client = (full?: () => boolean) =>
   Effect.gen(function* () {
-    const port = yield* listenForApi('local', full)
+    const port = yield* listenForApi('local', yield* Database, full)
     return apiClient(port, 'local')
   })
 
 it('requires authentication before rejecting unknown fields on both reads', async () => {
-  const app = apiRoutes(4321, 'local')
+  const app = apiRoutes(4321, 'local', {
+    query: () => Effect.die('Unexpected query'),
+    transaction: () => Effect.die('Unexpected transaction'),
+  })
   for (const path of ['/tasks/example', '/tasks/example/results/plan']) {
     const host = '127.0.0.1:4321'
     const url = `${path}?actor=alice`
@@ -59,6 +62,7 @@ it.effect(
         const api = yield* client()
         const blocked = yield* api.task('issue-to-pr#2')
         assert.equal(blocked.id, id)
+        assert.deepInclude(yield* api.verify(id, blocked.head), { fits: true })
         assert.equal(blocked.state, 'blocked')
         assert.deepEqual(blocked.needs, [{ id: task, state: 'open' }])
         assert.isNull(blocked.queuedRun)
