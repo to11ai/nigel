@@ -13,8 +13,10 @@ import {
   type Terminal,
 } from './render.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
+import { waitForTask } from './wait.ts'
 
 export interface CliIo extends Terminal {
+  env?: NodeJS.ProcessEnv
   dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
@@ -36,7 +38,7 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp } = parse(argv)
+  const { name, flags, dir, error, help, showHelp, id, timeout } = parse(argv)
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -59,12 +61,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       io.stderr(
         `${err.error} ${error}\n  Usage: ${err.command(help.usage)}\n  Example: ${err.command(help.examples[0] ?? help.usage)}\n  [usage]`,
       )
-    return 2
+    return name === 'wait' ? 1 : 2
   }
   if (flags.has('--version')) {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (!showHelp && id !== undefined)
+    return waitForTask(id, timeout, io, json, out, err)
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0

@@ -17,6 +17,7 @@ for (const signal of signals) {
 const { runCli } = await import('../src/cli/run.ts')
 const { CI, NO_COLOR, TERM, LC_ALL, LC_CTYPE, LANG } = process.env
 process.exitCode = await runCli(process.argv.slice(2), {
+  env: process.env,
   dataDir: () => process.env.NIGEL_DATA || join(homedir(), '.nigel'),
   stdout: console.log,
   stderr: console.error,

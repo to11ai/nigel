@@ -35,7 +35,7 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     return result
   }
 
-  return { error, success, command, heading, quote }
+  return { error, success, attention: paint(33, '!'), command, heading, quote }
 }
 
 export function renderHelp(
@@ -50,7 +50,7 @@ export function renderHelp(
     ...help.commands.map((c) => `  ${style.command(c.name)}  ${c.description}`),
     ...help.arguments.map(
       (a) =>
-        `  ${a.name}  ${a.type} (default: ${a.default} in the current directory)`,
+        `  ${a.name}  ${a.type} ${a.required ? '(required)' : `(default: ${a.default} in the current directory)`}`,
     ),
     '',
     style.heading('Options (each at most once, before --; all off by default)'),
