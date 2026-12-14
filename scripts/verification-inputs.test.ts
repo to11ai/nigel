@@ -80,6 +80,34 @@ test('the base inventory sees its own rewrite, removed guidance and both names o
   })
 })
 
+test('a link at an inventory root counts without following its target', (t) => {
+  const { git, write, commit, run } = repository(t)
+  write('target', 'private target')
+  const base = commit()
+  const oid = git('rev-parse', `${base}:target`)
+  git('update-index', '--add', '--cacheinfo', `120000,${oid},docs/agents`)
+  git('commit', '-qm', 'link guidance')
+  const result = run(base, git('rev-parse', 'HEAD'))
+  assert.deepEqual(JSON.parse(result.stdout).changes, [
+    { path: 'docs/agents', old: null, new: { mode: '120000', oid } },
+  ])
+})
+
+test('nested Biome rules count outside inventory roots', (t) => {
+  const { write, commit, run } = repository(t)
+  const base = commit()
+  const paths = ['src/.biome.json', 'src/.biome.jsonc', 'src/biome.jsonc']
+  for (const path of paths) write(path, '{}')
+  write('src/biome.jsonc.example', 'unrelated')
+  const result = run(base, commit())
+  assert.deepEqual(
+    JSON.parse(result.stdout).changes.map(
+      (change: { path: string }) => change.path,
+    ),
+    paths,
+  )
+})
+
 test('making a check executable changes its mode but preserves its blob id', (t) => {
   const { git, write, commit, run } = repository(t)
   const path = 'scripts/check.sh'

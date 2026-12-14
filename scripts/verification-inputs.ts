@@ -33,7 +33,11 @@ const names = new Set([
   '.gitmodules',
   '.gitignore',
   'biome.json',
+  'biome.jsonc',
+  '.biome.json',
+  '.biome.jsonc',
   'turbo.json',
+  'turbo.jsonc',
   'tsconfig.json',
   'vitest.config.ts',
 ])
@@ -62,8 +66,11 @@ function inventory(id: string) {
   for (const entry of entries) {
     const tab = entry.indexOf('\t')
     const path = entry.slice(tab + 1)
+    // Why: ls-tree stops at a link in place of a directory, including a parent of a root.
     if (
-      !roots.some((root) => path.startsWith(root)) &&
+      !roots.some(
+        (root) => path.startsWith(root) || root.startsWith(`${path}/`),
+      ) &&
       !names.has(basename(path)) &&
       path !== 'docs/design/review-verdict.md'
     )
