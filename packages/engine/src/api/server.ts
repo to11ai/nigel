@@ -29,7 +29,7 @@ import {
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
-import type { WriteOptions } from './writes.ts'
+import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
   readonly full?: (() => boolean) | undefined
@@ -386,6 +386,7 @@ export function apiRoutes(
           422,
         )
       const { files, project, keepPossibleSecrets } = input.success
+      const commit = trackCommit(database)
       const result = await Effect.runPromise(
         writes.content.check({ files }, keepPossibleSecrets).pipe(
           Effect.flatMap(() =>
@@ -395,7 +396,7 @@ export function apiRoutes(
               { project },
             ),
           ),
-          Effect.provideService(Database, database),
+          Effect.provideService(Database, commit.database),
           Effect.provideService(TransactionClock, writes.clock),
           Effect.result,
         ),
@@ -415,13 +416,7 @@ export function apiRoutes(
               404,
             )
           case 'NoAnswerError':
-            return c.json(
-              failure(
-                'outcome_unknown',
-                'The definition may have been applied.',
-              ),
-              503,
-            )
+            return commit.noAnswer()
           default:
             return c.json(failure('internal', 'Internal API error.'), 500)
         }

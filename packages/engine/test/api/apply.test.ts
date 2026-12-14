@@ -4,9 +4,10 @@ import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
 import { Admission } from '../../src/runs/admission.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { activeDefinition } from '../../src/store/snapshots.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
-import { fixtureFiles, named } from '../helpers/snapshots.ts'
+import { applyFixture, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const token = 'local-control'
@@ -132,6 +133,59 @@ it.effect(
           apiClient(yield* listenForApi(token, app), token).apply({ files }),
         )
         assert.deepInclude(unavailable, { status: 503 })
+      }),
+    ),
+)
+
+it.effect.each(['checkout', 'begin', 'lookup', 'body', 'commit'] as const)(
+  'reports whether the definition could have changed after losing the database at %s',
+  (stage) =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFixture()
+        const lost = Effect.fail(
+          new NoAnswerError({ message: 'private', cause: null }),
+        )
+        let attempts = 0
+        const database = Database.of({
+          query: app.query,
+          transaction: (body) => {
+            attempts++
+            if (stage === 'checkout') return lost
+            if (stage === 'begin') return app.transaction(() => lost)
+            if (stage === 'commit')
+              return Effect.andThen(app.transaction(body), lost)
+            return app.transaction((tx) =>
+              body({
+                query: (sql, args) => {
+                  if (stage === 'lookup') return lost
+                  const result = tx.query(sql, args)
+                  return sql.startsWith('insert into definitions')
+                    ? Effect.andThen(result, lost)
+                    : result
+                },
+              }),
+            )
+          },
+        })
+        const port = yield* listenForApi(token, database, {
+          writes: yield* writes,
+        })
+        const error = yield* Effect.flip(
+          apiClient(port, token).apply({ project, files: yield* fixtureFiles }),
+        )
+        assert.equal(attempts, 1)
+        const active = yield* activeDefinition(app, project)
+        assert.equal(active?.version, stage === 'commit' ? 2 : 1)
+        if (stage === 'commit') assert.equal(error._tag, 'OutcomeUnknownError')
+        else {
+          assert.equal(error._tag, 'ApiError')
+          if (error._tag === 'ApiError') {
+            assert.equal(error.status, 503)
+            assert.equal(error.error.code, 'unavailable')
+          }
+        }
+        assert.notInclude(JSON.stringify(error), 'private')
       }),
     ),
 )
