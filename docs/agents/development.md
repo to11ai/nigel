@@ -38,7 +38,7 @@ For every split, independently refresh the paginated `dependencies/blocked_by` r
 
 Every PR requires a passing semantic review by someone independent of the implementer before it can land. A person must review unless the PR is routine, stays within an approved ticket and runs in a maintainer-led development queue. In that case an independent agent can perform the review without a person repeating it.
 
-Compare the actual diff and evidence with each approved requirement. Record the reviewer, base, head, conclusion and supporting evidence. A score or structural check alone cannot establish conformance. Repeat the review if the base, head, diff, requirements or evidence change. A missing, failed, inconclusive or stale review blocks landing until a fresh review confirms conformance.
+Compare the actual diff and evidence with each approved requirement. Record the reviewer, full base and head commit ids, an immutable snapshot of the approved requirements checked, the conclusion and supporting evidence. A score or structural check alone cannot establish conformance. Before landing, compare the record with the current PR and approved requirements. Repeat the review if either commit, the diff, the requirements or the evidence changed. A missing, failed, inconclusive or stale review blocks landing until a fresh review confirms conformance.
 
 If required evidence is missing, mark the review inconclusive and block landing. Investigate the gap and repeat the review once the evidence is available.
 
