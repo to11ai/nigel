@@ -40,6 +40,7 @@ export const defaults = {
     needs: 100,
   },
   health: { replyBytes: 64 * 1024, timeoutMs: 5_000 },
+  inspection: { replyBytes: 64 * 1024 * 1024 },
   verificationReplyBytes: 4 * 1024 * 1024,
   mcp: { bodyBytes: 8 * 1024 * 1024, outstanding: 4 },
   plugins: { cleanupMs: 15_000 },

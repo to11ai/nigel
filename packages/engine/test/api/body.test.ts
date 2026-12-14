@@ -9,7 +9,10 @@ const headers = {
   authorization: `Bearer ${token}`,
   'content-type': 'application/json',
 }
-const unused = { query: () => Effect.die('Unexpected query') }
+const unused = {
+  query: () => Effect.die('Unexpected query'),
+  transaction: () => Effect.die('Unexpected transaction'),
+}
 const verify = '/tasks/missing/verify'
 
 it('rejects invalid bytes, incomplete heads and unknown fields without echoing values', async () => {

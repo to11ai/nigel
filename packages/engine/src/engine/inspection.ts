@@ -1,0 +1,259 @@
+import { Effect, Schema } from 'effect'
+import { Database, type Statements } from '../store/database.ts'
+import type { PayloadOf, Usage } from '../store/event-types.ts'
+import { Name, Text } from '../store/input.ts'
+import { loadDefinition } from '../store/snapshots.ts'
+import { findTask, type TaskState } from '../store/task.ts'
+import { eventColumns, eventOf, threadHead } from '../store/thread.ts'
+import type { KeptCopy } from '../store/with-task.ts'
+import { TaskRefusedError } from './errors.ts'
+import { foldEvents } from './fold.ts'
+import { graphOf } from './graph.ts'
+import { ownerInput } from './input.ts'
+import { filesOf, structured } from './prompt.ts'
+import { steeringOf } from './steering.ts'
+
+const snapshot = <A, E>(
+  task: string,
+  read: (tx: Statements, id: string) => Effect.Effect<A, E>,
+) =>
+  Effect.flatMap(Database, (db) =>
+    db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.query(
+          'set transaction isolation level repeatable read, read only',
+        )
+        return yield* read(tx, yield* findTask(tx, task))
+      }),
+    ),
+  )
+
+type Source = { stage: string; visit: number; cursor: string } & (
+  | { type: 'run.ended'; run: string; byHand: boolean }
+  | { type: 'gate.answered'; gate: string }
+)
+
+// The task owns the current values. Only successful runs and answered gates
+// replace one, in event order, even when the next visit has already begun.
+const sources = Effect.fnUntraced(function* (
+  tx: Statements,
+  id: string,
+  stages: string[],
+) {
+  const latest = new Map<string, Source>()
+  const runs = yield* tx.query(
+    `select distinct on (r.stage) r.stage, r.entry, r.id, r.reason, e.cursor
+       from runs r join events e on e.task = r.task and e.run = r.id
+      where r.task = $1 and r.state = 'succeeded' and e.type = 'run.ended'
+        and r.stage = any($2::text[])
+      order by r.stage, e.position desc`,
+    [id, stages],
+  )
+  for (const r of runs) {
+    const stage = String(r.stage)
+    latest.set(stage, {
+      stage,
+      visit: Number(r.entry),
+      cursor: String(r.cursor),
+      type: 'run.ended',
+      run: String(r.id),
+      byHand: r.reason === 'by_hand',
+    })
+  }
+  if (latest.size < stages.length) {
+    const answers = yield* structured(tx, id, "e.type = 'gate.answered'", [])
+    for (const { event } of answers) {
+      if (event.type !== 'gate.answered') continue
+      const { gate, entry } = event.payload as PayloadOf<'gate.answered'>
+      latest.set(gate, {
+        stage: gate,
+        gate,
+        visit: entry,
+        cursor: event.cursor,
+        type: 'gate.answered',
+      })
+    }
+  }
+  return stages.map((stage) => {
+    const source = latest.get(stage)
+    if (!source) throw new Error('Missing result source')
+    return source
+  })
+})
+
+const removedStages = (emptied: unknown) =>
+  (emptied as KeptCopy[]).flatMap((copy) =>
+    copy.what === 'result' ? [copy.stage] : [],
+  )
+
+export const currentResult = ownerInput(
+  Schema.Struct({ task: Name.task, stage: Text }),
+  ({ task, stage }) =>
+    snapshot(task, (tx, id) =>
+      Effect.gen(function* () {
+        const [row] = yield* tx.query(
+          `select project, definition_version, emptied,
+                  results ? $2 as present, results -> $2 as value
+             from tasks where id = $1`,
+          [id, stage],
+        )
+        if (!row) return yield* Effect.die('Missing task')
+        if (!row.present) {
+          const definition = yield* loadDefinition(
+            tx,
+            String(row.project),
+            Number(row.definition_version),
+          )
+          if (!graphOf(definition).stage(stage))
+            return yield* new TaskRefusedError({
+              input: 'stage',
+              message: 'Unknown stage.',
+            })
+          return {
+            refused: removedStages(row.emptied).includes(stage)
+              ? 'result_removed'
+              : 'result_not_found',
+          } as const
+        }
+        const [source] = yield* sources(tx, id, [stage])
+        if (!source) return yield* Effect.die('Missing result source')
+        return { ...source, value: row.value as Schema.Json }
+      }),
+    ),
+)
+
+// The fold needs the kind, holder and ends of each attempt, including the
+// structure of a removed end. No stream output, prompts or tool calls.
+const usageOf = Effect.fnUntraced(function* (tx: Statements, id: string) {
+  const rows = yield* tx.query(
+    `select ${eventColumns} from events
+      where task = $1 and type in (
+        'run.queued', 'run.started', 'run.paused', 'run.released', 'run.retried',
+        'run.lease_expired', 'run.ended', 'payload.removed')
+      order by position`,
+    [id],
+  )
+  const { attempts, tokens, usd } = foldEvents(rows.map(eventOf)).usage
+  const counts = { complete: 0, partial: 0, unknown: 0 }
+  for (const { coverage } of attempts) counts[coverage]++
+  return { ...counts, tokens, costUsd: usd }
+})
+
+export const inspectTask = ownerInput(
+  Schema.Struct({ task: Name.task }),
+  ({ task }) =>
+    snapshot(
+      task,
+      Effect.fnUntraced(function* (tx: Statements, id: string) {
+        const [row] = yield* tx.query(
+          `select project, number, definition_version, title, labels, state,
+                  reason, stage, visits, needs, emptied, active_ms, time_limit_ms,
+                  array(select jsonb_object_keys(results) order by 1) as stages,
+                  (select cursor from events where task = $1
+                    order by position desc limit 1) as stream_cursor
+             from tasks where id = $1`,
+          [id],
+        )
+        const head = yield* threadHead(tx, id)
+        if (!row || !head)
+          return yield* Effect.die('Missing task or process head')
+        const project = String(row.project)
+        const definitionVersion = Number(row.definition_version)
+        const { definition } = yield* loadDefinition(
+          tx,
+          project,
+          definitionVersion,
+        )
+        const needs = yield* tx.query(
+          'select id, state from tasks where id = any($1::text[]) order by id',
+          [row.needs],
+        )
+        const questions = yield* tx.query(
+          `select number, run, text, asked from questions
+            where task = $1 and state = 'open' order by number`,
+          [id],
+        )
+        const gates = yield* tx.query(
+          `select gate, entry, kind, digest from gates
+            where task = $1 and state = 'open' order by gate`,
+          [id],
+        )
+        const [current] = yield* tx.query(
+          `select id, stage, entry, kind, state, attempt, reported_ms, usage
+             from runs where task = $1
+              and state in ('queued', 'running', 'waiting', 'paused')`,
+          [id],
+        )
+        const files = yield* filesOf(tx, id)
+        const steering = { outstanding: 0, unconfirmedAtAttemptEnd: 0 }
+        for (const { state } of yield* steeringOf(tx, id)) {
+          if (state === 'queued' || state === 'pending') steering.outstanding++
+          if (state === 'unconfirmed_at_attempt_end')
+            steering.unconfirmedAtAttemptEnd++
+        }
+        return {
+          steering,
+          used: {
+            activeMs: Number(row.active_ms),
+            ...(yield* usageOf(tx, id)),
+          },
+          provisional:
+            current?.state === 'running' || current?.state === 'waiting'
+              ? {
+                  run: String(current.id),
+                  attempt: Number(current.attempt),
+                  activeMs: Number(current.reported_ms),
+                  usage: current.usage as Usage,
+                }
+              : null,
+          results: yield* sources(tx, id, row.stages as string[]),
+          removedResults: removedStages(row.emptied),
+          id,
+          project,
+          number: Number(row.number),
+          definitionVersion,
+          title: String(row.title),
+          labels: row.labels as string[],
+          state: row.state as TaskState,
+          reason: row.reason as string | null,
+          stage: row.stage as string | null,
+          visits: row.visits as Record<string, number>,
+          needs: needs.map((n) => ({
+            id: String(n.id),
+            state: n.state as TaskState,
+          })),
+          questions: questions.map((q) => ({
+            number: Number(q.number),
+            run: String(q.run),
+            text: String(q.text),
+            asked: q.asked as string[] | null,
+          })),
+          gates: gates.map((g) => ({
+            gate: String(g.gate),
+            entry: Number(g.entry),
+            kind: String(g.kind),
+            digest: String(g.digest),
+          })),
+          run: current
+            ? {
+                id: String(current.id),
+                stage: String(current.stage),
+                entry: Number(current.entry),
+                kind: String(current.kind),
+                state: String(current.state),
+                attempt: current.attempt as number | null,
+              }
+            : null,
+          files: files.flatMap(({ file, stage, event, trust }) =>
+            file ? [{ ...file, stage, cursor: event.cursor, trust }] : [],
+          ),
+          timeLimitMs:
+            row.time_limit_ms === null
+              ? (definition.project.budget.duration ?? null)
+              : Number(row.time_limit_ms),
+          head,
+          streamCursor: String(row.stream_cursor),
+        }
+      }),
+    ),
+)

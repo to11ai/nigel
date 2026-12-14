@@ -1,7 +1,14 @@
 import { type IncomingMessage, request } from 'node:http'
 import { Effect, Schema } from 'effect'
 import { defaults } from '../store/defaults.ts'
-import { Failure, Health, Verdict, type Verify } from './contract.ts'
+import {
+  CurrentResult,
+  Failure,
+  Health,
+  TaskDetail,
+  Verdict,
+  type Verify,
+} from './contract.ts'
 
 export class ApiError extends Schema.TaggedError<ApiError>()('ApiError', {
   status: Schema.Int,
@@ -29,13 +36,11 @@ export function apiClient(port: number, token: string) {
   const read = Effect.fnUntraced(function* <A, I>(
     path: string,
     schema: Schema.Codec<A, I>,
+    limit: number,
     input?: typeof Verify.Type,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
-    const limit = input
-      ? defaults.verificationReplyBytes
-      : defaults.health.replyBytes
     // Why one promise: interruption must abort the body read too.
     let received = false
     const receive = Effect.tryPromise({
@@ -119,11 +124,25 @@ export function apiClient(port: number, token: string) {
       Effect.mapError(invalidReply),
     )
   })
+  const segment = (text: string) => encodeURIComponent(text.toWellFormed())
+  const taskPath = (id: string) => `/tasks/${segment(id)}`
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
-      `/tasks/${encodeURIComponent(task.toWellFormed())}/verify`,
+      `${taskPath(task)}/verify`,
       Verdict,
+      defaults.verificationReplyBytes,
       head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
     )
-  return { health: read('/health', Health), verify }
+  return {
+    health: read('/health', Health, defaults.health.replyBytes),
+    task: (id: string) =>
+      read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
+    result: (id: string, stage: string) =>
+      read(
+        `${taskPath(id)}/results/${segment(stage)}`,
+        CurrentResult,
+        defaults.inspection.replyBytes,
+      ),
+    verify,
+  }
 }

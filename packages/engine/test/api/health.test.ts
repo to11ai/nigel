@@ -12,7 +12,10 @@ import { ToolServer } from '../../src/runner/tools.ts'
 const token = 'local-control'
 const host = '127.0.0.1:4321'
 const authorization = `Bearer ${token}`
-const unused = { query: () => Effect.die('Unexpected query') }
+const unused = {
+  query: () => Effect.die('Unexpected query'),
+  transaction: () => Effect.die('Unexpected transaction'),
+}
 
 it('checks Host and Origin before credentials on every route', async () => {
   const app = apiRoutes(4321, token, unused)
@@ -235,6 +238,42 @@ it.effect(
       for (mode of ['streamed', 'declared']) {
         assert.equal((yield* Effect.flip(health))._tag, 'ProtocolError')
       }
+    }),
+)
+
+it.effect(
+  'accepts large results but closes oversized inspection replies before EOF',
+  () =>
+    Effect.gen(function* () {
+      const value = { user_key: 'x'.repeat(70 * 1024) }
+      let oversized = false
+      const api = yield* responder((res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (oversized) {
+          res.setHeader('Content-Length', 64 * 1024 * 1024 + 1)
+          res.flushHeaders()
+          return
+        }
+        res.end(
+          JSON.stringify({
+            value,
+            stage: 'plan',
+            type: 'run.ended',
+            visit: 1,
+            cursor: 'one',
+            run: 'run',
+            by_hand: false,
+            extra: true,
+          }),
+        )
+      })
+      const result = api.result('task', 'plan')
+      const reply = yield* result
+      assert.deepEqual(reply.value, value)
+      assert.notProperty(reply, 'extra')
+      oversized = true
+      assert.equal((yield* Effect.flip(result))._tag, 'ProtocolError')
+      assert.equal((yield* Effect.flip(api.task('task')))._tag, 'ProtocolError')
     }),
 )
 

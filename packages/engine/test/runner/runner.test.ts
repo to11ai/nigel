@@ -1784,6 +1784,7 @@ it.effect(
               () => !!fakes.sessions[0]?.messages.length,
               'hold',
             )
+            assert.isFalse(fakes.full())
             yield* TestClock.adjust(1000)
             yield* fakes.beats.at(-1)?.settled ?? Effect.void
             yield* untilTask(
@@ -1791,6 +1792,7 @@ it.effect(
               () => !!fakes.sessions[1]?.messages.length,
               'hold',
             )
+            assert.isTrue(fakes.full())
             yield* TestClock.adjust(1000)
             const first = fakes.beats.at(-1)
             assert.isDefined(first)

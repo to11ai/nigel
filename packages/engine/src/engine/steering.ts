@@ -1,6 +1,6 @@
 import { Effect, Schema } from 'effect'
 import { cursorOf } from '../store/cursor.ts'
-import { Database } from '../store/database.ts'
+import { Database, type Statements } from '../store/database.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { Name } from '../store/input.ts'
 import { taskExists } from '../store/thread.ts'
@@ -23,47 +23,52 @@ export const readSteering = ownerInput(
             'set transaction isolation level repeatable read, read only',
           )
           yield* taskExists(tx, task)
-          const rows = yield* tx.query(
-            `select run, number, kind, events, text = '' as removed, handed_at, delivered_at from steering
-            where task = $1 order by run, number`,
-            [task],
-          )
-          const receipts = new Map<string, Receipt['way']>()
-          for (const { event } of yield* structured(
-            tx,
-            task,
-            "e.type = 'steering.delivered'",
-            [],
-          )) {
-            if (event.type !== 'steering.delivered') continue
-            const { messages } =
-              event.payload as PayloadOf<'steering.delivered'>
-            for (const { id, way } of messages)
-              receipts.set(`${event.run}:${id}`, way)
-          }
-          return rows.map((row) => {
-            const run = String(row.run)
-            const id = Number(row.number)
-            const kind = row.kind as Receipt['kind']
-            const events = (row.events as string[]).map((position) =>
-              cursorOf(task, Number(position)),
-            )
-            const message = { run, id, kind, events }
-            if (row.removed) return { ...message, state: 'removed' } as const
-            const way = receipts.get(`${run}:${id}`)
-            if (way !== undefined)
-              return { ...message, state: 'delivered', way } as const
-            if (row.delivered_at !== null)
-              return {
-                ...message,
-                state: 'unconfirmed_at_attempt_end',
-              } as const
-            return {
-              ...message,
-              state: row.handed_at === null ? 'queued' : 'pending',
-            } as const
-          })
+          return yield* steeringOf(tx, task)
         }),
       )
     }),
 )
+
+export const steeringOf = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+) {
+  const rows = yield* tx.query(
+    `select run, number, kind, events, text = '' as removed, handed_at, delivered_at from steering
+            where task = $1 order by run, number`,
+    [task],
+  )
+  const receipts = new Map<string, Receipt['way']>()
+  for (const { event } of yield* structured(
+    tx,
+    task,
+    "e.type = 'steering.delivered'",
+    [],
+  )) {
+    if (event.type !== 'steering.delivered') continue
+    const { messages } = event.payload as PayloadOf<'steering.delivered'>
+    for (const { id, way } of messages) receipts.set(`${event.run}:${id}`, way)
+  }
+  return rows.map((row) => {
+    const run = String(row.run)
+    const id = Number(row.number)
+    const kind = row.kind as Receipt['kind']
+    const events = (row.events as string[]).map((position) =>
+      cursorOf(task, Number(position)),
+    )
+    const message = { run, id, kind, events }
+    if (row.removed) return { ...message, state: 'removed' } as const
+    const way = receipts.get(`${run}:${id}`)
+    if (way !== undefined)
+      return { ...message, state: 'delivered', way } as const
+    if (row.delivered_at !== null)
+      return {
+        ...message,
+        state: 'unconfirmed_at_attempt_end',
+      } as const
+    return {
+      ...message,
+      state: row.handed_at === null ? 'queued' : 'pending',
+    } as const
+  })
+})
