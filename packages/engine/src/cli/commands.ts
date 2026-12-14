@@ -312,10 +312,11 @@ export function parse(argv: string[], tty = false) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
-      if (
-        current === download &&
-        ['--cursor', '--output', '-o'].includes(arg)
-      ) {
+      if (['--cursor', '--output', '-o'].includes(arg)) {
+        if (current !== download) {
+          error ??= `Use ${arg} after task download.`
+          continue
+        }
         const value = argv[i + 1]
         if (!value || (value.startsWith('-') && value !== '-'))
           error ??= `Expected a value after ${arg}.`

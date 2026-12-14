@@ -311,6 +311,36 @@ test.each(['before', 'after', 'delayed'])(
   },
 )
 
+test.each(['unlink', 'rmdir'] as const)(
+  'a failed backup %s reports publication and any surviving original',
+  async (operation) => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+    const dest = join(dir.path, 'old')
+    await writeFile(dest, 'original')
+    const cleanup = vi.spyOn(fs, operation).mockRejectedValueOnce(Error('busy'))
+    syncBuiltinESMExports()
+    try {
+      const result = await download([
+        file.path,
+        '-o',
+        dest,
+        '--force',
+        '--json',
+      ])
+      expect(result.code).toBe(1)
+      expect(await readFile(dest)).toEqual(data)
+      const { error } = JSON.parse(result.text)
+      expect(error.message).toContain('Verified download saved')
+      if (operation === 'unlink')
+        expect(await readFile(error.backup, 'utf8')).toBe('original')
+      else expect(error.backup).toBeUndefined()
+    } finally {
+      cleanup.mockRestore()
+      syncBuiltinESMExports()
+    }
+  },
+)
+
 test('corruption and interruption discard staging and leave the original intact', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
   const dest = join(dir.path, 'old')
@@ -360,6 +390,17 @@ test('the server validates opaque cursors and JSON keeps the field without echoi
   })
   expect(result.text).not.toContain('example')
 })
+
+test.each(['--output', '-o', '--cursor'])(
+  'rejects %s before the download command instead of dropping its value',
+  async (option) => {
+    const code = await runCli(['task', option, 'download', id, file.path], {
+      stdout: vi.fn(),
+      stderr: vi.fn(),
+    })
+    expect(code).toBe(2)
+  },
+)
 
 test('offline help describes the two selectors and the output alias', async () => {
   const result = await download(['--help', '--json'])

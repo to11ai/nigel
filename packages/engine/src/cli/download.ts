@@ -217,8 +217,24 @@ async function replace(
       }
     }
   }
-  await unlink(backup)
-  await rmdir(dir)
+  const outcome = failure ? 'Destination restored.' : 'Verified download saved.'
+  try {
+    await unlink(backup)
+  } catch {
+    return {
+      code: 'failed',
+      message: `${outcome} Could not remove the backup.`,
+      backup,
+    }
+  }
+  try {
+    await rmdir(dir)
+  } catch {
+    return {
+      code: 'failed',
+      message: `${outcome} Could not remove the empty backup directory.`,
+    }
+  }
   return failure
 }
 
