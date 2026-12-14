@@ -27,6 +27,25 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 `pnpm ready --replay < pages.json` reads an array of recorded GraphQL responses instead of contacting GitHub. A cycle, repeated page, incomplete response (including more than 100 open PRs in the repository or 100 labels, blockers or closing PRs per issue) or failed query exits 1 with `unknown` and no candidates. Individual unknown tickets remain in a complete report, which exits 0.
 
+## Resume a ticket offline
+
+Run `pnpm --silent context origin/main < facts.json` from the working checkout with the intended base. Keep the facts and output private. Refresh the issue, parent, decisions and base first. Supply short facts and paths or URLs to the original evidence, including contrary evidence. Never pass a conversation. For example:
+
+```json
+{
+  "ticket": 10,
+  "scope": "Check event payloads at the store boundary",
+  "files": ["packages/engine/src/store/event-types.ts"],
+  "decisions": ["Keep version 1"],
+  "skills": ["implement", "tdd"],
+  "evidence": ["docs/design/implementation.md#states-and-events"]
+}
+```
+
+- Read every `required` source. The command resolves the base to a commit and includes rule paths for every proposed file, even before an edit. Supply repository skill names and explicit lists for decisions and evidence (`[]` when none). Add any applicable guidance outside the repository separately.
+- `relevant` previews up to eight callers and eight tests from the checkout's [affected graph](../design/implementation.md#testing), importing tests first. `broaden` explains uncertainty. `onDemand` links the issue, supplied evidence and the `--full` command for all matches and engine-relative import paths. Check the sources before resolving a conflict. The graph cannot see every file read or determine scope.
+- To resume, run `pnpm --silent context origin/main PREVIOUS_ID < facts.json` with the saved `id` and refreshed inputs. A mismatch returns fresh context with `stale: true` and exits 1. The ID covers the base, facts, rule and skill contents and graph result. It cannot detect a decision you did not refresh or a change behind an evidence link. Refresh when scope changes. This command grants no authority and never replaces `pnpm check`.
+
 ## Who needs to act
 
 `pnpm attention` groups linked actions by who needs to act. Add `--json` for one array per group. It reads the [readiness](#ticket-readiness) pages and makes one [eligibility](#merge-eligibility) query per open PR. It writes nothing to GitHub, calls no model and gives no permission to start, close or merge anything. Refresh before acting.
