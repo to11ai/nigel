@@ -73,8 +73,15 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const files = yield* recording
-        const port = yield* listenForApi(token, files)
+        const port = yield* listenForApi(token, files.database, {
+          blobs: files.blobs,
+        })
         const client = apiClient(port, token)
+        const detail = yield* client.task('issue-to-pr#1')
+        assert.equal(
+          detail.files.find((file) => file.path === 'clip')?.cursor,
+          files.replacement,
+        )
         const tags: string[] = []
         for (const cursor of [
           files.first,
@@ -102,6 +109,7 @@ it.effect(
           Buffer.concat(yield* Stream.runCollect(short.bytes)),
           Buffer.from(files.bytes),
         )
+        assert.isTrue((yield* client.verify(files.id, detail.head)).fits)
       }),
     ),
 )
@@ -113,8 +121,7 @@ it.effect(
       Effect.gen(function* () {
         const files = yield* recording
         let stalled = true
-        const port = yield* listenForApi(token, {
-          database: files.database,
+        const port = yield* listenForApi(token, files.database, {
           blobs: {
             ...files.blobs,
             read: (task, digest) =>
@@ -173,7 +180,7 @@ it.effect(
             payload: { stage: 'record', path: 'audio.raw', size, digest },
           }),
         )
-        const port = yield* listenForApi(token, { database, blobs })
+        const port = yield* listenForApi(token, database, { blobs })
         const file = yield* apiClient(port, token).download(id, cursor)
         assert.equal(file.digest, digest)
         let length = 0
@@ -203,8 +210,7 @@ it.effect(
           }),
         )
         let stored: Uint8Array | undefined = new Uint8Array(5)
-        const app = apiRoutes(4321, token, {
-          database: files.database,
+        const app = apiRoutes(4321, token, files.database, {
           blobs: {
             ...files.blobs,
             read: () => Effect.succeed(stored && Stream.succeed(stored)),
@@ -260,8 +266,7 @@ it.effect(
       Effect.gen(function* () {
         const files = yield* recording
         const prefix = files.bytes.slice(0, 2)
-        const app = apiRoutes(4321, token, {
-          database: files.database,
+        const app = apiRoutes(4321, token, files.database, {
           blobs: {
             ...files.blobs,
             read: () =>
@@ -302,8 +307,7 @@ it.effect(
       Effect.gen(function* () {
         const files = yield* recording
         const closed = Promise.withResolvers<void>()
-        const app = apiRoutes(4321, token, {
-          database: files.database,
+        const app = apiRoutes(4321, token, files.database, {
           blobs: {
             ...files.blobs,
             read: () =>
@@ -343,8 +347,7 @@ it.effect(
         const files = yield* recording
         const released = Promise.withResolvers<void>()
         let closed = 0
-        const port = yield* listenForApi(token, {
-          database: files.database,
+        const port = yield* listenForApi(token, files.database, {
           blobs: {
             ...files.blobs,
             read: () =>

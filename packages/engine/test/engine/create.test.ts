@@ -21,6 +21,108 @@ const task = (project: string, more: Partial<NewTask> = {}): NewTask => ({
 
 describe('creating a task', () => {
   it.effect(
+    'counts the generated start and snapshot in the canonical creation payload',
+    () =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          // The canonical form writes each control character as six bytes.
+          const body = '\u0001'.repeat(256 * 1024)
+          const labels = Array<string>(100).fill('\u0001'.repeat(256))
+          const empty = JSON.stringify({
+            title: '',
+            body,
+            labels,
+            needs: [`tsk_${'0'.repeat(26)}`],
+            number: 2,
+            definition: { version: 1, digest: '0'.repeat(64) },
+            start: '',
+          })
+          const start = 's'.repeat(2 * 1024 * 1024 - empty.length - 1)
+          const { project } = yield* applyProcess(`process:
+  start: ${start}
+  stages:
+    plan:
+      run: npm test
+      environment: docker-node
+    ? ${start}
+    : run: npm test
+      environment: docker-node
+`)
+          // Keep the task blocked so the long stage name never enters an entry index.
+          const first = yield* createTask(task(project, { start: 'plan' }))
+          const needs = ['issue-to-pr#1']
+          const error = yield* Effect.flip(
+            createTask(task(project, { title: 'é', body, labels, needs })),
+          )
+          assert.instanceOf(error, TaskRefusedError)
+          assert.strictEqual(error.input, 'payload')
+          assert.deepStrictEqual(yield* app.query('select id from tasks'), [
+            { id: first.id },
+          ])
+          assert.isEmpty(
+            yield* app.query('select cursor from events where task <> $1', [
+              first.id,
+            ]),
+          )
+          const made = yield* createTask(
+            task(project, { title: 'x', body, labels, needs }),
+          )
+          assert.strictEqual(made.number, 2)
+        }),
+      ),
+  )
+
+  it.effect('counts needs before resolving or dropping duplicates', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const first = yield* createTask(task(project))
+        const needs = Array<string>(100).fill(first.id)
+        for (const extra of ['missing', first.id]) {
+          const error = yield* Effect.flip(
+            createTask(task(project, { needs: [extra, ...needs] })),
+          )
+          assert.instanceOf(error, TaskRefusedError)
+          assert.strictEqual(error.input, 'needs')
+          assert.include(error.message, '100')
+        }
+        const made = yield* createTask(task(project, { needs }))
+        assert.strictEqual(made.number, 2)
+        const [created] = yield* eventsOf(made.id)
+        assert.deepInclude(created?.payload as object, { needs: [first.id] })
+      }),
+    ),
+  )
+
+  it.effect('counts UTF-8 bytes and labels before writing anything', () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const title = 'é'.repeat(512)
+        const body = '😀'.repeat(65_536)
+        const label = 'é'.repeat(128)
+        const labels = Array<string>(100).fill(label)
+        for (const [input, value] of [
+          ['title', `${title}x`],
+          ['body', `${body}x`],
+          ['labels', [...labels, 'x']],
+          ['labels', ['ok', `${label}x`]],
+        ] as const) {
+          const error = yield* Effect.flip(
+            createTask(task(project, { [input]: value })),
+          )
+          assert.instanceOf(error, TaskRefusedError)
+          assert.strictEqual(error.input, input)
+        }
+        assert.isEmpty(yield* app.query('select id from tasks'))
+        assert.isEmpty(yield* app.query('select cursor from events'))
+        const made = yield* createTask(task(project, { title, body, labels }))
+        assert.strictEqual(made.number, 1)
+      }),
+    ),
+  )
+
+  it.effect(
     'gives it an id and the next number, enters its start and queues a run',
     () =>
       withStore(({ app }) =>

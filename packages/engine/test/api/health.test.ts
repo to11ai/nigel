@@ -12,9 +12,13 @@ import { ToolServer } from '../../src/runner/tools.ts'
 const token = 'local-control'
 const host = '127.0.0.1:4321'
 const authorization = `Bearer ${token}`
+const unused = {
+  query: () => Effect.die('Unexpected query'),
+  transaction: () => Effect.die('Unexpected transaction'),
+}
 
 it('checks Host and Origin before credentials on every route', async () => {
-  const app = apiRoutes(4321, token)
+  const app = apiRoutes(4321, token, unused)
   const check = async (
     headers: Record<string, string>,
     status: number,
@@ -51,7 +55,7 @@ it.effect(
   'checks the bound port on the wire and keeps MCP credentials separate',
   () =>
     Effect.gen(function* () {
-      const port = yield* listenForApi(token)
+      const port = yield* listenForApi(token, unused)
       const reply = yield* Effect.promise(
         () =>
           new Promise<string>((resolve, reject) => {
@@ -86,7 +90,7 @@ it.effect(
 
 it.effect('reports only liveness over the loopback listener', () =>
   Effect.gen(function* () {
-    const port = yield* listenForApi(token)
+    const port = yield* listenForApi(token, unused)
     const reply = yield* apiClient(port, token).health
     assert.deepEqual(reply, { ok: true })
     const invalid = yield* Effect.flip(apiClient(port + 0.5, token).health)
@@ -96,7 +100,7 @@ it.effect('reports only liveness over the loopback listener', () =>
 
 it.effect('contacts the listener directly even with an environment proxy', () =>
   Effect.gen(function* () {
-    const port = yield* listenForApi(token)
+    const port = yield* listenForApi(token, unused)
     const script = `
       import { Effect } from 'effect'
       import { apiClient } from './src/api/client.ts'
@@ -177,6 +181,35 @@ it.effect('the client rejects truncated files and same-length corruption', () =>
 )
 
 it.effect(
+  'validates verification replies and reads retention beyond the health limit',
+  () =>
+    Effect.gen(function* () {
+      let body: unknown = {
+        fits: true,
+        events: 4,
+        retention: [{ run: 'run', attempt: 1, stream_events: 2 }],
+        extra: 'x'.repeat(65536),
+      }
+      const { verify } = yield* responder((res) => {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(body))
+      })
+      assert.deepEqual(yield* verify('task'), {
+        fits: true,
+        events: 4,
+        retention: [{ run: 'run', attempt: 1, streamEvents: 2 }],
+      })
+      for (body of [
+        { fits: true },
+        { fits: false, field: 'head' },
+        { fits: true, events: 3, retention: [{ run: 'run', attempt: 1 }] },
+      ]) {
+        assert.equal((yield* Effect.flip(verify('task')))._tag, 'ProtocolError')
+      }
+    }),
+)
+
+it.effect(
   'ignores additions and rejects incompatible success and error replies',
   () =>
     Effect.gen(function* () {
@@ -219,7 +252,7 @@ it.effect(
 
 it.effect('distinguishes a closed listener from an invalid reply', () =>
   Effect.gen(function* () {
-    const port = yield* Effect.scoped(listenForApi(token))
+    const port = yield* Effect.scoped(listenForApi(token, unused))
     assert.equal(
       (yield* Effect.flip(apiClient(port, token).health))._tag,
       'ConnectionError',
@@ -251,6 +284,42 @@ it.effect(
       for (mode of ['streamed', 'declared']) {
         assert.equal((yield* Effect.flip(health))._tag, 'ProtocolError')
       }
+    }),
+)
+
+it.effect(
+  'accepts large results but closes oversized inspection replies before EOF',
+  () =>
+    Effect.gen(function* () {
+      const value = { user_key: 'x'.repeat(70 * 1024) }
+      let oversized = false
+      const api = yield* responder((res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (oversized) {
+          res.setHeader('Content-Length', 64 * 1024 * 1024 + 1)
+          res.flushHeaders()
+          return
+        }
+        res.end(
+          JSON.stringify({
+            value,
+            stage: 'plan',
+            type: 'run.ended',
+            visit: 1,
+            cursor: 'one',
+            run: 'run',
+            by_hand: false,
+            extra: true,
+          }),
+        )
+      })
+      const result = api.result('task', 'plan')
+      const reply = yield* result
+      assert.deepEqual(reply.value, value)
+      assert.notProperty(reply, 'extra')
+      oversized = true
+      assert.equal((yield* Effect.flip(result))._tag, 'ProtocolError')
+      assert.equal((yield* Effect.flip(api.task('task')))._tag, 'ProtocolError')
     }),
 )
 

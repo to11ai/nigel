@@ -8,11 +8,6 @@ import { findTask } from '../store/task.ts'
 import { readFileVersions } from '../store/thread.ts'
 import { Failure, FileHeaders, fileTag } from './contract.ts'
 
-export interface FileStore {
-  readonly database: Statements
-  readonly blobs: BlobStore
-}
-
 function refused(status: number, code: string, message: string) {
   return Response.json(Failure.make({ error: { code, message } }), { status })
 }
@@ -32,7 +27,7 @@ const attachment = Effect.fnUntraced(function* (
   return file
 })
 
-export function downloads({ database, blobs }: FileStore): Handler {
+export function downloads(database: Statements, blobs: BlobStore): Handler {
   let active = 0
   return (c) => {
     // Hono dispatches HEAD to GET and drops the body without consuming it.
