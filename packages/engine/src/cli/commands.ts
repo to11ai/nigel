@@ -1,6 +1,7 @@
 import { parseDuration } from '../definition/duration.ts'
 import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
+import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import { engineVersion } from '../store/snapshots.ts'
 
@@ -72,26 +73,72 @@ const timeoutOption = {
   type: 'duration',
   default: null,
 }
+const taskId = {
+  name: 'id',
+  type: 'task id or project#number',
+  required: true,
+  default: null,
+}
 const wait = {
   name: 'wait',
   description:
     'Wait for one outcome. Exit: 0 finished, 1 fault or usage, 2 cancelled, 3 needs decision, 4 waiting for a person, 5 timeout.',
-  arguments: [
-    {
-      name: 'id',
-      type: 'task id or project#number',
-      required: true,
-      default: null,
-    },
-  ],
+  arguments: [taskId],
   options: [...globalOptions, timeoutOption],
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
+  commands: [],
+}
+const list = {
+  name: 'list',
+  description: `List the ${defaults.inspection.recentTasks} newest tasks across projects, newest first`,
+  arguments: [],
+  options: globalOptions,
+  examples: ['nigel task list', 'nigel task list --json'],
+  commands: [],
+}
+const questionArgs = [
+  taskId,
+  {
+    name: 'number',
+    type: 'positive question number',
+    required: true,
+    default: null,
+  },
+]
+const bodyFileOption = {
+  ...flag(
+    '--body-file',
+    'Read <path> instead of text; use - for standard input',
+  ),
+  type: 'path',
+  default: null,
+}
+const answer = {
+  name: 'answer',
+  description: 'Answer one question with literal text',
+  arguments: [
+    ...questionArgs,
+    { name: 'text', type: 'literal answer', required: false, default: null },
+  ],
+  options: [...globalOptions, bodyFileOption],
+  examples: [
+    'nigel task answer api#42 3 "Use blue"',
+    'nigel task answer api#42 3 --body-file -',
+  ],
+  commands: [],
+}
+const skip = {
+  name: 'skip',
+  description: 'Close one question without an answer',
+  arguments: questionArgs,
+  options: globalOptions,
+  examples: ['nigel task skip api#42 3'],
   commands: [],
 }
 const show = {
   name: 'show',
   description: 'Inspect a task and see who can act next',
-  arguments: wait.arguments,
+  arguments: [taskId],
   options: [
     ...globalOptions,
     flag(
@@ -107,7 +154,7 @@ const resultShow = {
   name: 'show',
   description: 'Read the complete current stage result and its source',
   arguments: [
-    ...wait.arguments,
+    taskId,
     { name: 'stage', type: 'stage name', required: true, default: null },
   ],
   options: globalOptions,
@@ -122,18 +169,46 @@ const result = {
   examples: resultShow.examples,
   commands: [resultShow],
 }
+const commentOption = {
+  ...flag(
+    '--comment',
+    'Save <text> with the cancellation. Use --comment -- <text> for a leading dash.',
+  ),
+  type: 'text',
+  default: null,
+}
+const cancel = {
+  name: 'cancel',
+  description:
+    'Cancel the whole task. It cannot resume. Declining exits with 1.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    commentOption,
+    flag(
+      '--yes',
+      'Confirm without prompting (required in CI, JSON or without a terminal)',
+      '-y',
+    ),
+  ],
+  examples: [
+    'nigel task cancel api#42',
+    'nigel task cancel api#42 --comment "Duplicate" --yes',
+  ],
+  commands: [],
+}
 const task = {
   name: 'task',
-  description: 'Check task progress',
+  description: 'Check progress, respond to questions or cancel a task',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [show, result, wait],
+  commands: [list, show, result, wait, answer, skip, cancel],
 }
 interface Command {
   name: string
   description: string
-  arguments: ((typeof directory)[number] | (typeof wait.arguments)[number])[]
+  arguments: ((typeof directory)[number] | typeof taskId)[]
   options: (ReturnType<typeof flag> | typeof timeoutOption)[]
   examples: string[]
   commands: Command[]
@@ -154,6 +229,8 @@ export function parse(argv: string[]) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let bodyFile: string | undefined
+  let comment: string | undefined
   let project: string | undefined
   let current: Command = root
   let command = release.name
@@ -179,6 +256,19 @@ export function parse(argv: string[]) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
+      if (arg === bodyFileOption.name) {
+        if (current !== answer) {
+          error ??= 'Use --body-file after task answer.'
+          continue
+        }
+        const path = argv[i + 1]
+        if (!path || (path.startsWith('-') && path !== '-'))
+          error ??= 'Expected a path or - after --body-file.'
+        else {
+          bodyFile = path
+          i++
+        }
+      }
       if (arg === timeoutOption.name) {
         if (current !== wait) {
           error ??= 'Use --timeout after task wait.'
@@ -187,6 +277,23 @@ export function parse(argv: string[]) {
         timeout = parseDuration(argv[i + 1] ?? '')
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
+        else i++
+      } else if (arg === commentOption.name) {
+        if (current !== cancel) {
+          error ??= 'Use --comment after task cancel.'
+          continue
+        }
+        if (argv[i + 1] === '--') {
+          literal = true
+          i++
+        }
+        comment = argv[i + 1]
+        if (
+          !comment?.trim() ||
+          (!literal && comment.startsWith('-')) ||
+          comment.includes('\0')
+        )
+          error ??= 'Expected nonblank text after --comment.'
         else i++
       } else if (arg === projectOption.name) {
         if (current !== apply) {
@@ -217,28 +324,47 @@ export function parse(argv: string[]) {
       flags.add(option.name)
     }
   }
-  const [value, stage] = args
-  const takesId = current === wait || current === show || current === resultShow
-  const needsArgs = !flags.has('--help') && !flags.has('--version')
+  const [value, second, text] = args
+  const numbered = current === answer || current === skip
+  const singleTask =
+    current === wait ||
+    current === show ||
+    current === cancel ||
+    current === resultShow
+  const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (takesId) {
+  else if (singleTask || numbered) {
     if (
       value === undefined
-        ? needsArgs
+        ? execute
         : !isId('tsk', value) && !/^.+#[1-9][0-9]{0,9}$/u.test(value)
     )
       error ??= 'Expected a task id or project#number.'
     if (
       current === resultShow &&
-      (stage === undefined ? needsArgs : !stageNamePattern.test(stage))
+      (second === undefined ? execute : !stageNamePattern.test(second))
     )
       error ??= 'Expected a stage name.'
+    if (
+      numbered &&
+      (second === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(second))
+    )
+      error ??= 'Expected a positive question number.'
+    if (
+      current === answer &&
+      (text === undefined ? execute && !bodyFile : bodyFile || !text.trim())
+    )
+      error ??= 'Provide either nonblank text or --body-file <path>.'
   } else if (value === '') error ??= 'Expected a directory.'
   const usage = [
     command,
     ...(current.commands.length ? ['[command]'] : []),
     ...current.arguments.map((a) =>
-      a.required ? `<${a.name}>` : `[<${a.name}>]`,
+      a.required
+        ? `<${a.name}>`
+        : current === answer
+          ? `(<${a.name}> | ${bodyFileOption.name} <path>)`
+          : `[<${a.name}>]`,
     ),
     '[options]',
   ].join(' ')
@@ -250,6 +376,7 @@ export function parse(argv: string[]) {
     arguments: current.arguments,
     options,
     requiredTogether: [],
+    ...(current === answer && { exactlyOneOf: ['text', bodyFileOption.name] }),
     examples: current.examples,
     commands: current.commands.map(({ name, description }) => ({
       name,
@@ -266,8 +393,13 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: takesId ? value : undefined,
-    stage: current === resultShow ? stage : undefined,
+    id: singleTask ? value : undefined,
+    stage: current === resultShow ? second : undefined,
+    comment,
+    submission:
+      numbered && value !== undefined
+        ? { id: value, question: Number(second), text, bodyFile }
+        : undefined,
     project,
     timeout,
   }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 
 // The database library installs signal handlers that call process.exit.
 // Only the CLI owns termination here: let the suite close and report first.
@@ -21,6 +22,21 @@ process.exitCode = await runCli(process.argv.slice(2), {
   dataDir: () => process.env.NIGEL_DATA || join(homedir(), '.nigel'),
   stdout: console.log,
   stderr: console.error,
+  readLine: process.stdin.isTTY
+    ? async (signal) => {
+        const input = createInterface({
+          input: process.stdin,
+          output: process.stdout,
+          signal,
+        })
+        input.on('SIGINT', () => stop.abort('SIGINT'))
+        try {
+          for await (const line of input) return line
+        } finally {
+          input.close()
+        }
+      }
+    : undefined,
   tty: Boolean(process.stdout.isTTY),
   columns: process.stdout.columns,
   errorTty: Boolean(process.stderr.isTTY),

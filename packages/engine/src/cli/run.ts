@@ -1,10 +1,14 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { Readable } from 'node:stream'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
+import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
+import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
+import { listTasks } from './list.ts'
 import {
   jsonLine,
   renderCase,
@@ -19,9 +23,11 @@ import { waitForTask } from './wait.ts'
 
 export interface CliIo extends Terminal {
   env?: NodeJS.ProcessEnv
+  stdin?: Readable
   dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
+  readLine?: (signal: AbortSignal) => Promise<string | undefined>
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -50,7 +56,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     id,
     stage,
     timeout,
+    comment,
     project,
+    submission,
   } = parse(argv)
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
@@ -61,7 +69,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     tty: io.errorTty ?? io.tty,
     columns: io.errorColumns ?? io.columns,
   })
-  if (error) {
+  function usage(error: string) {
     if (json)
       io.stdout(
         jsonLine({
@@ -76,6 +84,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       )
     return name === 'wait' ? 1 : 2
   }
+  if (error) return usage(error)
   if (flags.has('--version')) {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
@@ -89,8 +98,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       out,
       err,
     )
+  if (!showHelp && id !== undefined && name === 'cancel') {
+    const yes = flags.has('--yes')
+    if (!yes && (json || io.ci || !io.tty || !io.readLine))
+      return usage('Cancellation requires --yes without an interactive prompt.')
+    return cancelTask(id, comment, yes, io, json, out, err)
+  }
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
+  if (!showHelp && name === 'list') return listTasks(io, json, out, err)
+  if (!showHelp && submission)
+    return submitQuestion(submission, io, json, out, err, usage)
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0
