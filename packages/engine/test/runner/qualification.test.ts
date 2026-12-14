@@ -5,8 +5,16 @@ import type { QualifiedTools } from '../../src/definition/working-tools.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { claimRun } from '../../src/runs/claim.ts'
+import type { PayloadOf } from '../../src/store/event-types.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import {
+  editEvidence,
+  type Presentation,
+  policyScenarios,
+  rootTools,
+  visibility,
+} from '../helpers/policy.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -50,7 +58,7 @@ const setup = Effect.fnUntraced(function* (
     'agents/planner.md': `---
 harness: { type: claude-code, model: small, auth: ANTHROPIC_API_KEY }
 environment: docker-node
-capabilities: ${capabilities}
+${capabilities && `capabilities: ${capabilities}`}
 permissions:
   - { kind: edit, match: blocked, decision: deny }
   - { kind: edit, match: '*', decision: allow }
@@ -158,96 +166,33 @@ class Inspection {
   }
 }
 
-for (const [policy, slots] of [
-  ['{}', []],
-  ['{ files: read }', [0]],
-  ['{ files: write }', [0, 1]],
-] as const) {
-  it.effect(
-    `selects only whole qualified tools for ${policy} and keeps the engine catalogue`,
-    () =>
-      withStore(() =>
-        Effect.gen(function* () {
-          const { id, overrides } = yield* setup(policy)
-          const { sessions } = yield* runWithFakes([submit], {
-            overrides,
-            harness: { versions: installed.versions },
-            adapter: (fake) => Object.assign(new Inspection(), fake),
-          })
-          yield* untilTask(id, (t) => t.state === 'finished')
-          assert.deepStrictEqual(sessions[0]?.inventory, {
-            qualification: 'a'.repeat(32),
-            slots,
-          })
-          const events = yield* eventsOf(id)
-          const catalogue = events.find((e) => e.type === 'run.tools')
-            ?.payload as { servers: { tools: { name: string }[] }[] }
-          assert.deepStrictEqual(
-            catalogue.servers.map((server) =>
-              server.tools.map((tool) => tool.name),
-            ),
-            [
-              [
-                'get_task',
-                'post_update',
-                'ask',
-                'submit_result',
-                'add_artifact',
-                'add_follow_up',
-                'remember',
-              ],
-            ],
-          )
-          assert.isTrue(events.some((e) => e.type === 'result.submitted'))
-        }),
-      ),
-  )
+const selection = {
+  baseline: [0, 1, 2],
+  empty: [],
+  reader: [0],
+  writer: [0, 1],
+  off: [],
 }
-
-for (const writable of [false, true]) {
+for (const { name, request, operations } of policyScenarios) {
+  const slots = selection[name]
+  const policy = request === 'baseline' ? '' : JSON.stringify(request)
   it.effect(
-    `checks calls and effects separately with file writes ${writable ? 'selected' : 'absent'}`,
+    `selects only whole qualified tools for ${name} and keeps the engine catalogue`,
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const { id, overrides } = yield* setup(
-            writable ? '{ files: write }' : '{}',
-          )
-          const edit = (path: string, kind: 'edit' | 'other' = 'edit') =>
-            ({
-              type: 'working',
-              slot: 1,
-              steps: [
-                {
-                  type: 'permission',
-                  id: path,
-                  source: 1,
-                  kind,
-                  subject: path,
-                  title: '',
-                  allow: [
-                    {
-                      type: 'tool_call',
-                      id: path,
-                      source: 1,
-                      kind,
-                      title: path,
-                    },
-                    { type: 'write', path, text: 'written' },
-                  ],
-                  deny: [],
-                },
-              ],
-            }) as const
-          const { sandboxes } = yield* runWithFakes(
-            [
-              edit('allowed'),
-              edit('blocked'),
-              edit('unmatched', 'other'),
-              { ...edit('ambiguous').steps[0], source: undefined },
-              { type: 'tool_call', id: 'partial', kind: 'execute', title: '' },
-              submit,
-            ],
+          const { id, overrides, proof } = yield* setup(policy)
+          const turns: Presentation[] = []
+          const { sessions } = yield* runWithFakes(
+            (turn, _message, _session, menu) => {
+              turns.push({
+                turn,
+                combination: installed,
+                complete: true,
+                ...menu,
+              })
+              return [submit]
+            },
             {
               overrides,
               harness: { versions: installed.versions },
@@ -255,44 +200,232 @@ for (const writable of [false, true]) {
             },
           )
           yield* untilTask(id, (t) => t.state === 'finished')
-          const events = yield* eventsOf(id)
-          const decisions = events
-            .filter((e) => e.type === 'permission.decided')
-            .map((e) => e.payload)
-          assert.lengthOf(decisions, writable ? 4 : 1)
-          assert.deepInclude(decisions.at(-1), {
-            subject: 'ambiguous',
-            decision: 'deny',
+          assert.strictEqual(visibility(installed, slots, turns, 1), 'verified')
+          assert.isFalse(sessions[0]?.delegation)
+          assert.deepStrictEqual(sessions[0]?.inventory, {
+            qualification: 'a'.repeat(32),
+            slots,
           })
-          if (writable) {
-            assert.deepInclude(decisions[0], { decision: 'allow', rule: 2 })
-            assert.deepInclude(decisions[1], { decision: 'deny', rule: 1 })
-            assert.deepInclude(decisions[2], { decision: 'allow' })
-            assert.notProperty(decisions[2], 'rule')
-          }
-          const calls = events
-            .filter((e) => e.type === 'tool.call')
-            .map((e) => e.payload as { id: string; status: string })
-          assert.deepStrictEqual(
-            calls.map((c) => [c.id, c.status]),
-            (writable
-              ? ['allowed', 'unmatched', 'partial']
-              : ['partial']
-            ).flatMap((id) => [
-              [id, 'started'],
-              [id, 'completed'],
-            ]),
+          const events = yield* eventsOf(id)
+          assert.deepNestedInclude(
+            events.find((e) => e.type === 'run.spec')?.payload,
+            {
+              delegation: false,
+              'policy.request': request,
+              'policy.operations': operations,
+              'policy.qualification': proof.qualification,
+              'policy.serviceRoutes': ['file search'],
+            },
           )
-          const box = sandboxes[0]
-          assert.isDefined(box)
-          for (const path of ['allowed', 'blocked', 'unmatched', 'ambiguous']) {
-            const bytes = box.files.get(`/fake/${box.id}/workspace/${path}`)
-            if (writable && (path === 'allowed' || path === 'unmatched'))
-              assert.strictEqual(new TextDecoder().decode(bytes), 'written')
-            else assert.isUndefined(bytes)
-          }
+          const catalogue = events.find((e) => e.type === 'run.tools')
+            ?.payload as { servers: { tools: { name: string }[] }[] }
+          assert.deepStrictEqual(
+            catalogue.servers.map((server) =>
+              server.tools.map((tool) => tool.name),
+            ),
+            [rootTools],
+          )
+          assert.isTrue(events.some((e) => e.type === 'result.submitted'))
         }),
       ),
+  )
+}
+
+it.effect('a two-turn session needs both menu observations', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, overrides } = yield* setup('{}')
+      const turns: Presentation[] = []
+      const { sessions } = yield* runWithFakes(
+        (turn, _message, _session, menu) => {
+          turns.push({ turn, combination: installed, complete: true, ...menu })
+          return turn === 1 ? [] : [submit]
+        },
+        {
+          overrides,
+          harness: { versions: installed.versions },
+          adapter: (fake) => Object.assign(new Inspection(), fake),
+        },
+      )
+      yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
+      assert.strictEqual(
+        visibility(installed, [], turns.slice(0, 1), 2),
+        'incomplete',
+      )
+      assert.strictEqual(visibility(installed, [], turns, 2), 'verified')
+      assert.strictEqual(
+        visibility(
+          installed,
+          [],
+          turns.map((t) => ({ ...t, turn: 1 })),
+          2,
+        ),
+        'incomplete',
+      )
+    }),
+  ),
+)
+
+for (const [fault, expected] of [
+  ['leak', 'violation'],
+  ['partial observation', 'incomplete'],
+  ['missing root', 'incomplete'],
+  ['missing observation', 'incomplete'],
+  ['stale', 'incomplete'],
+] as const) {
+  it.effect(
+    `rejects ${fault} despite a matching confirmation and successful submission`,
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { id, overrides } = yield* setup('{}')
+          const turns: Presentation[] = []
+          yield* runWithFakes(
+            (turn, _message, _session, menu) => {
+              if (fault !== 'missing observation')
+                turns.push({
+                  turn,
+                  ...menu,
+                  complete: fault !== 'partial observation' && fault !== 'leak',
+                  combination:
+                    fault === 'stale'
+                      ? { ...installed, versions: ['old'] }
+                      : installed,
+                })
+              return [submit]
+            },
+            {
+              overrides,
+              harness: { versions: installed.versions },
+              adapter: (fake) => ({
+                ...fake,
+                inspect: () => Effect.succeed(installed),
+                start: (spec) =>
+                  Effect.map(
+                    fake.start({
+                      ...spec,
+                      ...(fault === 'leak' && {
+                        inventory: {
+                          qualification: 'a'.repeat(32),
+                          slots: [1],
+                        },
+                      }),
+                      ...(fault === 'missing root' && {
+                        tools: {
+                          ...spec.tools,
+                          tools: spec.tools.tools.slice(1),
+                        },
+                      }),
+                    }),
+                    (session) => ({ ...session, inventory: spec.inventory }),
+                  ),
+              }),
+            },
+          )
+          yield* untilTask(id, (t) => t.state === 'finished')
+          assert.strictEqual(visibility(installed, [], turns, 1), expected)
+        }),
+      ),
+  )
+}
+
+for (const [mode, expected] of [
+  ['absent', 'verified'],
+  ['selected', 'verified'],
+  ['ignore denial', 'violation'],
+  ['skip permission', 'incomplete'],
+  ['skip write', 'incomplete'],
+  ['hidden call', 'violation'],
+] as const) {
+  const writable = mode !== 'absent'
+  it.effect(`checks calls and effects separately: ${mode}`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, overrides } = yield* setup(
+          writable ? '{ files: write }' : '{}',
+        )
+        const edit = (path: string, kind: 'edit' | 'other' = 'edit') =>
+          ({
+            type: 'working',
+            slot: 1,
+            steps: [
+              {
+                type: 'permission',
+                id: path,
+                source: 1,
+                kind,
+                subject: path,
+                title: '',
+                allow: [
+                  {
+                    type: 'tool_call',
+                    id: path,
+                    source: 1,
+                    kind,
+                    title: path,
+                  },
+                  ...(mode === 'skip write'
+                    ? []
+                    : [{ type: 'write' as const, path, text: 'written' }]),
+                ],
+                deny:
+                  mode === 'ignore denial'
+                    ? [{ type: 'write' as const, path, text: 'written' }]
+                    : [],
+              },
+            ],
+          }) as const
+        const { sandboxes } = yield* runWithFakes(
+          [
+            ...(mode === 'skip permission'
+              ? edit('allowed').steps[0].allow
+              : [edit('allowed')]),
+            edit('blocked'),
+            ...(mode === 'hidden call'
+              ? [edit('blocked').steps[0].allow[0]]
+              : []),
+            edit('unmatched', 'other'),
+            { ...edit('ambiguous').steps[0], source: undefined },
+            { type: 'tool_call', id: 'partial', kind: 'execute', title: '' },
+            submit,
+          ],
+          {
+            overrides,
+            harness: { versions: installed.versions },
+            adapter: (fake) => Object.assign(new Inspection(), fake),
+          },
+        )
+        yield* untilTask(id, (t) => t.state === 'finished')
+        const events = yield* eventsOf(id)
+        const decisions = events
+          .filter((e) => e.type === 'permission.decided')
+          .map((e) => e.payload as PayloadOf<'permission.decided'>)
+        const calls = events
+          .filter((e) => e.type === 'tool.call')
+          .map((e) => e.payload as PayloadOf<'tool.call'>)
+        const box = sandboxes[0]
+        assert.isDefined(box)
+        const writes = []
+        for (const path of [
+          'allowed',
+          'blocked',
+          'unmatched',
+          'ambiguous',
+          'partial',
+        ]) {
+          const bytes = box.files.get(`/fake/${box.id}/workspace/${path}`)
+          if (bytes) {
+            assert.strictEqual(new TextDecoder().decode(bytes), 'written')
+            writes.push(path)
+          }
+        }
+        assert.strictEqual(
+          editEvidence(writable, decisions, calls, writes),
+          expected,
+        )
+      }),
+    ),
   )
 }
 

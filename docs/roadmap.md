@@ -13,6 +13,7 @@ nigel is built with nigel. The alpha starts with an existing issue. The full loc
 | **0.4 Speed and scale** | Runs start fast, and more than one of everything works | Git worktrees as the workspace of the local sandbox, snapshots of prepared environments, the warm pool, one provider with snapshots, kept sandboxes and resumed sessions, stages that share one session, permission rules of a stage, stages that run at the same time, a start that names several stages, one run for each item of a list, processes inside a process, packs of processes, agents and skills, the plug-in manifest with upgrade steps for stored settings, a wait for the provider's quota that uses up no attempt, a retry in the same session after an outage of the model provider, a cleanup step after a task ends, a nightly test of each harness against the real thing, version 1 of ACP for harnesses that do not speak version 2, a measured decision on a native adapter for Claude Code, stages that start fresh at each entry, spares and snapshots keyed on what `setup` reads, grants for packs, reference packs with their tests, a load check against stated numbers, resumed sessions that show whether their history is back |
 | **0.5 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens) per stage, per model and per version of a definition, scorers and judge steps, reports that turn the thread of a finished task into a document, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models, harness tests against a second model, an export to OpenTelemetry without content |
 | **0.6 Console** | Everyone who watches the work | A web UI on nigel's own board: what waits on you, live view and replay, where each task is in its process, and why each stage ran or was skipped |
+| [**0.7 Multiplayer**](#07-multiplayer) | Several people operating several factories in one organisation | Move between factories, see who is there, inspect work together, steer it and hand decisions to one another |
 
 **Why the boundary comes before teams.** Teams bring text from outside: issues and messages that anyone can write. An agent that reads such text must not be able to approve where a person was asked, to reach a long-lived credential or to send data where it likes. The boundary therefore exists before the connectors do. Outside text reaches an agent in 0.1 already, in an issue that the person pastes, a web page or a dependency. 0.1 has no boundary, so it runs on a machine and under an account that the person would trust with such text (see the "Fence" check).
 
@@ -198,6 +199,34 @@ The following checks must also pass:
 - **Foreign pull request.** Another account opens a pull request whose text says that it closes the issue, and merges it. The task records the event and does not finish. A URL of that pull request that an agent hands in as an artifact gives the task no key.
 - **Early event.** The pull request is merged before the `merged` gate opens. The gate is answered when it opens.
 - **Budget.** A run that passes its time limit is stopped, and the task needs a decision.
+
+## 0.7: Multiplayer
+
+People share a factory even when nobody has it open. In 0.3 a team can work through Slack and GitHub. In 0.6 a person can follow the work in the console. In 0.7 several people can navigate and control different factories at the same time. Each factory is a project in one organisation. Hosting several organisations in one deployment stays [separate](#later).
+
+Alice starts a change in the software factory. Bob joins the task, inspects the edits and sees Alice's comment. He redirects the builder when a requirement changes. Carol checks the new result and approves it. Alice has switched to the content factory, where she can review a draft but cannot approve publication. When she returns the next morning, the thread shows who changed the instruction, what the builder did next and exactly what Carol approved. An operations team can use the same controls to investigate an incident together and reserve approval of a remedy for the person on duty.
+
+**What people share**
+
+| Where | What belongs there |
+| --- | --- |
+| Organisation and factory | Shared standards, skills and playbooks. The task keeps the versions it used, so a later edit cannot change the explanation of earlier work. |
+| Task | The ordered thread, decisions, feedback, task memory and the versions of files handed between stages. People can inspect these without a running agent. |
+| Harness session and workspace | Temporary working context, checkouts, tools and intermediate files. A handoff that must survive their loss goes through the task. |
+| Person | Private preferences and saved views. Presence and cursors last only while connected and grant no rights. |
+
+**Who decides.** The control plane enforces the process and decides whose instructions count and in what order. It checks [project roles](design/people-and-boards.md#people-watching-and-steering) on reads and actions and records each accepted intervention in the task's thread with the person and their authority. A run gains no rights when someone joins.
+
+The harness drives the agent loop. The runner carries out the work under the run's permissions. The sandbox limits what the work can reach where the provider offers isolation. People steer through the control plane without taking over a sandbox. A product uses the same public API and live events as a self-hosted client.
+
+**What a product can add.** A factory switcher and dashboard, shared cursors, activity feeds, search, notifications, a review inbox, a visual editor, team and knowledge management, and managed compute. None needs a privileged path into the engine. The console exercises the shared controls without requiring a hosted product.
+
+**What the milestone proves**
+
+- **Different rights.** Open two factories as the same person. Check the task list, live events, intermediate results, downloads and available actions against each role, including through a direct link. A viewer can watch without steering. An owner can cancel another person's task. Joining as an owner gives the agent no new rights.
+- **Concurrent decisions.** Have two owners redirect the same run and two approvers answer the same single-answer gate. Everyone sees the same order of accepted changes after replay. A refused action tells its sender why. The gate closes once. An answer for an earlier version cannot approve [changed content](design/tasks-and-process.md#what-an-approval-binds).
+- **Handoff.** Disconnect everyone during a run. Work continues until the process requires a decision. Reconnect from another client after the harness and workspace are gone. Recover the missed events, inspect the result and decide without starting a new agent. A change to a shared playbook leaves the version used by this task identifiable.
+- **Independent load.** Add watchers to a running task and measure event delivery separately from active runs, model calls, connector calls and sandbox use. Watching starts no run, session or sandbox and spends no model tokens. The same check applies whether the harness runs inside the work sandbox or separately.
 
 ## Not decided yet
 

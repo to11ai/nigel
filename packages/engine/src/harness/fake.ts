@@ -106,6 +106,10 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       turn: number,
       message: string,
       session: SessionRecord,
+      menu: {
+        readonly working: readonly number[]
+        readonly engine: readonly string[]
+      },
     ) => ReadonlyArray<Step>
   }) {
     const clock = yield* Clock.Clock
@@ -229,7 +233,12 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           let steps: Step[]
           if ('steps' in next) steps = next.steps
           else {
-            steps = options.script(++turn, next.message, entry).toReversed()
+            steps = options
+              .script(++turn, next.message, entry, {
+                working: [...selected],
+                engine: spec.tools.tools.map((tool) => tool.name),
+              })
+              .toReversed()
             yield* acknowledge(next, 'next_turn')
           }
           while (true) {
