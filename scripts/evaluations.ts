@@ -50,8 +50,16 @@ function select(paths: string[]) {
         path,
       ) ||
       [
+        '.gitignore',
+        '.npmrc',
+        '.pnpmfile.cjs',
+        '.pnpmfile.mjs',
+        'biome.json',
         'docs/skill-handoffs.md',
         'package.json',
+        'packages/engine/package.json',
+        'packages/engine/tsconfig.json',
+        'packages/engine/vitest.config.ts',
         'pnpm-lock.yaml',
         'pnpm-workspace.yaml',
         'turbo.json',

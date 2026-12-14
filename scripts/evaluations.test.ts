@@ -43,6 +43,29 @@ test('structural work needs no provider; shared changes retain focused cases and
   check(['./AGENTS.md'], {}, 2)
 })
 
+test('each shared lint, install and check input selects both controls on its own', () => {
+  for (const path of [
+    'biome.json',
+    '.gitignore',
+    '.npmrc',
+    '.pnpmfile.cjs',
+    '.pnpmfile.mjs',
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'turbo.json',
+    'packages/engine/package.json',
+    'packages/engine/tsconfig.json',
+    'packages/engine/vitest.config.ts',
+    '.github/workflows/check.yml',
+  ]) {
+    const plan = check([path])
+    assert.equal(plan.tier, 'shared', path)
+    assert.deepEqual(plan.cases, ['handoffs', 'redirect-v1'], path)
+  }
+  assert.deepEqual(check(['docs/examples/biome.json']).cases, [])
+})
+
 const campaign = {
   model: 'fixture-v1',
   trials: 2,
