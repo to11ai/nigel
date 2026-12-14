@@ -38,6 +38,11 @@ async function containsZero(blobs: Set<string>) {
   return found
 }
 
+export function requireBaseScript(base: string, file: string, path: string) {
+  if (git('cat-file', 'blob', `${base}:${path}`) !== readFileSync(file, 'utf8'))
+    throw new Error(`Run ${path} from the recorded base`)
+}
+
 export async function measure(base: string, head: string) {
   for (const id of [base, head]) {
     if (
@@ -46,11 +51,7 @@ export async function measure(base: string, head: string) {
     )
       throw new Error('Expected a full commit id')
   }
-  if (
-    git('cat-file', 'blob', `${base}:scripts/measure.ts`) !==
-    readFileSync(import.meta.filename, 'utf8')
-  )
-    throw new Error('Run scripts/measure.ts from the recorded base')
+  requireBaseScript(base, import.meta.filename, 'scripts/measure.ts')
   const rules = JSON.parse(
     git('cat-file', 'blob', `${base}:scripts/measure.json`),
   )

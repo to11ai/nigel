@@ -28,7 +28,12 @@ const snapshot = <A, E>(
     ),
   )
 
-type Source = { stage: string; visit: number; cursor: string } & (
+type Source = {
+  stage: string
+  visit: number
+  cursor: string
+  verdict?: { ok: boolean; exitCode: number }
+} & (
   | { type: 'run.ended'; run: string; byHand: boolean }
   | { type: 'gate.answered'; gate: string }
 )
@@ -42,8 +47,11 @@ const sources = Effect.fnUntraced(function* (
 ) {
   const latest = new Map<string, Source>()
   const runs = yield* tx.query(
-    `select distinct on (r.stage) r.stage, r.entry, r.id, r.reason, e.cursor
+    `select distinct on (r.stage) r.stage, r.entry, r.id, r.reason, e.cursor,
+            case when r.kind = 'action' then t.results -> r.stage -> 'ok' end as ok,
+            case when r.kind = 'action' then t.results -> r.stage -> 'exit_code' end as exit_code
        from runs r join events e on e.task = r.task and e.run = r.id
+       join tasks t on t.id = r.task
       where r.task = $1 and r.state = 'succeeded' and e.type = 'run.ended'
         and r.stage = any($2::text[])
       order by r.stage, e.position desc`,
@@ -58,6 +66,9 @@ const sources = Effect.fnUntraced(function* (
       type: 'run.ended',
       run: String(r.id),
       byHand: r.reason === 'by_hand',
+      ...(r.ok !== null && {
+        verdict: { ok: Boolean(r.ok), exitCode: Number(r.exit_code) },
+      }),
     })
   }
   if (latest.size < stages.length) {
@@ -179,6 +190,8 @@ export const inspectTask = ownerInput(
         const [row] = yield* tx.query(
           `select project, number, definition_version, title, labels, state,
                   reason, stage, visits, needs, emptied, active_ms, time_limit_ms,
+                  (select name from projects where id = tasks.project) as project_name,
+                  (select cursor from events where task = $1 order by position limit 1) as created_cursor,
                   array(select jsonb_object_keys(results) order by 1) as stages,
                   (select cursor from events where task = $1
                     order by position desc limit 1) as stream_cursor
@@ -190,13 +203,10 @@ export const inspectTask = ownerInput(
           return yield* Effect.die('Missing task or process head')
         const project = String(row.project)
         const definitionVersion = Number(row.definition_version)
-        const { definition } = yield* loadDefinition(
-          tx,
-          project,
-          definitionVersion,
-        )
+        const loaded = yield* loadDefinition(tx, project, definitionVersion)
         const needs = yield* tx.query(
-          'select id, state from tasks where id = any($1::text[]) order by id',
+          `select t.id, t.state, p.name, t.number from tasks t join projects p on p.id = t.project
+           where t.id = any($1::text[]) order by t.id`,
           [row.needs],
         )
         const questions = yield* tx.query(
@@ -205,7 +215,8 @@ export const inspectTask = ownerInput(
           [id],
         )
         const gates = yield* tx.query(
-          `select gate, entry, kind, digest from gates
+          `select gate, entry, kind, digest, role, subject_stage, subject_field,
+                  subject_stage is not null and subject is null as removed from gates
             where task = $1 and state = 'open' order by gate`,
           [id],
         )
@@ -215,6 +226,8 @@ export const inspectTask = ownerInput(
               and state in ('queued', 'running', 'waiting', 'paused')`,
           [id],
         )
+        const declared =
+          current && graphOf(loaded).stage(String(current.stage))?.stage
         const files = yield* filesOf(tx, id)
         const steering = { outstanding: 0, unconfirmedAtAttemptEnd: 0 }
         for (const { state } of yield* steeringOf(tx, id)) {
@@ -241,6 +254,8 @@ export const inspectTask = ownerInput(
           removedResults: removedStages(row.emptied),
           id,
           project,
+          projectName: String(row.project_name),
+          createdCursor: String(row.created_cursor),
           number: Number(row.number),
           definitionVersion,
           title: String(row.title),
@@ -251,6 +266,7 @@ export const inspectTask = ownerInput(
           visits: row.visits as Record<string, number>,
           needs: needs.map((n) => ({
             id: String(n.id),
+            reference: `${n.name}#${n.number}`,
             state: n.state as TaskState,
           })),
           questions: questions.map((q) => ({
@@ -264,6 +280,19 @@ export const inspectTask = ownerInput(
             entry: Number(g.entry),
             kind: String(g.kind),
             digest: String(g.digest),
+            role: String(g.role),
+            subject:
+              g.subject_stage === null
+                ? null
+                : {
+                    stage: String(g.subject_stage),
+                    ...(g.subject_field !== null && {
+                      field: String(g.subject_field),
+                    }),
+                  },
+            removed: Boolean(g.removed),
+            // Only result subjects can be bound by this engine.
+            fileCount: 0,
           })),
           run: current
             ? {
@@ -271,6 +300,8 @@ export const inspectTask = ownerInput(
                 stage: String(current.stage),
                 entry: Number(current.entry),
                 kind: String(current.kind),
+                agent:
+                  declared?.kind === 'agent' ? (declared.agent ?? null) : null,
                 state: String(current.state),
                 attempt: current.attempt as number | null,
               }
@@ -280,7 +311,7 @@ export const inspectTask = ownerInput(
           ),
           timeLimitMs:
             row.time_limit_ms === null
-              ? (definition.project.budget.duration ?? null)
+              ? (loaded.definition.project.budget.duration ?? null)
               : Number(row.time_limit_ms),
           head,
           streamCursor: String(row.stream_cursor),

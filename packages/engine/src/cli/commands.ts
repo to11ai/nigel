@@ -46,6 +46,23 @@ const test = {
   examples: ['nigel test', 'nigel test ./example'],
   commands: [],
 }
+const projectOption = {
+  ...flag(
+    '--project',
+    'Target an existing <id or name> and rename it if the definition name differs',
+  ),
+  type: 'project id or name',
+  default: null,
+}
+const apply = {
+  name: 'apply',
+  description:
+    'Validate and apply immediately by definition name without running cases',
+  arguments: directory,
+  options: [...globalOptions, projectOption],
+  examples: ['nigel apply', 'nigel apply ./example --project api'],
+  commands: [],
+}
 const timeoutOption = {
   ...flag(
     '--timeout',
@@ -108,13 +125,28 @@ const skip = {
   examples: ['nigel task skip api#42 3'],
   commands: [],
 }
+const show = {
+  name: 'show',
+  description: 'Inspect a task and see who can act next',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    flag(
+      '--verbose',
+      'Show the original body, full questions, files, usage and cursors',
+      '-v',
+    ),
+  ],
+  examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
+  commands: [],
+}
 const task = {
   name: 'task',
   description: 'Check task progress and respond to questions',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [wait, answer, skip],
+  commands: [show, wait, answer, skip],
 }
 interface Command {
   name: string
@@ -130,7 +162,7 @@ const root = {
   arguments: [],
   options: globalOptions,
   examples: ['nigel test --help'],
-  commands: [validate, test, task],
+  commands: [validate, test, apply, task],
 }
 
 export function parse(argv: string[]) {
@@ -141,6 +173,7 @@ export function parse(argv: string[]) {
   let error: string | undefined
   let timeout: number | undefined
   let bodyFile: string | undefined
+  let project: string | undefined
   let current: Command = root
   let command = release.name
   for (let i = 0; i < argv.length; i++) {
@@ -187,6 +220,15 @@ export function parse(argv: string[]) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (arg === projectOption.name) {
+        if (current !== apply) {
+          error ??= 'Use --project after apply.'
+          continue
+        }
+        project = argv[i + 1]
+        if (!project?.trim() || project.startsWith('-'))
+          error ??= 'Expected a project id or name after --project.'
+        else i++
       }
     }
   }
@@ -211,7 +253,7 @@ export function parse(argv: string[]) {
   const numbered = current === answer || current === skip
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait || numbered) {
+  else if (current === wait || current === show || numbered) {
     if (
       value === undefined
         ? execute
@@ -266,11 +308,12 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait ? value : undefined,
+    id: current === wait || current === show ? value : undefined,
     submission:
       numbered && value !== undefined
         ? { id: value, question: Number(number), text, bodyFile }
         : undefined,
+    project,
     timeout,
   }
 }
