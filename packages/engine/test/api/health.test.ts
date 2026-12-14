@@ -1,0 +1,244 @@
+import { execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer, get, type ServerResponse } from 'node:http'
+import { promisify } from 'node:util'
+import { assert, it } from '@effect/vitest'
+import { Effect, Exit, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
+import { apiClient } from '../../src/api/client.ts'
+import { apiRoutes, listenForApi } from '../../src/api/server.ts'
+import { ToolServer } from '../../src/runner/tools.ts'
+
+const token = 'local-control'
+const host = '127.0.0.1:4321'
+const authorization = `Bearer ${token}`
+
+it('checks Host and Origin before credentials on every route', async () => {
+  const app = apiRoutes(4321, token)
+  const check = async (
+    headers: Record<string, string>,
+    status: number,
+    code: string,
+    path = '/health',
+  ) => {
+    const reply = await app.request(`http://${host}${path}`, { headers })
+    assert.equal(reply.status, status)
+    assert.isFalse(reply.headers.has('Access-Control-Allow-Origin'))
+    const body = await reply.json()
+    assert.isString(body.error.message)
+    assert.notInclude(body.error.message, token)
+    assert.deepEqual(body, { error: { code, message: body.error.message } })
+  }
+  await check({}, 403, 'wrong_host')
+  await check({ host: 'localhost:4321', authorization }, 403, 'wrong_host')
+  await check({ host, origin: 'null' }, 403, 'wrong_origin')
+  await check(
+    { host, origin: 'https://example.org', authorization },
+    403,
+    'wrong_origin',
+  )
+  await check({ host }, 401, 'unauthorized')
+  await check({ host, authorization: token }, 401, 'unauthorized')
+  await check({ host }, 401, 'unauthorized', '/mcp')
+  await check({ host, authorization }, 404, 'not_found', '/mcp')
+  const success = await app.request('/health', {
+    headers: { host, authorization, origin: `http://${host}` },
+  })
+  assert.deepEqual(await success.json(), { ok: true })
+})
+
+it.effect(
+  'checks the bound port on the wire and keeps MCP credentials separate',
+  () =>
+    Effect.gen(function* () {
+      const port = yield* listenForApi(token)
+      const reply = yield* Effect.promise(
+        () =>
+          new Promise<string>((resolve, reject) => {
+            get(
+              `http://127.0.0.1:${port}/health`,
+              { headers: { host: `127.0.0.1:${port + 1}` } },
+              (response) => {
+                let text = ''
+                response.on('data', (chunk) => {
+                  text += chunk
+                })
+                response.on('end', () => resolve(text))
+              },
+            ).on('error', reject)
+          }),
+      )
+      assert.equal(JSON.parse(reply).error.code, 'wrong_host')
+      const server = yield* ToolServer.http
+      const mcp = yield* server.open(() => Effect.die('Unexpected tool call'))
+      const denied = yield* Effect.flip(apiClient(port, mcp.token).health)
+      assert.equal(denied._tag, 'ApiError')
+      if (denied._tag === 'ApiError') {
+        assert.equal(denied.status, 401)
+        assert.equal(denied.error.code, 'unauthorized')
+      }
+      const response = yield* Effect.promise(() =>
+        fetch(mcp.address, { headers: { authorization } }),
+      )
+      assert.equal(response.status, 401)
+    }),
+)
+
+it.effect('reports only liveness over the loopback listener', () =>
+  Effect.gen(function* () {
+    const port = yield* listenForApi(token)
+    const reply = yield* apiClient(port, token).health
+    assert.deepEqual(reply, { ok: true })
+    const invalid = yield* Effect.flip(apiClient(port + 0.5, token).health)
+    assert.equal(invalid._tag, 'ConnectionError')
+  }),
+)
+
+it.effect('contacts the listener directly even with an environment proxy', () =>
+  Effect.gen(function* () {
+    const port = yield* listenForApi(token)
+    const script = `
+      import { Effect } from 'effect'
+      import { apiClient } from './src/api/client.ts'
+      await Effect.runPromise(apiClient(${port}, 'local-control').health)
+    `
+    yield* Effect.promise((signal) =>
+      promisify(execFile)(
+        process.execPath,
+        ['--use-env-proxy', '--input-type=module', '--eval', script],
+        { signal, env: { HTTP_PROXY: 'http://127.0.0.1:1' } },
+      ),
+    )
+  }),
+)
+
+const responder = Effect.fnUntraced(function* (
+  respond: (res: ServerResponse) => void,
+) {
+  const server = createServer((_req, res) => respond(res))
+  yield* Effect.acquireRelease(
+    Effect.promise(() => once(server.listen(0, '127.0.0.1'), 'listening')),
+    () =>
+      Effect.sync(() => {
+        server.close()
+        server.closeAllConnections()
+      }),
+  )
+  const address = server.address()
+  if (!address || typeof address === 'string')
+    return yield* Effect.die('Expected a TCP listener')
+  return apiClient(address.port, token)
+})
+
+it.effect(
+  'ignores additions and rejects incompatible success and error replies',
+  () =>
+    Effect.gen(function* () {
+      let status = 200
+      let body = '{"ok":true,"new_field":1}'
+      let media = 'application/json'
+      const { health } = yield* responder((res) => {
+        res.writeHead(status, { 'Content-Type': media, Location: '/other' })
+        res.end(body)
+      })
+      assert.deepEqual(yield* health, { ok: true })
+      for (const [code, text, type] of [
+        [200, '{"ok":false}'],
+        [200, '{}'],
+        [200, '{'],
+        [200, '{"ok":true}', 'text/html'],
+        [201, '{"ok":true}'],
+        [302, '{"ok":true}'],
+        [500, '{"ok":true}'],
+        [401, '{"error":{"code":"unauthorized"}}'],
+      ] as const) {
+        status = code
+        body = text
+        media = type ?? 'application/json'
+        assert.equal((yield* Effect.flip(health))._tag, 'ProtocolError')
+      }
+      status = 422
+      body =
+        '{"error":{"code":"invalid_input","message":"Invalid field.","field":"name","extra":1}}'
+      const failure = yield* Effect.flip(health)
+      assert.equal(failure._tag, 'ApiError')
+      if (failure._tag === 'ApiError')
+        assert.deepEqual(failure.error, {
+          code: 'invalid_input',
+          message: 'Invalid field.',
+          field: 'name',
+        })
+    }),
+)
+
+it.effect('distinguishes a closed listener from an invalid reply', () =>
+  Effect.gen(function* () {
+    const port = yield* Effect.scoped(listenForApi(token))
+    assert.equal(
+      (yield* Effect.flip(apiClient(port, token).health))._tag,
+      'ConnectionError',
+    )
+  }),
+)
+
+it.effect(
+  'counts streamed health bytes and closes oversized replies before EOF',
+  () =>
+    Effect.gen(function* () {
+      const limit = 64 * 1024
+      const json = '{"ok":true,"extra":"é"}'
+      const padding = ' '.repeat(limit - Buffer.byteLength(json))
+      let mode = 'exact'
+      const { health } = yield* responder((res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (mode === 'declared') {
+          res.setHeader('Content-Length', limit + 1)
+          res.flushHeaders()
+          return
+        }
+        res.write(padding)
+        res.write(json)
+        if (mode === 'exact') res.end()
+        else res.write(' ')
+      })
+      assert.deepEqual(yield* health, { ok: true })
+      for (mode of ['streamed', 'declared']) {
+        assert.equal((yield* Effect.flip(health))._tag, 'ProtocolError')
+      }
+    }),
+)
+
+it.effect(
+  'a stalled listener cannot hold the health call past five seconds',
+  () =>
+    Effect.gen(function* () {
+      const started = Promise.withResolvers<void>()
+      const closed = Promise.withResolvers<void>()
+      const { health } = yield* responder((res) => {
+        res.once('close', () => closed.resolve())
+        started.resolve()
+      })
+      const fiber = yield* Effect.forkChild(Effect.flip(health))
+      yield* Effect.promise(() => started.promise)
+      yield* TestClock.adjust(5000)
+      assert.equal((yield* Fiber.join(fiber))._tag, 'ConnectionError')
+      yield* Effect.promise(() => closed.promise)
+    }),
+)
+
+it.effect('interrupting a partial reply closes the connection', () =>
+  Effect.gen(function* () {
+    const started = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    const { health } = yield* responder((res) => {
+      res.once('close', () => closed.resolve())
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.write('{', () => started.resolve())
+    })
+    const fiber = yield* Effect.forkChild(health)
+    yield* Effect.promise(() => started.promise)
+    yield* Fiber.interrupt(fiber)
+    assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(fiber)))
+    yield* Effect.promise(() => closed.promise)
+  }),
+)
