@@ -536,6 +536,7 @@ nigel task create --project <id or name> --title <text> [--body <text> | --body-
 nigel task list [--project <name>] [--state <state>]
 nigel task show <id> [--verbose]
 nigel task tail <id> [--from-start] [--follow] [--raw]
+nigel task answer <id>                       # walk through the open questions at a terminal
 nigel task answer <id> <number> <text>
 nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
@@ -581,6 +582,16 @@ An interruption before the client starts sending the definition body reports `in
 `task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
 
 Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
+
+### Answering open questions in 0.1-alpha
+
+At an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), `nigel task answer <id>` takes the questions open at the start in question-number order. Show the question number and progress through that fixed set separately. Leave new questions for the next invocation. Quote the agent's text without inferring choices from it.
+
+Enter submits immediately. `/skip` closes without an answer. `/later` leaves the question open and moves on. Blank input asks again. `/edit` opens a private temporary file with `VISUAL` or, if unset, `EDITOR`. Set it to an executable, without shell syntax. A successful editor exit submits the file as literal UTF-8 unless blank. Only whole prompt lines are controls. `//edit`, `//skip` and `//later` submit the corresponding single-slash text. Other slash text stays unchanged.
+
+Use the stable task id for each [numbered submission](#numbered-questions-in-01-alpha) and refresh before each subsequent prompt. Omit closed questions. Report late comments and continue unless the task ended. A refused submission still gives exit 1. Read the task again at the end. Count confirmed answers and skips, distinguish remaining questions from new ones and give the next command.
+
+Ctrl+C exits with 130 and end of input with 1. Keep earlier submissions. Give confirmed counts and a continuation command without waiting for a read or guessing how many remain. Identify any uncertain submission separately and suggest inspection before resubmitting.
 
 ### Numbered questions in 0.1-alpha
 
