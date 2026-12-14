@@ -110,9 +110,10 @@ These jobs took another 2,163 s. Charging all four to #815 would overstate attri
 
 ## Targets for the next comparable batch
 
-These recommendations change no rule or authority. Compare like workloads on the same runtime, preserve failed attempts and report incomplete outcomes first.
+These recommendations change no rule or authority. The [measurement follow-up](https://github.com/to11ai/nigel/issues/411#issuecomment-7703562600) belongs to the issue.
 
-- Advance live reconciliation as a read-only cross-check. Measure manual fact categories against the four repeated on every ticket. Aim to eliminate one duplicate retrieval per ticket while independently confirming freshness. Keep eligibility advisory until trusted evidence covers the gaps. Retain independent review.
-- Keep affected tests in shadow mode. Retire duplicate full-versus-full runs as a speed benchmark once fallback is recorded. Require a positive median saving over paired full runs on genuinely narrower edits, no missed known failures and separate root-command controls before considering promotion. Keep full verification mandatory.
-- Keep structural and test-review findings advisory. Recheck the same moved assertions and virtual clocks against a deliberately weakened control. Reduce the 17 false flags without losing the control before advancing any rule. No evidence supports adopting another analyzer.
-- Aim to return below the historical medians of 57:16 to final green and 1:02:09 to merge, with no increase in missed failures, unresolved defects or incomplete outcomes. Compare job execution separately against the historical 331 s median (batch 344 s). Track handoff delay before optimizing a 2–3 s job queue. Use the local 104 s median to first feedback as a starting point, not an editor latency measurement.
+- Advance live reconciliation as a read-only cross-check. Target one fewer duplicate retrieval per ticket without weakening freshness checks. **Why.** Reconciliation confirmed #438, yet every owner still looked up the same four categories of facts.
+- Keep eligibility advisory and retain independent review. **Why.** Six final reports lacked verified evidence and review caught five defects despite green CI.
+- Keep affected tests in shadow mode and retire full-versus-full runs as a speed benchmark. **Why.** The selected runs added 647.370 s across machines without narrowing scope or exercising the root command tests.
+- Keep structural and test-review findings advisory. **Why.** One change drew 17 false flags. No measured benefit justifies adopting another analyzer.
+- Target less than the historical medians of 57 min 16 s to final green and 1 h 02 min 09 s to merge, with no increase in missed failures, unresolved defects or incomplete outcomes. **Why.** Median job execution rose from 331 s to 344 s, much less than the handoff delays. The local 104 s median to first feedback measures time from starting work, not editor latency.
