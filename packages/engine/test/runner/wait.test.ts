@@ -2371,32 +2371,40 @@ it.effect('a refusal ahead of the queued turn end also retries', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, run } = yield* asking()
+      const offered = yield* Deferred.make<string>()
       const ended = yield* Deferred.make<void>()
-      const { sessions } = yield* runWithFakes(
-        [{ type: 'wait', duration: 3000 }],
-        {
-          injectMidTurn: true,
-          adapter: (fake) => ({
-            ...fake,
-            start: (spec) =>
-              Effect.map(fake.start(spec), (session) => ({
-                ...session,
-                send: (text, key) =>
-                  key.endsWith(':message:2')
-                    ? Effect.as(Deferred.await(ended), 'not_delivered' as const)
-                    : session.send(text, key),
-                events: Stream.tap(session.events, (event) =>
-                  event.type === 'turn_end'
-                    ? Effect.andThen(
-                        Deferred.succeed(ended, undefined),
-                        Effect.sleep(100),
-                      )
-                    : Effect.void,
+      const { sessions } = yield* runWithFakes([{ ...permission, allow: [] }], {
+        injectMidTurn: true,
+        adapter: (fake) => ({
+          ...fake,
+          start: (spec) =>
+            Effect.map(fake.start(spec), (session) => ({
+              ...session,
+              // Without the comment in flight, the reminder can be send two.
+              decidePermission: (request, decision) =>
+                Effect.andThen(
+                  Deferred.await(offered),
+                  session.decidePermission(request, decision),
                 ),
-              })),
-          }),
-        },
-      )
+              send: (text, key) =>
+                key.endsWith(':message:2')
+                  ? Effect.gen(function* () {
+                      yield* Deferred.succeed(offered, text)
+                      yield* Deferred.await(ended)
+                      return 'not_delivered' as const
+                    })
+                  : session.send(text, key),
+              events: Stream.tap(session.events, (event) =>
+                event.type === 'turn_end'
+                  ? Effect.andThen(
+                      Deferred.succeed(ended, undefined),
+                      Effect.sleep(100),
+                    )
+                  : Effect.void,
+              ),
+            })),
+        }),
+      })
       yield* untilTask(id, () => sessions[0]?.messages.length === 1)
       yield* comment(id, 'Continue.')
       yield* untilTask(
@@ -2406,6 +2414,10 @@ it.effect('a refusal ahead of the queued turn end also retries', () =>
           (sessions[0]?.messages.length ?? 0) > 1,
       )
       assert.lengthOf(sessions[0]?.messages ?? [], 1)
+      assert.strictEqual(
+        yield* Deferred.await(offered),
+        'Comment from alice:\n\nContinue.',
+      )
       const events = yield* eventsOf(id)
       assert.deepInclude(
         events.find((e) => e.type === 'run.retried')?.payload,
