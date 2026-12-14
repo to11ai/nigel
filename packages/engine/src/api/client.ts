@@ -66,12 +66,14 @@ export function apiClient(port: number, token: string) {
       (controller) => Effect.sync(() => controller.abort()),
     )
     let received = false
-    let connected = false
+    let sent = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
+        const body = JSON.stringify(post?.input)
+        const waitForContinue = post?.write && body !== undefined
         const response = await new Promise<IncomingMessage>(
           (resolve, reject) => {
-            request(
+            const req = request(
               {
                 hostname: '127.0.0.1',
                 port,
@@ -82,20 +84,22 @@ export function apiClient(port: number, token: string) {
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(post?.input !== undefined && {
+                  ...(body !== undefined && {
                     'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(body),
                   }),
+                  ...(waitForContinue && { Expect: '100-continue' }),
                 },
               },
               resolve,
-            )
-              .once('socket', (socket) =>
-                socket.once('connect', () => {
-                  connected = true
-                }),
-              )
-              .on('error', reject)
-              .end(JSON.stringify(post?.input))
+            ).on('error', reject)
+            req.once('finish', () => {
+              sent = true
+            })
+            if (waitForContinue) {
+              req.once('continue', () => req.end(body))
+              req.flushHeaders()
+            } else req.end(body)
           },
         )
         received = true
@@ -127,7 +131,7 @@ export function apiClient(port: number, token: string) {
         return { status, body: JSON.parse(text) as unknown } as const
       },
       catch: () =>
-        received || (post?.write && connected)
+        received || (post?.write && sent)
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })

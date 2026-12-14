@@ -165,6 +165,14 @@ it.effect(
         )
         yield* Deferred.await(busy)
         assert.deepEqual(yield* health, { ok: true })
+        const large = {
+          files: { 'tests/large.yaml': 'a'.repeat(8 * 1024 * 1024) },
+        }
+        const refused = yield* Effect.flip(apply(large))
+        assert.equal(
+          refused._tag === 'ApiError' && refused.error.code,
+          'capacity_exceeded',
+        )
         const excess = yield* send(port, JSON.stringify({ files }))
         yield* Deferred.succeed(release, undefined)
         assert.equal(excess.status, 503)

@@ -1,7 +1,11 @@
 import { timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { getRequestListener } from '@hono/node-server'
+import {
+  getRequestListener,
+  type Http2Bindings,
+  type HttpBindings,
+} from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
@@ -67,10 +71,11 @@ export const listenForApi = Effect.fnUntraced(function* (
   const bound = listener.address()
   if (!bound || typeof bound === 'string')
     return yield* Effect.die('Expected a TCP listener')
-  listener.on(
-    'request',
-    getRequestListener(apiRoutes(bound.port, token, database, options).fetch),
+  const handle = getRequestListener(
+    apiRoutes(bound.port, token, database, options).fetch,
   )
+  listener.on('request', handle)
+  listener.on('checkContinue', handle)
   return bound.port
 })
 
@@ -80,7 +85,10 @@ function failure(code: string, message: string, field?: string) {
   })
 }
 
-type Control = { Variables: { body: unknown } }
+type Control = {
+  Bindings: HttpBindings | Http2Bindings
+  Variables: { body: unknown }
+}
 
 const jsonType =
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i
@@ -115,6 +123,9 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
     const tooLarge = () =>
       c.json(failure('body_too_large', 'Request exceeds the byte limit.'), 413)
     if (Number(c.req.header('Content-Length')) > limit) return tooLarge()
+    // Why wait: an upload still in flight can obscure an early refusal when the socket closes.
+    if (c.req.header('Expect')?.toLowerCase() === '100-continue')
+      c.env?.outgoing.writeContinue()
     const chunks: Uint8Array[] = []
     let bytes = 0
     const stream = c.req.raw.body
