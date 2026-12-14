@@ -1,0 +1,300 @@
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { assert, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { apiClient } from '../../src/api/client.ts'
+import { ContentCheck } from '../../src/api/content.ts'
+import { apiRoutes, listenForApi } from '../../src/api/server.ts'
+import { cancelTask } from '../../src/engine/move.ts'
+import { Admission } from '../../src/runs/admission.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
+import { readThread } from '../../src/store/thread.ts'
+import { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { applyProcess, chain } from '../helpers/engine.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const creationRef = 'a1234567-1234-4321-8123-123456789abc'
+const token = 'local-control-token'
+const options = (stored = new Map<string, string>()) =>
+  Effect.gen(function* () {
+    const content = ContentCheck.local(
+      Effect.sync(() => ({ token, stored, declared: [], environment: {} })),
+    )
+    return {
+      writes: {
+        content,
+        user: alice,
+        clock: yield* TransactionClock,
+        admission: yield* Admission,
+      },
+    }
+  })
+const client = (stored?: Map<string, string>) =>
+  Effect.gen(function* () {
+    const port = yield* listenForApi(
+      token,
+      yield* Database,
+      yield* options(stored),
+    )
+    return apiClient(port, token)
+  })
+
+it.effect('concurrent creations take one number and queue one run', () =>
+  withStore(({ app }) =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(chain)
+      const api = yield* client()
+      const input = { project, title: 'Plan', creationRef }
+      const [a, b] = yield* Effect.all(
+        [
+          api.createTask(input),
+          api.createTask({
+            ...input,
+            project: 'issue-to-pr',
+            body: '',
+            labels: [],
+            needs: [],
+          }),
+        ],
+        { concurrency: 'unbounded' },
+      )
+      assert.equal(a.id, b.id)
+      assert.equal(a.number, 1)
+      assert.equal(b.number, 1)
+      assert.notEqual(a.replayed, b.replayed)
+      const events = yield* readThread(app, a.id)
+      assert.deepEqual(
+        events.map((e) => e.type),
+        ['task.created', 'stage.entered', 'run.queued'],
+      )
+      assert.deepInclude(events[0], { actor: alice, trust: 'person' })
+      assert.deepInclude(yield* api.createTask({ project, title: 'Plan' }), {
+        number: 2,
+        replayed: false,
+      })
+    }),
+  ),
+)
+
+it.effect(
+  'checks credentials, fields and UUIDs and distinguishes 201 from 200',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const routes = apiRoutes(4321, token, app, yield* options())
+        const post = (fields: object, credential = token) =>
+          Effect.promise(async () =>
+            routes.request('/tasks', {
+              method: 'POST',
+              headers: {
+                host: '127.0.0.1:4321',
+                authorization: `Bearer ${credential}`,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({
+                project,
+                title: 'Plan',
+                creation_ref: creationRef,
+                ...fields,
+              }),
+            }),
+          )
+        assert.equal((yield* post({}, 'wrong')).status, 401)
+        for (const fields of [
+          { actor: alice },
+          { trust: 'person' },
+          { creation_ref: creationRef.toUpperCase() },
+          { creation_ref: creationRef.replace('4321', '7321') },
+          { creation_ref: creationRef.replace('8123', '0123') },
+          { creation_ref: null },
+        ]) {
+          const response = yield* post(fields)
+          assert.equal(response.status, 422)
+          assert.include((yield* Effect.promise(() => response.json())).error, {
+            code: 'invalid_input',
+            field: Object.keys(fields)[0],
+          })
+        }
+        assert.equal((yield* post({})).status, 201)
+        assert.equal((yield* post({})).status, 200)
+      }),
+    ),
+)
+
+it.effect(
+  'replays resolved needs after cancellation and a new definition, preserving omitted start and label order',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const api = yield* client()
+        const a = yield* api.createTask({ project, title: 'A' })
+        const b = yield* api.createTask({ project, title: 'B' })
+        const input = {
+          project,
+          title: 'Plan',
+          labels: ['a', 'b', 'a'],
+          creationRef,
+          needs: [a.id, b.id],
+        }
+        const original = yield* api.createTask(input)
+        const explicit = {
+          ...input,
+          creationRef: 'b1234567-1234-4321-8123-123456789abc',
+          start: 'plan',
+        }
+        const second = yield* api.createTask(explicit)
+        yield* cancelTask({ task: a.id, writer: 'person', actor: alice })
+        yield* applyFiles(yield* fixtureFiles, { project })
+        assert.deepEqual(yield* api.createTask(explicit), {
+          ...second,
+          replayed: true,
+        })
+        const before = yield* readThread(app, original.id)
+        assert.deepEqual(
+          yield* api.createTask({
+            ...input,
+            needs: ['issue-to-pr#2', a.id, b.id],
+          }),
+          { ...original, replayed: true },
+        )
+        for (const change of [
+          { start: 'plan' },
+          { labels: ['a', 'a', 'b'] },
+          { labels: ['a', 'b'] },
+          { needs: [a.id] },
+          { body: ' ' },
+          { title: 'plan' },
+        ]) {
+          const error = yield* Effect.flip(
+            api.createTask({ ...input, ...change }),
+          )
+          assert.include(error, { status: 409 })
+          assert.equal(
+            error._tag === 'ApiError' && error.error.code,
+            'creation_conflict',
+          )
+        }
+        assert.deepEqual(yield* readThread(app, original.id), before)
+        const other = yield* applyFiles(named(yield* fixtureFiles, 'other'))
+        assert.deepInclude(
+          yield* api.createTask({
+            project: other.project,
+            title: 'Plan',
+            creationRef,
+          }),
+          { number: 1, replayed: false },
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'compares only masked content and stops comparing after removal',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const stored = new Map([['VALUE', 'private-value']])
+        const api = yield* client(stored)
+        const input = {
+          project,
+          title: token,
+          body: 'private-value',
+          creationRef,
+        }
+        const task = yield* api.createTask(input)
+        assert.deepEqual(task.masking, { replacements: 2 })
+        const [event] = yield* readThread(app, task.id)
+        assert.include(event?.payload, { title: '***', body: '***' })
+        assert.deepEqual(
+          yield* api.createTask({ ...input, title: '***', body: '***' }),
+          { id: task.id, number: 1, replayed: true },
+        )
+        stored.set('VALUE', 'changed-value')
+        const conflict = yield* Effect.flip(api.createTask(input))
+        assert.equal(
+          conflict._tag === 'ApiError' && conflict.error.code,
+          'creation_conflict',
+        )
+        yield* removePayload(task.id, event?.cursor ?? '', 'Private', alice)
+        for (const body of ['changed-value', 'different']) {
+          const error = yield* Effect.flip(api.createTask({ ...input, body }))
+          assert.include(error, { status: 409 })
+          assert.equal(
+            error._tag === 'ApiError' && error.error.code,
+            'creation_input_removed',
+          )
+        }
+      }),
+    ),
+)
+
+it.effect('recovers explicitly when the database loses the commit reply', () =>
+  withStore(({ app }) =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(chain)
+      let attempts = 0
+      const port = yield* listenForApi(
+        token,
+        {
+          ...app,
+          transaction: (body) =>
+            app
+              .transaction(body)
+              .pipe(
+                Effect.tap(() =>
+                  ++attempts === 1
+                    ? Effect.fail(
+                        new NoAnswerError({ message: 'lost', cause: null }),
+                      )
+                    : Effect.void,
+                ),
+              ),
+        },
+        yield* options(),
+      )
+      const api = apiClient(port, token)
+      const input = { project, title: 'Plan', creationRef }
+      assert.equal(
+        (yield* Effect.flip(api.createTask(input)))._tag,
+        'OutcomeUnknownError',
+      )
+      assert.equal(attempts, 1)
+      assert.deepInclude(yield* api.createTask(input), {
+        number: 1,
+        replayed: true,
+      })
+    }),
+  ),
+)
+
+it('does not resend a write after losing its reply', async () => {
+  let requests = 0
+  const server = createServer((req, res) => {
+    requests++
+    req.resume()
+    res.destroy()
+  })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Missing port')
+    const error = await Effect.runPromise(
+      Effect.flip(
+        apiClient(address.port, token).createTask({
+          project: 'example',
+          title: 'Plan',
+          creationRef,
+        }),
+      ),
+    )
+    assert.equal(error._tag, 'OutcomeUnknownError')
+    assert.equal(requests, 1)
+  } finally {
+    server.close()
+  }
+})

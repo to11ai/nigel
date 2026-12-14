@@ -15,6 +15,7 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
     nameWithOwner defaultBranchRef { name } viewerPermission
     pullRequest(number:$number) {
       number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid
+      labels(first:100) { totalCount nodes { name } }
       baseRef { target { oid } }
       potentialMergeCommit { oid tree { oid } parents(first:2) { totalCount nodes { oid } } }
       closingIssuesReferences(first:100) { totalCount nodes {
@@ -85,6 +86,7 @@ export type Page = {
         url: string
         state: string
         isDraft: boolean
+        labels: Connection<{ name: string }>
         mergeStateStatus: string
         baseRefName: string
         baseRefOid: string
@@ -179,6 +181,11 @@ export function observe(page: Page, number: number) {
   if (pr.state !== 'OPEN') block('PR is not open')
   if (pr.isDraft) block('Draft PR')
   else if (pr.isDraft !== false) unknown('Missing draft state')
+  for (const label of read('labels', pr.labels)) {
+    if (typeof label.name !== 'string' || !label.name)
+      unknown('Missing label name')
+    else if (label.name.toLowerCase() === 'hold') block('PR on hold')
+  }
   if (pr.baseRef?.target?.oid !== revision.base)
     unknown('Missing or stale base branch tip')
   if (pr.baseRefName !== repo.defaultBranchRef?.name)

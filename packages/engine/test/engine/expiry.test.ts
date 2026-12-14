@@ -246,7 +246,7 @@ describe('a gate that nobody answers', () => {
         const { digest } = yield* readOpenGate(id, 'plan_approval')
         yield* TestClock.adjust('72 hours')
         yield* work
-        assert.deepStrictEqual(
+        assert.deepInclude(
           yield* decideGate({
             task: id,
             gate: 'plan_approval',

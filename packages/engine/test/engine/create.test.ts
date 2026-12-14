@@ -51,8 +51,11 @@ describe('creating a task', () => {
           // Keep the task blocked so the long stage name never enters an entry index.
           const first = yield* createTask(task(project, { start: 'plan' }))
           const needs = ['issue-to-pr#1']
+          const creationRef = '12345678-1234-4321-8123-123456789abc'
           const error = yield* Effect.flip(
-            createTask(task(project, { title: 'é', body, labels, needs })),
+            createTask(
+              task(project, { title: 'é', body, labels, needs, creationRef }),
+            ),
           )
           assert.instanceOf(error, TaskRefusedError)
           assert.strictEqual(error.input, 'payload')
@@ -65,8 +68,9 @@ describe('creating a task', () => {
             ]),
           )
           const made = yield* createTask(
-            task(project, { title: 'x', body, labels, needs }),
+            task(project, { title: 'x', body, labels, needs, creationRef }),
           )
+          assert.isFalse(made.replayed)
           assert.strictEqual(made.number, 2)
         }),
       ),

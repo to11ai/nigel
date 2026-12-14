@@ -164,34 +164,8 @@ export const readPage = storeInput(
         const deleted = applied.deleted as
           | PayloadOf<'retention.applied'>['deleted']
           | null
-        // Why fetch one at a time: the count limit alone can admit a gigabyte of payloads.
-        yield* tx.query(
-          `declare history no scroll cursor for select ${eventColumns} from events
-            where task = $1 and position > $2 and ($3::text is null or class = $3)
-            order by position limit $4`,
-          [task, after, options.class ?? null, defaults.thread.page + 1],
-        )
-        const events: Event[] = []
-        let bytes = 0
-        let hasMore = false
-        for (;;) {
-          const [row] = yield* tx.query('fetch next from history')
-          if (!row) break
-          const event = eventOf(row)
-          bytes += Buffer.byteLength(JSON.stringify(event))
-          if (
-            events.length === defaults.thread.page ||
-            (events.length > 0 && bytes > defaults.thread.pageBytes)
-          ) {
-            hasMore = true
-            break
-          }
-          events.push(event)
-        }
         return {
-          events,
-          next_cursor: events.at(-1)?.cursor ?? cursor ?? null,
-          has_more: hasMore,
+          ...(yield* boundedPage(tx, task, after, cursor, options.class)),
           ...(deleted && {
             retention: {
               stream_events_deleted: deleted.stream_events,
@@ -203,6 +177,94 @@ export const readPage = storeInput(
     )
   }),
 )
+
+export const readLivePage = storeInput(
+  Schema.Struct({
+    task: Name.task,
+    cursor: Schema.Struct({
+      after: Schema.optional(Text),
+      through: Schema.optional(Text),
+    }),
+  }),
+  (
+    _db: Database['Service'],
+    task: string,
+    after?: string,
+    through?: string,
+  ) => ({ task, cursor: { after, through } }),
+  Effect.fnUntraced(function* (
+    {
+      task,
+      cursor: { after: cursor, through },
+    }: { task: string; cursor: { after?: string; through?: string } },
+    db: Database['Service'],
+  ) {
+    const after = cursor === undefined ? 0 : yield* positionOf(task, cursor)
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.query(
+          'set transaction isolation level repeatable read, read only',
+        )
+        if (through === undefined) {
+          const [last] = yield* tx.query(
+            `select cursor from events where task = $1
+             and exists (select 1 from tasks where id = $1 and state in ('finished','cancelled'))
+             and not exists (select 1 from runs where task = $1 and holder is not null)
+           order by position desc limit 1`,
+            [task],
+          )
+          if (last) through = String(last.cursor)
+        }
+        const end =
+          through === undefined ? null : yield* positionOf(task, through)
+        return {
+          ...(yield* boundedPage(tx, task, after, cursor, undefined, end)),
+          through,
+        }
+      }),
+    )
+  }),
+)
+
+const boundedPage = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  after: number,
+  cursor?: string,
+  kind?: Event['class'],
+  end: number | null = null,
+) {
+  // Why fetch one at a time: the count limit alone can admit a gigabyte of payloads.
+  yield* tx.query(
+    `declare history no scroll cursor for select ${eventColumns} from events
+            where task = $1 and position > $2 and ($3::text is null or class = $3)
+              and ($5::bigint is null or position <= $5)
+            order by position limit $4`,
+    [task, after, kind ?? null, defaults.thread.page + 1, end],
+  )
+  const events: Event[] = []
+  let bytes = 0
+  let hasMore = false
+  for (;;) {
+    const [row] = yield* tx.query('fetch next from history')
+    if (!row) break
+    const event = eventOf(row)
+    bytes += Buffer.byteLength(JSON.stringify(event))
+    if (
+      events.length === defaults.thread.page ||
+      (events.length > 0 && bytes > defaults.thread.pageBytes)
+    ) {
+      hasMore = true
+      break
+    }
+    events.push(event)
+  }
+  return {
+    events,
+    next_cursor: events.at(-1)?.cursor ?? cursor ?? null,
+    has_more: hasMore,
+  }
+})
 
 type FilePayload = Extract<PayloadOf<'artifact.added'>, { path: string }>
 
