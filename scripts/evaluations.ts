@@ -261,6 +261,9 @@ const controls = new Map([
 
 function operatorEvidence(directory: string, name: string) {
   if (!process.geteuid?.()) throw new Error('Untrusted evaluation account')
+  // Why: macOS links /etc to /private/etc. Check the physical path without following links.
+  if (process.platform === 'darwin' && directory === '/etc/nigel/evaluations')
+    directory = '/private/etc/nigel/evaluations'
   const file = resolve(directory, name)
   const paths = [file]
   for (let path = dirname(file); ; path = dirname(path)) {

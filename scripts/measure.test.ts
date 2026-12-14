@@ -83,6 +83,9 @@ test('the build checks observed routing and both review outcomes even on a move'
   const missing = check(head, {}, 2)
   assert.equal(missing.status, 'incomplete')
   assert.deepEqual(missing.cases, ['redirect-v1'])
+  if (process.platform === 'darwin' && process.geteuid?.()) {
+    assert.deepEqual(check(head, {}, 2, '/etc/nigel/evaluations'), missing)
+  }
   const row = {
     case: 'redirect-v1',
     trial: 1,
