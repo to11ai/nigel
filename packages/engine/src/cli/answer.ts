@@ -158,24 +158,26 @@ export async function submitQuestion(
     }
     if (!text.trim()) return usage('Expected a nonblank answer.')
   }
-  let submitting = false
+  let dispatched = false
+  const onDispatch = () => {
+    dispatched = true
+  }
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
-      submitting = true
       const write =
         text === undefined
-          ? client.skip(id, question)
-          : client.answer(id, question, { text })
+          ? client.skip(id, question, onDispatch)
+          : client.answer(id, question, { text }, onDispatch)
       return yield* write.pipe(Effect.mapError(questionFault))
     }),
     { signal: io.signal },
   )
   if (Exit.isFailure(result)) {
-    if (Cause.hasInterruptsOnly(result.cause)) return interrupted(submitting)
+    if (Cause.hasInterruptsOnly(result.cause)) return interrupted(dispatched)
     return failure(
       Option.getOrElse(Cause.findErrorOption(result.cause), () =>
-        submitting
+        dispatched
           ? uncertain
           : { code: 'failed', message: 'Cannot prepare submission.' },
       ),

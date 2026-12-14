@@ -1,4 +1,6 @@
+import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -217,6 +219,32 @@ test('a lost reply identifies the uncertain question without replaying the write
     },
   })
   expect(writes).toBe(1)
+})
+
+test('interrupting while waiting for HTTP continue sends no answer', async () => {
+  const stop = new AbortController()
+  await using server = createServer()
+  let bytes = 0
+  server.on('checkContinue', (req) => {
+    req.on('data', (chunk) => {
+      bytes += chunk.length
+    })
+    stop.abort('SIGINT')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('No port')
+  const result = await invoke(['answer', id, '3', 'yes', '--json'], {
+    env: {
+      NIGEL_URL: `http://127.0.0.1:${address.port}`,
+      NIGEL_TOKEN: 'example',
+    },
+    signal: stop.signal,
+  })
+  expect(bytes).toBe(0)
+  expect(result.code).toBe(130)
+  expect(JSON.parse(result.stdout.join('')).error.code).toBe('interrupted')
 })
 
 test.each([

@@ -433,12 +433,14 @@ export function apiClient(port: number, token: string) {
     number: number,
     action: 'answer' | 'skip',
     input?: typeof SteeringText.Encoded,
+    onDispatch?: () => void,
   ) =>
     write(
       `${taskPath(task)}/questions/${number}/${action}`,
       Steering,
       defaults.health.replyBytes,
       input,
+      onDispatch,
     ).pipe(
       Effect.mapError((error) => {
         if (error._tag !== 'ApiError' || error.error.code !== 'not_open')
@@ -588,9 +590,21 @@ export function apiClient(port: number, token: string) {
       recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
     cancel: (id: string, input: typeof Recovery.Type = {}) =>
       recover(id, 'cancel', Schema.encodeSync(Recovery)(input)),
-    answer: (task: string, number: number, input: typeof SteeringText.Type) =>
-      question(task, number, 'answer', Schema.encodeSync(SteeringText)(input)),
-    skip: (task: string, number: number) => question(task, number, 'skip'),
+    answer: (
+      task: string,
+      number: number,
+      input: typeof SteeringText.Type,
+      onDispatch?: () => void,
+    ) =>
+      question(
+        task,
+        number,
+        'answer',
+        Schema.encodeSync(SteeringText)(input),
+        onDispatch,
+      ),
+    skip: (task: string, number: number, onDispatch?: () => void) =>
+      question(task, number, 'skip', undefined, onDispatch),
     redirect: (task: string, input: typeof SteeringText.Type) =>
       write(
         `${taskPath(task)}/redirect`,
