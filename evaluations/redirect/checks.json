@@ -1,0 +1,17 @@
+{
+  "case": "redirect-v1",
+  "source": "checks",
+  "complete": true,
+  "rows": [
+    {
+      "revision": "e14ac5a43fead628d1a4bd2f6993ff88aac56be4",
+      "standards": [],
+      "spec": ["stale_result"]
+    },
+    {
+      "revision": "bdaaa09879da06f7288610356db7584d8087be71",
+      "standards": [],
+      "spec": []
+    }
+  ]
+}
