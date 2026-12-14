@@ -1,15 +1,9 @@
-import { execFileSync, spawnSync } from 'node:child_process'
-import {
-  existsSync,
-  globSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-} from 'node:fs'
-import { posix, resolve, sep } from 'node:path'
-import { importsOf } from '../packages/engine/test/guards/source.ts'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { affected, engine } from './affected-graph.ts'
+import { checkout } from './checkout.ts'
 
-const engine = 'packages/engine'
 const [base, mode] = process.argv.slice(2)
 if (
   !base ||
@@ -19,14 +13,7 @@ if (
 )
   throw new Error('Usage: pnpm test:affected BASE [--compare]')
 
-const env = { ...process.env }
-function git(...args: string[]) {
-  return execFileSync('git', args, { encoding: 'utf8', env })
-}
-// Why: a hook can point Git at another checkout while Vitest reads this one.
-const local = new Set(git('rev-parse', '--local-env-vars').split(/\r?\n/))
-for (const key of Object.keys(env))
-  if (local.has(key.toUpperCase())) delete env[key]
+const { git, env } = checkout()
 const tree = git(
   'rev-parse',
   '--verify',
@@ -39,63 +26,7 @@ const changed = [
 ]
   .filter(Boolean)
   .sort()
-const files = new Set(
-  globSync(['src/**/*.ts', 'test/**/*.ts', 'src/**/*.mjs'], {
-    cwd: engine,
-  }).map((file) => file.split(sep).join('/')),
-)
-const tests = [...files]
-  .filter((file) => file.startsWith('test/') && file.endsWith('.test.ts'))
-  .sort()
-const broaden: string[] = []
-const reverse = new Map<string, string[]>()
-for (const file of files) {
-  const text = readFileSync(`${engine}/${file}`, 'utf8')
-  if (
-    changed.length &&
-    !file.startsWith('test/guards/') &&
-    /\bimport\s*\((?!\s*['"][^'"]+['"]\s*\))/.test(text)
-  )
-    broaden.push(`Unresolved dynamic import: ${file}`)
-  for (const { specifier } of importsOf(text)) {
-    if (!specifier.startsWith('.')) continue
-    const dependency = posix.join(posix.dirname(file), specifier)
-    const users = reverse.get(dependency) ?? []
-    users.push(file)
-    reverse.set(dependency, users)
-  }
-}
-
-const paths: Record<string, string[]> = {}
-for (const edit of changed) {
-  const start = edit.slice(engine.length + 1)
-  if (
-    !edit.startsWith(`${engine}/`) ||
-    !files.has(start) ||
-    start.startsWith('test/setup/') ||
-    start.startsWith('test/fixtures/') ||
-    start.startsWith('src/store/migrations/')
-  ) {
-    broaden.push(`Shared, missing or unknown input: ${edit}`)
-    continue
-  }
-  const seen = new Map([[start, [start]]])
-  for (const [file, path] of seen) {
-    for (const user of reverse.get(file) ?? []) {
-      if (!seen.has(user)) seen.set(user, [...path, user])
-    }
-  }
-  const affected = tests.filter((test) => seen.has(test))
-  if (!affected.length) broaden.push(`No importing test: ${edit}`)
-  for (const test of affected) paths[test] ??= seen.get(test) ?? []
-}
-// Guards read files directly, including modules they never import.
-const selected = tests.filter(
-  (test) =>
-    broaden.length ||
-    paths[test] ||
-    (changed.length && test.startsWith('test/guards/')),
-)
+const { tests, paths, broaden, selected } = affected(changed)
 const report = {
   base,
   tree,
