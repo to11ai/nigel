@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
 import { Effect, Option, Schema, Stream } from 'effect'
+import { gateDigest } from '../engine/digest.ts'
 import { defaults } from '../store/defaults.ts'
 import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
@@ -11,14 +12,18 @@ import {
   Closure,
   Comment,
   CurrentResult,
+  Decision,
   Evidence,
   Failure,
   FileHeaders,
   fileTag,
+  GateReply,
   Health,
   LateComment,
+  Opening,
   Page,
   type PageQuery,
+  Signal,
   Steering,
   SteeringText,
   TaskDetail,
@@ -310,6 +315,29 @@ export function apiClient(port: number, token: string) {
         return error
       }),
     )
+  const gatePath = (id: string, name: string) =>
+    `${taskPath(id)}/gates/${segment(name)}`
+  const gate = Effect.fnUntraced(function* (id: string, name: string) {
+    const opening = yield* read(
+      gatePath(id, name),
+      Opening,
+      defaults.inspection.replyBytes,
+    )
+    const mismatch = () =>
+      new IntegrityError({ message: 'Gate opening does not match.' })
+    if (
+      opening.gate !== name ||
+      (id.includes('#') ? !isId('tsk', opening.task) : opening.task !== id)
+    )
+      return yield* mismatch()
+    if (opening.salt !== undefined) {
+      const digest = yield* gateDigest({ ...opening, salt: opening.salt }).pipe(
+        Effect.mapError(mismatch),
+      )
+      if (digest !== opening.digest) return yield* mismatch()
+    }
+    return opening
+  })
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(`${taskPath(task)}/verify`, Verdict, defaults.verificationReplyBytes, {
       input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
@@ -408,6 +436,21 @@ export function apiClient(port: number, token: string) {
         defaults.inspection.replyBytes,
       ),
     verify,
+    gate,
+    decideGate: (id: string, name: string, input: typeof Decision.Type) =>
+      write(
+        `${gatePath(id, name)}/decision`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Decision)(input),
+      ),
+    signalGate: (id: string, name: string, input: typeof Signal.Type) =>
+      write(
+        `${gatePath(id, name)}/signal`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Signal)(input),
+      ),
     download,
     events,
     history,

@@ -6,10 +6,13 @@ import {
   type Http2Bindings,
   type HttpBindings,
 } from '@hono/node-server'
-import { Effect, Result, Schema, type SchemaIssue } from 'effect'
+import { DateTime, Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
+import { decideGate, signalGate } from '../engine/answer.ts'
+import { readGate } from '../engine/gates.ts'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
 import type { BlobStore } from '../runner/blobs.ts'
+import { Admission } from '../runs/admission.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
@@ -22,9 +25,13 @@ import {
   Applied,
   Apply,
   CurrentResult,
+  Decision,
   Failure,
+  GateReply,
   Health,
+  Opening,
   PageQuery,
+  Signal,
   SteeringText,
   TaskDetail,
   Verify,
@@ -297,7 +304,11 @@ export function apiRoutes(
     c: Context<Control>,
     read: Effect.Effect<
       Response,
-      Effect.Error<ReturnType<typeof currentResult | typeof inspectTask>>,
+      Effect.Error<
+        ReturnType<
+          typeof currentResult | typeof inspectTask | typeof decideGate
+        >
+      >,
       Database
     >,
   ) => {
@@ -326,6 +337,25 @@ export function apiRoutes(
       { signal: c.req.raw.signal },
     )
   }
+  app.get('/tasks/:id/gates/:name', (c) =>
+    inspect(
+      c,
+      Effect.gen(function* () {
+        const task = yield* findTask(database, c.req.param('id'))
+        const opening = yield* readGate({ task, gate: c.req.param('name') })
+        if (opening.refused !== undefined)
+          return c.json(failure(opening.refused, 'Gate unavailable.'), 409)
+        return c.json(
+          Opening.make({
+            ...opening,
+            task,
+            deadline: DateTime.formatIso(opening.deadline),
+            subject: opening.subject as Schema.Json,
+          }),
+        )
+      }),
+    ),
+  )
   app.get('/tasks/:id/results/:stage', (c) =>
     inspect(
       c,
@@ -507,7 +537,98 @@ export function apiRoutes(
     },
   )
   app.post('/tasks', controlBody(limits.task))
-  app.post('/tasks/:id/gates/:name/signal', controlBody(limits.signal))
+  for (const [route, limit, schema] of [
+    ['signal', limits.signal, Signal],
+    ['decision', limits.other, Decision],
+  ] as const) {
+    app.post(
+      `/tasks/:id/gates/:name/${route}`,
+      controlBody(limit),
+      async (c) => {
+        const decoded = Schema.decodeUnknownResult(schema)(c.var.body, {
+          onExcessProperty: 'error',
+        })
+        if (Result.isFailure(decoded))
+          return c.json(
+            failure(
+              'invalid_input',
+              'Invalid gate answer.',
+              invalidField(decoded.failure.issue),
+            ),
+            422,
+          )
+        if (!writes)
+          return c.json(failure('unavailable', 'Writes unavailable.'), 503)
+        const input = decoded.success
+        const commit = trackCommit(database)
+        return inspect(
+          c,
+          Effect.gen(function* () {
+            const task = yield* findTask(commit.database, c.req.param('id'))
+            const checked = yield* Effect.result(
+              writes.content.check(
+                'payload' in input
+                  ? { payload: input.payload }
+                  : { note: input.note },
+                input.keepPossibleSecrets,
+              ),
+            )
+            if (Result.isFailure(checked)) {
+              const { code, message, field, status } = checked.failure
+              return c.json(failure(code, message, field), status)
+            }
+            const { content, masking } = checked.success
+            const common = {
+              task,
+              gate: c.req.param('name'),
+              actor: { ...writes.user, kind: 'user' as const },
+              writer: 'person' as const,
+              digest: input.digest,
+              board: input.board ?? 'api',
+              shown: input.shown ?? 'none',
+            }
+            const answer =
+              'decision' in input
+                ? decideGate({
+                    ...common,
+                    decision: input.decision,
+                    note: content.note,
+                  })
+                : signalGate({ ...common, payload: content.payload })
+            const result = yield* answer
+            if ('refused' in result) {
+              const code = result.refused
+              const committed =
+                result.cursor === undefined
+                  ? { counted: true }
+                  : { type: 'gate.refused', cursor: result.cursor }
+              return c.json(
+                Failure.make({
+                  error: {
+                    code,
+                    message: 'Gate answer refused.',
+                    ...(code.startsWith('digest_') && { field: 'digest' }),
+                    committed,
+                  },
+                }),
+                409,
+              )
+            }
+            return c.json(
+              GateReply.make({ ...result, ...(masking && { masking }) }),
+            )
+          }).pipe(
+            Effect.provideService(Database, commit.database),
+            Effect.provideService(TransactionClock, writes.clock),
+            Effect.provideService(Admission, writes.admission),
+            Effect.catchTag('NoAnswerError', () =>
+              Effect.succeed(commit.noAnswer()),
+            ),
+          ),
+        )
+      },
+    )
+  }
   app.post('/tasks/:id/verify', controlBody(limits.other), async (c) => {
     const decoded = Schema.decodeUnknownResult(Verify)(c.var.body, {
       onExcessProperty: 'error',
