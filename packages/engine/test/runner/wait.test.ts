@@ -4026,7 +4026,7 @@ it.effect(
       Effect.gen(function* () {
         const { id, run, waiting } = yield* asking()
         let starts = 0
-        const { sessions, beats } = yield* runWithFakes(
+        const { sessions, batches } = yield* runWithFakes(
           () => {
             if (++starts === 1) return [{ type: 'hang' }]
             if (starts === 2)
@@ -4044,9 +4044,13 @@ it.effect(
         yield* untilTask(id, () => !!sessions[0]?.messages.length)
         yield* redirectTask({ ...by, text: 'Ask about the port.' })
         assert.strictEqual((yield* waiting).runs[run]?.giveBacks, 1)
-        yield* untilTask(
-          id,
-          () => beats.filter((b) => b.attempts[0]?.attempt === 2).length >= 3,
+        // Why: heartbeats can arrive while the session is still idle.
+        yield* untilTask(id, () =>
+          batches.some(
+            (b) =>
+              b.attempt === 2 &&
+              b.events.some((e) => e.type === 'agent.message'),
+          ),
         )
         yield* redirectTask({ ...by, text: 'Use port 8080.' })
         const done = yield* untilTask(id, (t) => t.state === 'finished')
