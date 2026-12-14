@@ -247,6 +247,27 @@ export function apiClient(port: number, token: string) {
             }),
       ),
     )
+  const recover = (
+    id: string,
+    action: 'raise' | 'retry' | 'cancel',
+    input: unknown,
+  ) =>
+    write(
+      `${taskPath(id)}/${action}`,
+      Recovered,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: defaults.health.timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new OutcomeUnknownError({
+              message: 'Recovery timed out. The change may have committed.',
+            }),
+          ),
+      }),
+    )
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
       `${taskPath(task)}/verify`,
@@ -257,26 +278,11 @@ export function apiClient(port: number, token: string) {
   return {
     health: read('/health', Health, defaults.health.replyBytes),
     raise: (id: string, input: typeof Raise.Type) =>
-      write(
-        `${taskPath(id)}/raise`,
-        Recovered,
-        defaults.health.replyBytes,
-        Schema.encodeSync(Raise)(input),
-      ),
+      recover(id, 'raise', Schema.encodeSync(Raise)(input)),
     retry: (id: string, input: typeof Recovery.Type = {}) =>
-      write(
-        `${taskPath(id)}/retry`,
-        Recovered,
-        defaults.health.replyBytes,
-        Schema.encodeSync(Recovery)(input),
-      ),
+      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
     cancel: (id: string, input: typeof Recovery.Type = {}) =>
-      write(
-        `${taskPath(id)}/cancel`,
-        Recovered,
-        defaults.health.replyBytes,
-        Schema.encodeSync(Recovery)(input),
-      ),
+      recover(id, 'cancel', Schema.encodeSync(Recovery)(input)),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
     result: (id: string, stage: string) =>

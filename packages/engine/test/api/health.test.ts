@@ -264,6 +264,34 @@ it.effect('distinguishes a closed listener from an invalid reply', () =>
   }),
 )
 
+it.effect(
+  'a stalled recovery write closes once with an uncertain outcome',
+  () =>
+    Effect.gen(function* () {
+      for (const partial of [false, true]) {
+        const started = Promise.withResolvers<void>()
+        const closed = Promise.withResolvers<void>()
+        let requests = 0
+        const client = yield* responder((res) => {
+          requests++
+          res.once('close', () => closed.resolve())
+          if (partial) {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.write('{', () => started.resolve())
+          } else started.resolve()
+        })
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(client.cancel('task')),
+        )
+        yield* Effect.promise(() => started.promise)
+        yield* TestClock.adjust(5000)
+        assert.equal((yield* Fiber.join(fiber))._tag, 'OutcomeUnknownError')
+        yield* Effect.promise(() => closed.promise)
+        assert.equal(requests, 1)
+      }
+    }),
+)
+
 it.effect('never repeats a recovery write after a lost or unusable reply', () =>
   Effect.gen(function* () {
     let requests = 0
