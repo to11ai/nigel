@@ -6,6 +6,7 @@ import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
 import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
+import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
 import { listTasks } from './list.ts'
 import {
@@ -26,6 +27,7 @@ export interface CliIo extends Terminal {
   dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
+  readLine?: (signal: AbortSignal) => Promise<string | undefined>
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -53,6 +55,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     showHelp,
     id,
     timeout,
+    comment,
     project,
     submission,
   } = parse(argv)
@@ -87,6 +90,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   if (!showHelp && id !== undefined && name === 'show')
     return showTask(id, flags.has('--verbose'), io, json, out, err)
+  if (!showHelp && id !== undefined && name === 'cancel') {
+    const yes = flags.has('--yes')
+    if (!yes && (json || io.ci || !io.tty || !io.readLine))
+      return usage('Cancellation requires --yes without an interactive prompt.')
+    return cancelTask(id, comment, yes, io, json, out, err)
+  }
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (!showHelp && name === 'list') return listTasks(io, json, out, err)

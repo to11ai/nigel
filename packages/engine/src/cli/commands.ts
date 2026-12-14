@@ -149,13 +149,41 @@ const show = {
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
   commands: [],
 }
+const commentOption = {
+  ...flag(
+    '--comment',
+    'Save <text> with the cancellation. Use --comment -- <text> for a leading dash.',
+  ),
+  type: 'text',
+  default: null,
+}
+const cancel = {
+  name: 'cancel',
+  description:
+    'Cancel the whole task. It cannot resume. Declining exits with 1.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    commentOption,
+    flag(
+      '--yes',
+      'Confirm without prompting (required in CI, JSON or without a terminal)',
+      '-y',
+    ),
+  ],
+  examples: [
+    'nigel task cancel api#42',
+    'nigel task cancel api#42 --comment "Duplicate" --yes',
+  ],
+  commands: [],
+}
 const task = {
   name: 'task',
-  description: 'Check task progress and respond to questions',
+  description: 'Check progress, respond to questions or cancel a task',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [list, show, wait, answer, skip],
+  commands: [list, show, wait, answer, skip, cancel],
 }
 interface Command {
   name: string
@@ -182,6 +210,7 @@ export function parse(argv: string[]) {
   let error: string | undefined
   let timeout: number | undefined
   let bodyFile: string | undefined
+  let comment: string | undefined
   let project: string | undefined
   let current: Command = root
   let command = release.name
@@ -229,6 +258,23 @@ export function parse(argv: string[]) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (arg === commentOption.name) {
+        if (current !== cancel) {
+          error ??= 'Use --comment after task cancel.'
+          continue
+        }
+        if (argv[i + 1] === '--') {
+          literal = true
+          i++
+        }
+        comment = argv[i + 1]
+        if (
+          !comment?.trim() ||
+          (!literal && comment.startsWith('-')) ||
+          comment.includes('\0')
+        )
+          error ??= 'Expected nonblank text after --comment.'
+        else i++
       } else if (arg === projectOption.name) {
         if (current !== apply) {
           error ??= 'Use --project after apply.'
@@ -260,9 +306,10 @@ export function parse(argv: string[]) {
   }
   const [value, number, text] = args
   const numbered = current === answer || current === skip
+  const singleTask = current === wait || current === show || current === cancel
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait || current === show || numbered) {
+  else if (singleTask || numbered) {
     if (
       value === undefined
         ? execute
@@ -317,7 +364,8 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait || current === show ? value : undefined,
+    id: singleTask ? value : undefined,
+    comment,
     submission:
       numbered && value !== undefined
         ? { id: value, question: Number(number), text, bodyFile }

@@ -412,12 +412,14 @@ export function apiClient(port: number, token: string) {
     id: string,
     action: 'raise' | 'retry' | 'cancel',
     input: unknown,
+    onDispatch?: () => void,
   ) =>
     write(
       `${taskPath(id)}/${action}`,
       Recovered,
       defaults.health.replyBytes,
       input,
+      onDispatch,
     ).pipe(
       Effect.timeoutOrElse({
         duration: defaults.health.timeoutMs,
@@ -589,8 +591,11 @@ export function apiClient(port: number, token: string) {
       recover(id, 'raise', Schema.encodeSync(Raise)(input)),
     retry: (id: string, input: typeof Recovery.Type = {}) =>
       recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
-    cancel: (id: string, input: typeof Recovery.Type = {}) =>
-      recover(id, 'cancel', Schema.encodeSync(Recovery)(input)),
+    cancel: (
+      id: string,
+      input: typeof Recovery.Type = {},
+      onDispatch?: () => void,
+    ) => recover(id, 'cancel', Schema.encodeSync(Recovery)(input), onDispatch),
     answer: (
       task: string,
       number: number,
