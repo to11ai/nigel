@@ -144,18 +144,17 @@ async function codex(
       const { id, method, params, result, error } = JSON.parse(line)
       if (error) return
       if (
-        method === 'error' ||
+        method === 'model/rerouted' ||
+        (method === 'error' && params?.willRetry !== true) ||
         (method === 'turn/completed' &&
           (params.turn.status !== 'completed' || params.turn.error))
       ) {
+        if (method === 'model/rerouted')
+          receipt.model = text(params?.toModel) ? params.toModel : null
         if (!threadId || confirmed) return
         // Why: a failed turn still incurs usage. Wait for its identity, never accept its answer.
         failed = true
         continue
-      }
-      if (method === 'model/rerouted') {
-        receipt.model = text(params?.toModel) ? params.toModel : null
-        return
       }
       if (id !== undefined) {
         if (id !== expected++ || !result) return
@@ -260,6 +259,7 @@ async function codex(
         complete = true
         if (confirmed) child.stdin.end()
       } else if (
+        method === 'error' ||
         method === 'item/completed' ||
         method === 'thread/tokenUsage/updated'
       ) {
@@ -267,6 +267,7 @@ async function codex(
           return
         turnId ??= params.turnId
         if (params.turnId !== turnId) return
+        if (method === 'error') continue
         if (method === 'thread/tokenUsage/updated') {
           usage = tokens(params.tokenUsage.total)
           if (confirmed) receipt.usage = usage

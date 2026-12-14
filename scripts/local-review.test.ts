@@ -232,6 +232,29 @@ test('early items and usage count only for the turn the server confirms', (t) =>
   }
 })
 
+test('only a retry on the same Codex turn can still complete', (t) => {
+  const { fake, run, build } = fixture(t)
+  const report = {
+    ...build,
+    source: 'standards_review',
+    version: 1,
+    status: 'complete',
+    findings: [],
+  }
+  for (const timing of ['early', 'extra']) {
+    for (const id of ['first', 'other']) {
+      fake(
+        'codex',
+        codex(report, {
+          [timing]: `send({method:'error',params:{threadId,turnId:'${id}',willRetry:true,error:{message:'transient'}}})`,
+        }),
+      )
+      const result = run({ builder: 'claude' })
+      assert.deepEqual(result.report, id === 'first' ? report : undefined)
+    }
+  }
+})
+
 test('early failures retain usage only after turn confirmation', (t) => {
   const { fake, run, build } = fixture(t)
   const report = {
@@ -250,6 +273,10 @@ test('early failures retain usage only after turn confirmation', (t) => {
       method: 'error',
       params: { threadId: 'fresh', turnId: 'first', error: 'quota' },
     },
+    {
+      method: 'model/rerouted',
+      params: { threadId: 'fresh', turnId: 'first', toModel: 'other' },
+    },
   ]) {
     for (const id of ['first', 'other']) {
       fake(
@@ -262,6 +289,8 @@ test('early failures retain usage only after turn confirmation', (t) => {
       )
       const result = run({ builder: 'claude' })
       assert.equal(result.status, 'incomplete')
+      if (failure.method === 'model/rerouted')
+        assert.equal(result.model, 'other')
       assert.deepEqual(
         result.usage,
         id === 'first' ? { inputTokens: 7, outputTokens: 1 } : null,
