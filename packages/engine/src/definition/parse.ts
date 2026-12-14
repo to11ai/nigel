@@ -109,10 +109,13 @@ export type Partly<T> = T extends string | number | boolean | null | undefined
     ? ReadonlyArray<Partly<Item> | undefined>
     : { readonly [Key in keyof T]?: Partly<T[Key]> }
 
-export function parseDefinition(input: DefinitionFiles): ParsedDefinition {
+export function parseDefinition(
+  input: DefinitionFiles,
+  source: 'input' | 'snapshot' = 'input',
+): ParsedDefinition {
   const files = withoutCases(input)
   // A definition that passes a limit on its files is not read further.
-  const limits = limitsPassed(files)
+  const limits = limitsPassed(files, source)
   if (limits.length > 0) {
     return {
       definition: undefined,
@@ -411,12 +414,22 @@ function filesIn(
 
 // Every limit on the files that the map passes. Sizes count the bytes of the
 // text in UTF-8, as the file on disk holds it.
-function limitsPassed(files: DefinitionFiles): ReadonlyArray<Problem> {
+function limitsPassed(
+  files: DefinitionFiles,
+  source: 'input' | 'snapshot',
+): ReadonlyArray<Problem> {
   const problems: Array<Problem> = []
   const texts = Object.entries(files)
   if (texts.length > definitionLimits.files) problems.push(limitPassed('files'))
   let total = 0
   for (const [file, text] of texts) {
+    // Why: tasks keep their snapshots, including those accepted before the path limit.
+    if (
+      source === 'input' &&
+      Buffer.byteLength(file, 'utf8') > definitionLimits.pathBytes
+    ) {
+      problems.push(limitPassed('pathBytes', file))
+    }
     const bytes = Buffer.byteLength(text, 'utf8')
     total += bytes
     if (bytes > definitionLimits.fileBytes) {

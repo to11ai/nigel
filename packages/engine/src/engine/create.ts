@@ -3,6 +3,8 @@
 
 import { Effect, Result, Schema } from 'effect'
 import { listed, quoted } from '../definition/words.ts'
+import { canonical } from '../store/canonical.ts'
+import { defaults } from '../store/defaults.ts'
 import type { Trust } from '../store/event.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
@@ -54,6 +56,9 @@ export interface CreatedTask {
   readonly number: number
 }
 
+const refuse = (input: TaskRefusedError['input'], message: string) =>
+  Effect.fail(new TaskRefusedError({ input, message }))
+
 /**
  * Creates a task in one transaction under the lock of its project: it takes
  * the next number of the project, keeps the active definition snapshot,
@@ -64,8 +69,40 @@ export interface CreatedTask {
  * no task of the project or a cancelled one are refused, and nothing is
  * written.
  */
-export const createTask = ownerInput(NewTask, (input) =>
-  withNewTask(input.project, ({ tx, project, insert }) =>
+export const createTask = ownerInput(NewTask, (input) => {
+  const {
+    titleBytes,
+    bodyBytes,
+    labels,
+    labelBytes,
+    needs: maxNeeds,
+  } = defaults.newTask
+  for (const [field, limit] of [
+    ['title', titleBytes],
+    ['body', bodyBytes],
+  ] as const) {
+    if (Buffer.byteLength(input[field], 'utf8') > limit) {
+      return refuse(field, `the ${field} holds at most ${limit} bytes in UTF-8`)
+    }
+  }
+  if (input.labels.length > labels) {
+    return refuse('labels', `a task has at most ${labels} labels`)
+  }
+  if (
+    input.labels.some((label) => Buffer.byteLength(label, 'utf8') > labelBytes)
+  ) {
+    return refuse(
+      'labels',
+      `a label holds at most ${labelBytes} bytes in UTF-8`,
+    )
+  }
+  if ((input.needs?.length ?? 0) > maxNeeds) {
+    return refuse(
+      'needs',
+      `needs holds at most ${maxNeeds} references, including duplicates`,
+    )
+  }
+  return withNewTask(input.project, ({ tx, project, insert }) =>
     Effect.gen(function* () {
       if (project.activeVersion === undefined) {
         return yield* new TaskRefusedError({
@@ -98,17 +135,27 @@ export const createTask = ownerInput(NewTask, (input) =>
         needs,
         definitionVersion: snapshot.version,
       })
+      const payload = {
+        title: input.title,
+        body: input.body,
+        labels: input.labels,
+        needs,
+        number: context.task.number,
+        definition: { version: snapshot.version, digest: snapshot.digest },
+        start: start.success.name,
+      }
+      if (
+        Buffer.byteLength(yield* canonical(payload), 'utf8') >
+        defaults.thread.payload
+      ) {
+        return yield* refuse(
+          'payload',
+          `the task.created payload holds at most ${defaults.thread.payload} bytes in its canonical form`,
+        )
+      }
       yield* context.append({
         type: 'task.created',
-        payload: {
-          title: input.title,
-          body: input.body,
-          labels: input.labels,
-          needs,
-          number: context.task.number,
-          definition: { version: snapshot.version, digest: snapshot.digest },
-          start: start.success.name,
-        },
+        payload,
         actor: input.actor,
         trust: trustOf[input.writer],
       })
@@ -129,5 +176,5 @@ export const createTask = ownerInput(NewTask, (input) =>
         number: context.task.number,
       } satisfies CreatedTask
     }),
-  ),
-)
+  )
+})

@@ -840,6 +840,18 @@ describe('a symbolic link in a definition folder', () => {
 const megabyte = 1024 * 1024
 
 describe('the limits on the files of a folder', () => {
+  it.effect(
+    'count the whole relative path in UTF-8 before reading a file',
+    () =>
+      Effect.gen(function* () {
+        const path = `skills/docs/${`${'é'.repeat(100)}/`.repeat(5)}file.txt`
+        const { definition } = yield* example({ [path]: 'x' })
+        const error = yield* Effect.flip(readDefinitionDir(definition))
+        assert.instanceOf(error, DefinitionReadError)
+        assert.deepInclude(error.problems[0], { code: 'limit', file: path })
+      }),
+  )
+
   it.effect('refuse more than 1,000 files', () =>
     Effect.gen(function* () {
       const { definition } = yield* example()

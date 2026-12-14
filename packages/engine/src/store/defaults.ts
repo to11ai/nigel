@@ -26,6 +26,13 @@ const runs = {
 
 export const defaults = {
   cases: { inactivityMs: 30_000 },
+  newTask: {
+    titleBytes: 1024,
+    bodyBytes: 256 * 1024,
+    labels: 100,
+    labelBytes: 256,
+    needs: 100,
+  },
   health: { replyBytes: 64 * 1024, timeoutMs: 5_000 },
   mcp: { bodyBytes: 8 * 1024 * 1024, outstanding: 4 },
   plugins: { cleanupMs: 15_000 },
