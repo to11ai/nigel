@@ -26,11 +26,29 @@ stages:
         security: true
         specialists: [comment_review, integrity_review]
         evaluateSkills: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        status: complete
+        cases: [handoffs, redirect-v1]
+        id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   standards_review: [{ exit_code: 0 }]
 gates:
   no_plan: [approve]
 expect:
-  path: [triage, build, implement, check, measure, no_plan, standards_review]
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      no_plan,
+      evaluate,
+      standards_review,
+    ]
   state: needs_decision
   stage: standards_review
   reason: not_passed

@@ -9,8 +9,9 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | Method and path | Input and reply |
 | --- | --- |
 | `GET /health` | Local health only |
-| `POST /definitions` | `files` maps relative paths to text. Optional `project` selects an existing project. Return `project`, `version`, `problems` and sorted `changed` paths, including deletions. On 422 `invalid_definition` keep the active definition. |
+| `POST /definitions` | `files` maps relative paths to text. Optional `project` selects an existing project. Return the stable id `project`, current `name`, `created` (boolean), `renamed_from` only on rename, `version`, `problems` and sorted `changed` paths, including deletions. On 422 `invalid_definition` keep the active definition. |
 | `POST /tasks` | `project`, `title` and optional `body`, `labels`, `start`, `needs`, `creation_ref`. See [creation and replay](#creation-references). |
+| `GET /tasks` | [Recent tasks](#task-inspection) across all projects. No query parameters. |
 | `GET /tasks/:id` | [Current snapshot](#task-inspection) with a verification head and stream cursor |
 | `GET /tasks/:id/results/:stage` | Current result and source |
 | `GET /tasks/:id/events` | [Historical page](#reading-events) with optional `after` and `class` (`process` or `stream`) |
@@ -95,11 +96,15 @@ The client returns `replayed` and the CLI exits with zero for either success. If
 
 ## Task inspection
 
+From 0.1-alpha `GET /tasks` returns `tasks`, an array of up to [20 tasks](implementation.md#default-numbers) in descending order of creation time, then descending task id for equal times. Each row has the stable `id`, `reference` (current project name and task number, such as `api#42`), `state`, `stage` (null before entry) and `title`. The client reads the list in one request. **Why creation time.** Activity on an older task should not push a newly created task off the list.
+
 From 0.1-alpha `GET /tasks/:id` shows where the task stands. Read the task and its process head in one repeatable-read transaction without taking the task's write lock. **Why.** A decision between two reads could otherwise leave a waiting task with no open gate or question in the reply.
 
 The client reads `task(id)` and `result(id, stage)` under the [inspection limits](implementation.md#default-numbers). Both routes take no query fields. The task reply lists `needs` as id and state pairs, `questions` and `gates` as open entries, and `files` with the attachment cursor, path, stage, trust, digest and size. `run` is the queued, running, waiting or paused run, otherwise `null`. `time_limit_ms` includes any raise and is `null` without a limit. The runner reports capacity from the same occupied places it counts when claiming, sampled when the API sends the reply.
 
-`results` lists sources only: `stage`, `visit`, `type`, `cursor` and either `run` with `by_hand` or `gate`. The result route adds `value` without changing its keys. `removed_results` lists the affected stage names. `provisional` gives the running or waiting attempt's `run`, `attempt`, reported `active_ms` and `usage`, otherwise `null`.
+`project_name` gives the current name alongside the stable `project` id. Each dependency can include its current `reference` (`name#number`). `created_cursor` names `task.created` for a separate body read. `run.agent` names the agent from the pinned definition or is `null` for an action. An open gate names its stage in `gate`, with `role`, `entry`, `kind`, `digest`, the `subject` reference (stage and optional field, or `null`), `removed` and `file_count`. Count only versions bound at opening, never the task's current files. Result-only approvals bind none.
+
+`results` lists `stage`, `visit`, `type`, `cursor` and either `run` with `by_hand` or `gate`. For an action the snapshot also gives the current `verdict` (`ok` and `exit_code`). The result route gives the source and `value` without changing the value's keys. `removed_results` lists the affected stage names. `provisional` gives the running or waiting attempt's `run`, `attempt`, reported `active_ms` and `usage`, otherwise `null`.
 
 - **Joining a live thread.** Return `stream_cursor` from the same snapshot. It names the last event of either class. Subscribe after it to catch changes since the read. **Why.** The head anchors verification and names only the newest process event. Output may already follow it.
 - **Current state.** Show identity, title, labels, definition version, state, reason, stage, visits, dependencies and their states, open questions, open gates with their digests, the current run, active time, time limit and current file catalogue. The thread holds the body in `task.created`, earlier stage entries, closed questions and gates, earlier attempts and replaced file versions. File bytes travel separately.

@@ -11,7 +11,11 @@ import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
 import { readGate } from '../engine/gates.ts'
-import { currentResult, inspectTask } from '../engine/inspection.ts'
+import {
+  currentResult,
+  inspectTask,
+  recentTasks,
+} from '../engine/inspection.ts'
 import { cancelTask, raiseBudget } from '../engine/move.ts'
 import { retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
@@ -42,6 +46,7 @@ import {
   Signal,
   SteeringText,
   TaskDetail,
+  TaskList,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
@@ -387,6 +392,14 @@ export function apiRoutes(
             404,
           )
         }),
+      ),
+    ),
+  )
+  app.get('/tasks', (c) =>
+    inspect(
+      c,
+      recentTasks.pipe(
+        Effect.map((tasks) => c.json(Schema.encodeSync(TaskList)({ tasks }))),
       ),
     ),
   )

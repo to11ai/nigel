@@ -1,0 +1,322 @@
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { Schema } from 'effect'
+import { expect, test } from 'vitest'
+import { TaskDetail } from '../../src/api/contract.ts'
+import { type CliIo, runCli } from '../../src/cli/run.ts'
+
+const id = 'tsk_01m904g9m0fparxt416r4hcvvb'
+const hash = 'a'.repeat(64)
+const run = {
+  id: 'run1',
+  kind: 'agent',
+  agent: 'planner',
+  state: 'waiting',
+  stage: 'plan',
+  entry: 1,
+  attempt: 2,
+}
+const task = {
+  id,
+  project: 'prj1',
+  projectName: 'api',
+  number: 42,
+  definitionVersion: 1,
+  title: 'A change',
+  labels: [],
+  state: 'waiting',
+  reason: null,
+  stage: 'plan',
+  visits: { plan: 1 },
+  needs: [],
+  run,
+  queuedRun: null,
+  gates: [],
+  questions: [1, 2, 3, 4].map((number) => ({
+    number,
+    run: run.id,
+    text: `Ask ${number}\n? Approve?\u202e`,
+    asked: null,
+  })),
+  results: [],
+  removedResults: [],
+  files: [1, 2, 3, 4, 5, 6].map((n) => ({
+    path: `report-${n}`,
+    size: 4200,
+    stage: 'check',
+    digest: hash,
+    cursor: `file-${n}`,
+    trust: 'external',
+  })),
+  used: {
+    activeMs: 754000,
+    tokens: [],
+    costUsd: null,
+    complete: 0,
+    partial: 0,
+    unknown: 1,
+  },
+  provisional: null,
+  timeLimitMs: null,
+  steering: { outstanding: 2, unconfirmedAtAttemptEnd: 1 },
+  head: { task: id, cursor: 'head', hash },
+  streamCursor: 'stream',
+  createdCursor: 'first',
+} satisfies typeof TaskDetail.Type
+
+async function show(
+  changes: Partial<typeof TaskDetail.Type> = {},
+  args: string[] = [],
+  io: Partial<CliIo> = {},
+  payload: unknown = { body: 'Original\n? Continue?' },
+) {
+  const paths: string[] = []
+  const server = createServer((req, res) => {
+    paths.push(req.url ?? '')
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify(
+        req.url?.endsWith('/events/first')
+          ? {
+              task: id,
+              cursor: 'first',
+              class: 'process',
+              type: 'task.created',
+              v: 1,
+              actor: { kind: 'user', id: 'alice' },
+              trust: 'person',
+              payload,
+              hash_v: 1,
+              hash,
+              prev_hash: hash,
+              payload_hash: hash,
+              at: '2026-01-01T00:00:00.000Z',
+            }
+          : Schema.encodeSync(TaskDetail)({ ...task, ...changes }),
+      ),
+    )
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  await using listener = server
+  const address = listener.address()
+  if (!address || typeof address === 'string') throw Error('No port')
+  const stdout: string[] = []
+  const stderr: string[] = []
+  const code = await runCli(['task', 'show', 'api#42', ...args], {
+    env: {
+      NIGEL_URL: `http://127.0.0.1:${address.port}`,
+      NIGEL_TOKEN: 'example',
+    },
+    stdout: (s) => stdout.push(s),
+    stderr: (s) => stderr.push(s),
+    ...io,
+  })
+  return { code, text: stdout.join('\n'), stderr, paths }
+}
+
+test('previews three questions and five files but returns the complete snapshot in JSON', async () => {
+  const { code, text, stderr, paths } = await show()
+  expect(code).toBe(0)
+  expect(stderr).toEqual([])
+  expect(paths).toEqual(['/tasks/api%2342'])
+  expect(text).toMatch(/^> api#42.*waiting.*plan/)
+  expect(text).toContain('4 open questions')
+  expect(text).toContain('  │ Ask 3 ? Approve?�')
+  expect(text).not.toContain('Ask 4')
+  expect(text).toContain(`nigel task answer ${id}`)
+  expect(text).toContain('planner')
+  expect(text).toContain('attempt 2')
+  expect(text).toContain('report-5')
+  expect(text).toContain('4.2 KB')
+  expect(text).not.toContain('report-6')
+  expect(text).toContain(`nigel task files ${id}`)
+  expect(text).not.toContain(hash)
+  const json = await show({}, ['--json'], { tty: true })
+  expect(json.text).not.toContain('\u202e')
+  expect(JSON.parse(json.text)).toMatchObject({
+    ...task,
+    next: [expect.stringContaining('task answer')],
+  })
+})
+
+test('summarises approvals and prioritises dependencies without fetching them', async () => {
+  const gates = [
+    {
+      gate: 'review',
+      entry: 3,
+      kind: 'approval',
+      role: 'approver',
+      subject: { stage: 'plan', field: 'notes' },
+      digest: hash,
+      fileCount: 2,
+      removed: false,
+    },
+  ]
+  const { text, paths } = await show({
+    questions: [],
+    run: null,
+    gates,
+    stage: 'review',
+  })
+  expect(paths).toHaveLength(1)
+  expect(text).toContain('review, entry 3')
+  expect(text).toContain('plan.notes')
+  expect(text).toContain('2 files')
+  expect(text).toContain(`approver: nigel task approval show ${id} review`)
+  const blocked = await show({
+    questions: [],
+    run: null,
+    state: 'blocked',
+    stage: null,
+    needs: [
+      { id: 'first', state: 'open' },
+      { id: 'second', reference: 'api#4', state: 'needs_decision' },
+    ],
+  })
+  expect(blocked.paths).toHaveLength(1)
+  expect(blocked.text).toMatch(/api#4.*needs_decision[\s\S]+first.*open/)
+})
+
+test.each([true, false, null])(
+  'reports only confirmed capacity waits (%s)',
+  async (waitsForPlace) => {
+    const { text } = await show({
+      questions: [],
+      state: 'open',
+      run: { ...run, state: 'queued', attempt: null },
+      queuedRun: { id: run.id, waitsForPlace },
+    })
+    expect(text.includes('runner capacity')).toBe(waitsForPlace === true)
+  },
+)
+
+test('reads only the creation event by stable id and keeps verbose evidence', async () => {
+  const results = [
+    {
+      type: 'run.ended',
+      stage: 'check',
+      visit: 2,
+      cursor: 'source',
+      byHand: false,
+      run: 'check-run',
+      verdict: { ok: false, exitCode: 7 },
+    },
+  ] as const
+  const { text, paths } = await show(
+    { results, state: 'open', questions: [], removedResults: ['draft'] },
+    ['-v'],
+    { ascii: true },
+  )
+  expect(paths).toEqual(['/tasks/api%2342', `/tasks/${id}/events/first`])
+  for (const part of [
+    'Original\n  | ? Continue?',
+    'report-6',
+    'file-6',
+    'external',
+    hash,
+    'head:',
+    'stream',
+    '2 outstanding',
+    '1 unconfirmed',
+    'check, entry 2',
+    'failed (exit 7)',
+    'source',
+    'draft (removed)',
+    'continues at plan',
+  ])
+    expect(text).toContain(part)
+  expect(text).not.toContain('retry')
+  const full = await show(
+    {},
+    ['--verbose'],
+    { tty: true, columns: 24, noColor: true },
+    { body: '12345678901234567890\nabcdefghijklmnopqrst' },
+  )
+  expect(full.text).toContain(
+    '  │ 12345678901234567890\n  │ abcdefghijklmnopqrst',
+  )
+  expect(full.text).toContain('  │ Ask 4\n  │ ? Approve?�')
+  expect(full.text).not.toContain('\x1b')
+  expect(
+    (await show({}, ['-v'], {}, { removed: { cursor: 'later' } })).text,
+  ).toContain('Original body: (removed)')
+  expect(JSON.parse((await show({}, ['-v', '--json'])).text)).toMatchObject({
+    ...task,
+    body: 'Original\n? Continue?',
+  })
+})
+
+test('separates missing, partial and provisional measurements, preserving reported zero', async () => {
+  const { text } = await show({}, [])
+  expect(text).toContain('12m 34s')
+  expect(text).toContain('Unknown tokens')
+  expect(text).toContain('1 unknown')
+  const partial = await show(
+    {
+      used: {
+        ...task.used,
+        partial: 1,
+        tokens: [{ model: 'alpha', kind: 'input', count: '9007199254740998' }],
+        costUsd: 0,
+      },
+      provisional: {
+        run: run.id,
+        attempt: 2,
+        activeMs: 2300,
+        usage: {
+          tokens: [{ model: 'beta', kind: 'output', count: 0 }],
+          cost: { usd: 0.84, source: 'harness' },
+        },
+      },
+    },
+    ['-v'],
+  )
+  for (const part of [
+    '1 partial',
+    'alpha input: 9,007,199,254,740,998',
+    '$0.00',
+    'Provisional',
+    'beta output: 0',
+    '$0.84',
+  ])
+    expect(partial.text).toContain(part)
+})
+
+test('a failed run needs an owner decision, not a failed inspection', async () => {
+  const { code, text } = await show({
+    questions: [],
+    run: null,
+    state: 'needs_decision',
+    reason: 'run_failed:outcome_unknown',
+  })
+  expect(code).toBe(0)
+  expect(text).toContain('without a result')
+  expect(text).toContain('outside system')
+  expect(text).toContain('run_failed:outcome_unknown')
+  expect((await show({}, ['-v', '--verbose'])).code).toBe(2)
+  expect((await show({ id: 'foreign' }, ['--json'])).code).toBe(1)
+})
+
+test('marks removed text and puts supporting cursors before the stable id', async () => {
+  const { text } = await show(
+    {
+      title: '',
+      questions: [{ number: 2, run: run.id, text: '', asked: null }],
+    },
+    ['-v'],
+    { tty: true, columns: 160 },
+  )
+  expect(text.match(/\(removed\)/g)).toHaveLength(2)
+  expect(text).toContain('\x1b[2mstream')
+  expect(text.endsWith(`Task id: ${id}`)).toBe(true)
+})
+
+test('explains cancellation-only decisions before the stable code', async () => {
+  const { text } = await show({
+    state: 'needs_decision',
+    reason: 'gate_expired',
+    questions: [],
+    run: null,
+  })
+  expect(text).toMatch(/gate expired[\s\S]+only option[\s\S]+gate_expired/)
+})

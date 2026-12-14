@@ -1,5 +1,6 @@
 import { Schema } from 'effect'
 import { Problem } from '../definition/problem.ts'
+import { defaults } from '../store/defaults.ts'
 import { Actor, Event } from '../store/event.ts'
 import { eventTypes, Usage } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
@@ -54,10 +55,13 @@ export const Apply = Schema.Struct({
 
 export const Applied = Schema.Struct({
   project: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  created: Schema.Boolean,
+  renamedFrom: Schema.optionalKey(Schema.NonEmptyString),
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   problems: Schema.Array(Problem),
   changed: Schema.Array(Schema.String),
-})
+}).pipe(Schema.encodeKeys({ renamedFrom: 'renamed_from' }))
 
 export const CreateTask = Schema.Struct({
   project: Text,
@@ -147,6 +151,11 @@ export const Signal = Schema.Struct({ ...answer, payload: Schema.Json }).pipe(
 )
 export const GateReply = Steering
 const source = { stage: text, visit: integer, cursor: text }
+const verdict = Schema.optionalKey(
+  Schema.Struct({ ok: Schema.Boolean, exitCode: integer }).pipe(
+    Schema.encodeKeys({ exitCode: 'exit_code' }),
+  ),
+)
 const run = {
   ...source,
   type: Schema.Literal('run.ended'),
@@ -160,6 +169,18 @@ export const CurrentResult = Schema.Union([
   Schema.Struct({ ...gate, value: Schema.Json }),
 ])
 const head = Schema.Struct({ task: text, cursor: text, hash: text })
+export const TaskList = Schema.Struct({
+  tasks: Schema.Array(
+    Schema.Struct({
+      id: text,
+      reference: text,
+      state: TaskState,
+      stage: Schema.NullOr(text),
+      title: text,
+    }),
+  ).check(Schema.isMaxLength(defaults.inspection.recentTasks)),
+})
+
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,
@@ -196,13 +217,15 @@ export const TaskDetail = Schema.Struct({
   ),
   results: Schema.Array(
     Schema.Union([
-      Schema.Struct(run).pipe(Schema.encodeKeys(byHand)),
+      Schema.Struct({ ...run, verdict }).pipe(Schema.encodeKeys(byHand)),
       Schema.Struct(gate),
     ]),
   ),
   removedResults: Schema.Array(text),
   id: text,
   project: text,
+  projectName: text,
+  createdCursor: text,
   number: integer,
   definitionVersion: integer,
   title: text,
@@ -211,7 +234,13 @@ export const TaskDetail = Schema.Struct({
   reason: Schema.NullOr(text),
   stage: Schema.NullOr(text),
   visits: Schema.Record(text, integer),
-  needs: Schema.Array(Schema.Struct({ id: text, state: TaskState })),
+  needs: Schema.Array(
+    Schema.Struct({
+      id: text,
+      state: TaskState,
+      reference: Schema.optionalKey(text),
+    }),
+  ),
   questions: Schema.Array(
     Schema.Struct({
       number: integer,
@@ -221,7 +250,18 @@ export const TaskDetail = Schema.Struct({
     }),
   ),
   gates: Schema.Array(
-    Schema.Struct({ gate: text, entry: integer, kind: text, digest: text }),
+    Schema.Struct({
+      gate: text,
+      entry: integer,
+      kind: text,
+      digest: text,
+      role: text,
+      subject: Schema.NullOr(
+        Schema.Struct({ stage: text, field: Schema.optionalKey(text) }),
+      ),
+      removed: Schema.Boolean,
+      fileCount: integer,
+    }).pipe(Schema.encodeKeys({ fileCount: 'file_count' })),
   ),
   run: Schema.NullOr(
     Schema.Struct({
@@ -229,6 +269,7 @@ export const TaskDetail = Schema.Struct({
       stage: text,
       entry: integer,
       kind: text,
+      agent: Schema.NullOr(text),
       state: text,
       attempt: Schema.NullOr(integer),
     }),
@@ -255,6 +296,8 @@ export const TaskDetail = Schema.Struct({
 }).pipe(
   Schema.encodeKeys({
     removedResults: 'removed_results',
+    projectName: 'project_name',
+    createdCursor: 'created_cursor',
     definitionVersion: 'definition_version',
     queuedRun: 'queued_run',
     timeLimitMs: 'time_limit_ms',

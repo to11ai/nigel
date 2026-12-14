@@ -23,7 +23,9 @@ The trusted base selects the union of reviews for all changed paths, including d
 | `ci_security_review` | GitHub workflows or reusable actions | Permissions and handling of inputs in automation |
 | `integrity_review` | Those CI paths, skill evaluation inputs, `.nigel/`, `scripts/` or `docs/agents/` | Whether the change weakens verification or its evidence. Judge proposed rules under the approved rules. |
 
-`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/` and `evaluations/`. Run both cases that should select the skill and controls that should not, and check the resulting behaviour. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
+`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/` and `evaluations/`. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
+
+After `no_plan`, the `evaluate` action repeats measurement in a fresh workspace. It checks [routing and behaviour](../evaluation-selection.md#check-the-build) for the whole change when selected. Otherwise it records a reason for skipping. The result must match the measured base, head and selection. A missing, incomplete or failed evaluation stops the build for a decision. **Why.** The builder cannot supply independent observations or authorize another trial.
 
 ## One local review
 
