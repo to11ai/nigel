@@ -240,11 +240,15 @@ test('reads only the creation event by stable id and keeps verbose evidence', as
   ])
     expect(text).toContain(part)
   expect(text).not.toContain('retry')
-  const full = await show({}, ['--verbose'], {
-    tty: true,
-    columns: 24,
-    noColor: true,
-  })
+  const full = await show(
+    {},
+    ['--verbose'],
+    { tty: true, columns: 24, noColor: true },
+    { body: '12345678901234567890\nabcdefghijklmnopqrst' },
+  )
+  expect(full.text).toContain(
+    '  │ 12345678901234567890\n  │ abcdefghijklmnopqrst',
+  )
   expect(full.text).toContain('  │ Ask 4\n  │ ? Approve?�')
   expect(full.text).not.toContain('\x1b')
   expect(

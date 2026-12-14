@@ -236,13 +236,7 @@ async function save(
       message: 'Choose a regular file, not a symlink or directory.',
     }
   if (old && !options.flags.has('--force')) {
-    if (
-      !io.tty ||
-      !io.inputTty ||
-      io.ci ||
-      options.flags.has('--json') ||
-      !io.readLine
-    )
+    if (!io.tty || io.ci || options.flags.has('--json') || !io.readLine)
       return {
         code: 'failed',
         message:
@@ -253,7 +247,11 @@ async function save(
       io.stdout(
         `Destination:\n${out.quote(destination)}\n${out.command('? Replace this file? (y/N)')}`,
       )
-      const answer = (await io.readLine())?.trim().toLowerCase()
+      const answer = (
+        await io.readLine(io.signal ?? new AbortController().signal)
+      )
+        ?.trim()
+        .toLowerCase()
       if (answer === 'y' || answer === 'yes') break
       if (!answer || answer === 'n' || answer === 'no')
         return {

@@ -34,16 +34,21 @@ process.exitCode = await runCli(process.argv.slice(2), {
       })
     }),
   progress: (line) => process.stdout.write(`\r\x1b[2K${line}`),
-  inputTty: Boolean(process.stdin.isTTY),
-  async readLine() {
-    using lines = createInterface({
-      input: process.stdin,
-      output: process.stdout,
-      signal: stop.signal,
-    })
-    lines.once('SIGINT', () => stop.abort('SIGINT'))
-    for await (const line of lines) return line
-  },
+  readLine: process.stdin.isTTY
+    ? async (signal) => {
+        const input = createInterface({
+          input: process.stdin,
+          output: process.stdout,
+          signal,
+        })
+        input.on('SIGINT', () => stop.abort('SIGINT'))
+        try {
+          for await (const line of input) return line
+        } finally {
+          input.close()
+        }
+      }
+    : undefined,
   tty: Boolean(process.stdout.isTTY),
   columns: process.stdout.columns,
   errorTty: Boolean(process.stderr.isTTY),

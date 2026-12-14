@@ -228,12 +228,8 @@ test('only explicit consent replaces a regular file, never a symlink', async () 
   await writeFile(dest, 'old')
   await symlink(dest, alias)
   const args = [file.path, '-o', dest]
-  const terminal = { tty: true, inputTty: true, readLine: async () => 'yes' }
-  for (const io of [
-    {},
-    { ...terminal, ci: true },
-    { ...terminal, inputTty: false },
-  ]) {
+  const terminal = { tty: true, readLine: async () => 'yes' }
+  for (const io of [{}, { ...terminal, ci: true }, { tty: true }]) {
     const result = await download(args, io)
     expect(result.code).toBe(1)
     expect(result.text).toBe('')
@@ -369,7 +365,7 @@ test('offline help describes the two selectors and the output alias', async () =
   const result = await download(['--help', '--json'])
   expect(result.paths).toEqual([])
   const help = JSON.parse(result.text)
-  expect(help.requiredOneOf).toEqual(['path', '--cursor'])
+  expect(help.exactlyOneOf).toEqual(['path', '--cursor'])
   expect(help.options).toContainEqual(
     expect.objectContaining({ name: '--output', aliases: ['-o'] }),
   )
@@ -397,7 +393,6 @@ test('only slow terminal downloads report bytes and percent, then clear progress
   const lines: string[] = []
   const io = {
     tty: true,
-    inputTty: true,
     progress: (s: string) => lines.push(s),
   }
   const args = [file.path, '-o', join(dir.path, 'saved'), '--force']
