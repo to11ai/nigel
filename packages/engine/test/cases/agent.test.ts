@@ -355,8 +355,8 @@ it.effect(
         const { project } = yield* applyProcess(process)
         const run = yield* startCase(project, example)
         let first: unknown
-        const runner = yield* runWithFakes((...args) => {
-          first = run.script(...args)
+        const runner = yield* runWithFakes((turn, message, session) => {
+          first = run.script(turn, message, session)
           return [{ type: 'hang' }]
         })
         yield* untilTask(run.id, () => first !== undefined)

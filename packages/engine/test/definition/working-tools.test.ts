@@ -5,6 +5,7 @@ import type { ToolEvidence } from '../../src/definition/working-tools.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { changed } from '../helpers/changed.ts'
+import { offlineScenarios } from '../helpers/policy.ts'
 
 const planner = (policy: string, harness = 'writer') =>
   changed(
@@ -36,6 +37,41 @@ function evidence(proof: ToolEvidence) {
     ['builder', { ...writer, harness: 'claude-code' }],
     ['planner', proof],
   ])
+}
+
+for (const { name, request, change, error, routes } of offlineScenarios) {
+  it(`checks single-agent evidence offline: ${name}`, async () => {
+    const files = await planner(`capabilities: ${JSON.stringify(request)}\n`)
+    const proof = { ...writer, ...change }
+    const checked = validateDefinition(files, { workingTools: evidence(proof) })
+    assert.strictEqual(checked.ok, !error)
+    assert.strictEqual(checked.workingTools?.has('planner'), !error)
+    if (error)
+      assert.include(
+        checked.problems
+          .filter((p) => p.level === 'error' && p.file === 'agents/planner.md')
+          .map((p) => p.code),
+        error,
+      )
+    const report = checked.enforcement?.get('planner')
+    if (routes)
+      assert.deepStrictEqual(
+        report?.gaps.find((g) => g.operation === 'file write')?.routes,
+        routes,
+      )
+    if (!error) {
+      assert.deepStrictEqual(checked.workingTools?.get('planner'), {
+        operations: ['file read', 'file listing', 'file search'],
+        delegation: false,
+      })
+      assert.deepInclude(report, {
+        provider: 'docker',
+        placement: 'inside',
+        environment: 'docker-node',
+        enforced: ['file write', 'shell', 'web search', 'web fetch'],
+      })
+    }
+  })
 }
 
 it('reports a shell route and no local containment even with an ordered denial', async () => {
