@@ -54,7 +54,7 @@ const decodeManifest = Schema.decodeUnknownSync(
 
 function localPackage(root: string, name: string, dependency = false) {
   const direct = join(root, 'node_modules', name)
-  // pnpm puts a scoped package's dependencies beside it in its own node_modules.
+  // Why: pnpm puts a scoped package's dependencies beside it in its own node_modules.
   const path = realpathSync(
     dependency && !existsSync(direct) ? join(root, '../..', name) : direct,
   )
