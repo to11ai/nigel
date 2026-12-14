@@ -304,7 +304,8 @@ async function save(
     hash.digest('hex') !== selection.file.digest
   )
     return integrity
-  if (old) return replace(path, destination, old, io.signal)
+  // Why await: leaving this scope disposes the staged file that replace links.
+  if (old) return await replace(path, destination, old, io.signal)
   io.signal?.throwIfAborted()
   await link(path, destination)
 }

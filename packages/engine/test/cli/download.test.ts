@@ -12,6 +12,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { Schema } from 'effect'
@@ -248,20 +249,21 @@ test('only explicit consent replaces a regular file, never a symlink', async () 
   expect(await readFile(dest)).toEqual(data)
 })
 
-test.each(['before', 'after'])(
-  'a concurrent save %s the publication rename survives',
+test.each(['before', 'after', 'delayed'])(
+  'publication preserves the right bytes across rename: %s',
   async (when) => {
     await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
     const dest = join(dir.path, 'report')
     const replacement = join(dir.path, 'replacement')
     await writeFile(dest, 'confirmed')
-    await writeFile(replacement, 'newer')
+    if (when !== 'delayed') await writeFile(replacement, 'newer')
     const rename = fs.rename
     const race = vi
       .spyOn(fs, 'rename')
       .mockImplementationOnce(async (from, to) => {
         if (when === 'before') await rename(replacement, dest)
         await rename(from, to)
+        if (when === 'delayed') await delay(50)
         if (when === 'after') await rename(replacement, dest)
       })
     syncBuiltinESMExports()
@@ -273,6 +275,12 @@ test.each(['before', 'after'])(
         '--force',
         '--json',
       ])
+      if (when === 'delayed') {
+        expect(result.code).toBe(0)
+        expect(await readFile(dest)).toEqual(data)
+        expect(await readdir(dir.path)).toEqual(['report'])
+        return
+      }
       expect(await readFile(dest, 'utf8')).toBe('newer')
       expect(result.code).toBe(1)
       if (when === 'after') {
