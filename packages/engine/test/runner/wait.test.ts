@@ -2822,7 +2822,12 @@ it.effect.each(['early', 'late'])(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined))
-        yield* a.waiting
+        // Why hold: the session must restart before the first claim tick.
+        yield* untilTask(
+          a.id,
+          (t) => t.runs[a.run]?.state === 'waiting',
+          'hold',
+        )
         const b = yield* asking()
         yield* TestClock.adjust(2200)
         assert.strictEqual(claims, 1)
