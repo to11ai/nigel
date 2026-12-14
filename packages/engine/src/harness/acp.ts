@@ -87,7 +87,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
   installation: ClaudeInstallation,
   spec: SessionSpec,
 ): Effect.fn.Return<Session, HarnessStartError, Scope.Scope> {
-  const { input, output, raw } = yield* openAcpStdio(installation, spec)
+  const { input, output, raw, disconnected } = yield* openAcpStdio(
+    installation,
+    spec,
+  )
   const gone = failure(
     'not_started',
     'The ACP wrapper closed during negotiation.',
@@ -104,6 +107,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
     .onNotification('session/update', () => {})
     .connect(handshake(input, output, gone, version))
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
+  yield* Effect.forkScoped(
+    Effect.map(disconnected, (error) => connection.close(error)),
+    { startImmediately: true },
+  )
   const hello = yield* Effect.tryPromise({
     try: () =>
       connection.agent.request('initialize', {

@@ -1,4 +1,13 @@
-import { type Cause, Effect, Exit, Fiber, Queue, Scope, Stream } from 'effect'
+import {
+  type Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Queue,
+  Scope,
+  Stream,
+} from 'effect'
 import type { SandboxError } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import { HarnessStartError, type SessionSpec } from './types.ts'
@@ -29,13 +38,18 @@ export const openAcpStdio = Effect.fnUntraced(function* (
       },
     })
     .pipe(Scope.provide(processScope), Effect.mapError(notStarted))
+  // A descendant can hold stdout open after the wrapper exits. Stop waiting
+  // for replies independently of draining the transcript.
+  const lost = yield* Deferred.make<HarnessStartError>()
+  const disconnect = (cause: unknown) =>
+    Deferred.succeed(lost, notStarted(cause))
   const startup = yield* Effect.forkScoped(
     peer.end.pipe(
       Effect.mapError(notStarted),
       Effect.flatMap((end) =>
         end.kind === 'not_started'
           ? Effect.fail(notStarted(end))
-          : Effect.never,
+          : Effect.andThen(disconnect(end), Effect.never),
       ),
     ),
     { startImmediately: true },
@@ -51,7 +65,7 @@ export const openAcpStdio = Effect.fnUntraced(function* (
         onError: (cause) => cause,
       }),
       peer.stdin,
-    ),
+    ).pipe(Effect.catch(disconnect)),
   )
 
   // Why bytes: capture starts only after session creation, and one handshake
@@ -121,5 +135,10 @@ export const openAcpStdio = Effect.fnUntraced(function* (
     }),
   )
   const input = Stream.toReadableStream(Stream.fromQueue(frames))
-  return { input, output: output.writable, raw: transcript }
+  return {
+    input,
+    output: output.writable,
+    raw: transcript,
+    disconnected: Deferred.await(lost),
+  }
 })

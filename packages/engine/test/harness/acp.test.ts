@@ -2,14 +2,29 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Exit, Fiber, Schedule, Scope, Stream } from 'effect'
+import {
+  type Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Queue,
+  Schedule,
+  Scope,
+  Sink,
+  Stream,
+} from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
-import type { Sandbox } from '../../src/sandbox/types.ts'
+import {
+  type ProcessEnd,
+  type Sandbox,
+  SandboxError,
+} from '../../src/sandbox/types.ts'
 
-const sandbox = Effect.gen(function* () {
+const localSandbox = Effect.gen(function* () {
   const root = yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), 'nigel-'))),
     (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
@@ -24,10 +39,10 @@ const installation = {
   wrapperVersion: '0.117.1',
 }
 
-const start = (scenario: string, box: Sandbox) =>
+const start = (box: Sandbox) =>
   startAcpSession(installation, {
     sandbox: box,
-    env: { CASE: scenario },
+    env: { ATTEMPT: 'acp' },
     delegation: false,
     instructions: 'Check',
     tools: {
@@ -39,14 +54,116 @@ const start = (scenario: string, box: Sandbox) =>
     },
   })
 
+const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
+  const provider = yield* fakeSandboxProvider({ name: 'peer' })
+  const box = yield* provider.create({ id: 'acp' })
+  const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+  const end = yield* Deferred.make<ProcessEnd>()
+  const send = (frame: object) =>
+    Queue.offer(
+      stdout,
+      Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`),
+    )
+  let pending: number | undefined
+  const stdin = Sink.forEach(
+    Effect.fnUntraced(function* (bytes: Uint8Array) {
+      const { method, id, params, result } = JSON.parse(
+        Buffer.from(bytes).toString(),
+      )
+      if (method === 'initialize') {
+        assert.strictEqual(params.protocolVersion, 2)
+        if (scenario === 'stdin')
+          return yield* new SandboxError({
+            reason: 'ended',
+            message: 'broken input',
+            cause: undefined,
+          })
+        if (scenario === 'broken') {
+          yield* Queue.offer(stdout, Buffer.from('not JSON\n'))
+          return
+        }
+        const version = scenario === 'wrong-version' ? '1.0.0' : '0.117.1'
+        const http = scenario === 'bad-http' ? true : {}
+        yield* send({
+          id: scenario === 'unmatched' ? 'other' : id,
+          result: {
+            protocolVersion: scenario === 'v1' ? 1 : 2,
+            info: {
+              name: 'peer',
+              version: scenario === 'missing-version' ? undefined : version,
+            },
+            capabilities:
+              scenario === 'no-http' ? {} : { session: { mcp: { http } } },
+          },
+        })
+      } else if (id === 'permission') {
+        assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
+        yield* send({ id: pending, result: { sessionId: 'root' } })
+      } else {
+        assert.strictEqual(method, 'session/new')
+        assert.strictEqual(params.cwd, box.workspace)
+        assert.deepStrictEqual(params.mcpServers, [
+          {
+            type: 'http',
+            name: 'nigel',
+            url: 'http://localhost/mcp',
+            headers: [{ name: 'Authorization', value: 'Bearer test' }],
+          },
+        ])
+        if (scenario === 'gone') {
+          // A descendant still holds stdout after the wrapper exits.
+          yield* Deferred.succeed(end, { kind: 'exited', code: 1 })
+        } else if (scenario === 'eof') {
+          yield* Queue.end(stdout)
+        } else if (scenario === 'login') {
+          yield* send({ id, error: { code: -32000, message: 'refused' } })
+        } else if (scenario === 'bad-session') {
+          yield* send({ id, result: {} })
+        } else {
+          pending = id
+          yield* send({
+            method: 'session/update',
+            params: {
+              sessionId: 'root',
+              update: { sessionUpdate: 'state_update', state: 'idle' },
+            },
+          })
+          yield* send({
+            id: 'permission',
+            method: 'session/request_permission',
+            params: {
+              sessionId: 'root',
+              title: 'Check',
+              options: [
+                { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+              ],
+            },
+          })
+        }
+      }
+    }),
+  )
+  return yield* start({
+    ...box,
+    spawn: Effect.fnUntraced(function* (...args: Parameters<Sandbox['spawn']>) {
+      const peer = yield* box.spawn(...args)
+      yield* Effect.addFinalizer(() => Queue.end(stdout))
+      return {
+        ...peer,
+        stdin,
+        stdout: Stream.fromQueue(stdout),
+        end: Deferred.await(end),
+      }
+    }),
+  })
+})
+
 it.live(
   'minimal HTTP peer gets a cancelled permission and idle ends no turn',
   () =>
     Effect.gen(function* () {
       const scope = yield* Scope.fork(yield* Effect.scope)
-      const session = yield* Scope.provide(scope)(
-        start('minimal', yield* sandbox),
-      )
+      const session = yield* Scope.provide(scope)(scriptedSession('minimal'))
       const events = yield* Effect.forkScoped(Stream.runCollect(session.events))
       const raw = yield* Effect.forkScoped(Stream.runCollect(session.raw))
       yield* Scope.close(scope, Exit.void)
@@ -68,11 +185,13 @@ it.live.each([
   ['wrong-version', 'harness_version'],
   ['login', 'login'],
   ['gone', 'not_started'],
+  ['eof', 'not_started'],
+  ['stdin', 'not_started'],
   ['bad-session', 'protocol'],
 ] as const)('%s fails startup with %s', ([scenario, reason]) =>
   Effect.gen(function* () {
     assert.strictEqual(
-      (yield* Effect.flip(start(scenario, yield* sandbox))).reason,
+      (yield* Effect.flip(scriptedSession(scenario))).reason,
       reason,
     )
   }),
@@ -82,11 +201,9 @@ it.live(
   'closing the scope rejects a pending session/new and stops the peer',
   () =>
     Effect.gen(function* () {
-      const box = yield* sandbox
+      const box = yield* localSandbox
       const scope = yield* Scope.fork(yield* Effect.scope)
-      const pending = yield* Effect.forkScoped(
-        Scope.provide(scope)(start('pending', box)),
-      )
+      const pending = yield* Effect.forkScoped(Scope.provide(scope)(start(box)))
       const pid = yield* Effect.tryPromise(() =>
         readFile(join(box.workspace, 'pending'), 'utf8'),
       ).pipe(Effect.retry({ schedule: Schedule.spaced(10), times: 200 }))
@@ -255,12 +372,12 @@ it.live(
   'closing the session stops a peer holding session/new and ends both readers',
   () =>
     Effect.gen(function* () {
-      const box = yield* sandbox
+      const box = yield* localSandbox
       const scope = yield* Scope.fork(yield* Effect.scope)
       const pipe = yield* Scope.provide(scope)(
         openAcpStdio(installation, {
           sandbox: box,
-          env: { CASE: 'hold', CLAUDE_CODE_EXECUTABLE: '/wrong' },
+          env: { ATTEMPT: 'acp', CLAUDE_CODE_EXECUTABLE: '/wrong' },
         }),
       )
       const raw = yield* Effect.forkScoped(Stream.runCollect(pipe.raw))
