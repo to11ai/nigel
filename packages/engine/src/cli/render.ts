@@ -1,5 +1,68 @@
 import type { CaseResult } from '../cases/suite.ts'
 import type { Problem } from '../definition/problem.ts'
+import type { parse } from './commands.ts'
+
+export interface Terminal {
+  tty?: boolean
+  columns?: number
+  ascii?: boolean
+  ci?: boolean
+  noColor?: boolean
+}
+
+export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
+  const paint = (code: number, text: string) =>
+    tty && !noColor && !ci ? `\x1b[${code}m${text}\x1b[0m` : text
+  const error = paint(31, ascii ? 'Error:' : '✗')
+  const success = paint(32, ascii ? 'OK' : '✓')
+  const command = (text: string) => paint(36, text)
+  const heading = (text: string) => paint(1, text)
+
+  function quote(text: string) {
+    const gutter = ascii ? '  | ' : '  │ '
+    let result = gutter
+    let used = 0
+    for (const char of summary(text)) {
+      // Allow two cells for non-ASCII even when the terminal counts one.
+      const width = char > '~' ? 2 : 1
+      if (tty && used && used + width > columns - gutter.length) {
+        result += `\n${gutter}`
+        used = 0
+      }
+      result += char
+      used += width
+    }
+    return result
+  }
+
+  return { error, success, command, heading, quote }
+}
+
+export function renderHelp(
+  help: ReturnType<typeof parse>['help'],
+  style: ReturnType<typeof renderer>,
+) {
+  return [
+    style.heading(`${help.name} ${help.version}`),
+    help.description,
+    '',
+    `Usage: ${style.command(help.usage)}`,
+    ...help.commands.map((c) => `  ${style.command(c.name)}  ${c.description}`),
+    ...help.arguments.map(
+      (a) =>
+        `  ${a.name}  ${a.type} (default: ${a.default} in the current directory)`,
+    ),
+    '',
+    style.heading('Options (each at most once, before --; all off by default)'),
+    ...help.options.map(
+      (o) => `  ${[...o.aliases, o.name].join(', ')}  ${o.description}`,
+    ),
+    '  Everything after -- is literal.',
+    '',
+    style.heading('Examples'),
+    ...help.examples.map((e) => `  ${style.command(e)}`),
+  ].join('\n')
+}
 
 const unsafe =
   /(?![\n\t])[\p{Cc}\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu

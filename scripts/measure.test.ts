@@ -65,12 +65,53 @@ test('the pinned change is small at 40 lines and not at 41', (t) => {
     deletions: 17,
     small: true,
     security: false,
+    specialists: [],
+    evaluateSkills: false,
     files: [
       { path: 'docs/a.md', additions: 23, deletions: 17, security: false },
     ],
   })
-  assert.equal(measure(head, next).small, true)
+  const testOnly = measure(head, next)
+  assert.equal(testOnly.small, true)
+  assert.deepEqual(testOnly.specialists, ['comment_review'])
   assert.equal(measure(base, next).small, false)
+})
+
+test('specialists follow both sides of a move, independently of skill evaluation', (t) => {
+  const { git, write, commit, measure } = repository(t)
+  const base = commit()
+  write('packages/engine/src/runner/run.ts', 'export {}')
+  const core = commit()
+  assert.deepEqual(measure(base, core).specialists, [
+    'adversarial_review',
+    'comment_review',
+  ])
+  write('packages/engine/src/cli/a.ts', 'export {}')
+  git('rm', 'packages/engine/src/runner/run.ts')
+  write('.github/actions/example/action.yml', 'name: example')
+  const next = commit()
+  const report = measure(core, next)
+  assert.deepEqual(report.specialists, [
+    'adversarial_review',
+    'ux_review',
+    'comment_review',
+    'ci_security_review',
+    'integrity_review',
+  ])
+  assert.equal(report.evaluateSkills, false)
+  write('.nigel/agents/reviewer.md', 'instructions')
+  const policy = measure(next, commit())
+  assert.equal(policy.evaluateSkills, true)
+  assert.deepEqual(policy.specialists, ['integrity_review'])
+})
+
+test('guidance at any depth calls for comment and integrity reviews plus evaluation', (t) => {
+  const { write, commit, measure } = repository(t)
+  const base = commit()
+  write('docs/example/AGENTS.md', 'instructions')
+  const report = measure(base, commit())
+  assert.equal(report.evaluateSkills, true)
+  assert.deepEqual(report.specialists, ['comment_review', 'integrity_review'])
 })
 
 test('local diff settings cannot move a 40-line change across the limit', (t) => {

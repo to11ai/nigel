@@ -20,7 +20,12 @@ const requirements_review = {
   coverage: [{ id: 'R1', status: 'met', evidence: 'retry.test.ts:12' }],
 }
 const security = { ...report, source: 'security' }
-const current = { ...build, requirements: ['R1'], securityRequired: false }
+const current = {
+  ...build,
+  requirements: ['R1'],
+  securityRequired: false,
+  specialists: [],
+}
 const finding = {
   id: 'retry',
   severity: 'high',
@@ -37,6 +42,56 @@ function run(reports: unknown, expected: unknown = current) {
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout)
 }
+
+test('only current, selected specialist reports count and selection cannot be missing', () => {
+  const reports = { standards_review, requirements_review }
+  const source = 'adversarial_review'
+  const expected = { ...current, specialists: [source] }
+  const flagged = {
+    ...reports,
+    [source]: { ...report, source, findings: [finding] },
+  }
+  assert.equal(run(reports, expected).verdict, 'ask')
+  assert.equal(run(flagged, expected).verdict, 'correct')
+  assert.equal(run(flagged).verdict, 'pass')
+  for (const change of [
+    { round: 2 },
+    { status: 'incomplete' },
+    { source: 'security' },
+  ]) {
+    const invalid = { ...reports, [source]: { ...report, source, ...change } }
+    assert.equal(run(invalid, expected).verdict, 'ask')
+    assert.equal(run(invalid).verdict, 'pass')
+  }
+  for (const specialists of [undefined, [source, source], ['unrecognized']])
+    assert.equal(run(flagged, { ...current, specialists }).verdict, 'ask')
+})
+
+test('all specialists are additional to mandatory and risk-based reviews', () => {
+  const specialists = [
+    'adversarial_review',
+    'ux_review',
+    'comment_review',
+    'ci_security_review',
+    'integrity_review',
+  ]
+  const expected = { ...current, specialists, securityRequired: true }
+  const reports = {
+    standards_review,
+    requirements_review,
+    security,
+    ...Object.fromEntries(
+      specialists.map((source) => [source, { ...report, source }]),
+    ),
+  }
+  assert.equal(run(reports, expected).verdict, 'pass')
+  for (const source of Object.keys(reports))
+    assert.equal(
+      run({ ...reports, [source]: undefined }, expected).verdict,
+      'ask',
+      source,
+    )
+})
 
 test('votes cannot waive distinct blockers or count a skipped security review', () => {
   assert.deepEqual(

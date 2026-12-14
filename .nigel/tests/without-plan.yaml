@@ -24,6 +24,8 @@ stages:
         deletions: 1
         small: false
         security: true
+        specialists: [comment_review, integrity_review]
+        evaluateSkills: true
   standards_review: [{ exit_code: 0 }]
 gates:
   no_plan: [approve]

@@ -413,6 +413,33 @@ it.effect('closing releases a pending reply before slow cleanup finishes', () =>
   }),
 )
 
+it.effect('a hanging turn accepts an interrupt as soon as send answers', () =>
+  Effect.gen(function* () {
+    const fake = yield* fakeHarnessAdapter({
+      injectMidTurn: true,
+      script: (turn) =>
+        turn === 1 ? [{ type: 'hang', background: ['checks'] }] : [],
+    })
+    const session = yield* fake.start(yield* spec)
+    assert.strictEqual(yield* session.send('go', 'a'), 'next_turn')
+    yield* session.interrupt()
+    assert.strictEqual(yield* session.send('more', 'b'), 'next_turn')
+    assert.deepStrictEqual(
+      yield* Stream.runCollect(Stream.take(session.events, 2)),
+      [
+        {
+          type: 'turn_end',
+          delivered: 1,
+          reason: 'cancelled',
+          background: ['checks'],
+        },
+        { type: 'turn_end', delivered: 2, reason: 'end', background: [] },
+      ],
+    )
+    assert.deepStrictEqual(fake.record[0]?.keys, ['a', 'b'])
+  }),
+)
+
 it.effect('concurrent sends join the first turn when it hangs', () =>
   Effect.gen(function* () {
     const fake = yield* fakeHarnessAdapter({

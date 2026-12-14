@@ -292,7 +292,7 @@ export function templateReferences(body: string, name: string) {
   return { parents, blockers, noBlockers }
 }
 
-function* stackedClaims(body: string, name: string) {
+export function* stackedClaims(body: string, name: string) {
   const closing =
     /^(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
   for (const sentence of markerText(body).split(/[\r\n]|[.!?](?=\s)/)) {

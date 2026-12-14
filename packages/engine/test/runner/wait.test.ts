@@ -998,18 +998,29 @@ it.effect('a blocked batch cannot hide the end of a redirected turn', () =>
   ),
 )
 
-it.effect(
-  'a refusal on the redirect heartbeat goes before the instruction',
-  () =>
+it.effect.each(['on', 'before'] as const)(
+  'a refusal %s the redirect heartbeat goes before the instruction',
+  (when) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id } = yield* asking()
-        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        const { sessions, beats } = yield* runWithFakes([{ type: 'hang' }], {
           injectMidTurn: true,
           secondSend: Effect.succeed('not_delivered'),
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
         yield* comment(id, 'Pending.')
+        if (when === 'before') {
+          // Let the immediate refusal settle through a repeat offer.
+          yield* untilTask(
+            id,
+            () => beats.filter((b) => b.steering.length === 1).length >= 2,
+          )
+          assert.deepStrictEqual(
+            (yield* readSteering({ task: id })).map((m) => m.state),
+            ['pending'],
+          )
+        }
         yield* redirectTask({
           task: id,
           actor: alice,
@@ -1017,12 +1028,118 @@ it.effect(
           text: 'Change.',
         })
         yield* untilTask(id, () => sessions[0]?.messages.length === 2)
-        assert.strictEqual(
-          sessions[0]?.messages[1],
+        assert.deepStrictEqual(
+          beats.find((b) => b.steering.length)?.steering.map((m) => m.id),
+          when === 'on' ? [1, 2] : [1],
+        )
+        assert.isTrue(beats.some((b) => b.steering.length === 2))
+        assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
           'Comment from alice:\n\nPending.\n\nRedirect from alice:\n\nChange.',
+        ])
+        yield* untilTask(id, () =>
+          beats.some((b) => b.attempts[0]?.confirmed?.length === 2),
+        )
+        yield* beats.at(-1)?.settled ?? Effect.void
+        assert.deepStrictEqual(
+          beats.flatMap((b) => b.attempts[0]?.confirmed ?? []),
+          [
+            { id: 1, way: 'next_turn' },
+            { id: 2, way: 'next_turn' },
+          ],
+        )
+        assert.deepStrictEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'steering.delivered')
+            .map((e) => e.payload),
+          [
+            {
+              messages: [
+                { id: 1, kind: 'comment', way: 'next_turn' },
+                { id: 2, kind: 'redirect', way: 'next_turn' },
+              ],
+            },
+          ],
         )
       }),
     ),
+)
+
+it.effect('a withdrawn redirect leaves a refusal for the next redirect', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, waiting } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const { sessions, beats } = yield* runWithFakes(
+        (turn) =>
+          turn === 1
+            ? [
+                { type: 'wait', duration: 5000 },
+                { type: 'idle', background: ['build'], after: 5000 },
+                { type: 'say', text: 'Back.' },
+                ask,
+              ]
+            : [{ type: 'hang' }],
+        {
+          injectMidTurn: true,
+          secondSend: Effect.succeed('not_delivered'),
+          harness: {
+            delivery: (_, text) => (text.endsWith('Old.') ? { insert } : {}),
+          },
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
+      yield* comment(id, 'Pending.')
+      yield* comment(id, 'Accepted.')
+      yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+      yield* TestClock.adjust(5000)
+      const by = { task: id, actor: alice, writer: 'person' } as const
+      yield* redirectTask({ ...by, text: 'Old.' })
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 3)
+      const pending = 'Comment from alice:\n\nPending.'
+      assert.strictEqual(
+        sessions[0]?.attempts[2]?.message,
+        `${pending}\n\nRedirect from alice:\n\nOld.`,
+      )
+      // Removal lets the background turn ask while insertion is still pending.
+      const old = (yield* readSteering({ task: id }))[2]
+      yield* removePayload(id, old?.events[0] ?? '', 'Obsolete.', alice)
+      yield* waiting
+      yield* untilTask(id, () => (sessions[0]?.attempts.length ?? 0) >= 4)
+      assert.strictEqual(
+        sessions[0]?.attempts[3]?.key,
+        sessions[0]?.attempts[2]?.key,
+      )
+      const before = beats.length
+      yield* untilTask(id, () => beats.length >= before + 2)
+      assert.deepStrictEqual(
+        beats[before]?.steering.map((m) => m.id),
+        [1],
+      )
+      assert.lengthOf(sessions[0]?.attempts ?? [], 4)
+      const confirmations = () =>
+        beats.flatMap((b) => b.attempts[0]?.confirmed ?? [])
+      assert.deepStrictEqual(confirmations(), [{ id: 2, way: 'during_turn' }])
+      yield* comment(id, 'Later.')
+      yield* redirectTask({ ...by, text: 'New.' })
+      yield* untilTask(id, () => (sessions[0]?.messages.length ?? 0) >= 3)
+      assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+        'Comment from alice:\n\nAccepted.',
+        `${pending}\n\nComment from alice:\n\nLater.\n\nRedirect from alice:\n\nNew.`,
+      ])
+      yield* untilTask(id, () => confirmations().length >= 4)
+      assert.deepStrictEqual(confirmations(), [
+        { id: 2, way: 'during_turn' },
+        { id: 1, way: 'next_turn' },
+        { id: 4, way: 'next_turn' },
+        { id: 5, way: 'next_turn' },
+      ])
+      yield* beats.at(-1)?.settled ?? Effect.void
+      assert.deepStrictEqual(
+        (yield* readSteering({ task: id })).map((m) => m.state),
+        ['delivered', 'delivered', 'removed', 'delivered', 'delivered'],
+      )
+    }),
+  ),
 )
 
 it.effect(
@@ -1579,7 +1696,13 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
               })),
           }),
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        // Early loss needs the first heartbeat to offer both messages.
+        // A comment alone can fail before the runner sees the redirect.
+        yield* untilTask(
+          id,
+          () => sessions[0]?.messages.length === 1,
+          failure === 'early loss' ? 'hold' : 'advance',
+        )
         yield* comment(id, 'Pending.')
         if (failure !== 'early loss')
           yield* untilTask(id, () => sessions[0]?.joined.length === 1)
@@ -1615,7 +1738,7 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
     ),
 )
 
-it.effect.each(['idle', 'receipt'] as const)(
+it.effect.each(['idle', 'idle split', 'receipt'] as const)(
   'a redirect interrupts a pending comment and waits for both replies (%s first)',
   (first) =>
     withStore(() =>
@@ -1625,7 +1748,7 @@ it.effect.each(['idle', 'receipt'] as const)(
         const reply = yield* Deferred.make<void>()
         const tools = yield* Deferred.make<EngineTools>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
-        const inserted = first === 'idle'
+        const inserted = first !== 'receipt'
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn < 3
@@ -1664,11 +1787,18 @@ it.effect.each(['idle', 'receipt'] as const)(
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment(id, 'First.')
         yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+        yield* beats.at(-1)?.settled ?? Effect.void
         yield* comment(id, 'Second.')
         const by = { task: id, actor: alice, writer: 'person' } as const
         yield* redirectTask({ ...by, text: 'Change.' })
+        if (first === 'idle split')
+          yield* untilTask(id, () => beats.some((b) => b.steering.length === 3))
         yield* redirectTask({ ...by, text: 'Again.' })
         yield* untilTask(id, () => beats.some((b) => b.steering.length === 4))
+        assert.strictEqual(
+          beats.some((b) => b.steering.length === 3),
+          first === 'idle split',
+        )
         yield* TestClock.adjust(100)
         assert.strictEqual(sessions[0]?.interrupts, 1)
         if (inserted) yield* Deferred.succeed(idle, undefined)
@@ -2427,17 +2557,35 @@ it.effect('a refused comment gets no confirmation with the next one', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const release = yield* Deferred.make<void>()
       const { sessions } = yield* runWithFakes(
-        [{ type: 'wait', duration: 3000 }, submit],
+        [{ ...permission, allow: [submit] }],
         {
+          // A result accepted before the steering reply stops mid-turn delivery.
+          adapter: holdPermission((answer) =>
+            Effect.andThen(Deferred.await(release), answer),
+          ),
+          harness: {
+            delivery: (_, text) =>
+              text.endsWith('Refused.') ? { insert } : {},
+          },
           injectMidTurn: true,
-          secondSend: Effect.succeed('not_delivered'),
         },
       )
       yield* untilTask(id, () => sessions[0]?.messages.length === 1)
       yield* comment(id, 'Refused.')
       yield* comment(id, 'Accepted.')
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+      assert.strictEqual(
+        sessions[0]?.attempts[1]?.message,
+        'Comment from alice:\n\nRefused.',
+      )
+      yield* Deferred.succeed(insert, 'reject')
+      yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+      yield* Deferred.succeed(release, undefined)
       yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.attempts ?? [], 3)
       assert.deepStrictEqual(sessions[0]?.joined, [
         'Comment from alice:\n\nAccepted.',
       ])
@@ -2495,48 +2643,76 @@ it.effect(
     ),
 )
 
-it.effect.each(['working', 'idle'] as const)(
+it.effect.each(['working', 'idle', 'idle split'] as const)(
   'comments start a fresh turn after the reminder (%s)',
   (state) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking()
+        const split = state === 'idle split'
         const { sessions, beats } = yield* runWithFakes((turn) => {
-          if (turn === 2)
+          if (turn === 2 || (split && turn === 4))
             return state === 'working'
               ? [{ type: 'wait', duration: 5000 }]
               : [{ type: 'idle', background: ['build'] }]
-          return turn === 4 ? [submit] : []
+          return turn === (split ? 6 : 4) ? [submit] : []
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        // Hold the first heartbeat until both writes commit in the batched case.
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
         yield* comment(id, 'First.')
+        if (split) {
+          // Let the first comment start its own turn and get its reminder.
+          yield* untilTask(id, () => sessions[0]?.messages.length === 4)
+          yield* untilTask(id, () =>
+            beats.some((b) => b.attempts[0]?.confirmed?.length === 1),
+          )
+          yield* beats.at(-1)?.settled ?? Effect.void
+        }
         yield* comment(id, 'Second.')
-        yield* untilTask(id, () => beats.some((b) => b.steering.length === 2))
+        yield* untilTask(id, () =>
+          beats.some((b) => b.steering.some((m) => m.id === 2)),
+        )
+        assert.deepStrictEqual(
+          beats.find((b) => b.steering.length)?.steering.map((m) => m.id),
+          split ? [1] : [1, 2],
+        )
+        assert.strictEqual(
+          beats.some((b) => b.steering.length === 2),
+          !split,
+        )
         if (state === 'working') assert.lengthOf(sessions[0]?.attempts ?? [], 2)
         const done = yield* untilTask(id, (t) => t.runs[run]?.over === true)
         assert.strictEqual(done.state, 'finished')
-        assert.strictEqual(
-          sessions[0]?.messages[2],
-          'Comment from alice:\n\nFirst.\n\nComment from alice:\n\nSecond.',
+        const reminder = sessions[0]?.messages[1]
+        const first = 'Comment from alice:\n\nFirst.'
+        const second = 'Comment from alice:\n\nSecond.'
+        assert.deepStrictEqual(
+          sessions[0]?.messages.slice(2),
+          split
+            ? [first, reminder, second, reminder]
+            : [`${first}\n\n${second}`, reminder],
         )
-        assert.strictEqual(sessions[0]?.messages[3], sessions[0]?.messages[1])
+        assert.deepStrictEqual(
+          beats.flatMap((b) => b.attempts[0]?.confirmed ?? []),
+          [
+            { id: 1, way: 'next_turn' },
+            { id: 2, way: 'next_turn' },
+          ],
+        )
         const events = yield* eventsOf(id)
         assert.lengthOf(
           events.filter((e) => e.type === 'harness.notice'),
-          2,
+          split ? 3 : 2,
         )
+        const one = { id: 1, kind: 'comment', way: 'next_turn' }
+        const two = { id: 2, kind: 'comment', way: 'next_turn' }
         assert.deepStrictEqual(
           events
             .filter((e) => e.type === 'steering.delivered')
             .map((e) => e.payload),
-          [
-            {
-              messages: [
-                { id: 1, kind: 'comment', way: 'next_turn' },
-                { id: 2, kind: 'comment', way: 'next_turn' },
-              ],
-            },
-          ],
+          split
+            ? [{ messages: [one] }, { messages: [two] }]
+            : [{ messages: [one, two] }],
         )
       }),
     ),
@@ -2816,7 +2992,12 @@ it.effect.each(['early', 'late'])(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined))
-        yield* a.waiting
+        // Why hold: the session must restart before the first claim tick.
+        yield* untilTask(
+          a.id,
+          (t) => t.runs[a.run]?.state === 'waiting',
+          'hold',
+        )
         const b = yield* asking()
         yield* TestClock.adjust(2200)
         assert.strictEqual(claims, 1)
@@ -3226,6 +3407,13 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting, answer } = yield* asking('3s')
+        const form = yield* inProcess
+        const order: string[] = []
+        let sends = 0
+        const lateReceipt = Effect.gen(function* () {
+          yield* Effect.sleep(4000)
+          order.push('receipt')
+        })
         const { sessions } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -3235,15 +3423,32 @@ it.effect(
                   ask,
                   { type: 'wait', duration: 6000 },
                 ],
-          { ackDelay: 4000 },
+          {
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  send: (text, key) =>
+                    Effect.tap(session.send(text, key), () =>
+                      ++sends === 2 ? lateReceipt : Effect.void,
+                    ),
+                })),
+            }),
+            overrides: {
+              callTool: (input) => {
+                if (input.tool === ask.name) order.push('ask')
+                return form.callTool(input)
+              },
+            },
+          },
         )
         yield* waiting
         yield* answer
         yield* untilTask(id, () => sessions[0]?.messages.length === 2)
-        const start = yield* Clock.currentTimeMillis
         yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
-        assert.isBelow((yield* Clock.currentTimeMillis) - start, 3000)
         yield* TestClock.adjust(4500)
+        assert.deepEqual(order, ['ask', 'ask', 'receipt'])
         assert.isFalse(sessions[0]?.ended)
         const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
         assert.isAtLeast(end.runs[run]?.activeMs ?? 0, 6000)
@@ -4168,7 +4373,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
-        const { sessions, beats } = yield* delayedAsk([
+        const { sessions, beats, nextBeat } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 2000 },
           { type: 'say', text: 'Build finished.' },
@@ -4176,7 +4381,13 @@ it.effect(
           { type: 'idle', background: ['check'], after: 2000 },
           submit,
         ])
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        // Let the second heartbeat observe the first idle interval.
+        yield* nextBeat
+        yield* TestClock.adjust(500)
+        yield* nextBeat
+        // Stop at submission so database latency adds no active time.
+        yield* TestClock.adjust(5500)
+        const done = yield* untilTask(id, (t) => t.state === 'finished', 'hold')
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.strictEqual(beats[1]?.attempts[0]?.activeMs, 1500)
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 3500)

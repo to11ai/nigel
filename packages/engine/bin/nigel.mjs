@@ -3,7 +3,7 @@
 // Only the CLI owns termination here: let the suite close and report first.
 const stop = new AbortController()
 const signals = ['SIGINT', 'SIGTERM']
-for (const signal of signals) process.on(signal, () => stop.abort())
+for (const signal of signals) process.on(signal, () => stop.abort(signal))
 const keep = new Set(signals.flatMap((signal) => process.listeners(signal)))
 await import('embedded-postgres')
 for (const signal of signals) {
@@ -12,8 +12,17 @@ for (const signal of signals) {
   }
 }
 const { runCli } = await import('../src/cli/run.ts')
+const { CI, NO_COLOR, TERM, LC_ALL, LC_CTYPE, LANG } = process.env
 process.exitCode = await runCli(process.argv.slice(2), {
   stdout: console.log,
   stderr: console.error,
+  tty: Boolean(process.stdout.isTTY),
+  columns: process.stdout.columns,
+  errorTty: Boolean(process.stderr.isTTY),
+  errorColumns: process.stderr.columns,
+  ci: Boolean(CI),
+  noColor: Boolean(NO_COLOR) || TERM === 'dumb',
+  ascii:
+    TERM === 'dumb' || /^(C|POSIX)$/i.test(LC_ALL || LC_CTYPE || LANG || ''),
   signal: stop.signal,
 })

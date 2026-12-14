@@ -29,6 +29,9 @@ const noText: Listed = {
     evaluateKey:
       'evaluates an expression of a definition, and asks the database nothing',
   },
+  'src/engine/digest.ts': {
+    gateDigest: 'hashes an opening in memory without reaching the database',
+  },
   'src/engine/prompt.ts': {
     resultReminder: 'formats the result schema without reaching the database',
     skillsSection: 'lists sandbox paths without reaching the database',

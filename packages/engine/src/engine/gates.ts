@@ -354,7 +354,7 @@ export const refuseAnswer = Effect.fnUntraced(function* (
     [context.task.id, gate, entry, actor.id, JSON.stringify(actor)],
   )
   if (Number(row?.count) === 1) {
-    yield* context.append({
+    const { cursor } = yield* context.append({
       type: 'gate.refused',
       payload: {
         gate,
@@ -374,6 +374,7 @@ export const refuseAnswer = Effect.fnUntraced(function* (
       actor,
       trust: refused.trust,
     })
+    return { refused: reason, cursor }
   }
   return { refused: reason } satisfies GateRefusal
 })

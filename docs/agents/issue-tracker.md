@@ -56,9 +56,19 @@ Run `pnpm --silent context origin/main < facts.json` from the working checkout w
 
 `pnpm attention --replay < snapshot.json` takes an object with `pages` (readiness responses, including `subIssues.nodes` and the first page's `recent` connection, each with `url`, `state` and `stateReason` per issue) and `pulls` (eligibility responses keyed by PR number). Replay never contacts GitHub.
 
+### After a merge
+
+Run `pnpm attention --merged 123` after PR #123 merges, or refresh manually with the same command if the notification never arrives. The number selects the PR. The command keeps no event history and reads current facts every time. Only GitHub's `closingIssuesReferences` on the merged PR can link a completion to it. An open or abandoned issue needs human attention. A partial query, foreign issue, inconsistent merge or truncated list of closing issues or claims (limit 100 each) exits 1 with `unknown`. For offline replay add the merge query response as `merged` in the snapshot and pass both flags.
+
+- `available` lists currently ready tickets with a completed prerequisite from this PR, including prerequisites inherited from a parent. It cannot establish when a ticket first became ready. `stale` flags assignments and open PR claims left on those completed issues for review.
+- `stack` identifies tickets declaring a completed base and PRs still targeting the merged branch. Recheck the intended base and integration before retargeting. Check the parent's own criteria under `human` separately.
+- `cleanup` suggests reviewing a remote branch only for a local PR into the default branch, with the live tip equal to the merged head, no open PR using the branch as head or base and no outstanding stack declaration for the completed issues. Otherwise `keep` applies. The default branch is never a candidate. Recheck the tip, dependents, protections and any local or unpublished work before acting. The report never changes a claim, branch, PR or issue.
+
 ## Merge eligibility
 
 `pnpm eligibility 123` reads PR #123 in the current repository with one `gh api graphql` query. Add `--json` for the revision, verdict, linked reasons and separate merge authority. `pnpm eligibility 123 --replay < response.json` reads one recorded query response instead. Neither mode writes to GitHub or calls a model.
+
+A `hold` label in any letter case blocks eligibility. A missing or incomplete list of labels cannot clear the hold. Refresh the report after removal.
 
 The report checks the default branch, the head and base against the proposed merge's parents, the merge commit and tree, required checks on the head, native blockers of closing issues, review requests, change requests and unresolved threads. Pending checks and incomplete review history give `unknown` unless GitHub independently reports a blocker, such as a failed check or a current request for changes. An incomplete query, including a connection truncated at 100 entries, cannot establish eligibility. Both `blocked` and `unknown` exit 1.
 

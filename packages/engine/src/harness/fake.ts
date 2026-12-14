@@ -379,7 +379,23 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         ),
       )
 
-      let running: Fiber.Fiber<TurnEnd, HarnessError> | undefined
+      type Turn = Fiber.Fiber<TurnEnd, HarnessError>
+      let running: Deferred.Deferred<Turn> | undefined
+      const startTurn = Effect.fnUntraced(function* (next: Work) {
+        // Why: send can resume and interrupt before play reaches hang or stuck.
+        // Publish the wait first and always release it, even on session close.
+        const started = Deferred.makeUnsafe<Turn>()
+        running = started
+        const child = yield* Effect.forkChild(play(next), {
+          startImmediately: true,
+        })
+        child.addObserver(() => {
+          running = undefined
+          if (waiting.length) Queue.offerUnsafe(pending, 'finished')
+        })
+        yield* Deferred.succeed(started, child)
+      }, Effect.uninterruptible)
+
       yield* Effect.forkScoped(
         Effect.gen(function* () {
           while (!broken) {
@@ -416,13 +432,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               messages.push(next.message)
               keys.push(next.key)
             }
-            running = yield* Effect.forkChild(play(next), {
-              startImmediately: true,
-            })
-            running.addObserver(() => {
-              running = undefined
-              if (waiting.length) Queue.offerUnsafe(pending, 'finished')
-            })
+            yield* startTurn(next)
           }
         }),
       )
@@ -467,10 +477,12 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           )
         }),
         interrupt: () =>
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             entry.interrupts++
-            if (broken) return broken
-            return running && !stuck ? Fiber.interrupt(running) : Effect.void
+            if (broken) return yield* broken
+            if (!running) return
+            const child = yield* Deferred.await(running)
+            if (!stuck) yield* Fiber.interrupt(child)
           }),
         decidePermission: (id, decision) =>
           Effect.gen(function* () {

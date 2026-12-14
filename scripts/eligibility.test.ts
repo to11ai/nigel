@@ -123,6 +123,7 @@ function page(
           baseRef: { target: { oid: revision.base } },
           state: 'OPEN',
           isDraft: false,
+          labels: connection(),
           mergeStateStatus: 'CLEAN',
           baseRefName: 'main',
           baseRefOid: revision.base,
@@ -386,6 +387,17 @@ test('report contradictory checks and native blockers even when the merge state 
   assert.match(replay(page({ isDraft: true })).stdout, /blocked: .*draft/i)
 })
 
+test('a hold blocks eligibility and incomplete labels cannot clear it', () => {
+  assert.match(
+    replay(page({ labels: connection({ name: 'Hold' }) })).stdout,
+    /blocked: .*hold/i,
+  )
+  assert.match(
+    replay(page({ labels: { totalCount: 1, nodes: [] } })).stdout,
+    /unknown: .*labels/i,
+  )
+})
+
 test('live mode asks gh only for a query and agrees with offline replay without credentials', (t) => {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = resolve(mkdtempSync('.amp/in/orb-backup/eligibility-'))
@@ -436,6 +448,12 @@ exec /bin/cat "$PATH/response"
   }
   const clean = page()
   assert.equal(live(clean).status, 'eligible')
+  const held = live(page({ labels: connection({ name: 'hOlD' }) }))
+  assert.equal(held.status, 'blocked')
+  const released = live(page({ labels: connection({ name: 'holder' }) }))
+  assert.equal(released.status, 'eligible')
+  assert.equal(released.authority, held.authority)
+  assert.match(calls, /labels\(first:100\)\s*{\s*totalCount\s+nodes\s*{\s*name/)
   const unstable = { mergeStateStatus: 'UNSTABLE' }
   for (const state of ['FAILURE', 'PENDING']) {
     const checks = connection(check, {
@@ -592,6 +610,9 @@ exec /bin/cat "$PATH/response"
   for (const overrides of [
     { updatedAt: '2026-12-14T00:00:00Z' },
     { isDraft: undefined },
+    { labels: undefined },
+    { labels: connection({}) },
+    { labels: { totalCount: 2, nodes: [{ name: 'ready' }] } },
     { headRef: null },
     { reviewDecision: undefined },
     { reviewRequests: {} },
