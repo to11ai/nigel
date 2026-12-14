@@ -17,7 +17,7 @@ tests/<name>.yaml         cases of the definition, no part of a definition snaps
 processes/<name>.yaml     optional further processes that a stage can run (from 0.4)
 ```
 
-From 0.1-alpha `v1` also limits the UTF-8 length of each relative file path, separately from the file contents (see [Default numbers](implementation.md#default-numbers)). A definition with a longer path that passed an earlier check now fails.
+From 0.1-alpha `v1` also limits the UTF-8 length of each relative file path, separately from the file contents (see [Default numbers](implementation.md#default-numbers)). A definition with a longer path that passed an earlier check now fails validation and application. The engine still reads stored snapshots with longer paths so tasks can keep the definition they started with.
 
 The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
 

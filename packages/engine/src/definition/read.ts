@@ -178,6 +178,8 @@ function fileCounter() {
   let total = 0
   return (path: string, bytes: number) => {
     if (++count > definitionLimits.files) return limitPassed('files')
+    if (Buffer.byteLength(path, 'utf8') > definitionLimits.pathBytes)
+      return limitPassed('pathBytes', path)
     if (bytes > definitionLimits.fileBytes)
       return limitPassed('fileBytes', path)
     total += bytes

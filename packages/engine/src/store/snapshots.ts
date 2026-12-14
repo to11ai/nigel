@@ -396,7 +396,7 @@ export const loadDefinition = Effect.fnUntraced(function* (
   const key = `${project}:${version}:${digest}`
   let found = parsed.get(key)
   if (found === undefined) {
-    const result = parseDefinition(files)
+    const result = parseDefinition(files, 'snapshot')
     if (result.definition === undefined) {
       return yield* Effect.die(
         new Error(
