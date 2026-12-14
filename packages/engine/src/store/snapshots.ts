@@ -9,10 +9,11 @@ import {
   type DefinitionFiles,
   parseDefinition,
   type ReadDefinition,
+  withoutCases,
 } from '../definition/parse.ts'
 import { positionOf } from '../definition/position.ts'
 import type { Problem } from '../definition/problem.ts'
-import { validateDefinition } from '../definition/validate.ts'
+import { type Deployment, validateDefinition } from '../definition/validate.ts'
 import { type CanonicalError, canonical } from './canonical.ts'
 import {
   Database,
@@ -73,9 +74,8 @@ export interface Snapshot extends SnapshotFields {
   readonly read: ReadDefinition
 }
 
-export interface ApplyOptions {
-  /** Harness types qualified by the deployment, outside the definition. */
-  readonly subAgents?: ReadonlyArray<string> | undefined
+export interface ApplyOptions
+  extends Pick<Deployment, 'subAgents' | 'workingTools'> {
   /**
    * The project that the apply goes to: its id or its current name. Without
    * it the apply goes to the project that the `name` of `project.yaml` names,
@@ -133,14 +133,20 @@ export const applyDefinition = storeInput(
   }),
   Effect.fnUntraced(function* (
     { actor, project, subAgents }: { readonly actor: Actor } & ApplyOptions,
-    files: DefinitionFiles,
+    input: DefinitionFiles,
+    _actor: Actor,
+    options: ApplyOptions = {},
   ): Effect.fn.Return<
     ApplyReply,
     CanonicalError | NotFoundError | DatabaseError | NoAnswerError,
     Database | TransactionClock
   > {
     // The whole check: every file, and how the files fit together.
-    const { definition, problems } = validateDefinition(files, { subAgents })
+    const files = withoutCases(input)
+    const { definition, problems } = validateDefinition(files, {
+      subAgents,
+      ...(options.workingTools && { workingTools: options.workingTools }),
+    })
     if (definition === undefined) return { applied: false, problems }
     const name = definition.project.name
     const database = yield* Database
@@ -390,7 +396,7 @@ export const loadDefinition = Effect.fnUntraced(function* (
   const key = `${project}:${version}:${digest}`
   let found = parsed.get(key)
   if (found === undefined) {
-    const result = parseDefinition(files)
+    const result = parseDefinition(files, 'snapshot')
     if (result.definition === undefined) {
       return yield* Effect.die(
         new Error(

@@ -29,12 +29,13 @@ const noText: Listed = {
     evaluateKey:
       'evaluates an expression of a definition, and asks the database nothing',
   },
-  'src/engine/fold.ts': {
-    foldEvents: 'folds events that were read, and asks the database nothing',
+  'src/engine/digest.ts': {
+    gateDigest: 'hashes an opening in memory without reaching the database',
   },
   'src/engine/prompt.ts': {
     resultReminder: 'formats the result schema without reaching the database',
     skillsSection: 'lists sandbox paths without reaching the database',
+    textRenderer: 'marks text for display without reaching the database',
   },
   'src/engine/trust.ts': {
     lowest: 'compares trust levels',
@@ -46,6 +47,11 @@ const noText: Listed = {
     canonical: 'writes a value in canonical form without reaching the database',
     withHalvesReplaced:
       'gives a value back with its texts mended, and asks the database nothing',
+    zeroCharacterAt: 'locates a zero character without reaching the database',
+  },
+  'src/store/event-types.ts': {
+    eventTypeOf:
+      'looks up an event type in the registry without reaching the database',
   },
   'src/store/hash.ts': {
     sha256: 'hashes a text without reaching the database',

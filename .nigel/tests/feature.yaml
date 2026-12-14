@@ -1,0 +1,37 @@
+task: { title: Add a health endpoint, start: grill }
+stages:
+  grill:
+    - base: abcdef0123456789abcdef0123456789abcdef01
+      interview: '{"reserved":["status"],"decisions":{"status":"200"}}'
+  spec:
+    - document: Return 200.
+    - document: Return 200 without a body.
+  check_spec:
+    - exit_code: 0
+      result: { structural: pass, semanticReview: required, findings: [] }
+    - exit_code: 0
+      result: { structural: pass, semanticReview: required, findings: [] }
+  spec_review:
+    - findings: [{ severity: medium, detail: Specify the response body. }]
+    - findings: [{ severity: low, detail: Name the test by status. }]
+  tickets: [{ exit_code: 0 }]
+gates:
+  spec_approval: [reject, approve]
+expect:
+  path:
+    [
+      grill,
+      specification,
+      spec,
+      check_spec,
+      spec_review,
+      spec_approval,
+      spec,
+      check_spec,
+      spec_review,
+      spec_approval,
+      tickets,
+    ]
+  state: needs_decision
+  stage: tickets
+  reason: not_passed

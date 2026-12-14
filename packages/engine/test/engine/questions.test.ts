@@ -20,6 +20,7 @@ import {
   report,
   runner,
   submit,
+  verifyStopped,
 } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -49,6 +50,13 @@ const asking = (...questions: ReadonlyArray<string>) =>
 
 const threadOf = (task: string) =>
   Effect.flatMap(Database, (db) => readThread(db, task))
+
+const headOf = (task: string) =>
+  Effect.map(threadOf(task), (events) => {
+    const last = events.findLast((event) => event.class === 'process')
+    assert.isDefined(last)
+    return { task, cursor: last.cursor, hash: last.hash }
+  })
 
 // The events of a thread from a position on, with who wrote them.
 const writtenFrom = (task: string, from: number) =>
@@ -152,7 +160,11 @@ describe('an answer', () => {
               text: '8080.',
               ...byAlice,
             }),
-            { closed: 'answered' },
+            {
+              closed: 'answered',
+              cursor: yield* cursorOf(task, 'question.answered', 1),
+              head: yield* headOf(task),
+            },
           )
           assert.deepStrictEqual(yield* writtenFrom(task, from), [
             {
@@ -204,7 +216,7 @@ describe('an answer', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          const { task } = yield* asking('Which port?')
+          const { task, attempt } = yield* asking('Which port?')
           const before = yield* countOf(task)
           for (const number of [0, 2, -1, 1.5, 2 ** 31]) {
             assert.deepInclude(
@@ -257,14 +269,20 @@ describe('an answer', () => {
             { _tag: 'TaskRefusedError', input: 'state' },
           )
           assert.strictEqual(yield* countOf(task), cancelled)
+          yield* confirmOver({ ...attempt, activeMs: 0 })
+          const next = yield* asking('Which port?')
           assert.deepStrictEqual(
             yield* answerQuestion({
-              task: (yield* asking('Which port?')).task,
+              task: next.task,
               question: 1,
               text: 'é'.repeat(limit / 2),
               ...byAlice,
             }),
-            { closed: 'answered' },
+            {
+              closed: 'answered',
+              cursor: yield* cursorOf(next.task, 'question.answered', 1),
+              head: yield* headOf(next.task),
+            },
           )
         }),
       ),
@@ -286,7 +304,15 @@ describe('an answer', () => {
             const from = yield* countOf(task)
             assert.deepStrictEqual(
               yield* answerQuestion({ task, question: 1, text, ...byBob }),
-              { refused: 'not_open', state: 'answered', by: alice },
+              {
+                refused: 'not_open',
+                state: 'answered',
+                by: alice,
+                comment: {
+                  cursor: (yield* headOf(task)).cursor,
+                  destination: 'run',
+                },
+              },
             )
             assert.deepStrictEqual(yield* writtenFrom(task, from), [
               {
@@ -340,7 +366,11 @@ describe('a skip', () => {
           const from = yield* countOf(task)
           assert.deepStrictEqual(
             yield* skipQuestion({ task, question: 2, ...byBob }),
-            { closed: 'skipped' },
+            {
+              closed: 'skipped',
+              cursor: yield* cursorOf(task, 'question.skipped', 2),
+              head: yield* headOf(task),
+            },
           )
           assert.deepStrictEqual(yield* writtenFrom(task, from), [
             {
@@ -705,8 +735,10 @@ describe('the last open question of a waiting run', () => {
             yield* report(attempt, { state: 'failed', reason: 'could_not_run' })
             yield* TestClock.adjust(defaults.couldNotRun.firstPauseMs)
             for (let i = 0; i < defaults.lease.lostAttempts; i++) {
-              assert.strictEqual((yield* claimed).run, attempt.run)
+              const current = yield* claimed
+              assert.strictEqual(current.run, attempt.run)
               yield* runnerGone(runner.runner)
+              yield* verifyStopped(current)
             }
           } else {
             yield* report(attempt, { state: 'failed', reason })

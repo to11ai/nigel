@@ -16,6 +16,7 @@ import { loadDefinition } from '../store/snapshots.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { recordOver } from './confirm.ts'
+import { retainExecution } from './executions.ts'
 import { liveAttempt, lockRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 import { recordPause, stillWaits } from './pause.ts'
@@ -105,11 +106,11 @@ export const runnerGone = runnerInput(
 
 // Handles each run that the check or the end of a runner that is gone read,
 // in a change of its own to its task.
-const endEach = (
+const endEach = Effect.fnUntraced(function* (
   runs: ReadonlyArray<Record<string, unknown>>,
   ending: Ending,
-) =>
-  Effect.forEach(
+) {
+  yield* Effect.forEach(
     runs,
     (row) =>
       withTask(String(row.task), (context) =>
@@ -117,6 +118,7 @@ const endEach = (
       ),
     { discard: true },
   )
+})
 
 // An attempt that a change ended is over when its deadline has still
 // passed, or when its runner is gone, and no active time is added. On a
@@ -138,6 +140,7 @@ const endLease = Effect.fnUntraced(function* (
   ending: Ending,
 ) {
   const { tx, task, at, save, append } = context
+  const lose = () => retainExecution(context, id, attempt, 'both')
   const run = yield* lockRun(tx, task.id, id)
   if (run === undefined) return
   // Why a check again under the lock: a heartbeat that came first moved the
@@ -153,6 +156,7 @@ const endLease = Effect.fnUntraced(function* (
       [id, attempt, bound],
     )
     if (due === undefined) return
+    yield* lose()
     yield* recordOver(context, {
       run: id,
       attempt,
@@ -188,6 +192,7 @@ const endLease = Effect.fnUntraced(function* (
       [id, attempt, bound],
     )
     if (due === undefined) return
+    yield* lose()
     return yield* recordPause(context, {
       run: id,
       attempt,
@@ -214,6 +219,7 @@ const endLease = Effect.fnUntraced(function* (
     [id, attempt, bound, repeatable, defaults.lease.lostAttempts, kept],
   )
   if (ended === undefined) return
+  yield* lose()
   const activeMs = Number(ended.reported_ms)
   yield* save({ activeMs: (yield* readState(tx, task.id)).activeMs + activeMs })
   // A run that would be queued again fails when its task has no time left.

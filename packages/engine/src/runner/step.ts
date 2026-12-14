@@ -107,7 +107,7 @@ const mended = (text: string) =>
  * The masker of the secret values of a run. A value or a form of fewer than
  * `defaults.runner.maskedChars` characters is not masked.
  */
-export const maskerOf = (values: Iterable<string>): Masker => {
+export const maskerOf = (values: Iterable<string>, binary = false): Masker => {
   const least = defaults.runner.maskedChars
   // The code units of the text that each pattern matches.
   const forms = new Map<string, number>()
@@ -116,7 +116,14 @@ export const maskerOf = (values: Iterable<string>): Masker => {
   for (const value of [...values].map(mended)) {
     if (characters(value) < least) continue
     for (const { text, source } of formsOf(value)) {
-      if (characters(text) >= least) forms.set(source, text.length)
+      if (characters(text) < least) continue
+      // In a file each code unit represents one byte, even for invalid UTF-8.
+      if (binary)
+        forms.set(
+          Buffer.from(source).toString('latin1'),
+          Buffer.byteLength(text),
+        )
+      else forms.set(source, text.length)
     }
   }
   // Why the longest first: at each place the pattern takes the first form
@@ -189,10 +196,12 @@ const replaced = (text: string, spans: ReadonlyArray<Span>) => {
   return out + text.slice(from)
 }
 
-const masked = (masker: Masker, text: string) =>
-  masker.pattern === undefined
-    ? text
-    : replaced(text, spansOf(masker.pattern, text))
+export function maskText(masker: Masker, text: string) {
+  const spans = masker.pattern ? spansOf(masker.pattern, text) : []
+  return { text: replaced(text, spans), replacements: spans.length }
+}
+
+const masked = (masker: Masker, text: string) => maskText(masker, text).text
 
 // The text, mended and masked.
 const safe = (masker: Masker, text: string) => masked(masker, mended(text))
@@ -544,9 +553,35 @@ export const agentMessage = textEvents('agent.message')
 /** A notice as `harness.notice` events. */
 export const harnessNotice = textEvents('harness.notice')
 
+export function subAgentEvent(
+  masker: Masker,
+  event: Extract<HarnessEvent, { type: 'sub_agent' }>,
+  duration: number,
+) {
+  const { execution, status } = event
+  if (status !== 'started')
+    return made(`sub_agent.${status}`, { execution, duration_ms: duration })
+  const { parent } = event
+  const known = event.model !== undefined
+  const [name, model] = fitTexts(
+    { execution, parent, name: '', ...(known && { model: '' }) },
+    safe(masker, event.name),
+    safe(masker, event.model ?? ''),
+  )
+  return made('sub_agent.started', {
+    execution,
+    parent,
+    name,
+    ...(known && { model }),
+  })
+}
+
 export function sessionEvents(
   masker: Masker,
-  event: Exclude<HarnessEvent, { type: 'turn_end' | 'permission' }>,
+  event: Exclude<
+    HarnessEvent,
+    { type: 'turn_end' | 'permission' | 'sub_agent' | 'tool_call' }
+  >,
 ): SafeEvent[] {
   switch (event.type) {
     case 'message':
@@ -555,22 +590,11 @@ export function sessionEvents(
       return harnessNotice(masker, event.text)
     case 'compaction':
       return [sessionCompacted(masker, event.summary)]
-    case 'tool_call': {
-      const { id, kind, title, status, subAgent } = event
-      return [
-        toolCall(masker, {
-          id,
-          kind,
-          title,
-          status,
-          ...(subAgent !== undefined && { sub_agent: subAgent }),
-        }),
-      ]
-    }
     case 'usage': {
       const { context, tokens, cost } = event
       return [
         made('usage', {
+          ...(event.partial && { partial: true }),
           ...(context && { context }),
           ...(tokens && {
             tokens: tokens.map(({ model, kind, count }) => ({

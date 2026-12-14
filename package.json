@@ -9,8 +9,14 @@
   },
   "scripts": {
     "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test",
+    "handoffs": "node scripts/handoffs.ts",
     "ready": "node scripts/ready.ts",
-    "test": "node --test scripts/*.test.ts",
+    "attention": "node scripts/attention.ts",
+    "eligibility": "node scripts/eligibility.ts",
+    "test:affected": "node scripts/affected.ts",
+    "test:flake": "node scripts/flake.ts",
+    "test:review": "node scripts/test-review.ts",
+    "test": "node --test scripts/*.test.ts && node packages/engine/bin/nigel.mjs test .nigel",
     "lint": "biome check ."
   },
   "devDependencies": {

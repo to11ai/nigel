@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "task": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The title of the example task."
+        },
+        "body": {
+          "type": "string",
+          "description": "The task body. Defaults to empty text."
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Task labels. Defaults to an empty list."
+        },
+        "start": {
+          "type": "string",
+          "description": "A legal start instead of the process default."
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "additionalProperties": false,
+      "description": "The task the test person creates."
+    },
+    "stages": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "exit_code": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255,
+                  "description": "The exit code of the action."
+                },
+                "result": {
+                  "type": "object",
+                  "description": "The result file without ok or exit_code."
+                }
+              },
+              "required": [
+                "exit_code"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "no_result",
+                "result_invalid",
+                "secret_missing",
+                "command_killed",
+                "setup_failed",
+                "setup_timeout",
+                "harness_silent",
+                "interrupt_timeout",
+                "harness_version",
+                "tool_server",
+                "quota",
+                "owner_limit",
+                "login",
+                "provider_refused",
+                "model_refused",
+                "harness_limit",
+                "harness_error",
+                "harness_protocol",
+                "runner_lost",
+                "outcome_unknown",
+                "release_limit",
+                "budget_time",
+                "timeout"
+              ]
+            }
+          ]
+        }
+      },
+      "description": "Agent results, action responses or terminal failures in entry order for each stage."
+    },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "For each producing stage, one map of workspace paths to inline text per entry."
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "approve",
+                "reject"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "payload": {
+                "description": "The value sent to the signal gate."
+              }
+            },
+            "required": [
+              "payload"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payload": {
+                  "description": "The value sent to the signal gate."
+                }
+              },
+              "required": [
+                "payload"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ]
+      },
+      "description": "One answer or a list of answers in opening order for each gate."
+    },
+    "expect": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The stages entered in order, including loops and gates."
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "finished"
+              ],
+              "description": "The state at which the task stops."
+            }
+          },
+          "required": [
+            "path",
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The stages entered in order, including loops and gates."
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "waiting"
+              ],
+              "description": "The state at which the task stops."
+            },
+            "stage": {
+              "type": "string",
+              "description": "The stage responsible for the stop."
+            }
+          },
+          "required": [
+            "path",
+            "state",
+            "stage"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The stages entered in order, including loops and gates."
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "needs_decision"
+              ],
+              "description": "The state at which the task stops."
+            },
+            "stage": {
+              "type": "string",
+              "description": "The stage responsible for the stop."
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "^(?:not_passed|stopped|max_visits|expression_error|file_fault|recovery_blocked|removed_content|prompt_too_large|gate_expired|budget_time|needed_task_cancelled|engine_fault|run_failed:[a-z][a-z_]*)$",
+              "description": "Why the task needs a decision.",
+              "allOf": [
+                {
+                  "pattern": "^(?:[^:]+|run_failed:(?:no_result|result_invalid|secret_missing|command_killed|setup_failed|setup_timeout|harness_silent|interrupt_timeout|harness_version|tool_server|quota|owner_limit|login|provider_refused|model_refused|harness_limit|harness_error|harness_protocol|runner_lost|outcome_unknown|release_limit|budget_time|timeout))$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "path",
+            "state",
+            "stage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "The expected path and stop."
+    }
+  },
+  "required": [
+    "task",
+    "expect"
+  ],
+  "additionalProperties": false
+}

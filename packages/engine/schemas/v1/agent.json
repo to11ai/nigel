@@ -50,6 +50,14 @@
           ],
           "description": "Web access: none, search, fetch or both."
         },
+        "enforcement": {
+          "type": "string",
+          "enum": [
+            "report",
+            "required"
+          ],
+          "description": "Report gaps in sandbox enforcement or require evidence for every restriction."
+        },
         "delegation": {
           "type": "string",
           "enum": [

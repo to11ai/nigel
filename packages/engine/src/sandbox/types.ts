@@ -22,6 +22,8 @@ export class SandboxFileError extends Schema.TaggedError<SandboxFileError>()(
     reason: Schema.Literals([
       'not_found',
       'not_a_file',
+      'already_exists',
+      'short_read',
       'too_large',
       'outside',
     ]),
@@ -32,6 +34,7 @@ export class SandboxFileError extends Schema.TaggedError<SandboxFileError>()(
 
 export interface SandboxProvider {
   readonly name: string
+  readonly recoveryCoverage: 'complete' | 'group_only'
   readonly capabilities: {
     readonly suspend: boolean
     readonly snapshot: boolean
@@ -69,6 +72,25 @@ export interface Sandbox {
     path: string,
     maxBytes: number,
   ): Effect.Effect<Uint8Array, SandboxFileError | SandboxError>
+  readTaskFile<E = never>(
+    path: string,
+    maxBytes: number,
+    beforeRead?: (size: number) => Effect.Effect<void, E>,
+  ): Stream.Stream<Uint8Array, SandboxFileError | SandboxError | E>
+  /** A fresh workspace folder and a writer relative to it. */
+  readonly prepareTaskFiles: Effect.Effect<
+    {
+      readonly path: string
+      readonly availableBytes: number
+      readonly writeTaskFile: Sandbox['writeTaskFile']
+    },
+    SandboxFileError | SandboxError
+  >
+  writeTaskFile<E, R>(
+    path: string,
+    source: Stream.Stream<Uint8Array, E, R>,
+    expectedBytes: number,
+  ): Effect.Effect<void, E | SandboxFileError | SandboxError, R>
   exists(path: string): Effect.Effect<boolean, SandboxFileError | SandboxError>
   readonly ended: Effect.Effect<{
     readonly reason: 'destroyed' | 'out_of_memory' | 'out_of_disk' | 'killed'

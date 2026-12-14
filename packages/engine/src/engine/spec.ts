@@ -3,12 +3,14 @@
 // docs/design/tasks-and-process.md#the-event-contract).
 
 import { Effect, Result } from 'effect'
-import { requestedCapabilities } from '../definition/agent.ts'
+import { delegationFor } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
 import { pathFault } from '../definition/file-path.ts'
+import { compilePattern } from '../definition/pattern.ts'
 import type { Project } from '../definition/project.ts'
 import {
   agentGiven,
+  type LaunchQualification,
   type RunSpec,
   type RunStageKeys,
   recordOf,
@@ -19,6 +21,11 @@ import {
   type Variable,
 } from '../definition/run-spec.ts'
 import type { AgentStage, RunStage } from '../definition/stage.ts'
+import {
+  policyFor,
+  type QualifiedTools,
+  qualificationKey,
+} from '../definition/working-tools.ts'
 import type { ContentReference } from '../store/content.ts'
 import { defaults } from '../store/defaults.ts'
 import { loadDefinition } from '../store/snapshots.ts'
@@ -51,10 +58,50 @@ export interface SpecRun {
 /** A spec and the cursors of the events of its files and prompt. */
 export interface BuiltSpec {
   readonly spec: RunSpec
+  readonly omittedFiles?: ReadonlyArray<string>
   /** In the order of the thread. */
   readonly events: ReadonlyArray<string>
   readonly threadLines: ReadonlyArray<number>
 }
+
+// Quote literal text before translating the two wildcards. A non-final **
+// owns its slash so it can match no directories, even at the root.
+export function matchesPath(selector: string) {
+  if (!selector.includes('*')) return (path: string) => path === selector
+  const parts = selector.split('/')
+  const source = parts
+    .map((part, index) => {
+      const last = index === parts.length - 1
+      if (part === '**') return last ? '(?:[^/]+/)*[^/]+' : '(?:[^/]+/)*'
+      const component = part
+        .replace(/[.+^$(){}|[\]\\?]/gu, '\\$&')
+        .replaceAll('*', '[^/]*')
+      return last ? component : `${component}/`
+    })
+    .join('')
+  return Result.getOrThrow(compilePattern(`^${source}$`)).test
+}
+
+const selectInputs = Effect.fnUntraced(function* (
+  stage: string,
+  selectors: AgentStage['files'],
+  paths: ReadonlyArray<string>,
+) {
+  if (selectors === undefined) return new Set(paths)
+  const selected = new Set<string>()
+  for (const item of selectors) {
+    const selector = typeof item === 'string' ? item : item.path
+    const matches = paths.filter(matchesPath(selector))
+    if (matches.length === 0 && (typeof item === 'string' || !item.optional))
+      return yield* new SpecRefusedError({
+        reason: 'file_fault',
+        stage,
+        missing: selector,
+      })
+    for (const path of matches) selected.add(path)
+  }
+  return selected
+})
 
 /**
  * Builds the spec of an attempt of a run under the lock of its task, from the
@@ -74,9 +121,22 @@ export const buildSpec = Effect.fnUntraced(function* (
   context: TaskContext,
   run: SpecRun,
   attempt: number,
-  harnesses: Readonly<Record<string, ReadonlyArray<string>>>,
-  subAgents: ReadonlySet<string>,
+  {
+    runner,
+    harnesses,
+    subAgents,
+    workingTools,
+  }: {
+    readonly runner: string
+    readonly harnesses: Readonly<Record<string, ReadonlyArray<string>>>
+    readonly subAgents: ReadonlySet<string>
+    readonly workingTools:
+      | ReadonlyMap<string, readonly QualifiedTools[]>
+      | undefined
+  },
   limits: PromptLimits = promptLimits,
+  reads?: ReadonlyArray<string>,
+  pinned?: ReadonlySet<string>,
 ) {
   const { tx, task } = context
   const snapshot = yield* loadDefinition(
@@ -97,13 +157,11 @@ export const buildSpec = Effect.fnUntraced(function* (
   const { definition } = snapshot
   const state = yield* readState(tx, task.id)
   const texts = yield* textTrust(tx, task.id)
-  const entries = yield* filesOf(tx, task.id)
-  const files = entries.flatMap(({ file, event }) =>
-    file === undefined ? [] : [{ file, event }],
-  )
+  const current = yield* filesOf(tx, task.id, pinned)
   // Why check at claim: an event already in the thread may have bypassed
   // the tool that checks paths. Neither the prompt nor the runner can use it.
-  for (const { file, event } of files) {
+  for (const { file, event } of current) {
+    if (file === undefined) continue
     const fault = pathFault(file.path)
     if (fault !== undefined) {
       return yield* Effect.die(
@@ -111,11 +169,28 @@ export const buildSpec = Effect.fnUntraced(function* (
       )
     }
   }
+  const producers =
+    stage.kind === 'agent' && reads !== undefined ? new Set(reads) : undefined
+  const entries =
+    producers === undefined
+      ? current
+      : current.filter((entry) => producers.has(entry.stage))
+  const files = entries.flatMap(({ file, event, stage, trust }) =>
+    file === undefined ? [] : [{ file, event, stage, trust }],
+  )
+  const inputs = selectInputs(
+    run.stage,
+    stage.files,
+    files.map(({ file }) => file.path),
+  )
+  let selected: ReadonlySet<string>
   let keys: RunStageKeys
   let events: ReadonlyArray<string>
+  let omittedFiles: ReadonlyArray<string> = []
   let threadLines: ReadonlyArray<number> = []
   let environmentName: string
   if (stage.kind === 'run') {
+    selected = yield* inputs
     events = files.map(({ event }) => event.cursor)
     keys = {
       ...stage,
@@ -129,17 +204,52 @@ export const buildSpec = Effect.fnUntraced(function* (
         new Error(`the agent of the stage ${run.stage} is not defined`),
       )
     }
-    // Why the written keys: no runner can select working tools yet. Even
-    // `shell: false` needs that support, but an old empty map does not.
-    if (
+    const versions = Object.hasOwn(harnesses, agent.harness.type)
+      ? harnesses[agent.harness.type]
+      : undefined
+    let qualification: LaunchQualification | undefined
+    if (workingTools) {
+      const proofs = workingTools.get(
+        qualificationKey({
+          project: task.project,
+          version: task.definitionVersion,
+          agent: stage.agent,
+          runner,
+        }),
+      )
+      // Conflicting qualifications cannot be settled by the order of the list.
+      if (proofs?.length !== 1) return undefined
+      const [proof] = proofs
+      if (
+        !proof ||
+        proof.harness !== agent.harness.type ||
+        proof.model !== agent.harness.model ||
+        proof.environment !== agent.environment ||
+        proof.provider !==
+          definition.environments[agent.environment]?.sandbox ||
+        !versions?.length ||
+        versions.length !== proof.versions.length ||
+        versions.some((version, index) => version !== proof.versions[index])
+      )
+        return undefined
+      const selection = policyFor(agent, proof)
+      if (!selection) return undefined
+      qualification = {
+        ...selection,
+        qualifiedServices: structuredClone(proof.services),
+      }
+    } else if (
+      // Even `shell: false` needs selection support, but an old empty map does not.
       agent.capabilities !== undefined &&
       Object.keys(agent.capabilities).some((key) => key !== 'delegation')
     )
       return undefined
-    const policy =
-      requestedCapabilities(agent.capabilities)?.delegation ?? 'auto'
-    const delegation = policy !== 'off' && subAgents.has(agent.harness.type)
-    if (policy === 'required' && !delegation) return undefined
+    const delegation = delegationFor(
+      agent.capabilities,
+      subAgents.has(agent.harness.type),
+    )
+    if (delegation === undefined) return undefined
+    selected = yield* inputs
     const skills: Array<Skill> = []
     for (const name of skillNames(agent.skills, stage.skills)) {
       const files = definition.skills[name]
@@ -152,9 +262,6 @@ export const buildSpec = Effect.fnUntraced(function* (
       }
       skills.push({ name, files })
     }
-    const versions = Object.hasOwn(harnesses, agent.harness.type)
-      ? harnesses[agent.harness.type]
-      : undefined
     const prompt = yield* promptOf(
       yield* promptParts(
         tx,
@@ -169,7 +276,9 @@ export const buildSpec = Effect.fnUntraced(function* (
         },
         run.id,
         entries,
+        selected,
         limits,
+        producers,
       ),
       limits,
     )
@@ -183,6 +292,7 @@ export const buildSpec = Effect.fnUntraced(function* (
       })
     }
     events = prompt.events
+    omittedFiles = prompt.omittedFiles
     threadLines = prompt.threadLines
     keys = {
       kind: 'agent',
@@ -195,6 +305,7 @@ export const buildSpec = Effect.fnUntraced(function* (
         skills,
         versions,
         delegation,
+        qualification,
       ),
       ...(yield* timeLimitFor(
         context,
@@ -230,9 +341,21 @@ export const buildSpec = Effect.fnUntraced(function* (
       key: row.key,
     },
     given,
-    files.map(({ file }) => file),
+    {
+      files: files.flatMap(({ file }) =>
+        selected.has(file.path) ? [file] : [],
+      ),
+      catalogue: files.map(({ file, stage, trust, event }) => ({
+        path: file.path,
+        size: file.size,
+        stage,
+        trust,
+        cursor: event.cursor,
+        available: selected.has(file.path),
+      })),
+    },
   )
-  return { spec, events, threadLines } satisfies BuiltSpec
+  return { spec, events, threadLines, omittedFiles } satisfies BuiltSpec
 })
 
 /**
@@ -267,12 +390,15 @@ export const recordSpec = Effect.fnUntraced(function* (
   const record = recordOf(spec, {
     reference,
     events,
-    ...(spec.files.length === 0
+    ...(spec.catalogue.length === 0
       ? {}
       : {
-          files: yield* context.store(JSON.stringify(spec.files), {
-            salted: true,
-          }),
+          files: yield* context.store(
+            JSON.stringify({ catalogue: spec.catalogue, files: spec.files }),
+            {
+              salted: true,
+            },
+          ),
         }),
   })
   const held: Array<[string, string | ContentReference]> = []

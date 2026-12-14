@@ -1,0 +1,56 @@
+task: { title: Add a health endpoint }
+stages:
+  triage:
+    - kind: change
+      small: false
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  plan:
+    - steps: [Add route]
+      files: [routes.ts]
+      tests: [Expect 200]
+      risks: [Route collision]
+    - steps: [Register before fallback]
+      files: [routes.ts]
+      tests: [Expect 200]
+      risks: [Route collision]
+    - steps: [Register before fallback, Check database]
+      files: [routes.ts, database.ts]
+      tests: [Expect 200, Simulate outage]
+      risks: [Database errors]
+    - steps: [Register before fallback, Check database, Hide error details]
+      files: [routes.ts, database.ts]
+      tests: [Expect 200, Expect empty 503 during outage]
+      risks: [Database errors]
+  plan_review:
+    - findings:
+        - { severity: low, detail: Name the route. }
+        - { severity: high, detail: The fallback hides the new route. }
+    - findings: []
+    - findings:
+        - {
+            severity: critical,
+            detail: Raw errors disclose connection details.,
+          }
+    - findings: []
+gates:
+  plan_approval: [reject, reject]
+expect:
+  path:
+    [
+      triage,
+      planning,
+      plan,
+      plan_review,
+      plan,
+      plan_review,
+      plan_approval,
+      plan,
+      plan_review,
+      plan,
+      plan_review,
+      plan_approval,
+    ]
+  state: needs_decision
+  stage: planning
+  reason: not_passed

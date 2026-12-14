@@ -565,6 +565,8 @@ describe('the default numbers', () => {
       gateTimeout: 7 * day,
       loopRounds: 3,
       files: 1_000,
+      fileSelectors: 200,
+      pathBytes: 1024,
       fileBytes: 1024 * 1024,
       totalBytes: 16 * 1024 * 1024,
       nesting: 64,

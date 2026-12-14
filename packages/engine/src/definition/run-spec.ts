@@ -8,6 +8,7 @@ import { sha256 } from '../store/hash.ts'
 import type { Agent } from './agent.ts'
 import type { Environment } from './environment.ts'
 import type { AgentStage, RunStage } from './stage.ts'
+import type { AttemptPolicy, ToolEvidence } from './working-tools.ts'
 
 /** A variable of a run with the trust level of its value. */
 export interface Variable {
@@ -47,8 +48,17 @@ export interface HarnessSpec {
   readonly versions?: ReadonlyArray<string>
 }
 
+export interface LaunchQualification {
+  readonly policy: AttemptPolicy
+  readonly inventory:
+    | { readonly qualification: string; readonly slots: readonly number[] }
+    | { readonly qualification: null; readonly slots: readonly [] }
+  /** Only for the launch check. The event keeps the routes without names. */
+  readonly qualifiedServices: ToolEvidence['services']
+}
+
 /** What an agent run is given besides its environment and its variables. */
-export interface AgentGiven {
+export interface AgentGiven extends Partial<LaunchQualification> {
   readonly agent: string
   readonly delegation: boolean
   /** The prompt that the engine built for the run. */
@@ -81,14 +91,24 @@ export interface TaskFile {
   readonly size: number
 }
 
+export interface CatalogueEntry {
+  readonly cursor: string
+  readonly path: string
+  readonly size: number
+  readonly stage: string
+  readonly trust: Variable['trust']
+  readonly available: boolean
+}
+
 /**
  * What a runner gets to start a run. The lists of names are sorted.
- * `files` gives the files of the task in thread order.
+ * `catalogue` gives all visible files and `files` only those to copy, both in thread order.
  * `declaredFiles` gives the paths to report on success, in declaration order.
  */
 export type RunSpec =
   | ({
       readonly kind: 'agent'
+      readonly catalogue: ReadonlyArray<CatalogueEntry>
       readonly files: ReadonlyArray<TaskFile>
       readonly environment: EnvironmentSpec
       readonly variables: ReadonlyArray<Variable>
@@ -97,6 +117,7 @@ export type RunSpec =
       TimeLimit)
   | ({
       readonly kind: 'action'
+      readonly catalogue: ReadonlyArray<CatalogueEntry>
       readonly files: ReadonlyArray<TaskFile>
       readonly command: string
       readonly repeatable: boolean
@@ -133,7 +154,12 @@ export type RunStageKeys = (
 /** What an agent file declares for a run. */
 export type AgentKeys = Pick<
   Agent,
-  'harness' | 'instructions' | 'permissions' | 'skills' | 'secrets'
+  | 'harness'
+  | 'instructions'
+  | 'permissions'
+  | 'skills'
+  | 'secrets'
+  | 'capabilities'
 >
 
 /** The names of the skills of an agent, then those of its stage, each once. */
@@ -154,18 +180,26 @@ export function agentGiven(
   skills: ReadonlyArray<Skill>,
   versions: ReadonlyArray<string> | undefined,
   delegation: boolean,
+  qualification?: LaunchQualification,
 ): AgentGiven {
   const { type, model, auth } = agent.harness
   return {
     agent: name,
     delegation,
+    ...(!qualification &&
+      agent.capabilities && {
+        inventory: { qualification: null, slots: [] } as const,
+      }),
+    ...qualification,
     prompt: stage.prompt,
     instructions: agent.instructions,
     harness: {
       type,
       ...(model === undefined ? {} : { model }),
       ...(auth === undefined ? {} : { auth }),
-      ...(versions === undefined || versions.length === 0 ? {} : { versions }),
+      ...(versions === undefined || versions.length === 0
+        ? {}
+        : { versions: [...versions] }),
     },
     result: stage.result,
     permissions: agent.permissions,
@@ -217,7 +251,7 @@ export function specOf(
   environment: EnvironmentKeys,
   identity?: RunIdentity,
   given: ReadonlyArray<Variable> = [],
-  files: ReadonlyArray<TaskFile> = [],
+  inputs: Pick<RunSpec, 'files' | 'catalogue'> = { files: [], catalogue: [] },
 ): RunSpec {
   // Why `person` for a value of `env` and for a variable of nigel: the one is
   // the text of a definition that a member applied, and nigel sets the other.
@@ -243,7 +277,7 @@ export function specOf(
     artifact.kind === 'file' ? [artifact.file] : [],
   )
   const common = {
-    files,
+    ...inputs,
     ...(declaredFiles.length === 0 ? {} : { declaredFiles }),
     environment: {
       name: environmentName,
@@ -327,6 +361,7 @@ export function recordOf(spec: RunSpec, prompt: PromptRecord) {
       kind: 'agent' as const,
       agent: spec.agent,
       delegation: spec.delegation,
+      ...(spec.policy && { policy: spec.policy }),
       harness: spec.harness,
       prompt: prompt.reference,
       ...files,

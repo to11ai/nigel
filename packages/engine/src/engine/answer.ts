@@ -68,6 +68,7 @@ export type GateSignal = typeof GateSignal.Type
 
 /** An answer that the engine took: the head of the thread after it. */
 export interface GateAnswered {
+  readonly cursor: string
   readonly head: Head
 }
 
@@ -253,7 +254,7 @@ const answerGate = (
           input.shown,
         ],
       )
-      yield* context.append({
+      const { cursor } = yield* context.append({
         type: 'gate.answered',
         payload: {
           gate: stage.name,
@@ -277,6 +278,6 @@ const answerGate = (
           new Error(`the thread of the task ${task.id} has no head`),
         )
       }
-      return { head } satisfies GateAnswered
+      return { cursor, head } satisfies GateAnswered
     }),
   )

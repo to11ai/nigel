@@ -4,6 +4,7 @@
 import { Effect, Exit, Schema } from 'effect'
 import { zeroHolder, zeroRefused } from '../definition/words.ts'
 import { graphOf } from '../engine/graph.ts'
+import { tokenTotals } from '../engine/usage.ts'
 import {
   canonical,
   canonicalExceeds,
@@ -41,8 +42,16 @@ const Batch = Schema.Struct({
 
 export type Batch = typeof Batch.Type
 
+const lifecycle = [
+  'sub_agent.started',
+  'sub_agent.finished',
+  'sub_agent.failed',
+  'sub_agent.cancelled',
+] as const
+
 // The types that a runner appends.
 const appendable: ReadonlySet<string> = new Set<EventType>([
+  ...lifecycle,
   'setup.output',
   'action.output',
   'agent.message',
@@ -56,6 +65,7 @@ const appendable: ReadonlySet<string> = new Set<EventType>([
 
 // What a model wrote or did: the agent is the actor, at the level `agent`.
 const byAgent: ReadonlySet<string> = new Set<EventType>([
+  ...lifecycle,
   'agent.message',
   'tool.call',
   'usage',
@@ -319,7 +329,9 @@ const overLimit = (
     return `holds more than ${eventBytes / 1024} KB of output`
   }
   if (
-    (type === 'tool.call' || type === 'permission.decided') &&
+    (type === 'tool.call' ||
+      type === 'permission.decided' ||
+      type === 'sub_agent.started') &&
     formPasses(eventBytes)
   ) {
     return `is larger than ${eventBytes / 1024} KB`
@@ -351,30 +363,14 @@ const agentOf = Effect.fnUntraced(function* (
   return { kind: 'agent', id: declared.agent } satisfies Actor
 })
 
-// The model and the kind of a count of tokens, as one text.
-const pairOf = (count: { readonly model: string; readonly kind: string }) =>
-  JSON.stringify([count.model, count.kind])
-
 // The usage of the attempt with a usage event added: the newest size of the
 // context, the tokens added for each model and kind, and the newest cost.
-// Why a map: a search of the list for each count would take the square of
-// their number.
 const added = (usage: Usage, report: PayloadOf<'usage'>): Usage => {
-  const counts = new Map(usage.tokens.map((count) => [pairOf(count), count]))
-  for (const count of report.tokens ?? []) {
-    const pair = pairOf(count)
-    const before = counts.get(pair)
-    counts.set(
-      pair,
-      before === undefined
-        ? count
-        : { ...before, count: before.count + count.count },
-    )
-  }
   return {
     ...usage,
+    ...(report.partial && { partial: true }),
     ...(report.context === undefined ? {} : { context: report.context }),
-    tokens: [...counts.values()],
+    tokens: tokenTotals([...usage.tokens, ...(report.tokens ?? [])], Number),
     ...(report.cost === undefined ? {} : { cost: report.cost }),
   }
 }

@@ -3,7 +3,7 @@ import { Context, DateTime, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { RunSpec } from '../../src/definition/run-spec.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
@@ -17,7 +17,14 @@ import { readThread } from '../../src/store/thread.ts'
 import type { TestDatabaseService } from '../helpers/database.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
-import { call, claim, claimed, passing, report } from '../helpers/runner.ts'
+import {
+  call,
+  claim,
+  claimed,
+  passing,
+  report,
+  verifyStopped,
+} from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const byAlice = { writer: 'person', actor: alice } as const
@@ -271,6 +278,11 @@ describe('the end of an attempt that waits', () => {
             lost_attempts: 0,
             active_ms: '4000',
           })
+          const history = yield* inspectUsage({ task })
+          assert.deepInclude(history.attempts[0], {
+            outcome: 'paused',
+            activeMs: 4000,
+          })
           assert.strictEqual((yield* taskRowOf(task))?.state, 'waiting')
         }),
       ),
@@ -284,6 +296,7 @@ describe('the end of an attempt that waits', () => {
           const { task, attempt } = yield* asking('Which port?')
           const from = yield* countOf(task)
           yield* runnerGone('runner-1')
+          yield* verifyStopped(attempt)
           assert.deepInclude((yield* writtenFrom(task, from))[0], {
             type: 'run.lease_expired',
             payload: {
@@ -769,6 +782,9 @@ describe('a run that kept a valid result while it waited', () => {
             const written = yield* writtenFrom(task, from)
             assert.deepInclude(written[0], { type: 'run.lease_expired' })
             assert.deepInclude(written[0]?.payload, { outcome: 'succeeded' })
+            const history = yield* inspectUsage({ task })
+            assert.lengthOf(history.attempts, 1)
+            assert.strictEqual(history.attempts[0]?.outcome, 'succeeded')
             assert.deepInclude(
               written.find((event) => event.type === 'question.skipped'),
               { payload: { number: 1, reason: 'result' } },

@@ -7,6 +7,7 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { callTool } from '../../src/runs/tool-call.ts'
 import { Database } from '../../src/store/database.ts'
@@ -568,6 +569,250 @@ const claimedImplement = Effect.gen(function* () {
 })
 
 describe('get_task', () => {
+  for (const extra of [0, 1]) {
+    it.effect(
+      `keeps whole marked file lines at 16 KiB plus ${extra} bytes`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { task, attempt: plan } = yield* claimedPlan
+            // Heading and counts: 182 bytes. Marks, separators and metadata: 134 per path.
+            const paths = Array.from(
+              { length: 26 },
+              (_, i) => `${String(i).padStart(3, '0')}${'猫'.repeat(159)}`,
+            )
+            const last = '猫'.repeat(34) + 'x'.repeat(2 + extra)
+            yield* declaredFiles(
+              task,
+              [...paths, last, 'short'].map((path) => ({
+                path,
+                size: 1,
+                digest: digestOf(1),
+              })),
+            )
+            yield* submit(plan, { plan: 'Build.' })
+            yield* report(plan, { state: 'succeeded' })
+            const { spec } = yield* claimed
+            if (spec.kind !== 'agent') return assert.fail('expected an agent')
+            const section =
+              spec.prompt
+                .slice(spec.prompt.indexOf('# Files'))
+                .split('\n\n# ')[0] ?? ''
+            assert.strictEqual(
+              Buffer.byteLength(section),
+              extra === 0 ? 16384 : 16146,
+            )
+            assert.strictEqual(section.includes(`\n${last} (`), extra === 0)
+            assert.match(section, /<\/data token="[a-f0-9]{32}">$/u)
+            assert.notInclude(section, 'short')
+          }),
+        ),
+    )
+  }
+
+  it.effect(
+    'summarises the first 50 files selected first, without losing catalogue entries',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            chain.replace(
+              'needs: plan',
+              'needs: plan\n      files: ["keep/*"]',
+            ),
+          )
+          const { id: task } = yield* createTask(newTask(project))
+          const plan = yield* claimed
+          const paths = Array.from(
+            { length: 51 },
+            (_, i) => `${i % 2 ? 'keep' : 'other'}/猫${i}`,
+          )
+          yield* declaredFiles(
+            task,
+            paths.map((path) => ({ path, size: 1, digest: digestOf(1) })),
+          )
+          yield* submit(plan, { plan: 'Build.' })
+          yield* report(plan, { state: 'succeeded' })
+          const attempt = yield* claimed
+          if (attempt.spec.kind !== 'agent')
+            return assert.fail('expected an agent')
+          const section =
+            attempt.spec.prompt.split('# Files\n\n')[1]?.split('\n\n# ')[0] ??
+            ''
+          assert.include(section, '51 visible, 25 selected.')
+          assert.deepStrictEqual(
+            [
+              ...section.matchAll(
+                /<data level="agent" token="([a-f0-9]{32})">\n(.*?) \(1 bytes, from plan\)\n<\/data token="\1">/gu,
+              ),
+            ].map((match) => match[2]),
+            [
+              ...paths.filter((path) => path.startsWith('keep/')),
+              ...paths.filter((path) => path.startsWith('other/')).slice(0, 25),
+            ],
+          )
+          const reply = yield* call(attempt, 'get_task', {})
+          if (!('task' in reply)) return assert.fail('expected the task')
+          assert.deepStrictEqual(
+            reply.task.thread.files,
+            paths.map((path) => ({
+              path,
+              size: 1,
+              stage: 'plan',
+              trust: 'agent',
+              available: path.startsWith('keep/'),
+            })),
+          )
+        }),
+      ),
+  )
+
+  it.effect(
+    'pages 100 files and freezes own attachments at the first call',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { task, attempt: plan } = yield* claimedPlan
+          const files = Array.from({ length: 100 }, (_, i) => ({
+            path: `猫${i}`,
+            size: 2,
+            digest: digestOf(1),
+          }))
+          yield* declaredFiles(task, files)
+          yield* submit(plan, { plan: 'Build.' })
+          yield* report(plan, { state: 'succeeded' })
+          const attempt = yield* claimed
+          const read = Effect.fnUntraced(function* (after?: string) {
+            const reply = yield* call(
+              attempt,
+              'get_task',
+              after === undefined ? {} : { files: { after } },
+            )
+            if (!('task' in reply)) return assert.fail('expected the task')
+            return reply.task.thread
+          })
+          const whole = yield* read()
+          assert.notProperty(whole, 'filesAfter')
+          assert.deepStrictEqual(
+            whole.files,
+            files.map(({ path }) => ({
+              path,
+              size: 2,
+              stage: 'plan',
+              trust: 'agent',
+              available: true,
+            })),
+          )
+          const own = (path: string) =>
+            ({
+              path,
+              size: 3,
+              stage: 'implement',
+              trust: 'agent',
+              available: false,
+            }) as const
+          yield* attach(
+            attempt,
+            { path: 'one', title: 'Private' },
+            { size: 3, digest: digestOf(2) },
+          )
+          const first = yield* read()
+          assert.deepStrictEqual(first.files, whole.files)
+          const after = first.filesAfter
+          if (!after) return assert.fail('expected a cursor')
+          yield* attach(
+            attempt,
+            { path: 'two' },
+            { size: 3, digest: digestOf(2) },
+          )
+          const before = yield* countOf(task)
+          assert.deepStrictEqual(yield* read(after), {
+            ...whole,
+            files: [own('one')],
+          })
+          const fresh = yield* read()
+          assert.deepStrictEqual(yield* read(fresh.filesAfter), {
+            ...whole,
+            files: [own('one'), own('two')],
+          })
+          for (const args of [
+            { files: { after: '' } },
+            { files: { after: `${after}x` } },
+            { files: { after, extra: 1 } },
+            { files: { after }, extra: 1 },
+          ]) {
+            assert.deepInclude(yield* call(attempt, 'get_task', args), {
+              ok: false,
+              fault: 'arguments',
+            })
+          }
+          assert.strictEqual(yield* countOf(task), before)
+          const one = (yield* readThread(yield* Database, task)).find(
+            (event) =>
+              event.type === 'artifact.added' && event.run === attempt.run,
+          )
+          if (!one) return assert.fail('expected an attachment')
+          yield* removePayload(task, one.cursor, 'Private.', alice)
+          assert.deepStrictEqual((yield* read(after)).files, [
+            { stage: 'implement', trust: 'agent', size: 3, removed: true },
+          ])
+          yield* giveBack({
+            run: attempt.run,
+            attempt: attempt.attempt,
+            activeMs: 0,
+          })
+          const retry = yield* claimed
+          assert.deepInclude(
+            yield* call(retry, 'get_task', { files: { after } }),
+            { ok: false, fault: 'arguments' },
+          )
+        }),
+      ),
+  )
+
+  for (const extra of [0, 1]) {
+    it.effect(
+      `counts JSON escapes and the cursor at 64 KiB plus ${extra} bytes`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const { task, attempt: plan } = yield* claimedPlan
+            const paths = Array.from(
+              { length: 61 },
+              (_, i) => `${String(i).padStart(2, '0')}猫${'"'.repeat(495)}`,
+            )
+            paths.push(`猫${'"'.repeat(259)}${'x'.repeat(extra)}`, 'last')
+            yield* declaredFiles(
+              task,
+              paths.map((path) => ({ path, size: 1, digest: digestOf(1) })),
+            )
+            yield* submit(plan, { plan: 'Build.' })
+            yield* report(plan, { state: 'succeeded' })
+            const attempt = yield* claimed
+            const first = yield* call(attempt, 'get_task', {})
+            if (!('task' in first)) return assert.fail('expected a task')
+            const { files, filesAfter } = first.task.thread
+            assert.lengthOf(files, 62 - extra)
+            assert.strictEqual(
+              Buffer.byteLength(JSON.stringify({ files, filesAfter })),
+              extra === 0 ? 65536 : 64946,
+            )
+            const next = yield* call(attempt, 'get_task', {
+              files: { after: filesAfter },
+            })
+            if (!('task' in next)) return assert.fail('expected the next page')
+            assert.notProperty(next.task.thread, 'filesAfter')
+            assert.deepStrictEqual(
+              [...files, ...next.task.thread.files].map(
+                (file) => 'path' in file && file.path,
+              ),
+              paths,
+            )
+          }),
+        ),
+    )
+  }
+
   it.effect(
     'answers only the metadata of handed and attached files, even after removal',
     () =>
@@ -596,8 +841,20 @@ describe('get_task', () => {
           })
           const before = yield* countOf(task)
           assert.deepStrictEqual(yield* read, [
-            { stage: 'plan', trust: 'agent', path: 'out/a', size: 12 },
-            { stage: 'implement', trust: 'agent', path: 'out/b', size: 0 },
+            {
+              stage: 'plan',
+              trust: 'agent',
+              path: 'out/a',
+              size: 12,
+              available: true,
+            },
+            {
+              stage: 'implement',
+              trust: 'agent',
+              path: 'out/b',
+              size: 0,
+              available: false,
+            },
           ])
           assert.strictEqual(yield* countOf(task), before)
           for (const event of yield* readThread(yield* Database, task)) {
@@ -1907,8 +2164,15 @@ describe('the engine tools', () => {
           const cases = [
             {
               tool: 'get_task',
-              wrong: [undefined, [], { stage: 'plan' }],
-              message: 'get_task takes no argument',
+              wrong: [
+                undefined,
+                [],
+                { stage: 'plan' },
+                { files: {} },
+                { files: { after: 1 } },
+              ],
+              message:
+                'get_task takes {} or a continuation cursor in files.after',
             },
             {
               tool: 'post_update',
