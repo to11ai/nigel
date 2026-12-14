@@ -6,7 +6,6 @@ const send = (/** @type {object} */ frame) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`)
 
 writeFileSync('pid', String(process.pid))
-if (process.env.CASE === 'noise') process.stdout.write('x'.repeat(1024 * 1024))
 for await (const line of createInterface({ input: process.stdin })) {
   const { method, params, id } = JSON.parse(line)
   if (method === 'initialize') {

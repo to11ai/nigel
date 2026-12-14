@@ -1,6 +1,15 @@
-import { type Cause, Effect, Queue, Stream } from 'effect'
+import { type Cause, Effect, Exit, Fiber, Queue, Scope, Stream } from 'effect'
 import type { SandboxError } from '../sandbox/types.ts'
+import { defaults } from '../store/defaults.ts'
 import { HarnessStartError, type SessionSpec } from './types.ts'
+
+function notStarted(cause: unknown) {
+  return new HarnessStartError({
+    reason: 'not_started',
+    message: 'The sandbox could not start the ACP wrapper.',
+    cause,
+  })
+}
 
 export const openAcpStdio = Effect.fnUntraced(function* (
   installation: {
@@ -9,6 +18,7 @@ export const openAcpStdio = Effect.fnUntraced(function* (
   },
   { sandbox, env }: Pick<SessionSpec, 'sandbox' | 'env'>,
 ) {
+  const processScope = yield* Scope.fork(yield* Effect.scope)
   const peer = yield* sandbox
     .spawn(installation.command, {
       cwd: sandbox.workspace,
@@ -18,16 +28,20 @@ export const openAcpStdio = Effect.fnUntraced(function* (
         CLAUDE_CODE_EXECUTABLE: installation.executable,
       },
     })
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new HarnessStartError({
-            reason: 'not_started',
-            message: 'The sandbox could not start the ACP wrapper.',
-            cause,
-          }),
+    .pipe(Scope.provide(processScope), Effect.mapError(notStarted))
+  const startup = yield* Effect.forkScoped(
+    peer.end.pipe(
+      Effect.mapError(notStarted),
+      Effect.flatMap((end) =>
+        end.kind === 'not_started'
+          ? Effect.fail(notStarted(end))
+          : Effect.never,
       ),
-    )
+    ),
+    { startImmediately: true },
+  )
+  const failed = startup.pollUnsafe()
+  if (failed) return yield* failed
   const output = new TransformStream<Uint8Array, Uint8Array>()
   yield* Effect.forkScoped(Stream.runDrain(peer.stderr))
   yield* Effect.forkScoped(
@@ -40,17 +54,56 @@ export const openAcpStdio = Effect.fnUntraced(function* (
     ),
   )
 
-  const raw = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+  // Why bytes: capture starts only after session creation, and one handshake
+  // can arrive in many small reads. Keep the prefix ahead of the live queue.
+  let prefix: Buffer | undefined = Buffer.alloc(defaults.harness.startupBytes)
+  let used = 0
+  const raw = yield* Queue.bounded<Uint8Array, Cause.Done>(1)
+  const transcript = Stream.suspend(() => {
+    const initial = prefix?.subarray(0, used)
+    prefix = undefined
+    const live = Stream.fromQueue(raw)
+    return initial?.length ? Stream.concat(Stream.succeed(initial), live) : live
+  })
   // A stalled protocol reader must not keep the transcript open at disposal.
-  const frames = yield* Queue.bounded<Uint8Array, SandboxError | Cause.Done>(1)
-  yield* Effect.forkScoped(
-    Stream.runForEach(peer.stdout, (bytes) =>
-      Effect.andThen(Queue.offer(raw, bytes), Queue.offer(frames, bytes)),
+  const frames = yield* Queue.bounded<
+    Uint8Array,
+    SandboxError | HarnessStartError | Cause.Done
+  >(1)
+  const pump = yield* Effect.forkScoped(
+    Stream.runForEach(
+      Stream.interruptWhen(peer.stdout, Fiber.join(startup)),
+      (bytes) => {
+        if (prefix && used + bytes.length <= prefix.length) {
+          prefix.set(bytes, used)
+          used += bytes.length
+          return Queue.offer(frames, bytes)
+        }
+        // Once a chunk enters the queue, no later chunk can join the prefix.
+        if (prefix) prefix = prefix.subarray(0, used)
+        return Effect.andThen(
+          Queue.offer(raw, bytes),
+          Queue.offer(frames, bytes),
+        )
+      },
     ).pipe(
       Effect.catch((error) => Queue.fail(frames, error)),
       Effect.ensuring(Effect.andThen(Queue.end(raw), Queue.end(frames))),
     ),
+    { startImmediately: true },
+  )
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      yield* Queue.end(frames)
+      yield* Queue.shutdown(frames)
+      yield* Scope.close(processScope, Exit.void)
+      // Why a deadline: the runner may already have abandoned capture.
+      yield* Effect.timeoutOption(
+        Effect.interruptible(Fiber.await(pump)),
+        defaults.harness.drainMs,
+      )
+    }),
   )
   const input = Stream.toReadableStream(Stream.fromQueue(frames))
-  return { input, output: output.writable, raw: Stream.fromQueue(raw) }
+  return { input, output: output.writable, raw: transcript }
 })

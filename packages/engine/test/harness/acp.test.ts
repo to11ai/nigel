@@ -2,8 +2,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect, Exit, Fiber, Scope, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Scope, Stream } from 'effect'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
+import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 
 const sandbox = Effect.gen(function* () {
@@ -20,17 +21,116 @@ const installation = {
   executable: '/checked/claude',
 }
 
-it.live('closing with unread protocol output still ends the raw stream', () =>
+it.effect('a process handle alone does not prove the wrapper started', () =>
   Effect.gen(function* () {
-    const box = yield* sandbox
-    const scope = yield* Scope.fork(yield* Effect.scope)
-    const pipe = yield* Scope.provide(scope)(
-      openAcpStdio(installation, { sandbox: box, env: { CASE: 'noise' } }),
+    const provider = yield* fakeSandboxProvider({
+      name: 'peer',
+      answer: () => ({
+        end: { kind: 'not_started', detail: 'missing command' },
+      }),
+    })
+    const box = yield* provider.create({ id: 'acp' })
+    const error = yield* Effect.flip(
+      openAcpStdio(installation, { sandbox: box, env: {} }),
     )
-    yield* Stream.runDrain(Stream.take(pipe.raw, 1))
-    yield* Scope.close(scope, Exit.void)
-    yield* Stream.runDrain(pipe.raw)
+    assert.strictEqual(error.reason, 'not_started')
   }),
+)
+
+it.live(
+  'a late launch failure unblocks negotiation without waiting for stdout EOF',
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* fakeSandboxProvider({ name: 'peer' })
+      const box = yield* provider.create({ id: 'acp' })
+      const failed = yield* Deferred.make<void>()
+      const pipe = yield* openAcpStdio(installation, {
+        sandbox: {
+          ...box,
+          spawn: (...args) =>
+            Effect.map(box.spawn(...args), (peer) => ({
+              ...peer,
+              stdout: Stream.never,
+              end: Effect.as(Deferred.await(failed), {
+                kind: 'not_started' as const,
+                detail: 'missing command',
+              }),
+            })),
+        },
+        env: {},
+      })
+      const pending = pipe.input
+        .getReader()
+        .read()
+        .catch((error: unknown) => error)
+      yield* Deferred.succeed(failed, undefined)
+      assert.include(yield* Effect.promise(() => pending), {
+        _tag: 'HarnessStartError',
+        reason: 'not_started',
+      })
+      yield* Stream.runDrain(pipe.raw)
+    }),
+)
+
+it.live(
+  'the handshake can finish before capture starts, but a stalled transcript pauses stdout',
+  () =>
+    Effect.gen(function* () {
+      const stdout = [
+        ...Array.from({ length: 128 }, (_, i) => `${i}\n`),
+        'x'.repeat(1024 * 1024),
+        'tail',
+      ]
+      const provider = yield* fakeSandboxProvider({
+        name: 'peer',
+        answer: () => ({ stdout }),
+      })
+      const box = yield* provider.create({ id: 'acp' })
+      const pipe = yield* openAcpStdio(installation, { sandbox: box, env: {} })
+      const reader = pipe.input.getReader()
+      const read = Effect.promise(() => reader.read())
+      for (let i = 0; i < 129; i++) {
+        const { value } = yield* read
+        assert.strictEqual(new TextDecoder().decode(value), stdout[i])
+      }
+      const next = yield* Effect.forkScoped(read)
+      yield* Effect.sleep(50)
+      assert.isUndefined(next.pollUnsafe())
+      const raw = yield* Effect.forkScoped(Stream.runCollect(pipe.raw))
+      assert.strictEqual(
+        new TextDecoder().decode((yield* Fiber.join(next)).value),
+        'tail',
+      )
+      assert.isTrue((yield* read).done)
+      assert.strictEqual(
+        Buffer.concat(yield* Fiber.join(raw)).toString(),
+        stdout.join(''),
+      )
+    }),
+)
+
+it.live(
+  'closing drains the transcript even when the protocol reader stops',
+  () =>
+    Effect.gen(function* () {
+      const stdout = ['one', 'two', 'three', 'four', 'last']
+      const provider = yield* fakeSandboxProvider({
+        name: 'peer',
+        answer: () => ({ stdout }),
+      })
+      const box = yield* provider.create({ id: 'acp' })
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const pipe = yield* Scope.provide(scope)(
+        openAcpStdio(installation, { sandbox: box, env: {} }),
+      )
+      const reader = pipe.input.getReader()
+      yield* Effect.promise(() => reader.read())
+      yield* Scope.close(scope, Exit.void)
+      assert.strictEqual(
+        Buffer.concat(yield* Stream.runCollect(pipe.raw)).toString(),
+        stdout.join(''),
+      )
+    }),
 )
 
 it.live(
