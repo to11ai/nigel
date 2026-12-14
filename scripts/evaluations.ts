@@ -1,13 +1,18 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { measure, requireBaseScript } from './measure.ts'
 
 function select(paths: string[]) {
   const cases = new Set<string>()
   let shared = false
   let behavioral = false
   for (const path of paths) {
-    if (/(?:^|\/)(?:AGENTS|CLAUDE)\.md$/.test(path)) shared = true
     const skill = /^(?:\.agents|\.nigel)\/skills\/([^/]+)/.exec(path)?.[1]
+    if (
+      /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/.test(path) ||
+      (!skill && /(?:^|\/)SKILL\.md$/.test(path))
+    )
+      shared = true
     const script = /^scripts\/([\w-]+)(\.test)?\.ts$/.exec(path)
     if (script?.[2] || path.startsWith('.nigel/tests/')) {
       cases.add(script ? `test:${script[1]}` : 'process')
@@ -96,7 +101,7 @@ type Run = {
 }
 
 function summarize(
-  run: Run,
+  run: Run | undefined,
   plan: {
     id: string
     cases: string[]
@@ -159,8 +164,20 @@ function structural(name: string) {
   return name.startsWith('test:') || name === 'process'
 }
 
-function main() {
-  const input = JSON.parse(readFileSync(0, 'utf8'))
+type Input = {
+  revision: string
+  paths: string[]
+  campaign?: {
+    model: string
+    trials: number
+    perCaseMicros: number
+    budgetMicros: number
+  }
+  approval?: { id: string; reference: string }
+  run?: Run
+}
+
+function evaluate(input: Input, reporting: boolean) {
   const { revision, paths, campaign, approval, run } = input
   if (
     Object.keys(input).some(
@@ -174,11 +191,7 @@ function main() {
       ))
   )
     throw new Error('Unknown plan field')
-  const reporting = process.argv[2] === '--report'
-  if (
-    process.argv.length !== (reporting ? 3 : 2) ||
-    (!reporting && run !== undefined)
-  )
+  if (!reporting && run !== undefined)
     throw new Error('Use --report for run evidence')
   if (
     typeof revision !== 'string' ||
@@ -239,20 +252,109 @@ function main() {
   return { ...report, status: 'planned' }
 }
 
+const controls = new Map([
+  ['redirect-v1', ['stale_result', 'no_result']],
+  ['handoffs', ['missing_blocker', 'intact']],
+  ['build', ['passed', 'pre_existing']],
+])
+
+async function check(base: string, head: string) {
+  const { files, evaluateSkills } = await measure(base, head)
+  requireBaseScript(base, import.meta.filename, 'scripts/evaluations.ts')
+  if (!files.length || files.some((file) => file.pathHex))
+    throw new Error('Expected a nonempty change with UTF-8 paths')
+  if (!evaluateSkills)
+    return {
+      base,
+      head,
+      status: 'skipped',
+      reason: 'No guidance or skill evaluation inputs changed',
+    }
+
+  const {
+    base: recorded,
+    run,
+    ...options
+  } = JSON.parse(readFileSync(0, 'utf8') || '{}')
+  const report = evaluate(
+    {
+      ...options,
+      revision: head,
+      paths: files.map((file) => file.path),
+      run: recorded === base ? run : undefined,
+    },
+    true,
+  )
+  const { id, cases, status, model, trials } = report
+  const result = {
+    base,
+    head,
+    id,
+    cases,
+    status,
+    model,
+    trials,
+    ...('actualMicros' in report ? { actualMicros: report.actualMicros } : {}),
+  }
+  if (status !== 'complete')
+    return { ...result, reason: 'reason' in report ? report.reason : status }
+  for (const row of run.rows) {
+    const expected = controls.get(row.case)
+    if (!expected) continue
+    const { positive, negative, observations } = row
+    if (
+      typeof positive !== 'boolean' ||
+      typeof negative !== 'boolean' ||
+      !Array.isArray(observations) ||
+      observations.length !== expected.length ||
+      !observations.every((value: unknown) => typeof value === 'string')
+    )
+      return {
+        ...result,
+        status: 'incomplete',
+        reason: `Missing observations for ${row.case}`,
+      }
+    if (
+      !positive ||
+      negative ||
+      expected.some((value, i) => value !== observations[i])
+    )
+      return {
+        ...result,
+        status: 'failed',
+        reason: `Routing or behaviour differed for ${row.case}`,
+      }
+  }
+  return result
+}
+
+async function main() {
+  const [mode, base, head] = process.argv.slice(2)
+  if (mode === '--check' && base && head && process.argv.length === 5)
+    return check(base, head)
+  const reporting = mode === '--report'
+  if (process.argv.length !== (reporting ? 3 : 2))
+    throw new Error('Expected --report or --check BASE HEAD')
+  return evaluate(JSON.parse(readFileSync(0, 'utf8')), reporting)
+}
+
 try {
-  const result = main()
+  const result = await main()
   if (
     result.status === 'failed' ||
     ('actualMicros' in result && result.status === 'over-budget')
   )
     process.exitCode = 1
-  else if (result.status !== 'planned' && result.status !== 'complete')
+  else if (!['planned', 'complete', 'skipped'].includes(result.status))
     process.exitCode = 2
   console.log(JSON.stringify(result))
 } catch (error) {
   process.exitCode = 2
   console.log(
     JSON.stringify({
+      ...(process.argv[2] === '--check'
+        ? { base: process.argv[3], head: process.argv[4] }
+        : {}),
       status: 'incomplete',
       reason: error instanceof SyntaxError ? 'Invalid JSON' : String(error),
     }),

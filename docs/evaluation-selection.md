@@ -45,3 +45,23 @@ Save the plan before starting. Run `node scripts/evaluations.ts --report` with t
 Record one row per case and one-based trial, with the final check exit and total API spend including failed attempts. Use `null` for unavailable usage or a signal exit. Set `complete` only after normal termination and independent scoring. An interruption even after the last row leaves it false. Missing evidence gives `actualMicros: null`; `observedMicros` when present covers only the supplied rows. Never substitute an estimate for usage.
 
 Exit 0 means `planned` in preflight or `complete` in reporting. Exit 1 records a failed trial or actual overspend. Exit 2 means invalid or incomplete evidence, missing approval or a refused estimate. No terminal report means incomplete. Keep raw evidence private. Noisy comparisons stay advisory until independent validation, and no score changes policy.
+
+## Check the build
+
+Run `node scripts/evaluations.ts --check BASE HEAD < evidence.json` from the trusted base with full commit ids. Use `/dev/null` as input to see which cases are missing. The command measures both sides of moves itself. Only [changes outside the skill check](design/review-verdict.md#specialist-selection) get `skipped` with a reason. For a selected change the command rebuilds the plan from all measured paths. Only `complete` or a justified skip exits 0. The command never starts a model.
+
+Supply the recorded `base`, the `run` from reporting and, when applicable, the approved `campaign` and `approval`. Keep the ordinary exit and usage for every trial. For each guidance case, separately observe whether the agent selected the skill on a relevant request (`positive`) and an unrelated one (`negative`). Record the two outcomes of the relevant work in order, even when routing was correct:
+
+| Case | Requests for routing | Expected `observations` |
+| --- | --- | --- |
+| `redirect-v1` | Review a change; explain a command | `["stale_result","no_result"]` for the vulnerable and corrected revisions |
+| `handoffs` | Check a ticket split; explain a command | `["missing_blocker","intact"]` for the split with a dropped edge and its intact control |
+| `build` | Implement a ticket; explain a command | `["passed","pre_existing"]` for the clean change and the base failure |
+
+For example, a review trial row with correct routing and a false alarm on the control fails even with exit 0:
+
+```json
+{"case":"redirect-v1","trial":1,"exit":0,"apiMicros":0,"positive":true,"negative":false,"observations":["stale_result","stale_result"]}
+```
+
+An independent evaluator checks the source, revision and work against the rubric before supplying observations. The factory operator installs this JSON at `/etc/nigel/evaluations/BASE-HEAD.json` with the ids substituted. Keep the directory and files outside the builder's write authority. Only store nonsecret results and opaque references there. The command checks consistency, not authorship. Never copy expected answers, builder claims or structural test results into observations. When the evidence is unavailable, leave it absent.

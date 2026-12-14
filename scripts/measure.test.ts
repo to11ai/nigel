@@ -49,6 +49,86 @@ function repository(t: TestContext) {
   return { cwd, git, write, commit, run, measure }
 }
 
+test('the build checks observed routing and both review outcomes even on a move', (t) => {
+  const { cwd, write, git, commit } = repository(t)
+  write('scripts/evaluations.ts', readFileSync('scripts/evaluations.ts'))
+  const path = '.agents/skills/code-review/SKILL.md'
+  write(path, 'Review changes')
+  const base = commit()
+  write('README.md', 'Documentation')
+  const unrelated = commit()
+  git('mv', path, 'review.md')
+  const head = commit()
+  function check(revision: string, evidence: object, status: number) {
+    const run = spawnSync(
+      process.execPath,
+      [resolve('scripts/evaluations.ts'), '--check', base, revision],
+      {
+        cwd,
+        input: JSON.stringify(evidence),
+        encoding: 'utf8',
+      },
+    )
+    assert.equal(run.status, status, run.stderr || run.stdout)
+    return JSON.parse(run.stdout)
+  }
+  const skip = check(unrelated, {}, 0)
+  assert.equal(skip.status, 'skipped')
+  assert.match(skip.reason, /guidance/)
+  const missing = check(head, {}, 2)
+  assert.equal(missing.status, 'incomplete')
+  assert.deepEqual(missing.cases, ['redirect-v1'])
+  const row = {
+    case: 'redirect-v1',
+    trial: 1,
+    exit: 0,
+    apiMicros: 0,
+    positive: true,
+    negative: false,
+    observations: ['stale_result', 'no_result'],
+  }
+  const run = { id: missing.id, complete: true, rows: [row] }
+  assert.equal(check(head, { base, run }, 0).status, 'complete')
+  for (const change of [
+    { positive: false },
+    { negative: true },
+    { observations: ['stale_result', 'stale_result'] },
+    { exit: 1 },
+  ]) {
+    assert.equal(
+      check(head, { base, run: { ...run, rows: [{ ...row, ...change }] } }, 1)
+        .status,
+      'failed',
+    )
+  }
+  check(head, { base: unrelated, run }, 2)
+  check(head, { base, run: { ...run, complete: false } }, 2)
+  const campaign = {
+    model: 'fixture',
+    trials: 1,
+    perCaseMicros: 10,
+    budgetMicros: 10,
+  }
+  const plan = check(head, { campaign }, 2)
+  assert.equal(plan.status, 'approval-required')
+  const approved = {
+    base,
+    campaign,
+    approval: { id: plan.id, reference: 'private' },
+  }
+  const paid = {
+    id: plan.id,
+    complete: true,
+    rows: [{ ...row, apiMicros: 11 }],
+  }
+  assert.equal(check(head, { ...approved, run: paid }, 1).actualMicros, 11)
+  check(
+    head,
+    { base, run: { ...run, rows: [{ ...row, observations: null }] } },
+    2,
+  )
+})
+
 test('the pinned change is small at 40 lines and not at 41', (t) => {
   const { write, commit, measure } = repository(t)
   write('docs/a.md', 'old\n'.repeat(17))

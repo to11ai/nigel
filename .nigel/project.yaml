@@ -191,6 +191,32 @@ process:
             when: "!task.results.measure.small && !(has(task.results.plan_approval) && task.results.plan_approval.approved)"
             approval: { who: approver, subject: task.results.measure }
             stops: result.rejected
+          evaluate:
+            needs: no_plan
+            environment: local
+            with:
+              BASE_COMMIT: task.results.measure.base
+              HEAD_COMMIT: task.results.measure.head
+            run: |
+              evidence="/etc/nigel/evaluations/$BASE_COMMIT-$HEAD_COMMIT.json"
+              test -f "$evidence" || evidence=/dev/null
+              node scripts/evaluations.ts --check "$BASE_COMMIT" "$HEAD_COMMIT" < "$evidence" > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required: [base, head, status]
+              properties:
+                base: { type: string }
+                head: { type: string }
+                status: { type: string }
+                reason: { type: string, maxLength: 1000, pattern: '\S' }
+                cases: { type: array, minItems: 1, items: { type: string } }
+                id: { type: string, maxLength: 64, pattern: "^[a-f0-9]{64}$" }
+            stops: >-
+              !result.ok || result.base != task.results.measure.base || result.head != task.results.measure.head ||
+              !(task.results.measure.evaluateSkills
+                ? result.status == "complete" && has(result.cases) && has(result.id)
+                : result.status == "skipped" && has(result.reason))
     standards_review:
       needs: build
       description: Independent review is unavailable. Leave the task for a person.
