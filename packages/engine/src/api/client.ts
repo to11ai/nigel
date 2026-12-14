@@ -11,6 +11,8 @@ import {
   Apply,
   Closure,
   Comment,
+  type CreateTask,
+  Creation,
   CurrentResult,
   Decision,
   Evidence,
@@ -139,7 +141,9 @@ export function apiClient(port: number, token: string) {
               : 'application/json') ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
-          (status !== 200 && (status < 400 || status > 599))
+          (status !== 200 &&
+            !(post?.onSend && status === 201) &&
+            (status < 400 || status > 599))
         ) {
           response.destroy()
           throw invalidReply()
@@ -456,6 +460,16 @@ export function apiClient(port: number, token: string) {
         defaults.controlBytes.definition,
         Schema.encodeSync(Apply)(input),
       ),
+    createTask: ({
+      creationRef,
+      keepPossibleSecrets,
+      ...fields
+    }: typeof CreateTask.Type) =>
+      write('/tasks', Creation, defaults.creationReplyBytes, {
+        ...fields,
+        creation_ref: creationRef,
+        keep_possible_secrets: keepPossibleSecrets,
+      }),
     health: read('/health', Health, defaults.health.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),

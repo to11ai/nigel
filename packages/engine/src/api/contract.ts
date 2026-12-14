@@ -59,6 +59,29 @@ export const Applied = Schema.Struct({
   changed: Schema.Array(Schema.String),
 })
 
+export const CreateTask = Schema.Struct({
+  project: Text,
+  title: Text,
+  body: Schema.optionalKey(Text),
+  labels: Schema.optionalKey(Schema.Array(Text)),
+  needs: Schema.optionalKey(Schema.Array(Text)),
+  start: Schema.optionalKey(Text),
+  creationRef: Schema.optionalKey(Text),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(
+  Schema.encodeKeys({
+    creationRef: 'creation_ref',
+    keepPossibleSecrets: 'keep_possible_secrets',
+  }),
+)
+
+export const Creation = Schema.Struct({
+  id: Schema.NonEmptyString,
+  number: Schema.Int.check(Schema.isGreaterThan(0)),
+  replayed: Schema.Boolean,
+  masking,
+})
+
 export const FileHeaders = Schema.Struct({
   'content-type': Schema.Literal('application/octet-stream'),
   'content-length': Schema.String.check(Schema.isPattern(/^(0|[1-9]\d*)$/)),

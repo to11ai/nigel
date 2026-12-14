@@ -26,7 +26,7 @@ import { defaults } from './defaults.ts'
 import type { Actor, Event, HashedEvent, Trust } from './event.ts'
 import { type EventType, eventTypeOf, type PayloadOf } from './event-types.ts'
 import { eventHash, newSalt, saltedHash } from './hash.ts'
-import { newId } from './ids.ts'
+import { isId, newId } from './ids.ts'
 import { NotFoundError } from './not-found.ts'
 import {
   type Task,
@@ -282,7 +282,7 @@ export function withNewTask<A, E>(
       Effect.gen(function* () {
         const [locked] = yield* tx.query(
           `select id, name, active_version, last_number from projects
-            where id = $1 or name = $1 for update`,
+            where ${isId('prj', project) ? 'id' : 'name'} = $1 for update`,
           [project],
         )
         if (locked === undefined) {

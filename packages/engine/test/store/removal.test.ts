@@ -533,10 +533,27 @@ describe('a removal empties the copies of the state', () => {
     () =>
       withStore(({ app, owner }) =>
         Effect.gen(function* () {
-          const { project, task } = yield* createProjectAndTask
+          const { project } = yield* applyProcess(chain)
+          const creationRef = '12345678-1234-4123-8123-123456789abc'
+          const { id: task } = yield* createTask(
+            newTask(project, { creationRef }),
+          )
+          const evidence = owner.query(
+            'select creation_ref, creation_digest from creation_references where task = $1',
+            [task],
+          )
+          const [before] = yield* evidence
+          assert.match(String(before?.creation_digest), /^[a-f0-9]{64}$/)
           const { digest } = yield* loadDefinition(app, project, 1)
           const [created] = yield* thread(task)
           const reply = yield* remove(task, created?.cursor ?? '')
+          assert.deepEqual(yield* evidence, [
+            { creation_ref: creationRef, creation_digest: null },
+          ])
+          assert.deepEqual(
+            yield* tablesHolding(owner, String(before?.creation_digest)),
+            [],
+          )
           assert.deepStrictEqual(reply.removed && reply.emptied, [
             { what: 'title' },
             { what: 'body' },

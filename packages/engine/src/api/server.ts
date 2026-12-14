@@ -9,6 +9,7 @@ import {
 import { DateTime, Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { decideGate, signalGate } from '../engine/answer.ts'
+import { createTask } from '../engine/create.ts'
 import { readGate } from '../engine/gates.ts'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
 import { cancelTask, raiseBudget } from '../engine/move.ts'
@@ -26,6 +27,8 @@ import { TransactionClock } from '../store/transaction-clock.ts'
 import {
   Applied,
   Apply,
+  CreateTask,
+  Creation,
   CurrentResult,
   Decision,
   Failure,
@@ -541,7 +544,77 @@ export function apiRoutes(
       return c.json(Schema.encodeSync(Applied)(reply))
     },
   )
-  app.post('/tasks', controlBody(limits.task))
+  app.post('/tasks', controlBody(limits.task), noQuery, async (c) => {
+    const decoded = Schema.decodeUnknownResult(CreateTask)(c.var.body, {
+      onExcessProperty: 'error',
+    })
+    const invalid = (field?: string) =>
+      c.json(failure('invalid_input', 'Invalid creation input.', field), 422)
+    if (Result.isFailure(decoded))
+      return invalid(invalidField(decoded.failure.issue))
+    if (!writes)
+      return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
+    const {
+      title,
+      body = '',
+      labels = [],
+      keepPossibleSecrets,
+      ...input
+    } = decoded.success
+    const commit = trackCommit(database)
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const { content, masking } = yield* writes.content.check(
+          { title, body, labels },
+          keepPossibleSecrets,
+        )
+        const task = yield* createTask({
+          ...input,
+          title: content.title as string,
+          body: content.body as string,
+          labels,
+          writer: 'person',
+          actor: { ...writes.user, kind: 'user' },
+        })
+        return Creation.make({ ...task, ...(masking && { masking }) })
+      }).pipe(
+        Effect.provideService(Database, commit.database),
+        Effect.provideService(TransactionClock, writes.clock),
+        Effect.result,
+      ),
+      { signal: c.req.raw.signal },
+    )
+    if (Result.isSuccess(result))
+      return c.json(result.success, result.success.replayed ? 200 : 201)
+    const error = result.failure
+    switch (error._tag) {
+      case 'ContentError':
+        return c.json(
+          failure(error.code, error.message, error.field),
+          error.status,
+        )
+      case 'NotFoundError':
+        return c.json(failure('not_found', 'Project not found.'), 404)
+      case 'TaskRefusedError':
+        return invalid(
+          error.input === 'creationRef' ? 'creation_ref' : error.input,
+        )
+      case 'CreationConflictError':
+        return c.json(
+          failure(
+            error.code,
+            error.code === 'creation_conflict'
+              ? 'Creation reference already used with different input.'
+              : 'Creation input removed.',
+          ),
+          409,
+        )
+      case 'NoAnswerError':
+        return commit.noAnswer()
+      default:
+        return c.json(failure('internal', 'Internal API error.'), 500)
+    }
+  })
   for (const [route, limit, schema] of [
     ['signal', limits.signal, Signal],
     ['decision', limits.other, Decision],
