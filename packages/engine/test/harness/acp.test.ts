@@ -57,7 +57,7 @@ const start = (box: Sandbox) =>
 const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
   const provider = yield* fakeSandboxProvider({ name: 'peer' })
   const box = yield* provider.create({ id: 'acp' })
-  const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+  const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
   const send = (frame: object) =>
     Queue.offer(
@@ -115,6 +115,15 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
           yield* Deferred.succeed(end, { kind: 'exited', code: 1 })
         } else if (scenario === 'eof') {
           yield* Queue.end(stdout)
+        } else if (scenario === 'stdout') {
+          yield* Queue.fail(
+            stdout,
+            new SandboxError({
+              reason: 'ended',
+              message: 'broken output',
+              cause: undefined,
+            }),
+          )
         } else if (scenario === 'login') {
           yield* send({ id, error: { code: -32000, message: 'refused' } })
         } else if (scenario === 'bad-session') {
@@ -187,6 +196,7 @@ it.live.each([
   ['gone', 'not_started'],
   ['eof', 'not_started'],
   ['stdin', 'not_started'],
+  ['stdout', 'not_started'],
   ['bad-session', 'protocol'],
 ] as const)('%s fails startup with %s', ([scenario, reason]) =>
   Effect.gen(function* () {

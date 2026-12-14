@@ -8,7 +8,6 @@ import {
   Scope,
   Stream,
 } from 'effect'
-import type { SandboxError } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import { HarnessStartError, type SessionSpec } from './types.ts'
 
@@ -82,12 +81,15 @@ export const openAcpStdio = Effect.fnUntraced(function* (
   // A stalled protocol reader must not keep the transcript open at disposal.
   const frames = yield* Queue.bounded<
     Uint8Array,
-    SandboxError | HarnessStartError | Cause.Done
+    HarnessStartError | Cause.Done
   >(1)
   let received = false
   const pump = yield* Effect.forkScoped(
     Stream.runForEach(
-      Stream.interruptWhen(peer.stdout, Fiber.join(startup)),
+      Stream.interruptWhen(
+        Stream.mapError(peer.stdout, notStarted),
+        Fiber.join(startup),
+      ),
       (bytes) => {
         if (bytes.length === 0) return Effect.void
         received = true
