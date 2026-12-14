@@ -70,10 +70,13 @@ export const openAcpStdio = Effect.fnUntraced(function* (
     Uint8Array,
     SandboxError | HarnessStartError | Cause.Done
   >(1)
+  let received = false
   const pump = yield* Effect.forkScoped(
     Stream.runForEach(
       Stream.interruptWhen(peer.stdout, Fiber.join(startup)),
       (bytes) => {
+        if (bytes.length === 0) return Effect.void
+        received = true
         if (prefix) {
           // The runner cannot drain raw until negotiation returns.
           if (used + bytes.length > prefix.length) {
@@ -95,6 +98,11 @@ export const openAcpStdio = Effect.fnUntraced(function* (
         )
       },
     ).pipe(
+      // The guard can close stdout before reporting a launch failure. An
+      // empty pipe already proves negotiation cannot receive a response.
+      Effect.tap(() =>
+        received ? Effect.void : Effect.fail(notStarted(undefined)),
+      ),
       Effect.catch((error) => Queue.fail(frames, error)),
       Effect.ensuring(Effect.andThen(Queue.end(raw), Queue.end(frames))),
     ),

@@ -37,9 +37,9 @@ it.effect('a process handle alone does not prove the wrapper started', () =>
   }),
 )
 
-it.live(
-  'a late launch failure unblocks negotiation without waiting for stdout EOF',
-  () =>
+it.live.each(['open', 'ended'] as const)(
+  'a late launch failure rejects negotiation with stdout %s',
+  (stdout) =>
     Effect.gen(function* () {
       const provider = yield* fakeSandboxProvider({ name: 'peer' })
       const box = yield* provider.create({ id: 'acp' })
@@ -50,7 +50,7 @@ it.live(
           spawn: (...args) =>
             Effect.map(box.spawn(...args), (peer) => ({
               ...peer,
-              stdout: Stream.never,
+              stdout: stdout === 'open' ? Stream.never : Stream.empty,
               end: Effect.as(Deferred.await(failed), {
                 kind: 'not_started' as const,
                 detail: 'missing command',
@@ -63,12 +63,15 @@ it.live(
         .getReader()
         .read()
         .catch((error: unknown) => error)
+      const raw = yield* Effect.forkScoped(Stream.runCollect(pipe.raw))
+      // Force the pump to finish before the sandbox reports the failed launch.
+      if (stdout === 'ended') yield* Fiber.join(raw)
       yield* Deferred.succeed(failed, undefined)
       assert.include(yield* Effect.promise(() => pending), {
         _tag: 'HarnessStartError',
         reason: 'not_started',
       })
-      yield* Stream.runDrain(pipe.raw)
+      assert.deepStrictEqual(yield* Fiber.join(raw), [])
     }),
 )
 
