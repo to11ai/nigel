@@ -126,10 +126,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   })
   const result = await Effect.runPromise(runSuite(suite, interrupted))
   const stopped = !result.complete && signal?.aborted
-  if (!json && !result.complete)
+  if (!json && !result.complete) {
+    const reason = result.error.split('\n', 1)[0] ?? ''
     io.stderr(
-      `${err.error} incomplete suite: ${stopped ? 'interrupted' : 'could not finish the local run'} [failed]`,
+      stopped
+        ? `${err.error} incomplete suite: interrupted [failed]`
+        : `${err.error} Incomplete suite\n${err.quote(reason)}\n  [failed]`,
     )
+  }
   const passed = result.cases.filter((c) => !c.problems.length).length
   const total = suite.cases.length
   const ok = result.complete && passed === total

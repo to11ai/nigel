@@ -238,6 +238,21 @@ async function invoke(args: string[], options: Partial<CliIo> = {}) {
   return { code, text: out.join('\n'), error: err.join('\n') }
 }
 
+test('an incomplete suite quotes the reason without printing a stack trace', async () => {
+  const error =
+    'Case review cleanup timed out\u001b\n    at cleanup (suite.ts:1:2)'
+  vi.spyOn(suite, 'runSuite').mockReturnValue(
+    Effect.succeed({ complete: false, cases: [], error }),
+  )
+  const result = await invoke(['test', dir])
+  expect(result.code).toBe(1)
+  expect(result.error).toContain('\n  │ Case review cleanup timed out�')
+  expect(result.error).not.toContain('at cleanup')
+  expect(
+    JSON.parse((await invoke(['test', dir, '--json'])).text),
+  ).toMatchObject({ code: 'failed', error })
+})
+
 test('bare root, help and version discover only installed commands offline', async () => {
   const root = await invoke([])
   expect(root.code).toBe(0)
