@@ -1044,6 +1044,12 @@ describe('a zero character in text that enters the engine', () => {
             {},
           ],
           [
+            'resolve short task',
+            findTask(none, `${zero}#1`),
+            'NotFoundError',
+            { what: 'task', id: `${zero}#1` },
+          ],
+          [
             'file versions',
             readFileVersions(none, zero, []),
             'NotFoundError',

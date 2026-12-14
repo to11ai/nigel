@@ -28,7 +28,7 @@ import { alice, withStore } from '../helpers/store.ts'
 
 const client = (full?: () => boolean) =>
   Effect.gen(function* () {
-    const port = yield* listenForApi('local', yield* Database, full)
+    const port = yield* listenForApi('local', yield* Database, { full })
     return apiClient(port, 'local')
   })
 

@@ -144,9 +144,13 @@ From 0.1-alpha the `cursor` of `artifact.added` identifies one file version with
 
 Return 200 with `application/octet-stream`, exact `Content-Length` (including zero), `Content-Disposition: attachment`, `Cache-Control: private, no-store` and the [board's download headers](people-and-boards.md#boards). Derive a strong `ETag` from the immutable attachment identity and content digest. Release database locks before streaming. Respect backpressure and stop on disconnect.
 
+Send `Content-Digest: sha-256=:<base64>:` and `ETag: "<task>:<cursor>:<lowercase hex digest>"`. Resolve a short reference once. Use the full task id for the tag, storage, removal checks and client metadata. The client checks the tag against the requested version. It uses the health client's limits for the wait for headers and for JSON errors, not for the binary body. `HEAD` gives 405 without starting a download.
+
 Through 0.1 an interrupted download starts again from the beginning. From 0.2 the API supports a single HTTP byte range. The CLI resumes only after confirming the same version. Otherwise it starts afresh or asks for another destination. No public signed links, multipart ranges or resumable external uploads.
 
 Once removal commits, refuse new reads and range requests for that version. The local control plane interrupts active downloads as soon as it learns of the removal. Track the attachment, not just its digest: a separate attachment of the same bytes remains available. Bytes already delivered cannot be recalled.
+
+Check the cursor [periodically](implementation.md#default-numbers) even when a reader stalls, and again before sending the final chunk. Withhold that chunk until storage reaches EOF and the size and digest match. **Why.** A client can treat the last byte of `Content-Length` as success before the server closes the connection.
 
 | Before the response starts | HTTP error |
 | --- | --- |

@@ -5,6 +5,7 @@ import { getRequestListener } from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
+import type { BlobStore } from '../runner/blobs.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
@@ -17,6 +18,12 @@ import {
   TaskDetail,
   Verify,
 } from './contract.ts'
+import { downloads } from './files.ts'
+
+interface ApiOptions {
+  readonly full?: (() => boolean) | undefined
+  readonly blobs?: BlobStore
+}
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
   'ApiListenerError',
@@ -30,7 +37,7 @@ export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
 export const listenForApi = Effect.fnUntraced(function* (
   token: string,
   database: Database['Service'],
-  full?: () => boolean,
+  options?: ApiOptions,
 ) {
   const listener = createServer()
   yield* Effect.acquireRelease(
@@ -56,7 +63,7 @@ export const listenForApi = Effect.fnUntraced(function* (
     return yield* Effect.die('Expected a TCP listener')
   listener.on(
     'request',
-    getRequestListener(apiRoutes(bound.port, token, database, full).fetch),
+    getRequestListener(apiRoutes(bound.port, token, database, options).fetch),
   )
   return bound.port
 })
@@ -144,7 +151,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  full?: () => boolean,
+  { full, blobs }: ApiOptions = {},
 ) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
@@ -177,6 +184,7 @@ export function apiRoutes(
     c.json(failure('internal', 'Internal API error.'), 500),
   )
   app.get('/health', (c) => c.json(Health.make({ ok: true })))
+  if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
   const inspect = async (
     c: Context<Control>,
     read: Effect.Effect<
