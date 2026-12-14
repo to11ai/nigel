@@ -539,7 +539,7 @@ nigel task remove-payload <id> <cursor> --reason <text>
 
 Accept `-h`/`--help`, `-V`/`--version`, `--json` and `--no-color` anywhere before `--`. Everything after it is literal. Use separate flags. Reject unknown options and repeated single-value options, including two spellings of one flag. Check usage before showing version, then help. There are no command aliases.
 
-Exit with 0 for success, 1 for failure, 2 for wrong usage and 130 for Ctrl+C. `task wait` has its own codes. A usage error gives `error.code` of `usage`, a message, usage and an example in JSON. A failed `test` keeps its report and adds `code: "failed"` alongside the existing optional `error` string.
+Exit with 0 for success, 1 for failure, 2 for wrong usage, 130 for Ctrl+C and 143 for SIGTERM. `task wait` has its own codes. A usage error gives `error.code` of `usage`, a message, usage and an example in JSON. A failed `test` keeps its report and adds `code: "failed"` alongside the existing optional `error` string.
 
 ### One pull request per task in 0.1-alpha
 

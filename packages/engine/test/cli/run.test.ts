@@ -489,9 +489,13 @@ test('a path ending early reports each difference and leaves the next case visib
   ])
 }, 30000)
 
-test.each([true, false])(
-  'Ctrl-C reports an incomplete suite after cleanup (json: %s)',
-  async (json) => {
+test.each([
+  ['SIGINT', true, 130],
+  ['SIGINT', false, 130],
+  ['SIGTERM', true, 143],
+] as const)(
+  '%s reports an incomplete suite after cleanup (json: %s)',
+  async (signal, json, status) => {
     const temp = join(dir, 'temp')
     await mkdir(temp)
     const child = spawn(
@@ -517,12 +521,12 @@ test.each([true, false])(
       if (
         (await readdir(temp)).some((name) => name.startsWith('nigel-suite-'))
       ) {
-        child.kill('SIGINT')
+        child.kill(signal)
         break
       }
       await setTimeout(10)
     }
-    expect((await closed)[0], err).toBe(130)
+    expect((await closed)[0], err).toBe(status)
     if (json) expect(err).toBe('')
     else expect(err).toContain('incomplete suite: interrupted')
     if (json)

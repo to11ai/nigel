@@ -68,6 +68,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0
   }
   const { signal } = io
+  const interruptionStatus = () => (signal?.reason === 'SIGTERM' ? 143 : 130)
   function readFailure(message: string, stopped = false) {
     if (json)
       io.stdout(
@@ -87,7 +88,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       io.stderr(
         `${err.error} Cannot read definition. Check the directory.\n${err.quote(message)}\n  [failed]`,
       )
-    return stopped ? 130 : 1
+    return stopped ? interruptionStatus() : 1
   }
   if (signal?.aborted) return readFailure('interrupted', true)
   let checked: Effect.Success<ReturnType<typeof checkSuite>>
@@ -157,5 +158,5 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
     io.stdout(`${passed} of ${total} passed`)
   }
-  return stopped ? 130 : ok ? 0 : 1
+  return stopped ? interruptionStatus() : ok ? 0 : 1
 }
