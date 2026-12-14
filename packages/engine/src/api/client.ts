@@ -4,6 +4,8 @@ import { Effect, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import {
+  type CreateTask,
+  Creation,
   CurrentResult,
   Failure,
   FileHeaders,
@@ -40,15 +42,20 @@ export class ProtocolError extends Schema.TaggedError<ProtocolError>()(
   },
 ) {}
 
+export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>()(
+  'OutcomeUnknownError',
+  { message: Schema.String },
+) {}
+
 const invalidReply = () =>
   new ProtocolError({ message: 'Invalid local API reply.' })
 
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
     path: string,
-    format: 'json' | 'file',
+    format: 'json' | 'file' | 'write',
     limit: number,
-    input?: typeof Verify.Type,
+    input?: unknown,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -56,6 +63,7 @@ export function apiClient(port: number, token: string) {
       Effect.sync(() => new AbortController()),
       (controller) => Effect.sync(() => controller.abort()),
     )
+    let connected = false
     let received = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
@@ -72,11 +80,18 @@ export function apiClient(port: number, token: string) {
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(input && { 'Content-Type': 'application/json' }),
+                  ...(input !== undefined && {
+                    'Content-Type': 'application/json',
+                  }),
                 },
               },
               resolve,
             )
+              .on('socket', (socket) =>
+                socket.once('connect', () => {
+                  connected = true
+                }),
+              )
               .on('error', reject)
               .end(JSON.stringify(input))
           },
@@ -92,7 +107,9 @@ export function apiClient(port: number, token: string) {
           media !== 'application/json' ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
-          (status !== 200 && (status < 400 || status > 599))
+          (status !== 200 &&
+            !(format === 'write' && status === 201) &&
+            (status < 400 || status > 599))
         ) {
           response.destroy()
           throw invalidReply()
@@ -110,7 +127,7 @@ export function apiClient(port: number, token: string) {
         return { status, body: JSON.parse(text) as unknown } as const
       },
       catch: () =>
-        received
+        received || (format === 'write' && connected)
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
@@ -215,6 +232,38 @@ export function apiClient(port: number, token: string) {
       Effect.mapError(invalidReply),
     )
   })
+  const write = Effect.fnUntraced(function* <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    limit: number,
+    input: unknown,
+  ) {
+    const unknown = () =>
+      new OutcomeUnknownError({ message: 'The change may have committed.' })
+    const { body } = yield* Effect.scoped(
+      exchange(path, 'write', limit, input),
+    ).pipe(
+      Effect.mapError((error) =>
+        error._tag === 'ProtocolError' ||
+        (error._tag === 'ApiError' && error.error.code === 'outcome_unknown')
+          ? unknown()
+          : error,
+      ),
+    )
+    return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
+      Effect.mapError(unknown),
+    )
+  })
+  const createTask = ({
+    creationRef,
+    keepPossibleSecrets,
+    ...fields
+  }: typeof CreateTask.Type) =>
+    write('/tasks', Creation, defaults.creationReplyBytes, {
+      ...fields,
+      creation_ref: creationRef,
+      keep_possible_secrets: keepPossibleSecrets,
+    })
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
       `${taskPath(task)}/verify`,
@@ -223,6 +272,7 @@ export function apiClient(port: number, token: string) {
       head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
     )
   return {
+    createTask,
     health: read('/health', Health, defaults.health.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),

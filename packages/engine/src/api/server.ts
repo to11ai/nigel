@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { getRequestListener } from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
+import { createTask } from '../engine/create.ts'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
@@ -11,7 +12,9 @@ import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { findTask } from '../store/task.ts'
 import { verifyThread } from '../store/thread.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  CreateTask,
   CurrentResult,
   Failure,
   Health,
@@ -19,8 +22,10 @@ import {
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
+import type { WriteOptions } from './writes.ts'
 
 interface ApiOptions {
+  readonly writes?: WriteOptions
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
 }
@@ -82,10 +87,14 @@ const jsonType =
 // Name an unexpected member in full, but report an incomplete input as a unit.
 function invalidField(issue: SchemaIssue.Issue) {
   const path: PropertyKey[] = []
-  while (issue._tag === 'Composite' || issue._tag === 'Pointer') {
+  while (
+    issue._tag === 'Composite' ||
+    issue._tag === 'Pointer' ||
+    issue._tag === 'Encoding'
+  ) {
     if (issue._tag === 'Composite') issue = issue.issues[0]
     else {
-      path.push(...issue.path)
+      if (issue._tag === 'Pointer') path.push(...issue.path)
       issue = issue.issue
     }
   }
@@ -151,7 +160,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs }: ApiOptions = {},
+  { full, blobs, writes }: ApiOptions = {},
 ) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
@@ -258,7 +267,82 @@ export function apiRoutes(
   )
   const limits = defaults.controlBytes
   app.post('/definitions', controlBody(limits.definition))
-  app.post('/tasks', controlBody(limits.task))
+  app.post('/tasks', controlBody(limits.task), async (c) => {
+    const decoded = Schema.decodeUnknownResult(CreateTask)(c.var.body, {
+      onExcessProperty: 'error',
+    })
+    const invalid = (field?: string) =>
+      c.json(failure('invalid_input', 'Invalid creation input.', field), 422)
+    const extra = new URL(c.req.url).searchParams.keys().next().value
+    if (extra !== undefined)
+      return invalid(extra.replaceAll('\u0000', '\ufffd'))
+    if (Result.isFailure(decoded))
+      return invalid(invalidField(decoded.failure.issue))
+    if (!writes)
+      return c.json(failure('unavailable', 'Writes unavailable.'), 503)
+    const {
+      title,
+      body = '',
+      labels = [],
+      keepPossibleSecrets,
+      ...input
+    } = decoded.success
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const checked = yield* writes.content.check(
+          { title, body, labels },
+          keepPossibleSecrets,
+        )
+        const task = yield* createTask({
+          ...input,
+          title: checked.content.title as string,
+          body: checked.content.body as string,
+          labels,
+          writer: 'person',
+          actor: { ...writes.user, kind: 'user' },
+        })
+        return { ...task, ...(checked.masking && { masking: checked.masking }) }
+      }).pipe(
+        Effect.provideService(Database, database),
+        Effect.provideService(TransactionClock, writes.clock),
+        Effect.result,
+      ),
+      { signal: c.req.raw.signal },
+    )
+    if (Result.isSuccess(result))
+      return c.json(result.success, result.success.replayed ? 200 : 201)
+    const error = result.failure
+    switch (error._tag) {
+      case 'ContentError':
+        return c.json(
+          failure(error.code, error.message, error.field),
+          error.status,
+        )
+      case 'NotFoundError':
+        return c.json(failure('not_found', 'Project not found.'), 404)
+      case 'TaskRefusedError':
+        return invalid(
+          error.input === 'creationRef' ? 'creation_ref' : error.input,
+        )
+      case 'CreationConflictError':
+        return c.json(
+          failure(
+            error.code,
+            error.code === 'creation_conflict'
+              ? 'Creation reference already used with different input.'
+              : 'Creation input removed.',
+          ),
+          409,
+        )
+      case 'NoAnswerError':
+        return c.json(
+          failure('outcome_unknown', 'The task may have been created.'),
+          503,
+        )
+      default:
+        return c.json(failure('internal', 'Internal API error.'), 500)
+    }
+  })
   app.post('/tasks/:id/gates/:name/signal', controlBody(limits.signal))
   app.post('/tasks/:id/verify', controlBody(limits.other), async (c) => {
     const decoded = Schema.decodeUnknownResult(Verify)(c.var.body, {
