@@ -215,6 +215,7 @@ The thread is the record of why a task moved. A later change to it must show.
     5. **A digest of what no removal can take needs no salt**, such as a file of the definition, a migration or a cursor.
 
     The digests of content in 0.1:
+    - **The comparison digest of a [creation reference](http-api.md#creation-references)** goes when the owner removes the payload of `task.created`. The reference and task id stay. **Why keep a digest.** The event records the stage at which the task started. It cannot tell whether the caller named that stage or left the choice to the definition.
     - **The hash of a payload** stays, because the chain covers it. Its salt is stored next to the payload and removed with it.
     - **The digest under which a prompt is stored** stays in `run.spec`. Its salt is stored with the prompt and deleted with it. A long value of a variable and the list of task files are stored in the same way.
     - **The digest of a gate** stays in `gate.opened`. Its salt lies in the row of the gate, and the removal that empties the subject of the gate empties that salt with it (see [What an approval binds](#what-an-approval-binds)).

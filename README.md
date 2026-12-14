@@ -109,6 +109,7 @@ The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what
 | [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, the process as a graph of stages, loops and gates, checks inside a stage, parallel stages and sub-processes, stages that share a session, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |
 | [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles, identity, the operator of a deployment |
+| [HTTP API and client](docs/design/http-api.md) | Routes, task inspection, live updates, decisions, downloads and recovery after a lost reply |
 | [Plug-ins](docs/design/plug-ins.md) | How plug-ins are described, and the interface of each kind |
 | [Implementation](docs/design/implementation.md) | Layout, libraries, the local database and the data folder, the form of the ids, states and events, how an event is hashed, default numbers, commands, upgrades, testing |
 | [Roadmap](docs/roadmap.md) | Milestones, 0.1 in detail, what is not decided, what comes later |
