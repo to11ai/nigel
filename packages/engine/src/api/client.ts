@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
 import { Effect, Option, Schema, Stream } from 'effect'
+import { gateDigest } from '../engine/digest.ts'
 import { defaults } from '../store/defaults.ts'
 import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
@@ -8,14 +9,28 @@ import { isId } from '../store/ids.ts'
 import {
   Applied,
   Apply,
+  Closure,
+  Comment,
+  type CreateTask,
+  Creation,
   CurrentResult,
+  Decision,
   Evidence,
   Failure,
   FileHeaders,
   fileTag,
+  GateReply,
   Health,
+  LateComment,
+  Opening,
   Page,
   type PageQuery,
+  Raise,
+  Recovered,
+  Recovery,
+  Signal,
+  Steering,
+  SteeringText,
   TaskDetail,
   Verdict,
   type Verify,
@@ -126,7 +141,9 @@ export function apiClient(port: number, token: string) {
               : 'application/json') ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
-          (status !== 200 && (status < 400 || status > 599))
+          (status !== 200 &&
+            !(post?.onSend && status === 201) &&
+            (status < 400 || status > 599))
         ) {
           response.destroy()
           throw invalidReply()
@@ -276,6 +293,79 @@ export function apiClient(port: number, token: string) {
     if (!started) return yield* invalidReply()
     return result
   })
+  const recover = (
+    id: string,
+    action: 'raise' | 'retry' | 'cancel',
+    input: unknown,
+  ) =>
+    write(
+      `${taskPath(id)}/${action}`,
+      Recovered,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: defaults.health.timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new OutcomeUnknownError({
+              message: 'Recovery timed out. The change may have committed.',
+            }),
+          ),
+      }),
+    )
+  const question = (
+    task: string,
+    number: number,
+    action: 'answer' | 'skip',
+    input?: typeof SteeringText.Encoded,
+  ) =>
+    write(
+      `${taskPath(task)}/questions/${number}/${action}`,
+      Steering,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.mapError((error) => {
+        if (error._tag !== 'ApiError' || error.error.code !== 'not_open')
+          return error
+        const { details, committed } = error.error
+        if (
+          error.status !== 409 ||
+          !Schema.is(Closure)(details) ||
+          (action === 'answer'
+            ? !Schema.is(LateComment)(committed)
+            : committed !== undefined)
+        )
+          return new OutcomeUnknownError({
+            message: 'The change may have committed.',
+          })
+        return error
+      }),
+    )
+  const gatePath = (id: string, name: string) =>
+    `${taskPath(id)}/gates/${segment(name)}`
+  const gate = Effect.fnUntraced(function* (id: string, name: string) {
+    const opening = yield* read(
+      gatePath(id, name),
+      Opening,
+      defaults.inspection.replyBytes,
+    )
+    const mismatch = () =>
+      new IntegrityError({ message: 'Gate opening does not match.' })
+    if (
+      opening.gate !== name ||
+      (id.includes('#') ? !isId('tsk', opening.task) : opening.task !== id)
+    )
+      return yield* mismatch()
+    if (opening.salt !== undefined) {
+      const digest = yield* gateDigest({ ...opening, salt: opening.salt }).pipe(
+        Effect.mapError(mismatch),
+      )
+      if (digest !== opening.digest) return yield* mismatch()
+    }
+    return opening
+  })
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(`${taskPath(task)}/verify`, Verdict, defaults.verificationReplyBytes, {
       input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
@@ -340,6 +430,29 @@ export function apiClient(port: number, token: string) {
     return body
   })
   return {
+    raise: (id: string, input: typeof Raise.Type) =>
+      recover(id, 'raise', Schema.encodeSync(Raise)(input)),
+    retry: (id: string, input: typeof Recovery.Type = {}) =>
+      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
+    cancel: (id: string, input: typeof Recovery.Type = {}) =>
+      recover(id, 'cancel', Schema.encodeSync(Recovery)(input)),
+    answer: (task: string, number: number, input: typeof SteeringText.Type) =>
+      question(task, number, 'answer', Schema.encodeSync(SteeringText)(input)),
+    skip: (task: string, number: number) => question(task, number, 'skip'),
+    redirect: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/redirect`,
+        Steering,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
+    comment: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/comments`,
+        Comment,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
     apply: (input: typeof Apply.Type) =>
       write(
         '/definitions',
@@ -347,6 +460,16 @@ export function apiClient(port: number, token: string) {
         defaults.controlBytes.definition,
         Schema.encodeSync(Apply)(input),
       ),
+    createTask: ({
+      creationRef,
+      keepPossibleSecrets,
+      ...fields
+    }: typeof CreateTask.Type) =>
+      write('/tasks', Creation, defaults.creationReplyBytes, {
+        ...fields,
+        creation_ref: creationRef,
+        keep_possible_secrets: keepPossibleSecrets,
+      }),
     health: read('/health', Health, defaults.health.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
@@ -357,6 +480,21 @@ export function apiClient(port: number, token: string) {
         defaults.inspection.replyBytes,
       ),
     verify,
+    gate,
+    decideGate: (id: string, name: string, input: typeof Decision.Type) =>
+      write(
+        `${gatePath(id, name)}/decision`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Decision)(input),
+      ),
+    signalGate: (id: string, name: string, input: typeof Signal.Type) =>
+      write(
+        `${gatePath(id, name)}/signal`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Signal)(input),
+      ),
     download,
     events,
     history,

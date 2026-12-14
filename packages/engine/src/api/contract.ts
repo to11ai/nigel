@@ -1,11 +1,50 @@
 import { Schema } from 'effect'
 import { Problem } from '../definition/problem.ts'
 import { Actor, Event } from '../store/event.ts'
-import { Usage } from '../store/event-types.ts'
+import { eventTypes, Usage } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { TaskState } from '../store/task.ts'
 
 export const Health = Schema.Struct({ ok: Schema.Literal(true) })
+
+export const SteeringText = Schema.Struct({
+  text: Schema.String,
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys({ keepPossibleSecrets: 'keep_possible_secrets' }))
+
+const masking = Schema.optionalKey(
+  Schema.Struct({ replacements: Schema.Int.check(Schema.isGreaterThan(0)) }),
+)
+export const Comment = Schema.Struct({
+  cursor: Schema.NonEmptyString,
+  destination: Schema.Literals(['thread', 'run']),
+  masking,
+})
+
+export const Closure = Schema.Struct({
+  state: Schema.Literals(['answered', 'skipped', 'closed']),
+  by: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.String,
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+    }),
+  ),
+})
+export const LateComment = Schema.Struct({
+  type: Schema.Literal('comment.added'),
+  ...Comment.fields,
+})
+
+export const Steering = Schema.Struct({
+  cursor: Schema.NonEmptyString,
+  head: Schema.Struct({
+    task: Schema.NonEmptyString,
+    cursor: Schema.NonEmptyString,
+    hash: Event.fields.hash,
+  }),
+  masking,
+})
 
 export const Apply = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.String),
@@ -18,6 +57,29 @@ export const Applied = Schema.Struct({
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   problems: Schema.Array(Problem),
   changed: Schema.Array(Schema.String),
+})
+
+export const CreateTask = Schema.Struct({
+  project: Text,
+  title: Text,
+  body: Schema.optionalKey(Text),
+  labels: Schema.optionalKey(Schema.Array(Text)),
+  needs: Schema.optionalKey(Schema.Array(Text)),
+  start: Schema.optionalKey(Text),
+  creationRef: Schema.optionalKey(Text),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(
+  Schema.encodeKeys({
+    creationRef: 'creation_ref',
+    keepPossibleSecrets: 'keep_possible_secrets',
+  }),
+)
+
+export const Creation = Schema.Struct({
+  id: Schema.NonEmptyString,
+  number: Schema.Int.check(Schema.isGreaterThan(0)),
+  replayed: Schema.Boolean,
+  masking,
 })
 
 export const FileHeaders = Schema.Struct({
@@ -39,6 +101,51 @@ export function fileTag(task: string, cursor: string, digest: string) {
 
 const text = Schema.String
 const integer = Schema.Int
+const opened = eventTypes['gate.opened'].payload.fields
+export const Opening = Schema.Struct({
+  task: text,
+  gate: text,
+  kind: opened.kind,
+  entry: opened.entry,
+  role: opened.role,
+  deadline: opened.deadline,
+  description: Schema.optionalKey(text),
+  subject: Schema.Json,
+  size: opened.size,
+  salt: Schema.optionalKey(text),
+  digest: opened.digest,
+})
+const answer = {
+  digest: Schema.optionalKey(text),
+  board: Schema.optionalKey(eventTypes['gate.answered'].payload.fields.board),
+  shown: Schema.optionalKey(eventTypes['gate.answered'].payload.fields.shown),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}
+const keep = { keepPossibleSecrets: 'keep_possible_secrets' } as const
+const recovery = {
+  comment: Schema.optionalKey(text),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}
+export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
+export const Raise = Schema.Struct({
+  ...recovery,
+  // Why accept all numbers here: a nonfinite client value travels as JSON null
+  // and gets the same field refusal as any other invalid limit.
+  durationMs: Schema.Number,
+}).pipe(Schema.encodeKeys({ ...keep, durationMs: 'duration_ms' }))
+export const Recovered = Schema.Struct({
+  ...Steering.fields,
+  run: Schema.optionalKey(Schema.NonEmptyString),
+})
+export const Decision = Schema.Struct({
+  ...answer,
+  decision: Schema.Literals(['approved', 'rejected']),
+  note: Schema.optionalKey(text),
+}).pipe(Schema.encodeKeys(keep))
+export const Signal = Schema.Struct({ ...answer, payload: Schema.Json }).pipe(
+  Schema.encodeKeys(keep),
+)
+export const GateReply = Steering
 const source = { stage: text, visit: integer, cursor: text }
 const run = {
   ...source,

@@ -8,7 +8,7 @@ import { withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
 import { RedirectRefusedError, TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
-import { addSteering, textFault } from './move.ts'
+import { addSteering, changeEvidence, textFault } from './move.ts'
 import { retoldRedirect } from './prompt.ts'
 import { redirectWait } from './questions.ts'
 
@@ -88,6 +88,7 @@ export const redirectTask = ownerInput(TaskRedirect, (input) =>
           cursor: requested.cursor,
         })
       }
+      return yield* changeEvidence(context, requested.cursor)
     }),
   ),
 )

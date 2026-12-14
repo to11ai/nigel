@@ -109,6 +109,7 @@ describe('a zero character in text that enters the engine', () => {
           const { project } = yield* applyProcess(process)
           const ways = [
             ['title', { title: zero }],
+            ['creationRef', { creationRef: zero }],
             ['body', { body: zero }],
             ['labels', { labels: ['bug', zero] }],
             ['actor', { actor: nameless }],

@@ -294,7 +294,7 @@ export const armFailed = (context: TaskContext, input: TaskArm) =>
         message: `the task ${task.id} has no action in the background that failed`,
       })
     }
-    yield* append({
+    const { cursor } = yield* append({
       type: 'background.armed',
       payload: { actions: armed.length },
       actor: input.actor,
@@ -306,6 +306,7 @@ export const armFailed = (context: TaskContext, input: TaskArm) =>
     if (task.state === 'needs_decision' && row?.reason === 'engine_fault') {
       yield* save({ state: 'blocked', reason: null })
     }
+    return cursor
   })
 
 /**
