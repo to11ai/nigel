@@ -655,9 +655,10 @@ const append = Effect.fnUntraced(function* (
       [ends.id, DateTime.toDate(change.at)],
     )
   }
+  // PostgreSQL folds identical notifications in one transaction at commit.
   yield* tx.query(
     `update tasks set next_position = $2, process_hash = $3, updated_at = $4
-      where id = $1`,
+      where id = $1 returning pg_notify('nigel_task', id)`,
     [
       change.task,
       change.nextPosition,

@@ -139,6 +139,37 @@ const usageOf = Effect.fnUntraced(function* (tx: Statements, id: string) {
   return { ...counts, tokens, costUsd: usd }
 })
 
+export const observeTask = ownerInput(
+  Schema.Struct({ task: Name.task }),
+  ({ task }) =>
+    snapshot(
+      task,
+      Effect.fnUntraced(function* (tx: Statements, id: string) {
+        const [row] = yield* tx.query(
+          `select state, reason,
+          array(select gate from gates where task = $1 and state = 'open' order by gate) as gates,
+          array(select number from questions where task = $1 and state = 'open' order by number) as questions
+        from tasks where id = $1`,
+          [id],
+        )
+        const head = yield* threadHead(tx, id)
+        if (!row || !head)
+          return yield* Effect.die('Missing task or process head')
+        return {
+          state: row.state as TaskState,
+          reason: row.reason as string | null,
+          head,
+          ...(row.state === 'waiting' && {
+            waitsFor: {
+              gates: row.gates as string[],
+              questions: (row.questions as unknown[]).map(Number),
+            },
+          }),
+        }
+      }),
+    ),
+)
+
 export const inspectTask = ownerInput(
   Schema.Struct({ task: Name.task }),
   ({ task }) =>

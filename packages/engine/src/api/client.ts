@@ -22,6 +22,7 @@ import {
   GateReply,
   Health,
   LateComment,
+  Observation,
   Opening,
   Page,
   type PageQuery,
@@ -65,6 +66,69 @@ export class ProtocolError extends Schema.TaggedError<ProtocolError>()(
 const invalidReply = () =>
   new ProtocolError({ message: 'Invalid local API reply.' })
 
+const disconnected = () =>
+  new ConnectionError({ message: 'Live connection closed.' })
+
+function known(event: typeof Evidence.Type) {
+  if (eventTypeOf(event.type)?.v !== event.v) return []
+  return [
+    Schema.is(Actor.fields.kind)(event.actor.kind)
+      ? event
+      : { ...event, actor: { ...event.actor, kind: 'unknown' } },
+  ]
+}
+
+// Decode only complete frames. A disconnect may even split a UTF-8 character.
+async function* frames(response: IncomingMessage) {
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let parts: Buffer[] = []
+  let bytes = 0
+  let line = 0
+  for await (const chunk of response) {
+    let start = 0
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(10, start)
+      const end = newline < 0 ? chunk.length : newline + 1
+      const part: Buffer = chunk.subarray(start, end)
+      bytes += part.length
+      if (bytes > defaults.thread.replyBytes) throw invalidReply()
+      parts.push(part)
+      line += part.length
+      start = end
+      if (newline < 0) break
+      const blank =
+        line === 1 ||
+        (line === 2 &&
+          (part.length === 2 ? part[0] : parts.at(-2)?.at(-1)) === 13)
+      line = 0
+      if (!blank) continue
+      let text: string
+      try {
+        text = decoder
+          .decode(Buffer.concat(parts, bytes))
+          .replaceAll('\r\n', '\n')
+      } catch {
+        throw invalidReply()
+      }
+      parts = []
+      bytes = 0
+      if (/^:[^\n]*\n\n$/.test(text)) continue
+      if (text === 'event: end\ndata: {}\n\n') return
+      const match = /^id: ([^\n]+)\ndata: ([^\n]+)\n\n$/.exec(text)
+      if (!match?.[2]) throw invalidReply()
+      let event: typeof Evidence.Type
+      try {
+        event = Schema.decodeUnknownSync(Evidence)(JSON.parse(match[2]))
+      } catch {
+        throw invalidReply()
+      }
+      if (event.cursor !== match[1]) throw invalidReply()
+      yield event
+    }
+  }
+  throw disconnected()
+}
+
 export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>()(
   'OutcomeUnknownError',
   { message: Schema.String },
@@ -75,9 +139,10 @@ type Post = { input: unknown; onSend?: () => void }
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
     path: string,
-    format: 'json' | 'file' | 'text',
+    format: 'json' | 'file' | 'text' | 'live',
     limit: number,
     post?: Post,
+    waitMs = 0,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -134,6 +199,16 @@ export function apiClient(port: number, token: string) {
           ?.split(';')[0]
           ?.trim()
           .toLowerCase()
+        if (format === 'live') {
+          if (status === 502 || status === 503 || status === 504)
+            throw disconnected()
+          if (
+            status === 200 &&
+            media === 'text/event-stream' &&
+            !response.headers['content-encoding']
+          )
+            return { response } as const
+        }
         if (
           media !==
             (status === 200 && format === 'text'
@@ -164,16 +239,18 @@ export function apiClient(port: number, token: string) {
           body: media === 'text/plain' ? text : (JSON.parse(text) as unknown),
         } as const
       },
-      catch: () =>
-        received
-          ? invalidReply()
-          : new ConnectionError({ message: 'Cannot reach the local API.' }),
+      catch: (cause) =>
+        cause instanceof ConnectionError
+          ? cause
+          : received
+            ? invalidReply()
+            : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
     const reply = yield* post
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
-            duration: defaults.health.timeoutMs,
+            duration: defaults.health.timeoutMs + waitMs,
             orElse: () =>
               Effect.fail(
                 received
@@ -264,11 +341,36 @@ export function apiClient(port: number, token: string) {
     schema: Schema.Codec<A, I>,
     limit: number,
     post?: Post,
+    waitMs = 0,
   ) {
-    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, post))
+    const { body } = yield* Effect.scoped(
+      exchange(path, 'json', limit, post, waitMs),
+    )
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(invalidReply),
     )
+  })
+  const wait = Effect.fnUntraced(function* (task: string, timeout?: number) {
+    const deadline = performance.now() + (timeout ?? Infinity)
+    let remaining = timeout ?? Infinity
+    for (;;) {
+      const ms = Math.min(remaining, defaults.live.waitMs)
+      const value = yield* read(
+        `${taskPath(task)}/wait?timeout=${ms}`,
+        Observation,
+        defaults.inspection.replyBytes,
+        undefined,
+        ms,
+      )
+      if ((value.state === 'waiting') !== !!value.waitsFor)
+        return yield* invalidReply()
+      remaining = Math.ceil(deadline - performance.now())
+      if (
+        remaining <= 0 ||
+        (value.state !== 'open' && value.state !== 'blocked')
+      )
+        return value
+    }
   })
   const write = Effect.fnUntraced(function* <A, I>(
     path: string,
@@ -396,19 +498,57 @@ export function apiClient(port: number, token: string) {
       options.after,
       Effect.fnUntraced(function* (after: string | undefined) {
         const page = yield* events(task, { ...options, after })
-        const known = page.events
-          .filter((event) => eventTypeOf(event.type)?.v === event.v)
-          .map((event) =>
-            Schema.is(Actor.fields.kind)(event.actor.kind)
-              ? event
-              : { ...event, actor: { ...event.actor, kind: 'unknown' } },
-          )
         return [
-          known,
+          page.events.flatMap(known),
           page.hasMore ? Option.fromNullishOr(page.nextCursor) : Option.none(),
         ] as const
       }),
     )
+  const follow = (task: string, initial?: string) =>
+    Stream.suspend(() => {
+      let after = initial
+      let delay: number = defaults.live.reconnectMs
+      const connect = Effect.gen(function* () {
+        const query = after === undefined ? '' : `?after=${segment(after)}`
+        const { response } = yield* exchange(
+          `${taskPath(task)}/events/stream${query}`,
+          'live',
+          defaults.health.replyBytes,
+        )
+        if (!response) return yield* invalidReply()
+        const source = frames(response)
+        return Stream.fromEffectRepeat(
+          Effect.gen(function* () {
+            const next = yield* Effect.tryPromise({
+              try: () => source.next(),
+              catch: (error) =>
+                error instanceof ProtocolError ? error : disconnected(),
+            })
+            if (next.done) return null
+            const event = next.value
+            if (
+              event.cursor === after ||
+              (!task.includes('#') && event.task !== task)
+            )
+              return yield* invalidReply()
+            after = event.cursor
+            delay = defaults.live.reconnectMs
+            return event
+          }),
+        )
+      })
+      return Stream.unwrap(connect).pipe(
+        Stream.catchTag('ConnectionError', () => {
+          const sleep = Effect.sleep(delay)
+          delay = Math.min(delay * 2, defaults.live.maxReconnectMs)
+          return Stream.drain(Stream.fromEffect(sleep))
+        }),
+        Stream.forever,
+        Stream.takeWhile((event) => event !== null),
+        Stream.map(known),
+        Stream.flattenIterable,
+      )
+    })
   const event = Effect.fnUntraced(function* (task: string, cursor: string) {
     const evidence = yield* read(
       `${taskPath(task)}/events/${segment(cursor)}`,
@@ -480,6 +620,7 @@ export function apiClient(port: number, token: string) {
         defaults.inspection.replyBytes,
       ),
     verify,
+    wait,
     gate,
     decideGate: (id: string, name: string, input: typeof Decision.Type) =>
       write(
@@ -498,6 +639,7 @@ export function apiClient(port: number, token: string) {
     download,
     events,
     history,
+    follow,
     event,
     content,
   }

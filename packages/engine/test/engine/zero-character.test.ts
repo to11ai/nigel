@@ -6,7 +6,11 @@ import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
-import { currentResult, inspectTask } from '../../src/engine/inspection.ts'
+import {
+  currentResult,
+  inspectTask,
+  observeTask,
+} from '../../src/engine/inspection.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
@@ -35,6 +39,7 @@ import { findTask } from '../../src/store/task.ts'
 import {
   readEvent,
   readFileVersions,
+  readLivePage,
   readPage,
   readThread,
   threadHead,
@@ -528,6 +533,7 @@ describe('a zero character in text that enters the engine', () => {
           const of = { run: zero, attempt: 1 }
           const noTask = [
             ['inspect task', inspectTask({ task: zero })],
+            ['observe task', observeTask({ task: zero })],
             ['current result', currentResult({ task: zero, stage: 'plan' })],
             ['move', moveTask({ task: zero, stage: 'plan', ...who })],
             ['cancel', cancelTask({ task: zero, ...who })],
@@ -1045,6 +1051,24 @@ describe('a zero character in text that enters the engine', () => {
             readThread(none, task, { after: zero }),
             'CursorError',
             {},
+          ],
+          [
+            'live: cursor',
+            readLivePage(nothing, task, zero),
+            'CursorError',
+            {},
+          ],
+          [
+            'live: cutoff',
+            readLivePage(nothing, task, undefined, zero),
+            'CursorError',
+            {},
+          ],
+          [
+            'live: task',
+            readLivePage(nothing, zero),
+            'NotFoundError',
+            { what: 'task', id: zero },
           ],
           [
             'page',
