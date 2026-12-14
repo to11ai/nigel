@@ -1,0 +1,150 @@
+# HTTP API and client
+
+From 0.1-alpha the CLI and scripts use the [authenticated local API](implementation.md#the-api-and-the-data-folder-in-01) to run a task and verify its thread. This is the control plane's contract for people. A runner and its engine tools use [separate interfaces](implementation.md#api-and-cli).
+
+## Alpha routes
+
+`:id` accepts a task id or the short form `<project>#<number>`. Encode each path segment, including `#` as `%23`. Resolve the task before reading or changing it. The control plane sets the actor from the authenticated local user and attributes that user's text to a person. The API applies the [masking rules](runs-and-sandboxes.md#control-at-the-edges) before passing content to the engine.
+
+| Method and path | Input and reply |
+| --- | --- |
+| `GET /health` | Local health only |
+| `POST /definitions` | `files` maps relative paths to text. Optional `project` selects an existing project. Return `project`, `version`, `problems` and sorted `changed` paths, including deletions. On 422 `invalid_definition` keep the active definition. |
+| `POST /tasks` | `project`, `title` and optional `body`, `labels`, `start`, `needs`, `creation_ref`. See [creation and replay](#creation-references). |
+| `GET /tasks/:id` | [Current snapshot](#task-inspection) with a verification head and stream cursor |
+| `GET /tasks/:id/results/:stage` | Current result and source |
+| `GET /tasks/:id/events` | [Historical page](#reading-events) with optional `after` and `class` (`process` or `stream`) |
+| `GET /tasks/:id/events/stream` | [Live events](#live-reads-and-waits) after the selected cursor |
+| `GET /tasks/:id/events/:cursor` | One retained event |
+| `GET /tasks/:id/contents/:digest` | `text/plain` only for content still referenced by this task, otherwise 404 `not_found` |
+| `GET /tasks/:id/files/:cursor` | [One immutable attachment](#downloading-a-file-version) |
+| `POST /tasks/:id/verify` | Optional `head` with `cursor` and `hash`. Return the verification verdict. |
+| `GET /tasks/:id/wait` | Optional `timeout` in milliseconds. Return `state`, `reason`, `head` and, while waiting, `waits_for` with `gates` and `questions`. |
+| `POST /tasks/:id/questions/:number/answer` | `text`. A [late answer](#errors-and-refusals) can become a comment. |
+| `POST /tasks/:id/questions/:number/skip` | No body. Close the question without an answer. |
+| `POST /tasks/:id/comments` | `text`. Return the comment cursor and destination. |
+| `POST /tasks/:id/redirect` | `text`. A redirect without a live agent run gives 409 `no_live_run`. |
+| `GET /tasks/:id/gates/:name` | [Complete open gate](#gate-inspection-and-answers) |
+| `POST /tasks/:id/gates/:name/decision` | Approve or reject the inspected opening. |
+| `POST /tasks/:id/gates/:name/signal` | Supply the payload for the inspected opening. |
+| `POST /tasks/:id/retry` | Optional `comment`. Include `run` when queued. A retry of an engine fault rearms the background action without a new run. |
+| `POST /tasks/:id/raise` | `duration_ms` sets the new task time limit. Optional `comment`. |
+| `POST /tasks/:id/cancel` | Optional `comment`. Cancel the task. |
+
+The engine returns evidence from the transaction that made the change. For a human action, return the initiating event's `cursor` and the resulting process `head` when these can differ. Record an accompanying comment in the same transaction. **Why.** Looking up the newest event after committing could return another person's action.
+
+Verification returns 200 even when the [thread does not verify](tasks-and-process.md#what-the-thread-proves). `fits: true` gives the event count and any retention report. `fits: false` identifies the first mismatch by cursor, field and event type when known. A missing or mismatched retained head gives `field: "head"` and no type. An incomplete head gives 422 `invalid_input` on `head`. A bad cursor gives 400 `invalid_cursor` on `head` or `after` as applicable.
+
+## Requests and compatibility
+
+- **The HTTP contract (from 0.1-alpha).** Scripts can use the documented routes directly. Through 0.1 the paths have no version. Keep existing replies compatible when adding fields. The versions of definitions and events are independent of the routes. Introduce a route version only when a breaking change must support clients and servers that upgrade separately.
+- **The CLI's client.** The TypeScript client in `src/api` changes with the CLI and has no separate release or compatibility promise. It returns typed Effects and a `Stream` for live events. The server calls the engine through Effect. Hono and `fetch` stay inside the HTTP layer. The CLI checks a definition offline and applies it through the API.
+- **Field names.** HTTP fields use `snake_case`. The client's typed schemas translate them to `camelCase`. Keep registered event payloads, user results, signal payloads and definition files unchanged.
+- **Requests and replies.** Refuse an unknown request field with 422 `invalid_input` and name the field. This includes a caller's `actor`, `trust` or `owner`. Check the fields of the request around a signal, not the names inside its payload. Pass a missing digest on a decision or signal to the engine so it records the refusal. Clients ignore extra reply fields.
+- **A write without a reply (0.1-alpha).** The HTTP client never repeats a write on its own. If the reply is lost, it tells the caller the change may have committed and distinguishes this from an explicit refusal. A live read can reconnect from its last cursor.
+- **Task creation.** From 0.1-alpha a caller can recover a lost reply with a [creation reference](#creation-references). Without one, repeating the request can create a second task.
+- **Task input.** The engine checks the [limits](implementation.md#default-numbers) for every caller. Count `needs` before looking up references or dropping duplicates. Check the canonical size of the complete `task.created` payload, including resolved ids and generated fields, before appending it. Refuse oversized input without creating a task. **Why.** The store treats an oversized event as a defect.
+- **Local health.** In 0.1-alpha authenticated `GET /health` returns only `{ "ok": true }`. It says the API answers. `nigel up` warns on standard error when it cannot delete a raw transcript. The structured report of those failures comes with diagnostics in 0.1.
+- **Control requests (from 0.1-alpha).** Check the Host (403 `wrong_host`) before the token (401 `unauthorized`). For JSON requests require uncompressed UTF-8 JSON (415 `unsupported_media_type` for an unsupported type or encoding). Check the declared length and count bytes as they arrive, even without a length header. Stop at the first byte over the [route limit](implementation.md#default-numbers) with 413 `body_too_large`, before parsing or calling the engine. Malformed JSON or invalid UTF-8 gives 400 `invalid_json` before field checks. Stream task files separately under the file limits. **Why.** Escapes, paths and whitespace count toward the HTTP limit even when the decoded value fits the engine limit.
+- **Apply.** The CLI leaves `tests/` out of the request. All bytes sent by other callers count, including files the engine discards.
+- **Capacity.** Bound definition applications, binary downloads, subscriptions and long waits [separately per control plane](implementation.md#default-numbers). Return 503 `capacity_exceeded` with a short `Retry-After` instead of queuing excess work. Keep health, inspection and recovery available. Release capacity on every exit, including interruption.
+- **Recovery.** From 0.1-alpha the authenticated API and its client support `nigel task raise` as well as retry. A retry alone cannot raise the time budget of a task.
+- **Replies say what committed.** A comment returns the `cursor` of `comment.added` and its `destination`: `run` when the engine queued steering for a live run, `thread` when it kept the comment for later reading. A successful comment, answer or redirect does not confirm insertion into a session. Only `steering.delivered` does. Detailed steering metrics and structured action progress come with 0.2.
+- **Reading a thread.** A client reads from a cursor, in pages of a fixed maximum size, and follows the live stream from the last cursor it got. A cursor is a string that the client does not interpret, and positions are not gapless (see [The event contract](tasks-and-process.md#the-event-contract)). A client skips an event type or a version that it does not know and still moves on, and it shows an actor of a kind that it does not know as unknown. An older client therefore works with a newer server.
+- **The [live stream](#live-reads-and-waits)** uses server-sent events over HTTP, one stream per thread. A web page closes its stream while hidden and resumes from its cursor.
+
+## Errors and refusals
+
+Both sides use Effect Schema. Derive client types from the schemas and validate required reply fields and types at runtime. No Hono type belongs in the client contract.
+
+Return errors under `error` with a stable `code` and a safe `message` for a person. Include `field` for a single offending input, `problems` for definition diagnostics, `details` for structured information about this error and `committed` for a change that took effect despite a refusal. Omit irrelevant members. Never expose raw causes, database errors, stacks, credentials or request bodies. Programs use codes and structured fields, never message text.
+
+- **Input or state.** A missing resource gives 404, invalid fields or definitions 422 and conflicts with the current state 409. For example, an unknown question number or gate name gives 422 `invalid_input` on `question` or `gate`. A known one that closed gives 409 `not_open`. Forbidden operations give 403, temporary unavailability 503 and unexpected faults 500 `internal` without details.
+- **Late answer.** Include the question's `state` (`answered`, `skipped` or `closed`) and, when known, `by` in `details`. If the engine kept the answer as a comment, say so and give `committed` with `type: "comment.added"`, its `cursor` and `destination`. A late skip saves no comment.
+- **Gate refusal.** For a new refusal, `committed` identifies `gate.refused` and its cursor. If the engine only counted a repeat, say it was counted without giving it a new cursor. Neither case answers the gate.
+- **Uncertain commit.** If a database connection loss leaves the server unable to tell whether a write committed, return 503 `outcome_unknown`. The client reports `OutcomeUnknownError`. Distinguish this from a service failure known to precede execution. Never retry either write automatically.
+- **Typed failures.** `ApiError` carries a structured server error and HTTP status. `ConnectionError` means communication could not be established. `ProtocolError` means an invalid or incompatible reply. For a write that may have committed, a lost or unusable reply gives `OutcomeUnknownError` instead. `IntegrityError` means a gate digest or file failed verification. Cancellation uses Effect interruption.
+
+## Creation references
+
+From 0.1-alpha `POST /tasks` accepts an optional `creation_ref`, a UUID v4 in canonical lowercase form. A malformed reference gives 422 `invalid_input` on `creation_ref`. The CLI generates one before sending unless the caller gives `--creation-ref`. If the outcome is unknown, the CLI prints the reference and explains how to repeat the same creation with it.
+
+After authentication and input checks, resolve the project and compare the normalized input after masking. Use the project id, the exact title and body, labels in order with duplicates, and the sorted distinct ids of the tasks in `needs`. A missing body means `""`, and missing labels or needs mean empty lists. Keep an omitted `start` distinct from an explicit stage. Exclude the reference itself. **Why.** A new definition can change the default start between the creation and its repeat.
+
+Under the project lock, check the reference before checking the current definition or the states of dependencies. Record a new reference and the comparison digest in the transaction that creates the task. A reference is unique within its project for the [lifetime of the task](../adr/0004-creation-references.md). A concurrent repeat waits for that transaction. A repeat never takes another task number, appends an event, queues a run or changes the task, even if the task has finished or was cancelled.
+
+| Request | Reply |
+| --- | --- |
+| New creation, with or without a reference | 201 with `id`, `number` and `replayed: false` |
+| Same reference and input | 200 with the original `id`, `number` and `replayed: true` |
+| Same reference and different input | 409 `creation_conflict` |
+| Same reference after removal of the `task.created` payload | 409 `creation_input_removed` regardless of input. The reply may identify the task. |
+
+The client returns `replayed` and the CLI exits with zero for either success. If secret rotation changes the masked input, the comparison can give `creation_conflict`. Never keep a second digest of the unmasked input to avoid the conflict. The [removal rules](tasks-and-process.md#what-the-thread-proves) govern the comparison digest.
+
+## Task inspection
+
+From 0.1-alpha `GET /tasks/:id` shows where the task stands. Read the task and its process head in one repeatable-read transaction without taking the task's write lock. **Why.** A decision between two reads could otherwise leave a waiting task with no open gate or question in the reply.
+
+- **Joining a live thread.** Return `stream_cursor` from the same snapshot. It names the last event of either class. Subscribe after it to catch changes since the read. **Why.** The head anchors verification and names only the newest process event. Output may already follow it.
+- **Current state.** Show identity, title, labels, definition version, state, reason, stage, visits, dependencies and their states, open questions, open gates with their digests, the current run, active time, time limit and current file catalogue. The thread holds the body in `task.created`, earlier stage entries, closed questions and gates, earlier attempts and replaced file versions. File bytes travel separately.
+- **Results.** Give the stage, producing visit, source event type and cursor, and the run or gate that supplied each current result. Use `run.ended` for agent, action and manual results (`by_hand` for a manual result), and `gate.answered` for an approval or signal. Never infer the source from equal values or the current visit. **Why.** Visit 3 can still hold the result of visit 2.
+- **Current result.** `GET /tasks/:id/results/:stage` returns the complete current value with that provenance. An unknown task gives 404 `not_found`, an unknown stage 422 `invalid_input` on `stage`, and a stage without a result 404 `result_not_found`. Show an affected stage in task detail but omit its removed result. The result read gives 409 `result_removed` until a new result replaces it. Never fall back to an older value. Read the source event by cursor for an exact historical value.
+- **Usage.** `used` gives `active_ms`, `tokens` by model and kind, `cost_usd` and counts of ended agent attempts by [coverage](tasks-and-process.md#the-event-contract): `complete`, `partial` and `unknown`. Include known partial amounts. Preserve reported zeros, omit missing token kinds, use `null` for missing cost and decimal text for token totals beyond the safe integer range. Show the current attempt's latest measurements separately as provisional. Count them in durable totals only once the attempt ends. Actions contribute no coverage counts.
+- **Steering.** Count queued and pending messages as `outstanding`. Count messages retired without confirmation as `unconfirmed_at_attempt_end`. Exclude removed messages from both. The [per-message read](runs-and-sandboxes.md#runs-runners-and-workspaces) comes with 0.1.
+- **Queue.** `queued_run` is `null` without a queued run. Otherwise give its `id` and `waits_for_place`: `true` when the runner holds every place, `false` when it has capacity and `null` when capacity is unknown. This observation creates no event.
+- **Cost of a read.** In alpha compute usage and steering summaries on demand in the same snapshot, using only the relevant rows and event types and the engine's accounting rules. The work can grow with attempts and messages. Keep no extra counters and do not load the whole thread or return its history.
+- **Waiting.** `GET /tasks/:id/wait` reads only state, reason, open gate names, open question numbers and the process head in one snapshot per check. **Why.** Polling should not repeat the work of task inspection.
+
+## Reading events
+
+`GET /tasks/:id/events/:cursor` returns one event, including its removal mark if the payload was removed. A malformed or foreign cursor gives 400 `invalid_cursor`. A valid cursor with no retained event gives 404 `not_found`.
+
+`GET /tasks/:id/events` reads oldest first, optionally after a cursor and filtered by class. It returns `events`, `next_cursor` and `has_more`. The cursor is that of the last event returned. An empty page keeps the supplied cursor or gives `null` on an initial read. `has_more` says whether another matching event existed at the time of the read. The client's historical `Stream` walks the pages without collecting the thread.
+
+Read incrementally from the database for both historical pages and the live stream. Stop at the first [page limit](implementation.md#default-numbers) reached. Never split an event. If the first event alone exceeds the byte budget, send it alone so the reader can advance.
+
+After retention, every historical page, even an empty or filtered one, includes `retention` with `stream_events_deleted` and `transcripts_deleted`. These are the recorded totals for the task, regardless of the cursor. Omit `retention` until it has run. Historical and live reads continue after a valid cursor even if retention deleted its event. Keep the original cursors and leave gaps empty.
+
+## Live reads and waits
+
+From 0.1-alpha `GET /tasks/:id/events/stream` follows both classes. Use a non-empty `Last-Event-ID` before `after`, or start at the beginning of the retained thread if neither is given. Check the cursor before opening the response. A bad cursor gives 400 `invalid_cursor` in JSON.
+
+- **Frames.** Send `id: <cursor>` and `data: <event JSON>` on separate lines followed by a blank line. Use the same events as historical reads. Send a comment line while idle. Neither a comment nor the final `event: end` with `data: {}` carries an id or advances the cursor.
+- **End.** When the task is finished or cancelled and no attempt is held, take the last stored cursor of either class in that same snapshot. Drain retained events through that cursor, then send `end` and close. Later writes are available on a new read. **Why.** `run.over` can follow cancellation. A stream need not stay open for future removals or retention.
+- **Backpressure.** Hold at most one bounded page per reader plus transport buffers. Release the database connection before writing. Read another page only after the last drains. Close without `end` after the [write timeout](implementation.md#default-numbers) without progress on a blocked write. A quiet task is not a stalled reader.
+- **Reconnect.** After a connection failure, close without `end`, or HTTP 502, 503 or 504, the client backs off and resumes after the last complete event it accepted. Discard a partial frame. Reset the delay after a valid event. Stop on `end`, interruption, a malformed complete frame or another HTTP error. Within one client stream, deliver retained events once in order across reconnects. Across restarts the caller keeps its own checkpoint and coordinates it with any side effects.
+- **Wake-ups.** One PostgreSQL `LISTEN` connection per control plane serves streams and waits on one channel. Coalesce notifications for each task in a transaction. On commit `NOTIFY` delivers only the task id. Wake that task's readers from an in-memory subscription map. No global sequence, shared application counter or durable subscription row is needed. Check the database immediately after subscribing and after reconnecting. Poll at the [fallback interval](implementation.md#default-numbers) even without a notification, only after draining available events. Never depend on receiving a notification for correctness.
+- **Waits.** Use the [lightweight task read](#task-inspection). Return immediately for `finished`, `cancelled`, `waiting` or `needs_decision`, even when a runner still holds an attempt. For `open` or `blocked`, check again until the timeout. `timeout` is a nonnegative integer in milliseconds, zero if absent. Invalid or excessive values give 422 `invalid_input` on `timeout`. Expiry returns the last observation successfully. The client makes successive bounded requests until its own deadline, indefinitely if omitted.
+- **Disconnects.** Interrupt reads, waits, timers and file transfers with the request and release their resources. Let a write already in its engine transaction commit or roll back. A lost reply still leaves the caller uncertain.
+
+## Gate inspection and answers
+
+From 0.1-alpha `GET /tasks/:id/gates/:name` returns the complete open gate: `gate`, `kind`, `entry`, `role`, `deadline`, optional `description`, the whole `subject`, its `size` when present, `salt` when present and the `digest`. A signal has a null subject. The typed client checks every salted [gate digest](tasks-and-process.md#what-an-approval-binds) against the task id and the returned opening using the engine's canonical form. A mismatch gives a typed integrity error. The CLI stops before offering approval. For a legacy opening without a salt use the supplied digest.
+
+- Post to `decision` or `signal` under that gate. A decision carries `decision` (`approved` or `rejected`) and an optional `note`. A signal carries `payload`. Both carry the inspected `digest`. Never fetch a replacement digest and resubmit a stale answer. Require fresh inspection and a new decision.
+- `board` is `cli` or `api` (default `api`). `shown` is `client` or `none` (default `none`). These describe what the client declares. The control plane determines the actor, writer and role. Verifying the digest, displaying a manifest, downloading bytes and making a decision are separate facts. None proves a person examined the files.
+- Success returns 200 with the `cursor` of `gate.answered` and the resulting process `head`. Missing or stale digests give 409 `digest_missing` or `digest_mismatch` on `digest`. A removed subject gives 409 `subject_removed` on inspection or submission.
+
+## Downloading a file version
+
+From 0.1-alpha the `cursor` of `artifact.added` identifies one file version within its task. The catalogue and approval manifest give the path, size, producing stage, cursor and content digest. `GET /tasks/:id/files/:cursor` streams only that committed attachment. Never resolve a download by digest, latest path, provider URL or workspace location.
+
+Return 200 with `application/octet-stream`, exact `Content-Length` (including zero), `Content-Disposition: attachment`, `Cache-Control: private, no-store` and the [board's download headers](people-and-boards.md#boards). Derive a strong `ETag` from the immutable attachment identity and content digest. Release database locks before streaming. Respect backpressure and stop on disconnect.
+
+Through 0.1 an interrupted download starts again from the beginning. From 0.2 the API supports a single HTTP byte range. The CLI resumes only after confirming the same version. Otherwise it starts afresh or asks for another destination. No public signed links, multipart ranges or resumable external uploads.
+
+Once removal commits, refuse new reads and range requests for that version. The local control plane interrupts active downloads as soon as it learns of the removal. Track the attachment, not just its digest: a separate attachment of the same bytes remains available. Bytes already delivered cannot be recalled.
+
+| Before the response starts | HTTP error |
+| --- | --- |
+| Malformed cursor | 400 `invalid_cursor` |
+| Unknown task | 404 `not_found` |
+| Unknown attachment, another task's version, link or document | 404 `file_not_found` |
+| Removed file version | 410 `file_removed` |
+| Storage temporarily unavailable | 503 `file_unavailable` |
+| Integrity check failed | 500 `file_integrity_error` |
+
+After headers, interrupt the stream on failure. The typed client exposes immutable metadata and a scoped byte stream. It checks the length and digest incrementally before reporting success. The CLI writes to a temporary destination, cleans up on failure and never silently overwrites an existing destination.
+
+For an approval, read the manifest once. Stage each exact version at its validated relative path inside a temporary directory. After verifying every download, check that the same gate opening is still current before publishing the directory. If any version is unavailable or the gate changed, discard the staged set. Never publish a partial set.

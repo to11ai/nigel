@@ -17,6 +17,8 @@ tests/<name>.yaml         cases of the definition, no part of a definition snaps
 processes/<name>.yaml     optional further processes that a stage can run (from 0.4)
 ```
 
+From 0.1-alpha `v1` also limits the UTF-8 length of each relative file path, separately from the file contents (see [Default numbers](implementation.md#default-numbers)). A definition with a longer path that passed an earlier check now fails.
+
 The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
 
 From 0.1-alpha an agent file may name `capabilities` in its front matter. A stage cannot override it. Without it the agent keeps the adapter's tested baseline and delegation is `auto`. An explicit map, even `capabilities: {}`, starts with these defaults:

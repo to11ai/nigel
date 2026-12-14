@@ -4,11 +4,10 @@ This document records the choices for milestone 0.1. A choice changes here first
 
 ## API and CLI
 
-- **Control requests (from 0.1-alpha).** The local API refuses an oversized body before parsing it or calling the engine. Check the declared length and count bytes as they arrive, even without a length header. Stream task files separately under the [file limits](#default-numbers). **Why.** A limit on a parsed value cannot bound the memory the API spends reading the request.
+The [HTTP API and client](http-api.md) define the control routes, replies, live reads and file transfers. The local listener and its credentials are in [The API and the data folder](#the-api-and-the-data-folder-in-01).
+
 - **Files at task creation (from 0.1).** `nigel task create --start convert --file input/source.mov=./recording.mov` streams a local file to a task path through the authenticated API. Repeat `--file` for more inputs. Record who supplied each file. Apply the same path checks, storage limits, catalogue and removal rules as for attached files. No stage can start until the complete input set is available. An interruption leaves no runnable task with partial inputs.
-- **File downloads (from 0.1-alpha).** The authenticated API streams the exact immutable version requested, with its length and a stable version validator. Through 0.1 an interrupted download starts again from the beginning. From 0.2 the API supports a single HTTP byte range and the CLI resumes only after confirming the same version. Otherwise it starts afresh or asks for another destination. No public signed links, multipart ranges or resumable external uploads.
-- **Removal during download.** Once removal commits, refuse new reads and range requests for that version. The local control plane interrupts active downloads as soon as it learns of the removal. Track the attachment, not just its digest: a separate attachment of the same bytes remains available. Bytes already delivered cannot be recalled.
-- **Files at an approval (from 0.1-alpha).** Before answering, a person can inspect the open gate with `nigel task approval show <task> <gate>` and download its files with `nigel task download <task> --approval <gate> --output <directory>`. Both use the authenticated API. Show paths, sizes, producing stages and immutable version identities. Resolve each download against the gate opening the person inspected, never against the newest file at a path. Neither a listing nor a download proves that a person inspected the bytes.
+- **Files at an approval (from 0.1-alpha).** Before answering, a person can inspect the open gate with `nigel task approval show <task> <gate>` and [download its exact file versions](http-api.md#downloading-a-file-version) with `nigel task download <task> --approval <gate> --output <directory>`. Show paths, sizes, producing stages and immutable version identities.
 - **HTTP API.** From 0.1-alpha the [authenticated local API](#the-api-and-the-data-folder-in-01) lets the CLI apply a definition, create and inspect a task, follow and verify its thread, answer questions, comment, redirect, decide gates, signal a merge, retry and cancel. In 0.1 it also supports filtered lists, moves, manual results, owner removal and diagnostics. From 0.2 the API manages users, tokens and encrypted secrets. From 0.3 it serves connector instances, their webhooks and one typed stream of milestones over the tasks that the reader may see, which boards and the console read.
 - **Runner API:** the calls with which a runner reaches the control plane: claim, heartbeat, which delivers the steering messages, append events, the call of an engine tool, the end of an attempt, give-back, the pause of a waiting attempt and the confirmation of an attempt that the engine ended. Every call after the claim names the attempt, and the engine refuses it when the attempt does not hold the lease. One append carries several events and is one write. The **runner protocol** is the form of these calls between two processes, from 0.2. It carries a version, and the control plane refuses a runner whose version it does not speak. When its messages are decided, one of them carries a blob for an attempt: the raw transcript and a file that an agent attached.
 - **A call that got no answer.** In 0.1 the runner calls the runner API in the process of the control plane. A call fails with `NoAnswerError` when the connection to the database was lost or could not be opened: the call was carried out or not, and the caller cannot tell. Every other error is an answer, and the caller does not repeat the call for it. [`src/store/database.ts`](../../packages/engine/src/store/database.ts) tells a lost connection from what the installed driver gives: an SQLSTATE of class `08` other than `08P01`, which the server also gives a statement that it answers, or `57P01`, `57P02` and `57P03`, a code of the system such as `ECONNREFUSED` or `ECONNRESET`, or one of the faults without a code that the driver makes when its connection ends or could not be opened in time. A wait for a free connection of the pool and a statement that timed out on an open connection are answers. A test checks that each of these texts is still in the installed driver. A caller repeats only after `NoAnswerError`, with the pause of [Default numbers](#default-numbers), and every call of the runner protocol is safe to repeat after it:
@@ -30,13 +29,10 @@ This document records the choices for milestone 0.1. A choice changes here first
   - **Tool replies.** MCP carries the whole `ToolReply` as JSON text, with `isError: true` for a refusal, including an unknown tool or invalid arguments. A call that reaches an ended attempt and is refused gets the tool error `lease_lost`. An unexpected failure gives the caller a generic internal error. Only the runner gets the details.
   - **File attachments.** The runner checks `add_artifact` against the engine's argument schema before reading a workspace file. It passes malformed calls straight to the engine so a file error cannot hide the argument fault. The HTTP body limit applies to the call. The file travels from the workspace to the blob store without crossing MCP.
 - **User tools over MCP (from 0.2).** An assistant can use the CLI from 0.1. In 0.2 a local assistant can also start `nigel mcp` over standard input and output. Remote assistants use Streamable HTTP. Both forms use the same operations, checks and thread as the HTTP API, with [a token that cannot decide](people-and-boards.md#people-watching-and-steering). Neither needs a runner or claims a run. The server shares the MCP library and protocol conventions with the runner, but has its own tools and credentials. A token for the [engine tools](tasks-and-process.md#what-an-agent-can-do) of an attempt grants no access to user tools.
-- **Replies say what happened.** The reply to a comment says whether a running agent gets it or whether the next run reads it. The thread records when the agent got it. From 0.1-alpha a run shows [reported and missing usage](tasks-and-process.md#the-event-contract). Detailed steering metrics and structured action progress come with 0.2.
-- **Reading a thread.** A client reads from a cursor, in pages of a fixed maximum size, and follows the live stream from the last cursor it got. A cursor is a string that the client does not interpret, and positions are not gapless (see [The event contract](tasks-and-process.md#the-event-contract)). A client skips an event type or a version that it does not know and still moves on, and it shows an actor of a kind that it does not know as unknown. An older client therefore works with a newer server.
-- **The live stream** is server-sent events over HTTP, one stream for each thread. The server keeps no queue for a reader. It reads the next page from the database when the reader has taken the last one. A reader that takes nothing for a set time is cut off and reads on from its cursor. The server ends the stream when the task has ended, and a web page closes its stream while it is hidden. **Why.** A queue for each reader has no bound when a reader stalls.
 - **The command line shows text safely.** On a terminal it shows every control character of an event text as a mark, except a line break and a tab, and it starts each event on a line of its own with its type. `--raw` prints the stored text. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads. The colours and the progress lines of a command show as marks.
-- **A decision returns the head.** The reply to a decision holds the head of the thread, and the command line prints it (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)).
+- **A decision returns the head.** The command line prints the [head](tasks-and-process.md#what-the-thread-proves) returned with a [gate answer](http-api.md#gate-inspection-and-answers).
 - **Every command can print JSON.** With `--json` a command prints one JSON document and nothing else, so a script can read it.
-- **Errors have one form.** An error of the API holds a code that stays the same, a text for a person and the field that it is about.
+- **[Errors and refusals](http-api.md#errors-and-refusals)** distinguish a fault of the input, a conflict with current state and an uncertain write.
 - **Health** (from 0.2). The control plane and the relay each serve a route that says that the process lives, and one that says that it can work: the database answers, and each worker made its last round in time. The control plane also serves a few numbers for the operator: the queued runs, the lost leases, the age of the oldest row that no worker has claimed, and the depth of the outbox. A log line never holds the content of an event or the value of a secret.
 - **A description and a limit** (from 0.2). The API publishes a description of its routes, and it limits the requests of one token in a period.
 - **Writes are safe to repeat (from 0.3).** Every write carries a command id. The engine stores the reply under that id in the same transaction as the change, and a repeated command gets the stored reply. A connector derives the id from the outside event, so a webhook or a click that arrives twice changes nothing.
@@ -196,6 +192,7 @@ The rule is in [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can
 ## The API and the data folder in 0.1
 
 - `nigel up` creates the data folder so that only the user can enter it. The database, the passwords, the token of the API, the stored secrets, the raw transcripts, the home folder of each attempt and the workspaces of the `local` provider lie inside it.
+- In alpha the control plane and the MCP tool server have separate applications, listeners, routes, credentials and authorization checks. Neither accepts the other's token. The control plane requires `Host: 127.0.0.1:<port>` with its actual port and `Authorization: Bearer <token>` even for health, streams and downloads. Reject unexpected browser origins and enable no cross-origin access. Never put a token in a URL.
 - The API listens on the loopback address only. `nigel up` writes a token into the data folder, in a file that only the user can read. The command line reads it, and every route refuses a request without it, reads and the live stream included. The API also refuses a request whose `Host` header is not its own. **Why.** The API can apply a definition, create a task, approve and redirect. Without the token every user of the machine could do so, and so could a web page in a browser on it.
 - `nigel secret set <name>` reads a value from standard input and keeps it in the data folder, in a file that only the user can read. A value is never an argument of a command. The values are not encrypted before 0.2, when the key of the deployment comes, which lies outside the data folder (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 - `nigel up` tells a `nigel up` that still runs from a database server that a dead one left behind. The control plane holds an advisory lock of its session on a connection of its own. When the lock is held, another control plane works on the data folder, and `nigel up` says so and ends. When the lock is free and a server still holds the data folder, `nigel up` stops that server and starts its own. **Why.** After a kill that cannot be caught, the embedded server runs on and holds the folder and the port.
@@ -373,6 +370,17 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Turn starts the runner holds per session until it sees idle | 256. When the reader falls further behind, the runner skips new timing samples until space opens. It still sends every message. Output from a skipped turn never counts toward a later turn. |
 | Wait for the first event after the first send | 5 min |
 | Wait for a harness to take a reminder | 5 min |
+| Concurrent definition applications per control plane | 2 |
+| Concurrent binary downloads per control plane | 8 |
+| Concurrent live thread subscriptions per control plane | 64 |
+| Outstanding long waits per control plane | 64 |
+| HTTP body to apply a definition | 32 MiB |
+| HTTP body to create a task | 2 MiB |
+| HTTP body to signal a gate | 1 MiB |
+| Any other HTTP control body | 512 KiB |
+| Title and body of a new task | 1 KiB and 256 KiB respectively, in UTF-8 |
+| Labels of a new task | 100, each at most 256 bytes in UTF-8 |
+| References in `needs` at task creation | 100, including duplicates |
 | One HTTP request body for the engine tool server | 8 MiB (8,388,608 bytes) |
 | Outstanding HTTP requests to the engine tool server per attempt | 4 by default, set by the runner |
 | Silence inside a turn, while no tool call is in flight | the thread says so after 5 min, and the run fails after 30 min |
@@ -393,6 +401,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Timeout of a question that declares none (from 0.3) | 7 d |
 | Tasks that the agents of one task may create (from 0.2) | 5 |
 | Events in one page of a thread | 500 |
+| Encoded event data per HTTP page, historical or live | 4 MiB, or one whole event if larger |
 | The payload of one event | 2 MB, counted as the bytes of its canonical form; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | One stored content | 16 MB, counted as the bytes of its text in UTF-8; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | A runner repeats a call that the control plane did not answer | after 1 s, then after twice the pause before, 15 s at most |
@@ -455,6 +464,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Time for one evaluation | 1 s |
 | A new version of a dependency is taken after it has been public for | 7 d; `minimumReleaseAge` in `pnpm-workspace.yaml` holds it as 10080 minutes |
 | Files of one definition | 1,000 |
+| One definition file path | 1,024 bytes in UTF-8 |
 | One file of a definition | 1 MB |
 | All files of one definition | 16 MB |
 | Maps and lists inside one another in one file of a definition | 64 levels |
@@ -463,6 +473,10 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Stages of one process, a loop and each stage inside it counted | 1,000 |
 | Folders and links that reading one definition passes through | 10,000 |
 | Stream events and raw transcripts of a task that has ended | kept, until the project sets `retention.stream` |
+| Idle comment on a live thread | every 15 s |
+| Fallback check for live streams and waits | every 5 s while the listener is connected, every 300 ms while disconnected |
+| Live client reconnect delay | 1 s, doubling to at most 15 s |
+| One HTTP wait | 30,000 ms at most |
 | A live reader that takes nothing is cut off after | 60 s |
 | Hosts that were refused, recorded for one run (from 0.2) | 50 |
 | A runner stops before the end of its lease by (from 0.2) | 10 s |
@@ -490,7 +504,7 @@ nigel secret set <name>                      # reads the value from standard inp
 nigel validate <dir>
 nigel test <dir>                             # runs the cases of a definition with the fakes
 nigel apply <dir> [--project <id or name>]   # --project names the project to apply to, and a new name renames it
-nigel task create --project <name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]...
+nigel task create --project <name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
 nigel task list [--project <name>] [--state <state>]
 nigel task show <id>
 nigel task tail <id> [--from-start] [--follow] [--raw]
@@ -555,6 +569,7 @@ The rules match exact paths, directory prefixes ending in `/` and sensitive file
 
 ## Testing
 
+- **HTTP API (from 0.1-alpha).** `pnpm check` exercises the Hono routes in process and the typed client against a real Node listener on loopback. Check headers, chunked request limits, backpressure, disconnects and reconnection. Use Postgres for concurrent writes, consistent snapshots, notifications and listener recovery. Check that notifying readers of one task does not block writes to another. Check binary fixtures for exact bytes, interruption, removal and integrity. With the fake harness and sandbox, create and follow a task, answer a question, inspect and approve a gate, report the merge and verify the final thread against a retained head. No test in this group needs an account or a model.
 - **Ticket breakdown in 0.1.** The software factory uses the [offline proposal check](../skill-handoffs.md#check-a-proposal-before-publication) before publication. `pnpm check` exercises the handoff with a branching split and cycles through issue text, inherited blockers and parent completion. The action reports structure only. A person approves the [exact checked file](tasks-and-process.md#what-an-approval-binds).
 - **Ticket publication in 0.1.** After approval, `node scripts/publish-tickets.ts acme/api 10 publication-dir --start < breakdown.json` reads the approved bytes on stdin and repeats the structural check. The caller supplies the repository, parent issue number and a new path for this publication. Approval belongs to the caller. Run one publisher per parent. Only the first call uses `--start`, which refuses existing ticket markers and creates a private directory at that path. Every later call omits `--start` and requires the same directory with its parent record. The command uses `gh api graphql` and returns `published` with the issue number for each ticket id. It starts no model or task.
   - Before writing, read all issue pages, including closed issues. Match the parent node id and ticket id in a reserved `<!-- nigel:… -->` comment, check the approved title and body, and compare native parents and blockers. Every native child must match an approved ticket. Existing issues must already have their approved dependencies on other existing issues and no unexpected blockers. A dependency on a new ticket is a link to publish, even when it blocks an existing issue. Create missing issues in dependency order through the whole graph, then parent links and [blocking links](../skill-handoffs.md#check-a-proposal-before-publication). The command never edits issue text or replaces a parent.
