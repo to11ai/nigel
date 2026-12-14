@@ -275,7 +275,8 @@ test('bare root, help and version discover only installed commands offline', asy
   const root = await invoke([])
   expect(root.code).toBe(0)
   expect(root.text).toContain('nigel test')
-  expect(root.text).not.toMatch(/task|validate/)
+  expect(root.text).toContain('task')
+  expect(root.text).not.toContain('validate')
   expect(await invoke(['--help'])).toEqual(root)
   const version = await invoke(['test', '-V'])
   expect(version.code).toBe(0)
@@ -366,7 +367,7 @@ test('the executable ignores broken configuration and never inherits a parent de
   expect(root.status).toBe(0)
   expect(
     JSON.parse(root.stdout).commands.map((c: { name: string }) => c.name),
-  ).toEqual(['test'])
+  ).toEqual(['test', 'task'])
   expect(run('test').status).toBe(1)
   await symlink(dir, join(cwd, '.nigel'))
   const local = run('test', '--json')

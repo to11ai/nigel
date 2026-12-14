@@ -561,6 +561,14 @@ Accept `-h`/`--help`, `-V`/`--version`, `--json` and `--no-color` anywhere befor
 
 Exit with 0 for success, 1 for failure, 2 for wrong usage, 130 for Ctrl+C and 143 for SIGTERM. `task wait` has its own codes. A usage error gives `error.code` of `usage`, a message, usage and an example in JSON. A failed `test` keeps its report and adds `code: "failed"` alongside the existing optional `error` string.
 
+### Online commands in 0.1-alpha
+
+After checking arguments, version and help, an online command connects through the [local client](http-api.md). `NIGEL_URL` defaults to `http://127.0.0.1:4646`. Accept only an HTTP origin on `127.0.0.1`, with an optional trailing slash. **Why.** The authenticated client connects directly to that address. It must never silently substitute it for a configured host.
+
+Use `NIGEL_TOKEN` when set. Otherwise read `token` in `NIGEL_DATA` (default `~/.nigel`), allowing one final line ending. An empty or malformed token is a configuration error. Distinguish invalid configuration, an unavailable server, refused authentication and an incompatible reply. Give a check to make without printing credentials or copying a server error message.
+
+`task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
+
 ### One pull request per task in 0.1-alpha
 
 The software factory's [pull request command](../../scripts/pull-request.ts) takes the repository, task id, reviewed head commit, target branch and the [PR handoff](../skill-handoffs.md) with its parent number. It checks the proposed summary before contacting the destination. It reserves HTML comment openers for the task markers so an unfinished comment cannot hide human text. Diagram arrows are allowed. A structural match grants no approval. The command starts no harness and has no merge operation.
