@@ -48,6 +48,7 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     command,
     heading,
     quote,
+    quoteLines: (text: string) => text.split('\n').map(quote).join('\n'),
     quoteAt,
     dim,
     masked,
@@ -81,7 +82,7 @@ export function renderHelp(
 }
 
 const unsafe =
-  /(?![\n\t])[\p{Cc}\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu
+  /(?![\n\t])[\p{Cc}\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu
 
 export function plain(text: string): string {
   return text.replace(unsafe, '�')

@@ -54,6 +54,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     help,
     showHelp,
     id,
+    stage,
     timeout,
     comment,
     project,
@@ -89,7 +90,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0
   }
   if (!showHelp && id !== undefined && name === 'show')
-    return showTask(id, flags.has('--verbose'), io, json, out, err)
+    return showTask(
+      id,
+      { stage, verbose: flags.has('--verbose') },
+      io,
+      json,
+      out,
+      err,
+    )
   if (!showHelp && id !== undefined && name === 'cancel') {
     const yes = flags.has('--yes')
     if (!yes && (json || io.ci || !io.tty || !io.readLine))

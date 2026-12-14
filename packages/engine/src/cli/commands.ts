@@ -1,4 +1,5 @@
 import { parseDuration } from '../definition/duration.ts'
+import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
 import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
@@ -149,6 +150,25 @@ const show = {
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
   commands: [],
 }
+const resultShow = {
+  name: 'show',
+  description: 'Read the complete current stage result and its source',
+  arguments: [
+    taskId,
+    { name: 'stage', type: 'stage name', required: true, default: null },
+  ],
+  options: globalOptions,
+  examples: ['nigel task result show api#42 check'],
+  commands: [],
+}
+const result = {
+  name: 'result',
+  description: 'Inspect stage results',
+  arguments: [],
+  options: globalOptions,
+  examples: resultShow.examples,
+  commands: [resultShow],
+}
 const commentOption = {
   ...flag(
     '--comment',
@@ -183,7 +203,7 @@ const task = {
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [list, show, wait, answer, skip, cancel],
+  commands: [list, show, result, wait, answer, skip, cancel],
 }
 interface Command {
   name: string
@@ -304,9 +324,13 @@ export function parse(argv: string[]) {
       flags.add(option.name)
     }
   }
-  const [value, number, text] = args
+  const [value, second, text] = args
   const numbered = current === answer || current === skip
-  const singleTask = current === wait || current === show || current === cancel
+  const singleTask =
+    current === wait ||
+    current === show ||
+    current === cancel ||
+    current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered) {
@@ -317,8 +341,13 @@ export function parse(argv: string[]) {
     )
       error ??= 'Expected a task id or project#number.'
     if (
+      current === resultShow &&
+      (second === undefined ? execute : !stageNamePattern.test(second))
+    )
+      error ??= 'Expected a stage name.'
+    if (
       numbered &&
-      (number === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(number))
+      (second === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(second))
     )
       error ??= 'Expected a positive question number.'
     if (
@@ -365,10 +394,11 @@ export function parse(argv: string[]) {
         ? (value ?? directory[0]?.default)
         : undefined,
     id: singleTask ? value : undefined,
+    stage: current === resultShow ? second : undefined,
     comment,
     submission:
       numbered && value !== undefined
-        ? { id: value, question: Number(number), text, bodyFile }
+        ? { id: value, question: Number(second), text, bodyFile }
         : undefined,
     project,
     timeout,

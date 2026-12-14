@@ -165,7 +165,9 @@ const run = {
 const gate = { ...source, type: Schema.Literal('gate.answered'), gate: text }
 const byHand = { byHand: 'by_hand' } as const
 export const CurrentResult = Schema.Union([
-  Schema.Struct({ ...run, value: Schema.Json }).pipe(Schema.encodeKeys(byHand)),
+  Schema.Struct({ ...run, verdict, value: Schema.Json }).pipe(
+    Schema.encodeKeys(byHand),
+  ),
   Schema.Struct({ ...gate, value: Schema.Json }),
 ])
 const head = Schema.Struct({ task: text, cursor: text, hash: text })

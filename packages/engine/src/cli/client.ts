@@ -51,6 +51,23 @@ export function readFault(error: ApiError | ConnectionError | ProtocolError) {
         message: 'Incompatible reply. Check the server address and version.',
       }
     case 'ApiError':
+      if (error.status === 404 && error.error.code === 'result_not_found')
+        return {
+          code: 'result_not_found',
+          message: 'No result for this stage.',
+        }
+      if (error.status === 409 && error.error.code === 'result_removed')
+        return { code: 'result_removed', message: 'Result removed.' }
+      if (
+        error.status === 422 &&
+        error.error.code === 'invalid_input' &&
+        error.error.field === 'stage'
+      )
+        return {
+          code: 'invalid_input',
+          field: 'stage',
+          message: 'Invalid request field.',
+        }
       if (error.status === 401)
         return {
           code: 'unauthorized',
