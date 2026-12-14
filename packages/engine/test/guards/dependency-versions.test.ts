@@ -7,6 +7,7 @@ import { manifests } from './source.ts'
 
 // The one list of packages that keep an exact version.
 const exactPackages: ReadonlyArray<string> = [
+  '@agentclientprotocol/claude-agent-acp',
   'embedded-postgres',
   '@effect/tsgo',
   '@effect/vitest',
