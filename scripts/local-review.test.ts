@@ -278,6 +278,24 @@ test('early failures retain usage only after turn confirmation', (t) => {
       params: { threadId: 'fresh', turnId: 'first', toModel: 'other' },
     },
   ]) {
+    for (const [threadId, turnId] of [
+      ['different', 'first'],
+      ['fresh', 'different'],
+    ]) {
+      const params = {
+        ...failure.params,
+        threadId,
+        turnId,
+        turn: { ...failure.params.turn, id: turnId },
+      }
+      fake(
+        'codex',
+        codex(report, {
+          early: `send(${JSON.stringify({ ...failure, params })})`,
+        }),
+      )
+      assert.deepEqual(run({ builder: 'claude' }).report, report)
+    }
     for (const id of ['first', 'other']) {
       fake(
         'codex',
@@ -386,6 +404,54 @@ test('no session starts for unknown authorship, a stale selection or a paid logi
   assert.equal(calls().length, 7)
   assert.equal(calls()[0].args[0], 'auth')
   assert.equal(calls().at(-1).method, 'account/read')
+})
+
+test('a context compaction can precede the final answer', (t) => {
+  const { build, fake, run } = fixture(t)
+  const report = {
+    ...build,
+    version: 1,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  fake(
+    'codex',
+    codex(report, {
+      extra: `send({method:'item/completed',params:{threadId,turnId,item:{type:'contextCompaction'}}})`,
+    }),
+  )
+  assert.deepEqual(run({ builder: 'claude' }).report, report)
+})
+
+test('Claude keeps usage for a large response and cannot attribute a mixed-model answer from counts alone', (t) => {
+  const { build, fake, run } = fixture(t)
+  const report = {
+    ...build,
+    version: 1,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  for (const mixed of [false, true]) {
+    fake(
+      'claude',
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'});else {
+      const modelUsage = {'claude-opus-5-5':{inputTokens:6,outputTokens:3}}
+      if (${mixed}) modelUsage.auxiliary = {inputTokens:2,outputTokens:1}
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage,result:' '.repeat(1024*1024)+JSON.stringify(${JSON.stringify(report)})})
+    }`,
+    )
+    const result = run()
+    assert.deepEqual(result.report, mixed ? undefined : report)
+    assert.equal(result.model, mixed ? null : 'claude-opus-5-5')
+    assert.deepEqual(
+      result.usage,
+      mixed
+        ? { inputTokens: 8, outputTokens: 4 }
+        : { inputTokens: 6, outputTokens: 3 },
+    )
+  }
 })
 
 test('reject failed turns, provider rerouting, quota errors and stale reports without losing observed usage', (t) => {

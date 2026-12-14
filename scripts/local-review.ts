@@ -38,6 +38,7 @@ function claude(cwd: string, model: string, prompt: string, receipt: Receipt) {
       input,
       encoding: 'utf8',
       stdio: 'pipe',
+      maxBuffer: 16 * 1024 * 1024,
       timeout: 600_000,
       killSignal: 'SIGKILL',
     })
@@ -71,6 +72,19 @@ function claude(cwd: string, model: string, prompt: string, receipt: Receipt) {
   )
   if (response.type !== 'result' || !object(response.modelUsage)) return
   const models = Object.keys(response.modelUsage)
+  if (models.length > 1) {
+    // Why: per-model counts do not identify which model wrote the answer.
+    let inputTokens = 0
+    let outputTokens = 0
+    for (const counts of Object.values(response.modelUsage)) {
+      const usage = tokens(counts)
+      if (!usage) return
+      inputTokens += usage.inputTokens
+      outputTokens += usage.outputTokens
+    }
+    receipt.usage = tokens({ inputTokens, outputTokens })
+    return
+  }
   if (models.length !== 1 || !text(models[0])) return
   receipt.model = models[0]
   receipt.usage = tokens(response.modelUsage[models[0]])
@@ -139,7 +153,7 @@ async function codex(
     let usage: Receipt['usage'] = null
     let answer: string | undefined
     let complete = false
-    let failed = false
+    const failures = new Map<string, string | null>()
     for await (const line of lines) {
       const { id, method, params, result, error } = JSON.parse(line)
       if (error) return
@@ -149,11 +163,18 @@ async function codex(
         (method === 'turn/completed' &&
           (params.turn.status !== 'completed' || params.turn.error))
       ) {
+        const failedId =
+          method === 'turn/completed' ? params.turn.id : params?.turnId
+        if (!threadId || !text(params?.threadId) || !text(failedId)) return
+        if (params.threadId !== threadId || (confirmed && failedId !== turnId))
+          continue
         if (method === 'model/rerouted')
-          receipt.model = text(params?.toModel) ? params.toModel : null
-        if (!threadId || confirmed) return
-        // Why: a failed turn still incurs usage. Wait for its identity, never accept its answer.
-        failed = true
+          failures.set(failedId, text(params.toModel) ? params.toModel : null)
+        else if (!failures.has(failedId)) failures.set(failedId, receipt.model)
+        if (confirmed) {
+          receipt.model = failures.get(failedId) ?? null
+          return
+        }
         continue
       }
       if (id !== undefined) {
@@ -236,12 +257,14 @@ async function codex(
             break
           }
           case 4:
-            if (!text(result.turn.id) || (turnId && turnId !== result.turn.id))
-              return
+            if (!text(result.turn.id)) return
+            if (failures.has(result.turn.id))
+              receipt.model = failures.get(result.turn.id) ?? null
+            if (turnId && turnId !== result.turn.id) return
             turnId = result.turn.id
             confirmed = true
             receipt.usage = usage
-            if (failed) return
+            if (failures.has(result.turn.id)) return
             if (complete) child.stdin.end()
             break
           default:
@@ -272,9 +295,12 @@ async function codex(
           usage = tokens(params.tokenUsage.total)
           if (confirmed) receipt.usage = usage
         } else if (
-          !['userMessage', 'reasoning', 'agentMessage'].includes(
-            params.item.type,
-          )
+          ![
+            'userMessage',
+            'reasoning',
+            'agentMessage',
+            'contextCompaction',
+          ].includes(params.item.type)
         )
           return
         else if (
@@ -297,9 +323,9 @@ async function codex(
 function tokens(usage: unknown) {
   if (!object(usage)) return null
   const { inputTokens, outputTokens } = usage
-  return [inputTokens, outputTokens].every(
-    (n) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0,
-  )
+  const count = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+  return count(inputTokens) && count(outputTokens)
     ? { inputTokens, outputTokens }
     : null
 }
