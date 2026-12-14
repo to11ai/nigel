@@ -50,10 +50,15 @@ export async function checkLocal(
         deployment,
       )
       const stages = definition ? processGraph(parsed.read).stages : []
-      return { definition, problems, stages }
+      return { definition, problems, stages, files }
     }),
     Effect.catchTag('DefinitionReadError', ({ problems }) =>
-      Effect.succeed({ definition: undefined, problems, stages: [] }),
+      Effect.succeed({
+        definition: undefined,
+        problems,
+        stages: [],
+        files: undefined,
+      }),
     ),
     Effect.runPromise,
   )

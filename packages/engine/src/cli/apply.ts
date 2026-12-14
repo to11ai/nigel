@@ -1,0 +1,126 @@
+import { Cause, Effect, Exit, Option } from 'effect'
+import type { ApiError } from '../api/client.ts'
+import type { DefinitionFiles } from '../definition/parse.ts'
+import { once, type Problem } from '../definition/problem.ts'
+import { configuredClient, readFault } from './client.ts'
+import { jsonLine, type renderer, renderProblem, summary } from './render.ts'
+import type { CliIo } from './run.ts'
+
+const uncertain = {
+  code: 'outcome_unknown',
+  message:
+    'Apply may have committed. Check the active project name and definition version before applying again.',
+}
+
+const refusals = new Map([
+  ['not_found', 'Project not found.'],
+  ['invalid_definition', 'Invalid definition.'],
+  ['invalid_input', 'Invalid definition input.'],
+  ['possible_secret', 'Check the definition files for possible secrets.'],
+  ['secret_in_input', 'Remove the secret from the definition files.'],
+  ['capacity_exceeded', 'Too many definition applications. Try again later.'],
+  ['unavailable', 'Writes are unavailable. Check the server configuration.'],
+  [
+    'masking_unavailable',
+    'Cannot read masking values. Check the data directory.',
+  ],
+  ['internal', 'Internal API error. Check the server.'],
+  ['body_too_large', 'Reduce the size of the definition.'],
+])
+
+function refusal(fault: ApiError): ApiError['error'] {
+  if (fault.status === 401) return readFault(fault)
+  const { code, field, problems } = fault.error
+  const message = refusals.get(code)
+  if (!message)
+    return {
+      code: 'refused',
+      message: 'Check the definition and server configuration.',
+    }
+  return {
+    code,
+    message,
+    ...(field && { field }),
+    ...(problems && { problems }),
+  }
+}
+
+export async function applyDefinition(
+  { files, problems }: { files: DefinitionFiles; problems: readonly Problem[] },
+  project: string | undefined,
+  io: CliIo,
+  json: boolean,
+  out: ReturnType<typeof renderer>,
+  err: ReturnType<typeof renderer>,
+) {
+  let submitting = false
+  const result = await Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const client = yield* configuredClient(io.env ?? {})
+      submitting = true
+      return yield* client
+        .apply({ files, ...(project !== undefined && { project }) })
+        .pipe(
+          Effect.mapError((error) => {
+            if (error._tag === 'OutcomeUnknownError') return uncertain
+            if (error._tag === 'ApiError') return refusal(error)
+            return readFault(error)
+          }),
+        )
+    }),
+    { signal: io.signal },
+  )
+  if (Exit.isFailure(result)) {
+    const stopped = Cause.hasInterruptsOnly(result.cause)
+    const error: ApiError['error'] = Option.getOrElse(
+      Cause.findErrorOption(result.cause),
+      () =>
+        submitting
+          ? uncertain
+          : {
+              code: stopped ? 'interrupted' : 'failed',
+              message: stopped
+                ? 'Apply interrupted.'
+                : 'Check the client configuration.',
+            },
+    )
+    const findings = once([...(error.problems ?? []), ...problems])
+    if (json)
+      io.stdout(
+        jsonLine({
+          error: findings.length ? { ...error, problems: findings } : error,
+        }),
+      )
+    else {
+      io.stderr(
+        `${err.error} ${error.code === 'outcome_unknown' ? '' : 'Apply failed. '}${error.message} [${error.code}]`,
+      )
+      if (findings.length) io.stderr('  Definition diagnostics:')
+      for (const problem of findings)
+        io.stderr(err.quote(renderProblem(problem)))
+    }
+    return stopped ? (io.signal?.reason === 'SIGTERM' ? 143 : 130) : 1
+  }
+  const reply = result.value
+  const findings = once([...reply.problems, ...problems])
+  if (json) io.stdout(jsonLine({ ...reply, problems: findings }))
+  else {
+    const { name, created, renamedFrom, version, changed } = reply
+    const action = created
+      ? 'Created'
+      : renamedFrom
+        ? `Renamed ${summary(renamedFrom)} to`
+        : 'Updated'
+    io.stdout(`${out.success} ${action} ${summary(name)} · version ${version}`)
+    if (created || renamedFrom)
+      io.stdout(`  Project id: ${summary(reply.project)}`)
+    if (!changed.length) io.stdout('  No files changed.')
+    else {
+      io.stdout('  Changed paths:')
+      for (const path of changed) io.stdout(out.quote(path))
+    }
+    if (findings.length) io.stdout('  Definition diagnostics:')
+    for (const problem of findings) io.stdout(out.quote(renderProblem(problem)))
+  }
+  return 0
+}

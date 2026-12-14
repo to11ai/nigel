@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
+import { applyDefinition } from './apply.ts'
 import { parse, release } from './commands.ts'
 import {
   jsonLine,
@@ -38,7 +39,8 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp, id, timeout } = parse(argv)
+  const { name, flags, dir, error, help, showHelp, id, timeout, project } =
+    parse(argv)
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -93,7 +95,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       )
     else if (stopped)
       io.stderr(
-        `${err.error} Definition ${name === 'validate' ? 'validation' : 'test'} interrupted [failed]`,
+        `${err.error} Definition ${name === 'validate' ? 'validation' : name} interrupted [failed]`,
       )
     else if (error instanceof SecretListingError)
       io.stderr(`${err.error} ${message} [failed]`)
@@ -108,9 +110,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   try {
     const top = await realpath(dir)
     const root = await definitionRoot(top)
-    if (name === 'validate') {
+    if (name === 'validate' || name === 'apply') {
       const result = await checkLocal(top, root, io.dataDir)
       if (signal?.aborted) return readFailure('interrupted', true)
+      if (name === 'apply' && result.definition)
+        return applyDefinition(result, project, io, json, out, err)
       return reportValidation(result, flags, io, out)
     }
     checked = await Effect.runPromise(checkSuite(top, { root }))

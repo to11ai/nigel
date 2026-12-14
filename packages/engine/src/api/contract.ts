@@ -54,10 +54,13 @@ export const Apply = Schema.Struct({
 
 export const Applied = Schema.Struct({
   project: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  created: Schema.Boolean,
+  renamedFrom: Schema.optionalKey(Schema.NonEmptyString),
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   problems: Schema.Array(Problem),
   changed: Schema.Array(Schema.String),
-})
+}).pipe(Schema.encodeKeys({ renamedFrom: 'renamed_from' }))
 
 export const CreateTask = Schema.Struct({
   project: Text,

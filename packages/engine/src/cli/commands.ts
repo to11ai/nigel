@@ -46,6 +46,23 @@ const test = {
   examples: ['nigel test', 'nigel test ./example'],
   commands: [],
 }
+const projectOption = {
+  ...flag(
+    '--project',
+    'Target an existing <id or name> and rename it if the definition name differs',
+  ),
+  type: 'project id or name',
+  default: null,
+}
+const apply = {
+  name: 'apply',
+  description:
+    'Validate and apply immediately by definition name without running cases',
+  arguments: directory,
+  options: [...globalOptions, projectOption],
+  examples: ['nigel apply', 'nigel apply ./example --project api'],
+  commands: [],
+}
 const timeoutOption = {
   ...flag(
     '--timeout',
@@ -92,7 +109,7 @@ const root = {
   arguments: [],
   options: globalOptions,
   examples: ['nigel test --help'],
-  commands: [validate, test, task],
+  commands: [validate, test, apply, task],
 }
 
 export function parse(argv: string[]) {
@@ -102,6 +119,7 @@ export function parse(argv: string[]) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let project: string | undefined
   let current: Command = root
   let command = release.name
   for (let i = 0; i < argv.length; i++) {
@@ -134,6 +152,15 @@ export function parse(argv: string[]) {
         timeout = parseDuration(argv[i + 1] ?? '')
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
+        else i++
+      } else if (arg === projectOption.name) {
+        if (current !== apply) {
+          error ??= 'Use --project after apply.'
+          continue
+        }
+        project = argv[i + 1]
+        if (!project?.trim() || project.startsWith('-'))
+          error ??= 'Expected a project id or name after --project.'
         else i++
       }
     }
@@ -198,6 +225,7 @@ export function parse(argv: string[]) {
         ? (value ?? directory[0]?.default)
         : undefined,
     id: current === wait ? value : undefined,
+    project,
     timeout,
   }
 }
