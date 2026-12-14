@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { link, lstat, mkdtempDisposable, open, rename } from 'node:fs/promises'
+import { type BigIntStats, createReadStream } from 'node:fs'
+import {
+  link,
+  lstat,
+  mkdtemp,
+  mkdtempDisposable,
+  open,
+  rename,
+  rmdir,
+  unlink,
+} from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Effect, Result, Schema, Stream } from 'effect'
 import { pathFault } from '../definition/file-path.ts'
@@ -143,6 +152,74 @@ async function existing(destination: string) {
   }
 }
 
+const changed = {
+  code: 'failed',
+  message: 'Destination changed during download. Check it before retrying.',
+}
+
+async function replace(
+  path: string,
+  destination: string,
+  old: BigIntStats,
+  signal?: AbortSignal,
+) {
+  const current = await existing(destination)
+  if (
+    !current?.isFile() ||
+    current.dev !== old.dev ||
+    current.ino !== old.ino ||
+    current.ctimeNs !== old.ctimeNs
+  )
+    return changed
+
+  // Why separate from staging: failed restoration must survive staging cleanup.
+  const dir = await mkdtemp(join(dirname(destination), '.nigel-backup-'))
+  const backup = join(dir, 'original')
+  try {
+    signal?.throwIfAborted()
+    await rename(destination, backup)
+  } catch (error) {
+    await rmdir(dir)
+    throw error
+  }
+
+  let failure: typeof failed | undefined
+  try {
+    // Rename changes ctime. Check the file actually moved, then claim the
+    // vacant name without replacing a concurrent save, even on rollback.
+    const moved = await lstat(backup, { bigint: true })
+    if (
+      !moved.isFile() ||
+      moved.dev !== old.dev ||
+      moved.ino !== old.ino ||
+      moved.mtimeNs !== old.mtimeNs ||
+      moved.size !== old.size
+    )
+      failure = changed
+    else {
+      signal?.throwIfAborted()
+      await link(path, destination)
+    }
+  } catch {
+    failure = failed
+  }
+  if (failure) {
+    try {
+      await link(backup, destination)
+    } catch {
+      return {
+        code: 'failed',
+        message:
+          'Cannot restore the destination safely. Recover the original from the backup.',
+        backup,
+      }
+    }
+  }
+  await unlink(backup)
+  await rmdir(dir)
+  return failure
+}
+
 async function save(
   selection: Selection,
   destination: string,
@@ -227,24 +304,9 @@ async function save(
     hash.digest('hex') !== selection.file.digest
   )
     return integrity
-  // Why link for a new name: rename would overwrite a file created during transfer.
-  if (old) {
-    const current = await existing(destination)
-    if (
-      !current?.isFile() ||
-      current.dev !== old.dev ||
-      current.ino !== old.ino ||
-      current.ctimeNs !== old.ctimeNs
-    )
-      return {
-        code: 'failed',
-        message:
-          'Destination changed during download. Check it before retrying.',
-      }
-  }
+  if (old) return replace(path, destination, old, io.signal)
   io.signal?.throwIfAborted()
-  if (old) await rename(path, destination)
-  else await link(path, destination)
+  await link(path, destination)
 }
 
 export async function downloadFile(
@@ -255,11 +317,14 @@ export async function downloadFile(
   err: Style,
 ) {
   const json = options.flags.has('--json')
-  function fail(error: typeof failed) {
-    if (io.signal?.aborted)
+  function fail(error: typeof failed & { backup?: string }) {
+    if (io.signal?.aborted && !error.backup)
       error = { code: 'interrupted', message: 'Download interrupted.' }
     if (json) io.stdout(jsonLine({ error }))
-    else io.stderr(`${err.error} ${error.message} [${error.code}]`)
+    else {
+      io.stderr(`${err.error} ${error.message} [${error.code}]`)
+      if (error.backup) io.stderr(err.quote(error.backup))
+    }
     return io.signal?.aborted ? (io.signal.reason === 'SIGTERM' ? 143 : 130) : 1
   }
   try {

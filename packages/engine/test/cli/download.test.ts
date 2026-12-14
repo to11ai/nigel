@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import {
+import fs, {
   mkdtempDisposable,
   readdir,
   readFile,
@@ -9,12 +9,13 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { Schema } from 'effect'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { TaskDetail } from '../../src/api/contract.ts'
 import { type CliIo, runCli } from '../../src/cli/run.ts'
 
@@ -246,6 +247,44 @@ test('only explicit consent replaces a regular file, never a symlink', async () 
   expect((await download([...args, '--force'])).code).toBe(0)
   expect(await readFile(dest)).toEqual(data)
 })
+
+test.each(['before', 'after'])(
+  'a concurrent save %s the publication rename survives',
+  async (when) => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+    const dest = join(dir.path, 'report')
+    const replacement = join(dir.path, 'replacement')
+    await writeFile(dest, 'confirmed')
+    await writeFile(replacement, 'newer')
+    const rename = fs.rename
+    const race = vi
+      .spyOn(fs, 'rename')
+      .mockImplementationOnce(async (from, to) => {
+        if (when === 'before') await rename(replacement, dest)
+        await rename(from, to)
+        if (when === 'after') await rename(replacement, dest)
+      })
+    syncBuiltinESMExports()
+    try {
+      const result = await download([
+        file.path,
+        '-o',
+        dest,
+        '--force',
+        '--json',
+      ])
+      expect(await readFile(dest, 'utf8')).toBe('newer')
+      expect(result.code).toBe(1)
+      if (when === 'after') {
+        const backup = JSON.parse(result.text).error.backup
+        expect(await readFile(backup, 'utf8')).toBe('confirmed')
+      } else expect(await readdir(dir.path)).toEqual(['report'])
+    } finally {
+      race.mockRestore()
+      syncBuiltinESMExports()
+    }
+  },
+)
 
 test('corruption and interruption discard staging and leave the original intact', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
