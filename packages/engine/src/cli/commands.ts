@@ -16,34 +16,33 @@ function flag(name: string, description: string, ...aliases: string[]) {
   }
 }
 
-const options = [
+const globalOptions = [
   flag('--help', 'Show help', '-h'),
   flag('--version', 'Show the version', '-V'),
   flag('--json', 'Write one JSON document'),
   flag('--no-color', 'Disable colour'),
 ]
 
-interface Command {
-  name: string
-  description: string
-  arguments: {
-    name: string
-    type: string
-    required: boolean
-    default: string | null
-  }[]
-  examples: string[]
-  commands: Command[]
-  options: (ReturnType<typeof flag> | typeof timeoutOption)[]
+const directory = [
+  { name: 'dir', type: 'directory', required: false, default: '.nigel' },
+]
+const validate = {
+  name: 'validate',
+  description: 'Check a definition offline without running cases',
+  arguments: directory,
+  options: [
+    ...globalOptions,
+    flag('--strict', 'Fail on warnings and unchecked findings too'),
+    flag('--verbose', 'List stages, harnesses and action repeatability', '-v'),
+  ],
+  examples: ['nigel validate', 'nigel validate ./example --strict'],
+  commands: [],
 }
-
 const test = {
-  options,
   name: 'test',
   description: 'Run definition cases offline with fake runs',
-  arguments: [
-    { name: 'dir', type: 'directory', required: false, default: '.nigel' },
-  ],
+  arguments: directory,
+  options: globalOptions,
   examples: ['nigel test', 'nigel test ./example'],
   commands: [],
 }
@@ -56,7 +55,6 @@ const timeoutOption = {
   default: null,
 }
 const wait = {
-  options: [...options, timeoutOption],
   name: 'wait',
   description:
     'Wait for one outcome. Exit: 0 finished, 1 fault or usage, 2 cancelled, 3 needs decision, 4 waiting for a person, 5 timeout.',
@@ -68,29 +66,39 @@ const wait = {
       default: null,
     },
   ],
+  options: [...globalOptions, timeoutOption],
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
 }
 const task = {
-  options,
   name: 'task',
   description: 'Check task progress',
   arguments: [],
+  options: globalOptions,
   examples: ['nigel task wait --help'],
   commands: [wait],
 }
+interface Command {
+  name: string
+  description: string
+  arguments: ((typeof directory)[number] | (typeof wait.arguments)[number])[]
+  options: (ReturnType<typeof flag> | typeof timeoutOption)[]
+  examples: string[]
+  commands: Command[]
+}
 const root = {
-  options,
   name: '',
   description: 'Work with nigel processes',
   arguments: [],
+  options: globalOptions,
   examples: ['nigel test --help'],
-  commands: [test, task],
+  commands: [validate, test, task],
 }
 
 export function parse(argv: string[]) {
   const flags = new Set<string>()
   const args: string[] = []
+  const switches: string[] = []
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
@@ -111,46 +119,52 @@ export function parse(argv: string[]) {
           )
           error ??= `Unknown command.${hint ? ` ${hint}` : ''}`
         } else {
-          command += ` ${arg}`
           current = next
+          command += ` ${arg}`
         }
       }
     } else if (arg === '--') literal = true
     else {
-      const available = current.options
-      const option = available.find(
-        (o) => o.name === arg || o.aliases.includes(arg),
-      )
-      if (!option) {
-        const hint = didYouMean(
-          arg,
-          available.flatMap((o) => [o.name, ...o.aliases]),
-        )
-        error ??= `Unknown option.${hint ? ` ${hint}` : ''}`
-      } else {
-        if (flags.has(option.name) && !option.repeatable)
-          error ??= `Repeated option ${option.name}.`
-        flags.add(option.name)
-        if (option === timeoutOption) {
-          timeout = parseDuration(argv[i + 1] ?? '')
-          if (timeout === undefined)
-            error ??= 'Expected a duration such as 30s after --timeout.'
-          else i++
+      switches.push(arg)
+      if (arg === timeoutOption.name) {
+        if (current !== wait) {
+          error ??= 'Use --timeout after task wait.'
+          continue
         }
+        timeout = parseDuration(argv[i + 1] ?? '')
+        if (timeout === undefined)
+          error ??= 'Expected a duration such as 30s after --timeout.'
+        else i++
       }
+    }
+  }
+  const { options } = current
+  for (const arg of switches) {
+    const option = options.find(
+      (o) => o.name === arg || o.aliases.includes(arg),
+    )
+    if (!option) {
+      const hint = didYouMean(
+        arg,
+        options.flatMap((o) => [o.name, ...o.aliases]),
+      )
+      error ??= `Unknown option.${hint ? ` ${hint}` : ''}`
+    } else {
+      if (flags.has(option.name) && !option.repeatable)
+        error ??= `Repeated option ${option.name}.`
+      flags.add(option.name)
     }
   }
   const [value] = args
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === test && value === '') error ??= 'Expected a directory.'
-  else if (
-    current === wait &&
-    (value === undefined
-      ? !flags.has('--help') && !flags.has('--version')
-      : !isId('tsk', value) && !/^.+#[1-9][0-9]{0,9}$/u.test(value))
-  )
-    error ??= 'Expected a task id or project#number.'
-
+  else if (current === wait) {
+    if (
+      value === undefined
+        ? !flags.has('--help') && !flags.has('--version')
+        : !isId('tsk', value) && !/^.+#[1-9][0-9]{0,9}$/u.test(value)
+    )
+      error ??= 'Expected a task id or project#number.'
+  } else if (value === '') error ??= 'Expected a directory.'
   const usage = [
     command,
     ...(current.commands.length ? ['[command]'] : []),
@@ -165,7 +179,7 @@ export function parse(argv: string[]) {
     description: current.description,
     usage,
     arguments: current.arguments,
-    options: current.options,
+    options,
     requiredTogether: [],
     examples: current.examples,
     commands: current.commands.map(({ name, description }) => ({
@@ -174,12 +188,15 @@ export function parse(argv: string[]) {
     })),
   }
   return {
+    name: current.name,
     flags,
     error,
     help,
     showHelp: current.commands.length > 0 || flags.has('--help'),
-    dir: current === test ? (value ?? test.arguments[0]?.default) : undefined,
-    waiting: current === wait,
+    dir:
+      current.arguments === directory
+        ? (value ?? directory[0]?.default)
+        : undefined,
     id: current === wait ? value : undefined,
     timeout,
   }

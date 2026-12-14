@@ -82,12 +82,13 @@ export function summary(text: string): string {
   return plain(text).replace(/[\n\t\u2028\u2029]/gu, ' ')
 }
 
-export function renderProblem(p: Problem): string {
+export function renderProblem(p: Problem, grouped = false): string {
+  const file = grouped ? '' : `${p.file ?? ''}:`
   const where =
     p.line === undefined ? '' : `, line ${p.line}, column ${p.column}`
   const hint = p.hint ? ` ${p.hint}` : ''
   return summary(
-    `${p.level}: ${p.file ?? ''}:${p.path}: ${p.message}${hint} [${p.code}${where}]`,
+    `${p.level}: ${file}${p.path}: ${p.message}${hint} [${p.code}${where}]`,
   )
 }
 

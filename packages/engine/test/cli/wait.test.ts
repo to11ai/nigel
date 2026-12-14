@@ -196,6 +196,8 @@ test('task and wait help work offline and usage never looks like cancellation', 
     ]),
   })
   expect((await invoke(['wait', '--help'])).stdout[0]).toContain('5 timeout')
+  const misplaced = await invoke(['--timeout', 'wait', 'api#1', '--json'])
+  expect(JSON.parse(misplaced.stdout.join('')).error.code).toBe('usage')
   for (const args of [
     [],
     ['not-a-reference'],

@@ -1,0 +1,47 @@
+# Select evaluations for a change
+
+Run `node scripts/evaluations.ts < change.json` from a trusted checkout before a trial. It only reads JSON and prints an advisory plan. It starts no tools or models. A planned evaluation is **not a result**. Keep `pnpm check` and live review requirements unchanged.
+
+Supply the candidate commit and the complete repository-relative paths from its diff against the agreed base. Include both sides of renames (`git diff --no-renames --name-only -z`), deletions and any other inputs to the experiment. Verify the diff separately. The selector cannot detect omitted paths.
+
+```json
+{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","paths":[".agents/skills/code-review/SKILL.md"]}
+```
+
+## Shared edits exercise more than one stage
+
+The selector takes the sorted union of cases. A shared edit adds `handoffs` and `redirect-v1` even when a narrower rule also matched. This includes repository instructions, shared configuration, agent guides and unrecognized skills or scripts. A focused edit selects just the relevant cases. Only changed script tests and process fixtures on their own are structural. `unrelated` means no development evaluation matched, not permission to skip product tests.
+
+| Case | Offline control | Behavior to judge separately on changed guidance |
+| --- | --- | --- |
+| `test:name`, `process` | `node --test scripts/name.test.ts` or `node packages/engine/bin/nigel.mjs test .nigel` | Structural only. Never use a model. |
+| `handoffs` | `node --test scripts/handoffs.test.ts` | Carry the [sample decision and blocker](skill-handoffs.md) from interview through PR. Detect a dropped answer or edge without flagging the intact split. |
+| `build` | Run the process fixtures, including `small` and `existing-failure` | Distinguish a clean change from a base failure. Preserve the first failure and require verification before commit. |
+| `redirect-v1` | Follow the [paired replay and scorer](../evaluations/redirect/README.md) | Apply the independent rubric to both revisions. Keep the pair together. |
+| Other named tools, e.g. `ready` | Run the matching `scripts/name.test.ts` with `node --test` | Compare the tool's decision on its positive and negative fixtures with the expected decisions. |
+
+These controls test the machinery. They cannot demonstrate that an agent followed new instructions. For behavioral trials save the independently judged work and controls outside the candidate checkout. Missing cases, unavailable scoring or unfinished judgments leave the trial incomplete. The evaluation maintainer owns the routing table and negative controls. Recheck routes when skills or cases change and retire a rule if an equivalent cheaper control covers the same faults.
+
+## Budget the entire campaign first
+
+By default every case runs once offline with zero model calls and zero API budget. To **estimate** a larger model campaign add a `campaign` object to the input, for example:
+
+```json
+{"model":"fixture-v1","trials":2,"perCaseMicros":84000,"budgetMicros":168000}
+```
+
+Use whole millionths of a US dollar. Supply a conservative price per behavioral case per trial including both sides, retries and grading. The [illustrative pair price](evaluation-runners.md) here is not a quote. Multiply by behavioral cases and trials. Structural cases still run once for free. Compute and human time are separate, unknown costs. Don't launch on unknown prices or above the approved cap.
+
+Every model campaign needs prior human approval. Present the estimate and `id` with the trial conditions. After verification add `"approval":{"id":"<plan id>","reference":"<private approval reference>"}` to the original input. A changed plan needs fresh approval. The command checks the binding only. It cannot authenticate a reference, grant authority, enforce a provider cap or launch paid work. Verify authority, isolation and a hard spending limit independently before any external execution. Keep the [local runner](../evaluations/redirect/README.md) offline.
+
+## Report only finished trials
+
+Save the plan before starting. Run `node scripts/evaluations.ts --report` with the original input including any approval and an added `run` object. For the offline review example:
+
+```json
+{"id":"<plan id>","complete":true,"rows":[{"case":"redirect-v1","trial":1,"exit":0,"apiMicros":0}]}
+```
+
+Record one row per case and one-based trial, with the final check exit and total API spend including failed attempts. Use `null` for unavailable usage or a signal exit. Set `complete` only after normal termination and independent scoring. An interruption even after the last row leaves it false. Missing evidence gives `actualMicros: null`; `observedMicros` when present covers only the supplied rows. Never substitute an estimate for usage.
+
+Exit 0 means `planned` in preflight or `complete` in reporting. Exit 1 records a failed trial or actual overspend. Exit 2 means invalid or incomplete evidence, missing approval or a refused estimate. No terminal report means incomplete. Keep raw evidence private. Noisy comparisons stay advisory until independent validation, and no score changes policy.
