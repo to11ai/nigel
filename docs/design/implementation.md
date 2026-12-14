@@ -537,6 +537,7 @@ nigel task list [--project <name>] [--state <state>]
 nigel task show <id> [--verbose]
 nigel task tail <id> [--from-start] [--follow] [--raw]
 nigel task answer <id> <number> <text>
+nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
 nigel task comment <id> <text>
 nigel task redirect <id> <text>
@@ -580,6 +581,14 @@ An interruption before the client starts sending the definition body reports `in
 `task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
 
 Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
+
+### Numbered questions in 0.1-alpha
+
+`task answer` takes one literal argument or a UTF-8 file. Only `--body-file -` reads standard input. Preserve line breaks and spaces. Blank answers are usage errors. `/skip` and `//skip` are answers as written. Only `task skip` closes the numbered question without an answer.
+
+JSON adds the requested `id` and `question` to the [write receipt or error](http-api.md). Report masking on the answer or the saved comment. A late answer exits with 1 even when saved as a comment: the question had already closed. Give its state, who closed it when known and the comment's cursor and destination. A late skip or an ended task saves no comment. If the write may have committed, report `outcome_unknown` and ask the person to inspect the task. Never repeat the write.
+
+An interruption uses the [signal exit code](#help-and-arguments-in-01-alpha). Report `interrupted` before submission and `outcome_unknown` while awaiting confirmation. A signal during reporting does not change an established result: a refusal or a lost reply still exits with 1.
 
 ### Offline validation in 0.1-alpha
 
