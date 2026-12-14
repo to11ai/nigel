@@ -197,7 +197,7 @@ it.effect(
 )
 
 it.effect(
-  'distinguishes an unavailable lookup from a lost commit acknowledgement',
+  'distinguishes database loss before commit from a lost commit acknowledgement',
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
@@ -206,16 +206,19 @@ it.effect(
           new NoAnswerError({ message: 'lost connection', cause: null }),
         )
         let writes = 0
-        const api = yield* client.pipe(
-          Effect.provideService(Database, {
-            query: () => lost,
-            transaction: () => Effect.die('Unexpected write'),
-          }),
-        )
-        assert.include(yield* Effect.flip(api.cancel(task)), {
-          _tag: 'ApiError',
-          status: 503,
-        })
+        for (const stage of ['lookup', 'checkout', 'body']) {
+          const api = yield* client.pipe(
+            Effect.provideService(Database, {
+              query: stage === 'lookup' ? () => lost : app.query,
+              transaction: (body) =>
+                stage === 'checkout' ? lost : body({ query: () => lost }),
+            }),
+          )
+          const error = yield* Effect.flip(api.cancel(task))
+          assert.include(error, { _tag: 'ApiError', status: 503 }, stage)
+          if (error._tag === 'ApiError')
+            assert.equal(error.error.code, 'unavailable')
+        }
         const uncertain = yield* client.pipe(
           Effect.provideService(Database, {
             ...app,

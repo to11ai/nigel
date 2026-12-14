@@ -295,12 +295,23 @@ export function apiRoutes(
         keepPossibleSecrets,
         durationMs,
       }: typeof Recovery.Type & { durationMs?: number } = decoded.success
+      // Only a successful transaction body can leave a commit in doubt.
+      let committing = false
+      const tracked = Database.of({
+        query: database.query,
+        transaction: (body) =>
+          database.transaction((tx) =>
+            Effect.tap(
+              body(tx),
+              Effect.sync(() => {
+                committing = true
+              }),
+            ),
+          ),
+      })
       const result = await Effect.runPromise(
         Effect.gen(function* () {
-          const task = yield* findTask(database, c.req.param('id')).pipe(
-            Effect.catchTag('NoAnswerError', () => Effect.undefined),
-          )
-          if (!task) return unavailable()
+          const task = yield* findTask(database, c.req.param('id'))
           const { content, masking } = yield* writes.content.check(
             comment === undefined ? {} : { comment },
             keepPossibleSecrets,
@@ -321,7 +332,7 @@ export function apiRoutes(
             Recovered.make({ ...evidence, ...(masking && { masking }) }),
           )
         }).pipe(
-          Effect.provideService(Database, database),
+          Effect.provideService(Database, tracked),
           Effect.provideService(TransactionClock, writes.clock),
           Effect.provideService(Admission, writes.admission),
           Effect.result,
@@ -349,6 +360,7 @@ export function apiRoutes(
               )
             : invalid(error.input === 'duration' ? 'duration_ms' : error.input)
         case 'NoAnswerError':
+          if (!committing) return unavailable()
           return c.json(
             failure('outcome_unknown', 'The change may have committed.'),
             503,
