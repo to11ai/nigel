@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, change = 'measured change\n') {
   const home = mkdtempSync(join(tmpdir(), 'review-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const cwd = join(home, 'repo')
@@ -34,7 +35,7 @@ function fixture(t: TestContext) {
   git('add', '.')
   git('commit', '-qm', 'base')
   const base = git('rev-parse', 'HEAD')
-  writeFileSync(join(cwd, 'scripts/change.ts'), 'measured change\n')
+  writeFileSync(join(cwd, 'scripts/change.ts'), change)
   git('add', '.')
   git('commit', '-qm', 'head')
   const head = git('rev-parse', 'HEAD')
@@ -88,8 +89,36 @@ function fixture(t: TestContext) {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
-  return { build, current, fake, run, calls, cwd }
+  return { build, current, fake, run, calls, cwd, home }
 }
+
+test('a late zero stops review even for sensitive files, while large text reaches the reviewer', (t) => {
+  const prefix = 'a'.repeat(9000)
+  const binary = fixture(t, `${prefix}\0\n`)
+  assert.equal(binary.run().status, 'incomplete')
+  assert.equal(existsSync(join(binary.home, 'calls')), false)
+  const large = fixture(t, `${prefix}\n`.repeat(41))
+  large.run()
+  assert.equal(large.calls()[0].args[0], 'auth')
+})
+
+test('configured homes stop before login or review', (t) => {
+  const { home, run } = fixture(t)
+  for (const [builder, folder, files] of [
+    ['astra', '.claude', ['CLAUDE.md', 'settings.json', 'rules']],
+    ['claude', '.codex', ['AGENTS.md', 'config.toml', 'AGENTS.override.md']],
+  ] as const) {
+    mkdirSync(join(home, folder))
+    for (const file of files) {
+      const path = join(home, folder, file)
+      if (file === 'rules') mkdirSync(path)
+      else writeFileSync(path, '{}')
+      assert.equal(run({ builder }).status, 'incomplete')
+      assert.equal(existsSync(join(home, 'calls')), false, path)
+      rmSync(path, { recursive: true })
+    }
+  }
+})
 
 test('Astra changes get fresh Claude sessions with only the measured patch and own evidence', (t) => {
   const { build, fake, run, calls, cwd } = fixture(t)
@@ -131,11 +160,28 @@ test('Astra changes get fresh Claude sessions with only the measured patch and o
   assert.notEqual(calls()[1].cwd, calls()[4].cwd)
 })
 
+// Required fields of openai/codex rust-v0.177.4, app-server-protocol/schema/json/v2/ThreadStartResponse.json.
+const start = JSON.parse(
+  readFileSync('scripts/fixtures/codex-0.177.4-thread-start.json', 'utf8'),
+)
+
 function codex(
   report: unknown,
-  account = 'chatgpt',
-  status = 'completed',
-  extra = '',
+  {
+    account = 'chatgpt',
+    status = 'completed',
+    extra = '',
+    response = start,
+    plan = 'plus',
+    phase = 'final_answer',
+  }: {
+    account?: string
+    status?: string
+    extra?: string
+    response?: unknown
+    plan?: string
+    phase?: string | null
+  } = {},
 ) {
   return `
     const lines = require('node:readline').createInterface({input:process.stdin})
@@ -145,16 +191,33 @@ function codex(
       const reply = result=>send({id,result})
       const threadId='fresh',turnId='first'
       if(method==='initialize')reply({})
-      if(method==='account/read')reply({account:{type:'${account}',planType:'plus'}})
-      if(method==='thread/start')reply({thread:{id:threadId,ephemeral:true},model:params.model,modelProvider:'openai',sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',instructionSources:[]})
+      if(method==='account/read')reply({account:{type:'${account}',planType:'${plan}'}})
+      if(method==='thread/start')reply(${JSON.stringify(response)})
       if(method==='turn/start'){
         reply({turn:{id:turnId}})
         ${extra}
-        send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:'final_answer',text:${JSON.stringify(JSON.stringify(report))}}}})
+        send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:${JSON.stringify(phase)},text:${JSON.stringify(JSON.stringify(report))}}}})
         send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'${status}',error:null}}})
       }
     })`
 }
+
+test('a rejected thread retains its resolved model and receives no evidence', (t) => {
+  const { fake, run, calls } = fixture(t)
+  for (const change of [
+    { model: 'other' },
+    { sandbox: { type: 'readOnly', networkAccess: true } },
+    { instructionSources: ['/rules'] },
+    { instructionSources: null },
+  ]) {
+    const response = { ...start, ...change }
+    fake('codex', codex({}, { response }))
+    const result = run({ builder: 'claude' })
+    assert.equal(result.status, 'incomplete')
+    assert.equal(result.model, response.model)
+    assert.equal(calls().at(-1).method, 'thread/start')
+  }
+})
 
 test('Claude work and explicit Astra reviews use one ephemeral ChatGPT turn with unknown usage distinct from zero', (t) => {
   const { build, run, fake, calls } = fixture(t)
@@ -180,16 +243,24 @@ test('Claude work and explicit Astra reviews use one ephemeral ChatGPT turn with
     ['initialize', 'initialized', 'account/read', 'thread/start', 'turn/start'],
   )
   assert.equal(requests[3].params.ephemeral, true)
+  assert.equal(requests[3].params.model, 'gpt-6.3-astra')
   assert.equal(requests[3].params.sandbox, 'read-only')
   assert.match(requests[4].params.input[0].text, /R1/)
+  for (const plan of [
+    'prolite',
+    'promax',
+    'edu_plus',
+    'edu_pro',
+    'self_serve_business_prolite',
+  ]) {
+    fake('codex', codex(report, { plan }))
+    assert.deepEqual(run({ builder: 'claude', source }).report, report, plan)
+  }
   fake(
     'codex',
-    codex(
-      report,
-      'chatgpt',
-      'completed',
-      `send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:0,outputTokens:0}}}})`,
-    ),
+    codex(report, {
+      extra: `send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:0,outputTokens:0}}}})`,
+    }),
   )
   assert.deepEqual(
     run({ builder: 'unknown', reviewer: 'astra', source }).usage,
@@ -205,7 +276,7 @@ test('no session starts for unknown authorship, a stale selection or a paid logi
     'claude',
     `send({loggedIn:true,authMethod:'api_key',subscriptionType:'max'})`,
   )
-  fake('codex', codex({}, 'apiKey'))
+  fake('codex', codex({}, { account: 'apiKey' }))
   for (const options of [
     { builder: 'unknown' },
     { current: { ...current, specialists: [] } },
@@ -229,9 +300,13 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
     status: 'complete',
     findings: [],
   }
+  fake('codex', codex(report, { phase: null }))
+  assert.deepEqual(run({ builder: 'claude' }).report, report)
   for (const script of [
-    codex(report, 'chatgpt', 'failed'),
-    codex(report, 'chatgpt', 'completed', `send({method:'model/rerouted'})`),
+    codex(report, { phase: 'commentary' }),
+    codex(report, { plan: 'self_serve_business_usage_based' }),
+    codex(report, { status: 'failed' }),
+    codex(report, { extra: `send({method:'model/rerouted'})` }),
     codex({ ...report, round: 1 }),
     codex({ ...report, source: 'security' }),
     codex({ ...report, findings: [{}] }),
@@ -250,7 +325,8 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
     modelUsage: { 'claude-opus-5-5': usage },
     result: JSON.stringify(report),
   }
-  for (const change of [
+  for (const { exit = 0, ...change } of [
+    { exit: 1 },
     { is_error: true, error: 'rate_limit' },
     { stop_reason: 'max_tokens' },
     { result: '{' },
@@ -259,7 +335,7 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
   ]) {
     fake(
       'claude',
-      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'pro'});else send(${JSON.stringify({ ...response, ...change })})`,
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'pro'});else {send(${JSON.stringify({ ...response, ...change })});process.exitCode=${exit}}`,
     )
     const result = run()
     assert.equal(result.status, 'incomplete')

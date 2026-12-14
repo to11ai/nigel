@@ -25,7 +25,7 @@ function matches(path: string, rules: string[]) {
 }
 
 // Why: Git samples only the beginning of a blob for zero bytes. Scan both sides
-// before accepting a small change. The batch headers and separators contain no zero bytes.
+// before accepting a small change or sending a patch. The batch headers and separators contain no zero bytes.
 async function containsZero(blobs: Set<string>) {
   const child = spawn('git', ['--no-replace-objects', 'cat-file', '--batch'])
   const closed = once(child, 'close')
@@ -67,8 +67,8 @@ export async function measure(base: string, head: string) {
     throw new Error('Invalid measurement rules')
   const mergeBase = git('merge-base', '--all', base, head).trim()
   if (mergeBase.includes('\n')) throw new Error('Multiple merge bases')
-  const report = await changes(mergeBase, head, rules)
-  return { base, head, mergeBase, ...report }
+  const { blobs, ...report } = await changes(mergeBase, head, rules)
+  return { report: { base, head, mergeBase, ...report }, blobs }
 }
 
 function diff(mergeBase: string) {
@@ -85,7 +85,12 @@ function diff(mergeBase: string) {
   ]
 }
 
-export function patch(mergeBase: string, head: string) {
+export async function patch({
+  report,
+  blobs,
+}: Awaited<ReturnType<typeof measure>>) {
+  const { mergeBase, head, small } = report
+  if (!small && (await containsZero(blobs))) throw new Error('Binary change')
   const bytes = execFileSync(
     'git',
     [
@@ -238,6 +243,7 @@ async function changes(
     ) &&
     !(await containsZero(blobs))
   return {
+    blobs,
     additions,
     deletions,
     small,
@@ -251,5 +257,5 @@ async function changes(
 if (import.meta.main) {
   const [base, head] = process.argv.slice(2)
   if (!base || !head) throw new Error('Expected base and head')
-  console.log(JSON.stringify(await measure(base, head)))
+  console.log(JSON.stringify((await measure(base, head)).report))
 }
