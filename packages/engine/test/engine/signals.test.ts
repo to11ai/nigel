@@ -330,17 +330,16 @@ describe('a payload that the engine refuses', () => {
           'head' in (yield* signalGate(sent(id, 'gate', { digest }))),
         )
         const before = yield* unchangedOf(id)
-        assert.deepStrictEqual(
-          yield* signalGate(sent(id, 'gate', { digest })),
-          { refused: 'not_open' },
-        )
+        assert.deepInclude(yield* signalGate(sent(id, 'gate', { digest })), {
+          refused: 'not_open',
+        })
         assert.deepStrictEqual(yield* unchangedOf(id), before)
         assert.deepStrictEqual(yield* refusedOf(id), [
           { gate: 'gate', reason: 'not_open', digest },
         ])
         const { project } = yield* applyFiles(yield* fixtureFiles)
         const { id: early } = yield* createTask(newTask(project))
-        assert.deepStrictEqual(
+        assert.deepInclude(
           yield* signalGate(sent(early, 'merged', { digest: 'a'.repeat(64) })),
           { refused: 'not_open' },
         )
@@ -363,7 +362,7 @@ describe('a payload that the engine refuses', () => {
             [digest.toUpperCase(), 'digest_mismatch'],
           ] as const
           for (const [given, refused] of cases) {
-            assert.deepStrictEqual(
+            assert.deepInclude(
               yield* signalGate(sent(id, 'merged', { digest: given })),
               { refused },
             )
@@ -400,7 +399,7 @@ describe('a payload that the engine refuses', () => {
         const second = yield* readOpenGate(id, 'merged')
         assert.strictEqual(second.entry, 2)
         const before = yield* unchangedOf(id)
-        assert.deepStrictEqual(
+        assert.deepInclude(
           yield* signalGate(sent(id, 'merged', { digest: first.digest })),
           { refused: 'digest_mismatch' },
         )

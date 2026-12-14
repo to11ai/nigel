@@ -1,31 +1,58 @@
 import { timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { getRequestListener } from '@hono/node-server'
-import { Effect, Result, Schema, type SchemaIssue } from 'effect'
+import {
+  getRequestListener,
+  type Http2Bindings,
+  type HttpBindings,
+} from '@hono/node-server'
+import { DateTime, Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
+import { decideGate, signalGate } from '../engine/answer.ts'
+import { createTask } from '../engine/create.ts'
+import { readGate } from '../engine/gates.ts'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
+import { cancelTask, raiseBudget } from '../engine/move.ts'
+import { retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
+import { Admission } from '../runs/admission.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { applyDefinition } from '../store/snapshots.ts'
 import { findTask } from '../store/task.ts'
 import { readEvent, readPage, verifyThread } from '../store/thread.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  Applied,
+  Apply,
+  CreateTask,
+  Creation,
   CurrentResult,
+  Decision,
   Failure,
+  GateReply,
   Health,
+  Opening,
   PageQuery,
+  Raise,
+  Recovered,
+  Recovery,
+  Signal,
+  SteeringText,
   TaskDetail,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
 import { liveReads } from './live.ts'
+import { steer } from './steering.ts'
+import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
+  readonly writes?: WriteOptions
 }
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
@@ -66,12 +93,11 @@ export const listenForApi = Effect.fnUntraced(function* (
     return yield* Effect.die('Expected a TCP listener')
   const live = liveReads(database)
   yield* Effect.forkScoped(live.listen)
-  listener.on(
-    'request',
-    getRequestListener(
-      apiRoutes(bound.port, token, database, options, live).fetch,
-    ),
+  const handle = getRequestListener(
+    apiRoutes(bound.port, token, database, options, live).fetch,
   )
+  listener.on('request', handle)
+  listener.on('checkContinue', handle)
   return bound.port
 })
 
@@ -81,7 +107,10 @@ function failure(code: string, message: string, field?: string) {
   })
 }
 
-type Control = { Variables: { body: unknown } }
+type Control = {
+  Bindings: HttpBindings | Http2Bindings
+  Variables: { body: unknown }
+}
 
 function readFailure(
   c: Context<Control>,
@@ -104,10 +133,14 @@ const jsonType =
 // Name an unexpected member in full, but report an incomplete input as a unit.
 function invalidField(issue: SchemaIssue.Issue) {
   const path: PropertyKey[] = []
-  while (issue._tag === 'Composite' || issue._tag === 'Pointer') {
+  while (
+    issue._tag === 'Composite' ||
+    issue._tag === 'Pointer' ||
+    issue._tag === 'Encoding'
+  ) {
     if (issue._tag === 'Composite') issue = issue.issues[0]
     else {
-      path.push(...issue.path)
+      if (issue._tag === 'Pointer') path.push(...issue.path)
       issue = issue.issue
     }
   }
@@ -117,10 +150,13 @@ function invalidField(issue: SchemaIssue.Issue) {
   ).replaceAll('\u0000', '\ufffd')
 }
 
-function controlBody(limit: number): MiddlewareHandler<Control> {
+function controlBody(
+  limit: number,
+  bodyless = false,
+): MiddlewareHandler<Control> {
   return async (c, next) => {
     if (
-      !jsonType.test(c.req.header('Content-Type') ?? '') ||
+      (!bodyless && !jsonType.test(c.req.header('Content-Type') ?? '')) ||
       (c.req.header('Content-Encoding') ?? 'identity').toLowerCase() !==
         'identity'
     )
@@ -131,6 +167,9 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
     const tooLarge = () =>
       c.json(failure('body_too_large', 'Request exceeds the byte limit.'), 413)
     if (Number(c.req.header('Content-Length')) > limit) return tooLarge()
+    // Why wait: an upload still in flight can obscure an early refusal when the socket closes.
+    if (c.req.header('Expect')?.toLowerCase() === '100-continue')
+      c.env?.outgoing.writeContinue()
     const chunks: Uint8Array[] = []
     let bytes = 0
     const stream = c.req.raw.body
@@ -149,6 +188,12 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
         reader.releaseLock()
       }
     }
+    if (bodyless && !bytes) return next()
+    if (bodyless && !jsonType.test(c.req.header('Content-Type') ?? ''))
+      return c.json(
+        failure('invalid_input', 'Skip takes no body.', 'body'),
+        422,
+      )
     let raw: unknown
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(
@@ -173,7 +218,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs }: ApiOptions = {},
+  { full, blobs, writes }: ApiOptions = {},
   live = liveReads(database),
 ) {
   const app = new Hono<Control>()
@@ -273,7 +318,11 @@ export function apiRoutes(
     c: Context<Control>,
     read: Effect.Effect<
       Response,
-      Effect.Error<ReturnType<typeof currentResult | typeof inspectTask>>,
+      Effect.Error<
+        ReturnType<
+          typeof currentResult | typeof inspectTask | typeof decideGate
+        >
+      >,
       Database
     >,
   ) => {
@@ -302,6 +351,25 @@ export function apiRoutes(
       { signal: c.req.raw.signal },
     )
   }
+  app.get('/tasks/:id/gates/:name', (c) =>
+    inspect(
+      c,
+      Effect.gen(function* () {
+        const task = yield* findTask(database, c.req.param('id'))
+        const opening = yield* readGate({ task, gate: c.req.param('name') })
+        if (opening.refused !== undefined)
+          return c.json(failure(opening.refused, 'Gate unavailable.'), 409)
+        return c.json(
+          Opening.make({
+            ...opening,
+            task,
+            deadline: DateTime.formatIso(opening.deadline),
+            subject: opening.subject as Schema.Json,
+          }),
+        )
+      }),
+    ),
+  )
   app.get('/tasks/:id/results/:stage', (c) =>
     inspect(
       c,
@@ -341,9 +409,398 @@ export function apiRoutes(
     ),
   )
   const limits = defaults.controlBytes
-  app.post('/definitions', controlBody(limits.definition))
-  app.post('/tasks', controlBody(limits.task))
-  app.post('/tasks/:id/gates/:name/signal', controlBody(limits.signal))
+  const withText =
+    (action: 'comment' | 'answer' | 'redirect') =>
+    async (c: Context<Control>) => {
+      const decoded = Schema.decodeUnknownResult(SteeringText)(c.var.body, {
+        onExcessProperty: 'error',
+      })
+      if (Result.isFailure(decoded))
+        return c.json(
+          failure(
+            'invalid_input',
+            'Invalid steering input.',
+            invalidField(decoded.failure.issue),
+          ),
+          422,
+        )
+      return steer(c, database, writes, { action, ...decoded.success })
+    }
+  app.post(
+    '/tasks/:id/comments',
+    controlBody(limits.other),
+    withText('comment'),
+  )
+  app.post(
+    '/tasks/:id/redirect',
+    controlBody(limits.other),
+    withText('redirect'),
+  )
+  app.post(
+    '/tasks/:id/questions/:number/answer',
+    controlBody(limits.other),
+    withText('answer'),
+  )
+  app.post(
+    '/tasks/:id/questions/:number/skip',
+    controlBody(limits.other, true),
+    async (c) => {
+      if (c.var.body !== undefined) {
+        const field =
+          c.var.body &&
+          typeof c.var.body === 'object' &&
+          !Array.isArray(c.var.body)
+            ? Object.keys(c.var.body)[0]
+            : undefined
+        return c.json(
+          failure(
+            'invalid_input',
+            'Skip takes no body.',
+            field?.replaceAll('\u0000', '\ufffd') ?? 'body',
+          ),
+          422,
+        )
+      }
+      return steer(c, database, writes, { action: 'skip' })
+    },
+  )
+  let applying = 0
+  const capacity: MiddlewareHandler<Control> = async (c, next) => {
+    if (applying >= defaults.applications.concurrent) {
+      c.header('Retry-After', '1')
+      return c.json(
+        failure('capacity_exceeded', 'Too many definition applications.'),
+        503,
+      )
+    }
+    applying++
+    try {
+      await next()
+    } finally {
+      applying--
+    }
+  }
+  app.post(
+    '/definitions',
+    capacity,
+    controlBody(limits.definition),
+    async (c) => {
+      if (!writes)
+        return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
+      const input = Schema.decodeUnknownResult(Apply)(c.var.body, {
+        onExcessProperty: 'error',
+      })
+      if (Result.isFailure(input))
+        return c.json(
+          failure(
+            'invalid_input',
+            'Invalid definition input.',
+            invalidField(input.failure.issue),
+          ),
+          422,
+        )
+      const { files, project, keepPossibleSecrets } = input.success
+      const commit = trackCommit(database)
+      const result = await Effect.runPromise(
+        writes.content.check({ files }, keepPossibleSecrets).pipe(
+          Effect.flatMap(() =>
+            applyDefinition(
+              files,
+              { ...writes.user, kind: 'user' },
+              { project },
+            ),
+          ),
+          Effect.provideService(Database, commit.database),
+          Effect.provideService(TransactionClock, writes.clock),
+          Effect.result,
+        ),
+        { signal: c.req.raw.signal },
+      )
+      if (Result.isFailure(result)) {
+        const error = result.failure
+        switch (error._tag) {
+          case 'ContentError':
+            return c.json(
+              failure(error.code, error.message, error.field),
+              error.status,
+            )
+          case 'NotFoundError':
+            return c.json(
+              failure('not_found', 'Project not found.', 'project'),
+              404,
+            )
+          case 'NoAnswerError':
+            return commit.noAnswer()
+          default:
+            return c.json(failure('internal', 'Internal API error.'), 500)
+        }
+      }
+      const reply = result.success
+      if (!reply.applied)
+        return c.json(
+          Failure.make({
+            error: {
+              code: 'invalid_definition',
+              message: 'Invalid definition.',
+              problems: reply.problems,
+            },
+          }),
+          422,
+        )
+      return c.json(Schema.encodeSync(Applied)(reply))
+    },
+  )
+  app.post('/tasks', controlBody(limits.task), noQuery, async (c) => {
+    const decoded = Schema.decodeUnknownResult(CreateTask)(c.var.body, {
+      onExcessProperty: 'error',
+    })
+    const invalid = (field?: string) =>
+      c.json(failure('invalid_input', 'Invalid creation input.', field), 422)
+    if (Result.isFailure(decoded))
+      return invalid(invalidField(decoded.failure.issue))
+    if (!writes)
+      return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
+    const {
+      title,
+      body = '',
+      labels = [],
+      keepPossibleSecrets,
+      ...input
+    } = decoded.success
+    const commit = trackCommit(database)
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const { content, masking } = yield* writes.content.check(
+          { title, body, labels },
+          keepPossibleSecrets,
+        )
+        const task = yield* createTask({
+          ...input,
+          title: content.title as string,
+          body: content.body as string,
+          labels,
+          writer: 'person',
+          actor: { ...writes.user, kind: 'user' },
+        })
+        return Creation.make({ ...task, ...(masking && { masking }) })
+      }).pipe(
+        Effect.provideService(Database, commit.database),
+        Effect.provideService(TransactionClock, writes.clock),
+        Effect.result,
+      ),
+      { signal: c.req.raw.signal },
+    )
+    if (Result.isSuccess(result))
+      return c.json(result.success, result.success.replayed ? 200 : 201)
+    const error = result.failure
+    switch (error._tag) {
+      case 'ContentError':
+        return c.json(
+          failure(error.code, error.message, error.field),
+          error.status,
+        )
+      case 'NotFoundError':
+        return c.json(failure('not_found', 'Project not found.'), 404)
+      case 'TaskRefusedError':
+        return invalid(
+          error.input === 'creationRef' ? 'creation_ref' : error.input,
+        )
+      case 'CreationConflictError':
+        return c.json(
+          failure(
+            error.code,
+            error.code === 'creation_conflict'
+              ? 'Creation reference already used with different input.'
+              : 'Creation input removed.',
+          ),
+          409,
+        )
+      case 'NoAnswerError':
+        return commit.noAnswer()
+      default:
+        return c.json(failure('internal', 'Internal API error.'), 500)
+    }
+  })
+  for (const [route, limit, schema] of [
+    ['signal', limits.signal, Signal],
+    ['decision', limits.other, Decision],
+  ] as const) {
+    app.post(
+      `/tasks/:id/gates/:name/${route}`,
+      controlBody(limit),
+      async (c) => {
+        const decoded = Schema.decodeUnknownResult(schema)(c.var.body, {
+          onExcessProperty: 'error',
+        })
+        if (Result.isFailure(decoded))
+          return c.json(
+            failure(
+              'invalid_input',
+              'Invalid gate answer.',
+              invalidField(decoded.failure.issue),
+            ),
+            422,
+          )
+        if (!writes)
+          return c.json(failure('unavailable', 'Writes unavailable.'), 503)
+        const input = decoded.success
+        const commit = trackCommit(database)
+        return inspect(
+          c,
+          Effect.gen(function* () {
+            const task = yield* findTask(commit.database, c.req.param('id'))
+            const checked = yield* Effect.result(
+              writes.content.check(
+                'payload' in input
+                  ? { payload: input.payload }
+                  : { note: input.note },
+                input.keepPossibleSecrets,
+              ),
+            )
+            if (Result.isFailure(checked)) {
+              const { code, message, field, status } = checked.failure
+              return c.json(failure(code, message, field), status)
+            }
+            const { content, masking } = checked.success
+            const common = {
+              task,
+              gate: c.req.param('name'),
+              actor: { ...writes.user, kind: 'user' as const },
+              writer: 'person' as const,
+              digest: input.digest,
+              board: input.board ?? 'api',
+              shown: input.shown ?? 'none',
+            }
+            const answer =
+              'decision' in input
+                ? decideGate({
+                    ...common,
+                    decision: input.decision,
+                    note: content.note,
+                  })
+                : signalGate({ ...common, payload: content.payload })
+            const result = yield* answer
+            if ('refused' in result) {
+              const code = result.refused
+              const committed =
+                result.cursor === undefined
+                  ? { counted: true }
+                  : { type: 'gate.refused', cursor: result.cursor }
+              return c.json(
+                Failure.make({
+                  error: {
+                    code,
+                    message: 'Gate answer refused.',
+                    ...(code.startsWith('digest_') && { field: 'digest' }),
+                    committed,
+                  },
+                }),
+                409,
+              )
+            }
+            return c.json(
+              GateReply.make({ ...result, ...(masking && { masking }) }),
+            )
+          }).pipe(
+            Effect.provideService(Database, commit.database),
+            Effect.provideService(TransactionClock, writes.clock),
+            Effect.provideService(Admission, writes.admission),
+            Effect.catchTag('NoAnswerError', () =>
+              Effect.succeed(commit.noAnswer()),
+            ),
+          ),
+        )
+      },
+    )
+  }
+  for (const [action, schema] of [
+    ['retry', Recovery],
+    ['cancel', Recovery],
+    ['raise', Raise],
+  ] as const) {
+    app.post(
+      `/tasks/:id/${action}`,
+      controlBody(limits.other),
+      noQuery,
+      async (c) => {
+        const invalid = (field?: string) =>
+          c.json(
+            failure('invalid_input', 'Invalid recovery input.', field),
+            422,
+          )
+        const decoded = Schema.decodeUnknownResult(schema)(c.var.body, {
+          onExcessProperty: 'error',
+        })
+        if (Result.isFailure(decoded))
+          return invalid(invalidField(decoded.failure.issue))
+        if (!writes)
+          return c.json(failure('unavailable', 'Writes unavailable.'), 503)
+        const request = decoded.success
+        const commit = trackCommit(database)
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const task = yield* findTask(commit.database, c.req.param('id'))
+            const { content, masking } = yield* writes.content.check(
+              request.comment === undefined ? {} : { comment: request.comment },
+              request.keepPossibleSecrets,
+            )
+            const input = {
+              task,
+              actor: { ...writes.user, kind: 'user' as const },
+              writer: 'person' as const,
+              comment: content.comment,
+            }
+            const evidence =
+              'durationMs' in request
+                ? yield* raiseBudget({
+                    ...input,
+                    durationMs: request.durationMs,
+                  })
+                : action === 'retry'
+                  ? yield* retryTask(input)
+                  : yield* cancelTask(input)
+            return c.json(
+              Recovered.make({ ...evidence, ...(masking && { masking }) }),
+            )
+          }).pipe(
+            Effect.provideService(Database, commit.database),
+            Effect.provideService(TransactionClock, writes.clock),
+            Effect.provideService(Admission, writes.admission),
+            Effect.result,
+          ),
+          { signal: c.req.raw.signal },
+        )
+        if (Result.isSuccess(result)) return result.success
+        const error = result.failure
+        switch (error._tag) {
+          case 'NotFoundError':
+            return c.json(failure('not_found', 'Task not found.'), 404)
+          case 'ContentError':
+            if (error.code === 'invalid_input') return invalid('comment')
+            return c.json(
+              failure(error.code, error.message, error.field),
+              error.status,
+            )
+          case 'TaskRefusedError':
+            return error.input === 'state'
+              ? c.json(
+                  failure(
+                    'invalid_state',
+                    'Task state does not allow this change.',
+                  ),
+                  409,
+                )
+              : invalid(
+                  error.input === 'duration' ? 'duration_ms' : error.input,
+                )
+          case 'NoAnswerError':
+            return commit.noAnswer()
+          default:
+            return c.json(failure('internal', 'Internal API error.'), 500)
+        }
+      },
+    )
+  }
   app.post('/tasks/:id/verify', controlBody(limits.other), async (c) => {
     const decoded = Schema.decodeUnknownResult(Verify)(c.var.body, {
       onExcessProperty: 'error',

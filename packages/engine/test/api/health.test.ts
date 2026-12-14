@@ -118,8 +118,10 @@ it.effect('contacts the listener directly even with an environment proxy', () =>
 
 const responder = Effect.fnUntraced(function* (
   respond: (res: ServerResponse) => void,
+  beforeUpload?: (res: ServerResponse) => void,
 ) {
   const server = createServer((_req, res) => respond(res))
+  if (beforeUpload) server.on('checkContinue', (_req, res) => beforeUpload(res))
   yield* Effect.acquireRelease(
     Effect.promise(() => once(server.listen(0, '127.0.0.1'), 'listening')),
     () =>
@@ -133,6 +135,125 @@ const responder = Effect.fnUntraced(function* (
     return yield* Effect.die('Expected a TCP listener')
   return apiClient(address.port, token)
 })
+
+it.effect('never repeats an answer on a dropped or unusable reply', () =>
+  Effect.gen(function* () {
+    for (const status of [0, 200, 409]) {
+      let requests = 0
+      const client = yield* responder((res) => {
+        requests++
+        if (!status) return res.destroy()
+        res.writeHead(status, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: {
+              code: 'not_open',
+              message: 'Closed',
+              details: { state: 'answered' },
+            },
+          }),
+        )
+      })
+      const error = yield* Effect.flip(
+        client.answer('task', 1, { text: 'Yes' }),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
+      assert.equal(requests, 1)
+    }
+  }),
+)
+
+it.effect(
+  'distinguishes an early refusal and a disconnect before upload from a lost write',
+  () =>
+    Effect.gen(function* () {
+      let calls = 0
+      const client = yield* responder(
+        (res) => res.destroy(),
+        (res) => {
+          calls++
+          if (calls === 2) return res.destroy()
+          if (calls === 3) res.setHeader('Content-Length', '100')
+          res.writeHead(503, { 'Content-Type': 'application/json' })
+          if (calls === 3) return res.end('{')
+          if (calls === 4) return res.end('{}')
+          res.end(
+            JSON.stringify({
+              error: { code: 'capacity_exceeded', message: 'Busy.' },
+            }),
+          )
+        },
+      )
+      const apply = client.apply({
+        files: { 'tests/large.yaml': 'a'.repeat(8 * 1024 * 1024) },
+      })
+      const refused = yield* Effect.flip(apply)
+      assert.equal(refused._tag, 'ApiError')
+      if (refused._tag === 'ApiError')
+        assert.equal(refused.error.code, 'capacity_exceeded')
+      assert.equal((yield* Effect.flip(apply))._tag, 'ConnectionError')
+      assert.equal((yield* Effect.flip(apply))._tag, 'ProtocolError')
+      assert.equal((yield* Effect.flip(apply))._tag, 'ProtocolError')
+      assert.equal(calls, 4)
+    }),
+)
+
+it.effect(
+  'reports a possible commit if the connection drops during upload',
+  () =>
+    Effect.gen(function* () {
+      const client = yield* responder((res) => {
+        res.req.once('data', () => res.destroy())
+      })
+      const error = yield* Effect.flip(
+        client.apply({
+          files: { 'tests/large.yaml': 'a'.repeat(8 * 1024 * 1024) },
+        }),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
+    }),
+)
+
+it.effect(
+  'never repeats a write after a lost, malformed or uncertain reply',
+  () =>
+    Effect.gen(function* () {
+      let calls = 0
+      const client = yield* responder((res) => {
+        calls++
+        if (calls === 1) {
+          res.req.once('end', () => res.destroy())
+          res.req.resume()
+          return
+        }
+        res.setHeader('Content-Type', 'application/json')
+        if (calls === 2) return res.end('{"version":1}')
+        res.statusCode = 503
+        res.end(
+          JSON.stringify({
+            error: {
+              code: calls === 3 ? 'outcome_unknown' : 'unavailable',
+              message: 'Unavailable.',
+            },
+          }),
+        )
+      })
+      const apply = client.apply({ files: {} })
+      for (const tag of [
+        'OutcomeUnknownError',
+        'OutcomeUnknownError',
+        'OutcomeUnknownError',
+        'ApiError',
+      ]) {
+        assert.equal((yield* Effect.flip(apply))._tag, tag)
+      }
+      assert.equal(calls, 4)
+      assert.equal(
+        (yield* Effect.flip(apiClient(-1, token).apply({ files: {} })))._tag,
+        'ConnectionError',
+      )
+    }),
+)
 
 it.effect(
   'passes opaque cursors back unchanged and rejects unrelated evidence',
@@ -196,6 +317,32 @@ it.effect(
       assert.equal(error._tag, 'ProtocolError')
       yield* Effect.promise(() => closed.promise)
     }),
+)
+
+it.effect('never repeats a gate answer after losing its outcome', () =>
+  Effect.gen(function* () {
+    for (const lost of [true, false]) {
+      let requests = 0
+      const client = yield* responder((res) => {
+        requests++
+        if (lost) res.destroy()
+        else
+          res.writeHead(503, { 'Content-Type': 'application/json' }).end(
+            JSON.stringify({
+              error: { code: 'outcome_unknown', message: 'Unknown outcome.' },
+            }),
+          )
+      })
+      const error = yield* Effect.flip(
+        client.decideGate('task', 'gate', {
+          decision: 'approved',
+          digest: 'inspected',
+        }),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
+      assert.equal(requests, 1)
+    }
+  }),
 )
 
 it.effect('the client rejects truncated files and same-length corruption', () =>
@@ -302,9 +449,69 @@ it.effect('distinguishes a closed listener from an invalid reply', () =>
   Effect.gen(function* () {
     const port = yield* Effect.scoped(listenForApi(token, unused))
     assert.equal(
+      (yield* Effect.flip(apiClient(port, token).cancel('task')))._tag,
+      'ConnectionError',
+    )
+    assert.equal(
       (yield* Effect.flip(apiClient(port, token).health))._tag,
       'ConnectionError',
     )
+  }),
+)
+
+it.effect(
+  'a stalled recovery write closes once with an uncertain outcome',
+  () =>
+    Effect.gen(function* () {
+      for (const partial of [false, true]) {
+        const started = Promise.withResolvers<void>()
+        const closed = Promise.withResolvers<void>()
+        let requests = 0
+        const client = yield* responder((res) => {
+          requests++
+          res.once('close', () => closed.resolve())
+          if (partial) {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.write('{', () => started.resolve())
+          } else started.resolve()
+        })
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(client.cancel('task')),
+        )
+        yield* Effect.promise(() => started.promise)
+        yield* TestClock.adjust(5000)
+        assert.equal((yield* Fiber.join(fiber))._tag, 'OutcomeUnknownError')
+        yield* Effect.promise(() => closed.promise)
+        assert.equal(requests, 1)
+      }
+    }),
+)
+
+it.effect('never repeats a recovery write after a lost or unusable reply', () =>
+  Effect.gen(function* () {
+    let requests = 0
+    const client = yield* responder((res) => {
+      requests++
+      if (requests === 1) return res.destroy()
+      res.writeHead(requests === 2 ? 503 : 200, {
+        'Content-Type': 'application/json',
+      })
+      res.end(
+        requests === 2
+          ? JSON.stringify({
+              error: { code: 'outcome_unknown', message: 'Commit uncertain.' },
+            })
+          : '{}',
+      )
+    })
+    for (const write of [
+      client.retry('task'),
+      client.cancel('task'),
+      client.raise('task', { durationMs: 123 }),
+    ]) {
+      assert.equal((yield* Effect.flip(write))._tag, 'OutcomeUnknownError')
+    }
+    assert.equal(requests, 3)
   }),
 )
 

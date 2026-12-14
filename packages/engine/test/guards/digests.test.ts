@@ -26,6 +26,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/engine/artifacts.ts': [
     'the document of an artifact, stored without a salt: its reference is a content member of artifact.added, so the digest goes with a removal, which also deletes the content that no other event refers to',
   ],
+  'src/engine/create.ts': [
+    'normalized masked task input: removal of task.created clears the comparison digest but keeps the reference',
+  ],
   'src/engine/digest.ts': [
     'the digest of a gate, which gate.opened holds and which stays: it covers the salt of the gate, which the removal that empties the subject empties with it',
   ],

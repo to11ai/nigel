@@ -117,7 +117,7 @@ it.effect('only the current reviewed plan can be approved', () =>
       yield* handIn('plan_review', { findings: [] })
       const current = yield* readOpenGate(task, gate)
       assert.deepStrictEqual(current.subject, revised)
-      assert.deepStrictEqual(
+      assert.deepInclude(
         yield* decideGate({
           task,
           gate,
