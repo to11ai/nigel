@@ -1,6 +1,6 @@
 # Development checks on three parallel changes
 
-Two changes merged about 51 and 55 minutes later than their matches. The third failed CI and remained open. Job queues of 2–3 seconds cannot explain those gaps. **Keep the checks advisory.** Review caught five defects on green heads, and all three affected-test comparisons repeated the entire engine suite without measuring recall.
+All three changes took longer to merge than their matches. Two had merged at the original cut. The third, #815, merged after a failed check, investigation and fresh integration. Job queues of 2–3 seconds cannot explain those gaps. **Keep the checks advisory.** Review caught five defects on green heads, and all three affected-test comparisons repeated the entire engine suite without measuring recall.
 
 ## The pairs share a problem, not a workload
 
@@ -14,7 +14,7 @@ Before dispatch on 14 December 2026 at `da6e29d`, [the batch](https://github.com
 
 The earlier PRs already passed acceptance and could use parts of the tooling. Their successors reuse their work. Three deliberately matched pairs give observed ranges only. Differences in task difficulty, workload, concurrent work and coordination prevent attributing changes to tooling.
 
-## Both completed changes took longer to merge
+## Two changes merged by the cut, the third in follow-up
 
 At the observation cut (14:55 UTC on 14 December 2026), two of three changes had merged. #815 remained open after 9:17:34. Elapsed times run from PR creation to the first successful `check` on any head, the first success on the merged head and the merge itself (h:mm:ss). Job columns list **every PR check attempt** in order as seconds queued/running. Queue runs from job creation to job start. Execution runs from start to completion and includes setup. Reviews count distinct commits with a submitted GitHub review / total submissions. Automated checks can finish without submitting a review.
 
@@ -25,17 +25,28 @@ At the observation cut (14:55 UTC on 14 December 2026), two of three changes had
 | #720 | 0:05:38 | 0:57:16 | 1:02:09 | 3/331, 2/354, 2/348, 3/234 | 3/8 |
 | #817 | 0:06:13 | 1:54:13 | 1:56:40 | 3/366, 3/328, 3/298, 3/246, 2/377 | 4/11 |
 | #721 | 0:05:53 | 1:10:30 | 1:11:42 | 2/347, 3/297, 2/336 | 2/2 |
-| #815 | None | Unknown | Held | 3/368 failed | 0/0 |
+| #815 at cut | None | Unknown | Held | 3/368 failed | 0/0 |
+| #815 through merge | 11:32:22 | 11:32:22 | 11:33:50 | 3/368 failed, 3/254 | 0/0 |
 
 The [#718 prompt test timed out](https://github.com/to11ai/nigel/actions/runs/49167865737/job/151251509226) and passed on the only same-run retry. Other repeated jobs checked new heads. To reproduce, join PR commit IDs to `check.yml` pull-request runs by head SHA and branch, list jobs with `filter=all` and group PR reviews by `commit_id`. The final rollup alone hides earlier failures.
 
-Counting every attempt, historical PR checks consumed 3,366 job seconds for three merges (1,122 per merge). The batch consumed 2,589 for two merges so far (1,294.5 per merge, including #815). These are partial costs. They exclude local work, post-merge checks, reviews and related repairs outside the sample. Calls, tokens by activity and monetary cost per accepted outcome are unknown for both groups. A merge is the acceptance proxy. No linked escaped defect surfaced in the five merged PR timelines by the cut. Follow-up was only about 7 hours for the new merges versus 16 hours historically. Unlinked and later defects are unknown.
+The two #815 rows are cumulative snapshots of one PR. Each snapshot counts the failed attempt once. A merge is the acceptance proxy. Seconds per merge divide all matched PR job seconds, including failures, by the number merged at that point. Job seconds exclude queue time.
+
+| Snapshot | Attempts | Merges | Job seconds | Seconds per merge | Median job seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Historical | 11 | 3 | 3,366 | 1,122 | 331 |
+| Batch at 14:55 UTC | 8 | 2 | 2,589 | 1,294.5 | 344 |
+| Same batch through 17:11:16 UTC | 9 | 3 | 2,843 | 947.7 | 328 |
+
+The fall in seconds per merge reflects the third acceptance for one more 254 s job. Median opening-to-final-green time was 1:54:13 versus 0:57:16 historically. Median opening-to-merge time was 1:56:40 versus 1:02:09. Fewer hosted job seconds per merge do not establish lower total cost. Local work, post-merge checks, reviews and related repairs outside the sample are excluded. Calls, tokens by activity and monetary cost per accepted outcome remain unknown for both groups.
+
+No linked escaped defect surfaced in the five merged PR timelines by the original cut. Exposure was only about 7 hours for the two new merges versus 16 hours historically. Follow-up extends only #815 through its merge, with no post-merge observation time. Unlinked and later defects are unknown.
 
 ## People used the reports and still checked the sources
 
 Owner and coordinator records establish lower bounds, not usage telemetry. All three owners ran `ready`, `test:review`, structural searches and `test:affected --compare` under the capture protocol. Only the tracker owner reported testing `attention` live. The coordinator used readiness and attention before dispatch, ran [eligibility](agents/issue-tracker.md#merge-eligibility) at least twice for #815 and three times each for #816 and #817, then used `attention --merged 817` to confirm #438. No evidence establishes routine adoption of a structural analyzer or of #815's context command.
 
-The coordinator also ran eligibility at least twice on each of four later merges. All six final pre-merge reports returned `unknown` without verified evidence. The coordinator checked the exact integration, reviews, prerequisites and authority separately. An unknown report grants no permission. Neither zero manual work nor a reduction in lookups follows from running a command. Historical local feedback, manual counts, intervention rates and tool use were not captured consistently.
+The coordinator also ran eligibility at least twice on each of four later merges. For the six merges observed by 14:55, all final pre-merge reports returned `unknown` without verified evidence. The coordinator checked the exact integration, reviews, prerequisites and authority separately. An unknown report grants no permission. Neither zero manual work nor a reduction in lookups follows from running a command. Historical local feedback, manual counts, intervention rates and tool use were not captured consistently.
 
 ## Early feedback came from focused checks
 
@@ -95,6 +106,12 @@ The [#817 sync check](https://github.com/to11ai/nigel/actions/runs/49235393930/j
 
 The [#817 merge](https://github.com/to11ai/nigel/commit/70e59c3238d33b48dbdddc39744892f1d8140d07) preserved the checked tree and closed #438 at 07:36:33, 13 min 53 s after the coordinator verified the window at 07:22:40.
 
+## Late follow-up: #815 merged on a new head
+
+Two unpublished integration checks finished after the cut, taking 289.507 s uncached and 193.641 s with the engine result cached. The owner confirmed the exclusive window at 16:59:53 UTC. The interval before that included diagnosis, verification and coordination. Its idle share is unknown. The final local check passed uncached in 292.077 s, including 3,752 engine cases. The owner also checked 14 controls and the four previously disputed cases. The split refresh took 17 s and overlapped hosted checks.
+
+The owner pushed [the sync](https://github.com/to11ai/nigel/commit/d3d62b584e76116286d67365a53bb76977909a90) at 17:05:25. The [new job](https://github.com/to11ai/nigel/actions/runs/49343192557/job/151843824008) took 6 s to appear, queued for 3 s and ran for 254 s to 17:09:48. The last automated review finished at 17:10:37. The [merge](https://github.com/to11ai/nigel/commit/6537f74749f8b4d63c28b5a060d5ad0ca9795947) closed #446 at 17:11:16, 88 s after green and 11 min 23 s after window confirmation. The checked and merged trees both equal `da86e689`. The only new PR commit merged main. No same-head retry or separate repair commit occurred.
+
 ## Four later merges show adoption outside the matched sample
 
 These small reliability changes were outside the frozen #390 tickets. They provide evidence about diagnosis and coordination, not replacement outcomes. Times use the same GitHub definitions. None had a submitted GitHub review or same-run retry. Local integration interruptions on #833 and #826 are separate from hosted attempts. No comparable per-owner adoption or local timing series is available for all four.
@@ -106,7 +123,7 @@ These small reliability changes were outside the frozen #390 tickets. They provi
 | [#855](https://github.com/to11ai/nigel/pull/855) cancellation test, +8/−1 | 0:04:57 | 2/255 | A local #826 integration exposed confirmation before removal. Suppressing deletion still failed after the fix. |
 | [#826](https://github.com/to11ai/nigel/pull/826) comment delivery test, +20/−2 | 3:24:27 | 2/288 [failed](https://github.com/to11ai/nigel/actions/runs/49252408162/job/151525518074), 3/264 | Reproduced #815's missing comment by delaying a reply, then kept the turn open. Test review flagged the replaced script. |
 
-These jobs took another 2,163 s. Charging all four to #815 would overstate attribution: #851 followed a separate [interrupt investigation](https://github.com/to11ai/nigel/issues/837), and #833 and #855 concern different failures encountered integrating #826. [#825](https://github.com/to11ai/nigel/pull/825) addressed the separate base timing symptom. Neither controlled reproduction nor these merges establish the original hosted schedule. The two #815 timeouts remain unexplained, including [the removal investigation](https://github.com/to11ai/nigel/issues/821). A fresh integration, checks, reviews and disposition are needed to measure #815's final green, further repairs, merge time and post-merge defects.
+These jobs took another 2,163 s. Charging all four to #815 would overstate attribution: #851 followed a separate [interrupt investigation](https://github.com/to11ai/nigel/issues/837), and #833 and #855 concern different failures encountered integrating #826. [#825](https://github.com/to11ai/nigel/pull/825) addressed the separate base timing symptom. The [removal investigation](https://github.com/to11ai/nigel/issues/821#issuecomment-7703423656) reproduced a local timeout under CPU contention. Neither that result, the delayed-reply reproduction nor the green synced head establishes the original hosted schedule. The causes of both hosted timeouts remain unresolved.
 
 ## Targets for the next comparable batch
 
@@ -116,4 +133,4 @@ These recommendations change no rule or authority. The [measurement follow-up](h
 - Keep eligibility advisory and retain independent review. **Why.** Six final reports lacked verified evidence and review caught five defects despite green CI.
 - Keep affected tests in shadow mode and retire full-versus-full runs as a speed benchmark. **Why.** The selected runs added 647.370 s across machines without narrowing scope or exercising the root command tests.
 - Keep structural and test-review findings advisory. **Why.** One change drew 17 false flags. No measured benefit justifies adopting another analyzer.
-- Target less than the historical medians of 57 min 16 s to final green and 1 h 02 min 09 s to merge, with no increase in missed failures, unresolved defects or incomplete outcomes. **Why.** Median job execution rose from 331 s to 344 s, much less than the handoff delays. The local 104 s median to first feedback measures time from starting work, not editor latency.
+- Target less than the historical medians of 57 min 16 s to final green and 1 h 02 min 09 s to merge, with no increase in missed failures, unresolved defects or incomplete outcomes. **Why.** The final median job took 328 s versus 331 s historically, yet the median time to merge increased by 54 min 31 s. The local 104 s median to first feedback measures time from starting work, not editor latency.
