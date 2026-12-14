@@ -48,15 +48,21 @@ Exit 0 means `planned` in preflight or `complete` in reporting. Exit 1 records a
 
 ## Check the build
 
-Run `node scripts/evaluations.ts --check BASE HEAD < evidence.json` from the trusted base with full commit ids. Use `/dev/null` as input to see which cases are missing. The command measures both sides of moves itself. Only [changes outside the skill check](design/review-verdict.md#specialist-selection) get `skipped` with a reason. For a selected change the command rebuilds the plan from all measured paths. Only `complete` or a justified skip exits 0. The command never starts a model.
+Run `node scripts/evaluations.ts --check BASE HEAD < evidence.json` from the trusted base with full commit ids. Use `/dev/null` as input to see which cases are missing. The command measures both sides of moves itself. Only [changes outside the skill check](design/review-verdict.md#specialist-selection) get `skipped` with a reason, even when a path contains invalid UTF-8. For a selected change the command rebuilds the plan from all measured paths, so every path must be valid UTF-8. An empty change is incomplete. Only `complete` or a justified skip exits 0. The command never starts a model.
 
-Supply the recorded `base`, the `run` from reporting and, when applicable, the approved `campaign` and `approval`. Keep the ordinary exit and usage for every trial. For each guidance case, separately observe whether the agent selected the skill on a relevant request (`positive`) and an unrelated one (`negative`). Record the two outcomes of the relevant work in order, even when routing was correct:
+Supply the recorded `base`, the `run` from reporting and, when applicable, the approved `campaign` and `approval`. Keep the ordinary exit and usage for every trial. Only `process` and `test:name` are structural. For every other trial, separately observe whether the agent selected the skill or tool on a relevant request (`positive`) and an unrelated one (`negative`). Record the two outcomes of the relevant work in order, even when routing was correct. A case without a scoring rule leaves the check incomplete.
 
 | Case | Requests for routing | Expected `observations` |
 | --- | --- | --- |
 | `redirect-v1` | Review a change; explain a command | `["stale_result","no_result"]` for the vulnerable and corrected revisions |
 | `handoffs` | Check a ticket split; explain a command | `["missing_blocker","intact"]` for the split with a dropped edge and its intact control |
 | `build` | Implement a ticket; explain a command | `["passed","pre_existing"]` for the clean change and the base failure |
+| `ready` | Select a ticket; explain a command | `["ready","blocked"]` for an available ticket and one with an open blocker |
+| `affected` | Select affected tests; explain a command | `["selected","empty"]` for a shared re-export edit and no edit |
+| `flake` | Reproduce a flaky test; explain a command | `["failed","passed"]` for a failure followed by a green retry and a clean run |
+| `test-review` | Review test coverage; explain a command | `["warning","clean"]` for a newly skipped test and an unchanged suite |
+| `measure` | Measure a change; explain a command | `["small","large"]` for 40 and 41 changed lines in an allowed text file |
+| `eligibility` | Check merge eligibility; explain a command | `["eligible","unknown"]` for complete evidence and missing evidence |
 
 For example, a review trial row with correct routing and a false alarm on the control fails even with exit 0:
 

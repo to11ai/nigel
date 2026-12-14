@@ -257,6 +257,12 @@ const controls = new Map([
   ['redirect-v1', ['stale_result', 'no_result']],
   ['handoffs', ['missing_blocker', 'intact']],
   ['build', ['passed', 'pre_existing']],
+  ['ready', ['ready', 'blocked']],
+  ['affected', ['selected', 'empty']],
+  ['flake', ['failed', 'passed']],
+  ['test-review', ['warning', 'clean']],
+  ['measure', ['small', 'large']],
+  ['eligibility', ['eligible', 'unknown']],
 ])
 
 function operatorEvidence(directory: string, name: string) {
@@ -287,8 +293,7 @@ function operatorEvidence(directory: string, name: string) {
 async function check(base: string, head: string, directory?: string) {
   const { files, evaluateSkills } = await measure(base, head)
   requireBaseScript(base, import.meta.filename, 'scripts/evaluations.ts')
-  if (!files.length || files.some((file) => file.pathHex))
-    throw new Error('Expected a nonempty change with UTF-8 paths')
+  if (!files.length) throw new Error('Expected a nonempty change')
   if (!evaluateSkills)
     return {
       base,
@@ -296,6 +301,8 @@ async function check(base: string, head: string, directory?: string) {
       status: 'skipped',
       reason: 'No guidance or skill evaluation inputs changed',
     }
+  if (files.some((file) => file.pathHex))
+    throw new Error('Evaluation requires UTF-8 paths')
 
   const evidence =
     directory === undefined
@@ -325,8 +332,14 @@ async function check(base: string, head: string, directory?: string) {
   if (status !== 'complete')
     return { ...result, reason: 'reason' in report ? report.reason : status }
   for (const row of run.rows) {
+    if (structural(row.case)) continue
     const expected = controls.get(row.case)
-    if (!expected) continue
+    if (!expected)
+      return {
+        ...result,
+        status: 'incomplete',
+        reason: `No controls for ${row.case}`,
+      }
     const { positive, negative, observations } = row
     if (
       typeof positive !== 'boolean' ||
