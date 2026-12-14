@@ -35,7 +35,15 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     return result
   }
 
-  return { error, success, attention: paint(33, '!'), command, heading, quote }
+  return {
+    error,
+    success,
+    attention: paint(33, '!'),
+    command,
+    heading,
+    quote,
+    dim: (text: string) => paint(2, text),
+  }
 }
 
 export function renderHelp(

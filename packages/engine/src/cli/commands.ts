@@ -70,13 +70,28 @@ const wait = {
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
 }
+const show = {
+  name: 'show',
+  description: 'Inspect a task and see who can act next',
+  arguments: wait.arguments,
+  options: [
+    ...globalOptions,
+    flag(
+      '--verbose',
+      'Show the original body, full questions, files, usage and cursors',
+      '-v',
+    ),
+  ],
+  examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
+  commands: [],
+}
 const task = {
   name: 'task',
   description: 'Check task progress',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [wait],
+  commands: [show, wait],
 }
 interface Command {
   name: string
@@ -157,7 +172,7 @@ export function parse(argv: string[]) {
   }
   const [value] = args
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait) {
+  else if (current === wait || current === show) {
     if (
       value === undefined
         ? !flags.has('--help') && !flags.has('--version')
@@ -197,7 +212,7 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait ? value : undefined,
+    id: current === wait || current === show ? value : undefined,
     timeout,
   }
 }
