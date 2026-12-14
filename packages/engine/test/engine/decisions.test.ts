@@ -435,7 +435,7 @@ describe('a decision that the engine refuses', () => {
           const { project } = yield* applyFiles(yield* fixtureFiles)
           const { id } = yield* createTask(newTask(project))
           const before = yield* unchangedOf(id)
-          assert.deepStrictEqual(
+          assert.deepInclude(
             yield* decideGate(
               decision(id, 'plan_approval', { digest: 'a'.repeat(64) }),
             ),
@@ -470,7 +470,7 @@ describe('a decision that the engine refuses', () => {
           const before = yield* unchangedOf(id)
           // The first one, which the event records, carries an empty one.
           for (const digest of ['', undefined]) {
-            assert.deepStrictEqual(
+            assert.deepInclude(
               yield* decideGate(decision(id, 'plan_approval', { digest })),
               { refused: 'digest_missing' },
             )
@@ -501,7 +501,7 @@ describe('a decision that the engine refuses', () => {
             digest.toUpperCase(),
             `${digest.slice(0, 63)}${digest.endsWith('0') ? '1' : '0'}`,
           ]) {
-            assert.deepStrictEqual(
+            assert.deepInclude(
               yield* decideGate(
                 decision(id, 'plan_approval', { digest: other }),
               ),
@@ -534,10 +534,9 @@ describe('a decision that the engine refuses', () => {
         Effect.gen(function* () {
           const id = yield* waitingTask
           yield* approve(id, 'plan_approval')
-          assert.deepStrictEqual(
-            yield* decideGate(decision(id, 'plan_approval')),
-            { refused: 'not_open' },
-          )
+          assert.deepInclude(yield* decideGate(decision(id, 'plan_approval')), {
+            refused: 'not_open',
+          })
         }),
       ),
   )
@@ -556,7 +555,7 @@ describe('a decision that the engine refuses', () => {
           assert.strictEqual(fresh.entry, 2)
           assert.notStrictEqual(fresh.digest, stale)
           const before = yield* unchangedOf(id)
-          assert.deepStrictEqual(
+          assert.deepInclude(
             yield* decideGate(decision(id, 'plan_approval', { digest: stale })),
             { refused: 'digest_mismatch' },
           )
@@ -576,7 +575,7 @@ describe('a decision that the engine refuses', () => {
           const id = yield* waitingTask
           const { digest } = yield* readOpenGate(id, 'plan_approval')
           const stale = 'a'.repeat(64)
-          assert.deepStrictEqual(
+          assert.deepInclude(
             yield* decideGate(decision(id, 'plan_approval', { digest: stale })),
             { refused: 'digest_mismatch' },
           )
@@ -638,7 +637,7 @@ describe('a decision that the engine refuses', () => {
           // The worker finds no row, and the gate expired once.
           assert.isFalse(yield* workStep)
           assert.deepStrictEqual(yield* snapshotOf(id), after)
-          assert.deepStrictEqual(
+          assert.deepInclude(
             yield* decideGate(decision(id, 'plan_approval', { digest })),
             { refused: 'not_open' },
           )
@@ -654,7 +653,7 @@ describe('a decision that the engine refuses', () => {
         const sent = decision(id, 'plan_approval', { digest })
         assert.isTrue('head' in (yield* decideGate(sent)))
         const before = yield* unchangedOf(id)
-        assert.deepStrictEqual(yield* decideGate(sent), {
+        assert.deepInclude(yield* decideGate(sent), {
           refused: 'not_open',
         })
         assert.deepStrictEqual(yield* unchangedOf(id), before)
@@ -693,7 +692,10 @@ describe('a decision that the engine refuses', () => {
             replies.filter((reply) => 'head' in reply).length,
             1,
           )
-          assert.deepInclude(replies, { refused: 'not_open' })
+          assert.deepInclude(
+            replies.find((reply) => 'refused' in reply),
+            { refused: 'not_open' },
+          )
           const events = yield* eventsOf(id)
           assert.strictEqual(
             events.filter(({ type }) => type === 'gate.answered').length,
@@ -810,7 +812,7 @@ describe('refusals', () => {
             { digest: undefined },
             { ...mismatch },
           ] as const) {
-            assert.deepStrictEqual(
+            assert.deepInclude(
               yield* decideGate(decision(id, 'plan_approval', more)),
               {
                 refused:

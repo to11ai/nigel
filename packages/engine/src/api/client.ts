@@ -1,16 +1,36 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
-import { Effect, Schema, Stream } from 'effect'
+import { Effect, Option, Schema, Stream } from 'effect'
+import { gateDigest } from '../engine/digest.ts'
 import { defaults } from '../store/defaults.ts'
+import { Actor } from '../store/event.ts'
+import { eventTypeOf } from '../store/event-types.ts'
 import { isId } from '../store/ids.ts'
 import {
+  Applied,
+  Apply,
+  Closure,
+  Comment,
   type CreateTask,
   Creation,
   CurrentResult,
+  Decision,
+  Evidence,
   Failure,
   FileHeaders,
   fileTag,
+  GateReply,
   Health,
+  LateComment,
+  Opening,
+  Page,
+  type PageQuery,
+  Raise,
+  Recovered,
+  Recovery,
+  Signal,
+  Steering,
+  SteeringText,
   TaskDetail,
   Verdict,
   type Verify,
@@ -42,20 +62,22 @@ export class ProtocolError extends Schema.TaggedError<ProtocolError>()(
   },
 ) {}
 
+const invalidReply = () =>
+  new ProtocolError({ message: 'Invalid local API reply.' })
+
 export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>()(
   'OutcomeUnknownError',
   { message: Schema.String },
 ) {}
 
-const invalidReply = () =>
-  new ProtocolError({ message: 'Invalid local API reply.' })
+type Post = { input: unknown; onSend?: () => void }
 
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
     path: string,
-    format: 'json' | 'file' | 'write',
+    format: 'json' | 'file' | 'text',
     limit: number,
-    input?: unknown,
+    post?: Post,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -63,37 +85,46 @@ export function apiClient(port: number, token: string) {
       Effect.sync(() => new AbortController()),
       (controller) => Effect.sync(() => controller.abort()),
     )
-    let connected = false
     let received = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
+        const body = JSON.stringify(post?.input)
+        const onSend = post?.onSend
+        const waitForContinue = onSend !== undefined && body !== undefined
         const response = await new Promise<IncomingMessage>(
           (resolve, reject) => {
-            request(
+            const req = request(
               {
                 hostname: '127.0.0.1',
                 port,
                 path,
-                method: input ? 'POST' : 'GET',
+                method: post ? 'POST' : 'GET',
                 signal: AbortSignal.any([signal, controller.signal]),
                 // Why a private connection: the global agent can use an environment proxy.
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(input !== undefined && {
+                  ...(body !== undefined && {
                     'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(body),
                   }),
+                  ...(waitForContinue && { Expect: '100-continue' }),
                 },
               },
               resolve,
-            )
-              .on('socket', (socket) =>
-                socket.once('connect', () => {
-                  connected = true
-                }),
-              )
-              .on('error', reject)
-              .end(JSON.stringify(input))
+            ).on('error', reject)
+            // Why mark before sending: the socket can fail before Node emits finish.
+            if (waitForContinue) {
+              req.once('continue', () => {
+                onSend()
+                req.end(body)
+              })
+              req.flushHeaders()
+            } else {
+              if (onSend)
+                req.once('socket', (socket) => socket.once('connect', onSend))
+              req.end(body)
+            }
           },
         )
         received = true
@@ -104,11 +135,14 @@ export function apiClient(port: number, token: string) {
           ?.trim()
           .toLowerCase()
         if (
-          media !== 'application/json' ||
+          media !==
+            (status === 200 && format === 'text'
+              ? 'text/plain'
+              : 'application/json') ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
           (status !== 200 &&
-            !(format === 'write' && status === 201) &&
+            !(post?.onSend && status === 201) &&
             (status < 400 || status > 599))
         ) {
           response.destroy()
@@ -121,17 +155,21 @@ export function apiClient(port: number, token: string) {
           if (bytes > limit) throw invalidReply()
           chunks.push(chunk)
         }
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(
-          Buffer.concat(chunks, bytes),
-        )
-        return { status, body: JSON.parse(text) as unknown } as const
+        const text = new TextDecoder('utf-8', {
+          fatal: true,
+          ignoreBOM: media === 'text/plain',
+        }).decode(Buffer.concat(chunks, bytes))
+        return {
+          status,
+          body: media === 'text/plain' ? text : (JSON.parse(text) as unknown),
+        } as const
       },
       catch: () =>
-        received || (format === 'write' && connected)
+        received
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
-    const reply = yield* input
+    const reply = yield* post
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
@@ -225,9 +263,9 @@ export function apiClient(port: number, token: string) {
     path: string,
     schema: Schema.Codec<A, I>,
     limit: number,
-    input?: typeof Verify.Type,
+    post?: Post,
   ) {
-    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, input))
+    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, post))
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(invalidReply),
     )
@@ -238,41 +276,200 @@ export function apiClient(port: number, token: string) {
     limit: number,
     input: unknown,
   ) {
-    const unknown = () =>
-      new OutcomeUnknownError({ message: 'The change may have committed.' })
-    const { body } = yield* Effect.scoped(
-      exchange(path, 'write', limit, input),
-    ).pipe(
+    let started = false
+    const onSend = () => {
+      started = true
+    }
+    const result = yield* read(path, schema, limit, { input, onSend }).pipe(
       Effect.mapError((error) =>
-        error._tag === 'ProtocolError' ||
-        (error._tag === 'ApiError' && error.error.code === 'outcome_unknown')
-          ? unknown()
+        started &&
+        (error._tag !== 'ApiError' || error.error.code === 'outcome_unknown')
+          ? new OutcomeUnknownError({
+              message: 'The change may have committed.',
+            })
           : error,
       ),
     )
-    return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
-      Effect.mapError(unknown),
-    )
+    if (!started) return yield* invalidReply()
+    return result
   })
-  const createTask = ({
-    creationRef,
-    keepPossibleSecrets,
-    ...fields
-  }: typeof CreateTask.Type) =>
-    write('/tasks', Creation, defaults.creationReplyBytes, {
-      ...fields,
-      creation_ref: creationRef,
-      keep_possible_secrets: keepPossibleSecrets,
-    })
-  const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
-    read(
-      `${taskPath(task)}/verify`,
-      Verdict,
-      defaults.verificationReplyBytes,
-      head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
+  const recover = (
+    id: string,
+    action: 'raise' | 'retry' | 'cancel',
+    input: unknown,
+  ) =>
+    write(
+      `${taskPath(id)}/${action}`,
+      Recovered,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: defaults.health.timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new OutcomeUnknownError({
+              message: 'Recovery timed out. The change may have committed.',
+            }),
+          ),
+      }),
     )
+  const question = (
+    task: string,
+    number: number,
+    action: 'answer' | 'skip',
+    input?: typeof SteeringText.Encoded,
+  ) =>
+    write(
+      `${taskPath(task)}/questions/${number}/${action}`,
+      Steering,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.mapError((error) => {
+        if (error._tag !== 'ApiError' || error.error.code !== 'not_open')
+          return error
+        const { details, committed } = error.error
+        if (
+          error.status !== 409 ||
+          !Schema.is(Closure)(details) ||
+          (action === 'answer'
+            ? !Schema.is(LateComment)(committed)
+            : committed !== undefined)
+        )
+          return new OutcomeUnknownError({
+            message: 'The change may have committed.',
+          })
+        return error
+      }),
+    )
+  const gatePath = (id: string, name: string) =>
+    `${taskPath(id)}/gates/${segment(name)}`
+  const gate = Effect.fnUntraced(function* (id: string, name: string) {
+    const opening = yield* read(
+      gatePath(id, name),
+      Opening,
+      defaults.inspection.replyBytes,
+    )
+    const mismatch = () =>
+      new IntegrityError({ message: 'Gate opening does not match.' })
+    if (
+      opening.gate !== name ||
+      (id.includes('#') ? !isId('tsk', opening.task) : opening.task !== id)
+    )
+      return yield* mismatch()
+    if (opening.salt !== undefined) {
+      const digest = yield* gateDigest({ ...opening, salt: opening.salt }).pipe(
+        Effect.mapError(mismatch),
+      )
+      if (digest !== opening.digest) return yield* mismatch()
+    }
+    return opening
+  })
+  const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
+    read(`${taskPath(task)}/verify`, Verdict, defaults.verificationReplyBytes, {
+      input: head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
+    })
+  const events = Effect.fnUntraced(function* (
+    task: string,
+    options: typeof PageQuery.Type = {},
+  ) {
+    const query = new URLSearchParams()
+    if (options.after !== undefined) query.set('after', options.after)
+    if (options.class !== undefined) query.set('class', options.class)
+    const page = yield* read(
+      `${taskPath(task)}/events?${query}`,
+      Page,
+      defaults.thread.replyBytes,
+    )
+    const next = page.events.at(-1)?.cursor
+    if (
+      page.nextCursor !== (next ?? options.after ?? null) ||
+      (page.hasMore && (!next || next === options.after)) ||
+      page.events.length > defaults.thread.page
+    )
+      return yield* invalidReply()
+    return page
+  })
+  const history = (task: string, options: typeof PageQuery.Type = {}) =>
+    Stream.paginate(
+      options.after,
+      Effect.fnUntraced(function* (after: string | undefined) {
+        const page = yield* events(task, { ...options, after })
+        const known = page.events
+          .filter((event) => eventTypeOf(event.type)?.v === event.v)
+          .map((event) =>
+            Schema.is(Actor.fields.kind)(event.actor.kind)
+              ? event
+              : { ...event, actor: { ...event.actor, kind: 'unknown' } },
+          )
+        return [
+          known,
+          page.hasMore ? Option.fromNullishOr(page.nextCursor) : Option.none(),
+        ] as const
+      }),
+    )
+  const event = Effect.fnUntraced(function* (task: string, cursor: string) {
+    const evidence = yield* read(
+      `${taskPath(task)}/events/${segment(cursor)}`,
+      Evidence,
+      defaults.thread.replyBytes,
+    )
+    if (evidence.cursor !== cursor) return yield* invalidReply()
+    return evidence
+  })
+  const content = Effect.fnUntraced(function* (task: string, digest: string) {
+    const { body } = yield* Effect.scoped(
+      exchange(
+        `${taskPath(task)}/contents/${segment(digest)}`,
+        'text',
+        defaults.content.bytes,
+      ),
+    )
+    if (typeof body !== 'string') return yield* invalidReply()
+    return body
+  })
   return {
-    createTask,
+    raise: (id: string, input: typeof Raise.Type) =>
+      recover(id, 'raise', Schema.encodeSync(Raise)(input)),
+    retry: (id: string, input: typeof Recovery.Type = {}) =>
+      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
+    cancel: (id: string, input: typeof Recovery.Type = {}) =>
+      recover(id, 'cancel', Schema.encodeSync(Recovery)(input)),
+    answer: (task: string, number: number, input: typeof SteeringText.Type) =>
+      question(task, number, 'answer', Schema.encodeSync(SteeringText)(input)),
+    skip: (task: string, number: number) => question(task, number, 'skip'),
+    redirect: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/redirect`,
+        Steering,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
+    comment: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/comments`,
+        Comment,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
+    apply: (input: typeof Apply.Type) =>
+      write(
+        '/definitions',
+        Applied,
+        defaults.controlBytes.definition,
+        Schema.encodeSync(Apply)(input),
+      ),
+    createTask: ({
+      creationRef,
+      keepPossibleSecrets,
+      ...fields
+    }: typeof CreateTask.Type) =>
+      write('/tasks', Creation, defaults.creationReplyBytes, {
+        ...fields,
+        creation_ref: creationRef,
+        keep_possible_secrets: keepPossibleSecrets,
+      }),
     health: read('/health', Health, defaults.health.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
@@ -283,6 +480,25 @@ export function apiClient(port: number, token: string) {
         defaults.inspection.replyBytes,
       ),
     verify,
+    gate,
+    decideGate: (id: string, name: string, input: typeof Decision.Type) =>
+      write(
+        `${gatePath(id, name)}/decision`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Decision)(input),
+      ),
+    signalGate: (id: string, name: string, input: typeof Signal.Type) =>
+      write(
+        `${gatePath(id, name)}/signal`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Signal)(input),
+      ),
     download,
+    events,
+    history,
+    event,
+    content,
   }
 }

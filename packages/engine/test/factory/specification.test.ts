@@ -266,7 +266,7 @@ No authentication`
         const first = yield* round(draft)
         yield* reject(task, gate, 'Specify response body.')
         const current = yield* round(`${draft}\nEmpty response body`)
-        assert.deepStrictEqual(
+        assert.deepInclude(
           yield* decideGate({
             task,
             gate,

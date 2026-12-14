@@ -375,7 +375,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Interval between removal checks during a download | 250 ms |
 | Concurrent live thread subscriptions per control plane | 64 |
 | Outstanding long waits per control plane | 64 |
-| Health client reply and total wait | 64 KiB and 5 s |
+| Health and task recovery client reply and total wait | 64 KiB and 5 s |
 | Task creation client reply, including replay | 64 KiB |
 | Task and result inspection client reply and total wait | 64 MiB and 5 s |
 | Verification client reply including retention | 4 MiB |
@@ -407,6 +407,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Tasks that the agents of one task may create (from 0.2) | 5 |
 | Events in one page of a thread | 500 |
 | Encoded event data per HTTP page, historical or live | 4 MiB, or one whole event if larger |
+| Client reply for a historical page or one event | 8 MiB, allowing for the envelope and a single oversized event |
 | The payload of one event | 2 MB, counted as the bytes of its canonical form; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | One stored content | 16 MB, counted as the bytes of its text in UTF-8; a larger one is a fault of the caller of the store, which checks a text when it is handed in |
 | A runner repeats a call that the control plane did not answer | after 1 s, then after twice the pause before, 15 s at most |
