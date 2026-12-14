@@ -547,7 +547,7 @@ nigel task move <id> <stage> [--comment <text>]                     # the commen
 nigel task retry <id> [--comment <text>]
 nigel task raise <id> --duration <duration> [--comment <text>]      # the new limit of the active time of the task
 nigel task result <id> <stage> --result <json> --comment <text>
-nigel task cancel <id> [--comment <text>]
+nigel task cancel <id> [--comment <text>] [-y | --yes]
 nigel task verify <id> [--head <cursor>:<hash>]
 nigel task wait <id> [--timeout <duration>]  # ends when the task ends, needs a decision or waits for a person
 nigel task remove-payload <id> <cursor> --reason <text>
@@ -568,6 +568,8 @@ Exit with 0 for success, 1 for failure, 2 for wrong usage, 130 for Ctrl+C and 14
 After checking arguments, version and help, an online command connects through the [local client](http-api.md). `NIGEL_URL` defaults to `http://127.0.0.1:4646`. Accept only an HTTP origin on `127.0.0.1`, with an optional trailing slash. **Why.** The authenticated client connects directly to that address. It must never silently substitute it for a configured host.
 
 Use `NIGEL_TOKEN` when set. Otherwise read `token` in `NIGEL_DATA` (default `~/.nigel`), allowing one final line ending. An empty or malformed token is a configuration error. Distinguish invalid configuration, an unavailable server, refused authentication and an incompatible reply. Give a check to make without printing credentials or copying a server error message.
+
+`task cancel` reads the stable task id with a zero-timeout observation before [confirmation](cli-style.md#confirm-the-requested-action). Show the id and warn that the task cannot resume. Declining or reaching EOF exits with 1. Without a prompt require `--yes`. Send the optional nonblank comment with the cancellation to that id, even if the stage or project name changes. JSON returns the requested `id`, `state: "cancelled"` and the [recovery receipt](http-api.md). If the write may have committed without a matching receipt, report `outcome_unknown` and suggest `task wait` on the stable id before trying again. Never repeat the write automatically.
 
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
 

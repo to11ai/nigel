@@ -54,34 +54,60 @@ const timeoutOption = {
   type: 'duration',
   default: null,
 }
+const taskArguments = [
+  {
+    name: 'id',
+    type: 'task id or project#number',
+    required: true,
+    default: null,
+  },
+]
 const wait = {
   name: 'wait',
   description:
     'Wait for one outcome. Exit: 0 finished, 1 fault or usage, 2 cancelled, 3 needs decision, 4 waiting for a person, 5 timeout.',
-  arguments: [
-    {
-      name: 'id',
-      type: 'task id or project#number',
-      required: true,
-      default: null,
-    },
-  ],
+  arguments: taskArguments,
   options: [...globalOptions, timeoutOption],
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
 }
+const commentOption = {
+  ...flag('--comment', 'Save <text> with the cancellation'),
+  type: 'text',
+  default: null,
+}
+const cancel = {
+  name: 'cancel',
+  description:
+    'Cancel the whole task. It cannot resume. Declining exits with 1.',
+  arguments: taskArguments,
+  options: [
+    ...globalOptions,
+    commentOption,
+    flag(
+      '--yes',
+      'Confirm without prompting (required in CI, JSON or without a terminal)',
+      '-y',
+    ),
+  ],
+  examples: [
+    'nigel task cancel api#42',
+    'nigel task cancel api#42 --comment "Duplicate" --yes',
+  ],
+  commands: [],
+}
 const task = {
   name: 'task',
-  description: 'Check task progress',
+  description: 'Check progress or cancel a task',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [wait],
+  commands: [wait, cancel],
 }
 interface Command {
   name: string
   description: string
-  arguments: ((typeof directory)[number] | (typeof wait.arguments)[number])[]
+  arguments: ((typeof directory)[number] | (typeof taskArguments)[number])[]
   options: (ReturnType<typeof flag> | typeof timeoutOption)[]
   examples: string[]
   commands: Command[]
@@ -102,6 +128,7 @@ export function parse(argv: string[]) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let comment: string | undefined
   let current: Command = root
   let command = release.name
   for (let i = 0; i < argv.length; i++) {
@@ -135,6 +162,19 @@ export function parse(argv: string[]) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (arg === commentOption.name) {
+        if (current !== cancel) {
+          error ??= 'Use --comment after task cancel.'
+          continue
+        }
+        comment = argv[i + 1]
+        if (
+          !comment?.trim() ||
+          comment.startsWith('-') ||
+          comment.includes('\0')
+        )
+          error ??= 'Expected nonblank text after --comment.'
+        else i++
       }
     }
   }
@@ -157,7 +197,7 @@ export function parse(argv: string[]) {
   }
   const [value] = args
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait) {
+  else if (current.arguments === taskArguments) {
     if (
       value === undefined
         ? !flags.has('--help') && !flags.has('--version')
@@ -197,7 +237,8 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait ? value : undefined,
+    id: current.arguments === taskArguments ? value : undefined,
     timeout,
+    comment,
   }
 }

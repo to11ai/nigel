@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
+import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
 import {
   jsonLine,
@@ -20,6 +21,7 @@ export interface CliIo extends Terminal {
   dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
+  readLine?: (signal: AbortSignal) => Promise<string | undefined>
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -38,8 +40,28 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp, id, timeout } = parse(argv)
+  const {
+    name,
+    flags,
+    dir,
+    help,
+    showHelp,
+    id,
+    timeout,
+    comment,
+    error: usageError,
+  } = parse(argv)
   const json = flags.has('--json')
+  const yes = flags.has('--yes')
+  const error =
+    usageError ??
+    (name === 'cancel' &&
+    !showHelp &&
+    !flags.has('--version') &&
+    !yes &&
+    (json || io.ci || !io.tty || !io.readLine)
+      ? 'Cancellation requires --yes without an interactive prompt.'
+      : undefined)
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
   const err = renderer({
@@ -67,8 +89,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
-  if (!showHelp && id !== undefined)
+  if (!showHelp && id !== undefined) {
+    if (name === 'cancel')
+      return cancelTask(id, comment, yes, io, json, out, err)
     return waitForTask(id, timeout, io, json, out, err)
+  }
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0
