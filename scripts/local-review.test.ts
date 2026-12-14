@@ -171,6 +171,7 @@ function codex(
     account = 'chatgpt',
     status = 'completed',
     extra = '',
+    early = '',
     response = start,
     plan = 'plus',
     phase = 'final_answer',
@@ -178,6 +179,7 @@ function codex(
     account?: string
     status?: string
     extra?: string
+    early?: string
     response?: unknown
     plan?: string
     phase?: string | null
@@ -194,6 +196,7 @@ function codex(
       if(method==='account/read')reply({account:{type:'${account}',planType:'${plan}'}})
       if(method==='thread/start')reply(${JSON.stringify(response)})
       if(method==='turn/start'){
+        ${early}
         reply({turn:{id:turnId}})
         ${extra}
         send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:${JSON.stringify(phase)},text:${JSON.stringify(JSON.stringify(report))}}}})
@@ -201,6 +204,33 @@ function codex(
       }
     })`
 }
+
+test('early items and usage count only for the turn the server confirms', (t) => {
+  const { build, run, fake } = fixture(t)
+  const report = {
+    ...build,
+    source: 'standards_review',
+    version: 1,
+    status: 'complete',
+    findings: [],
+  }
+  for (const id of ['first', 'other']) {
+    fake(
+      'codex',
+      codex(report, {
+        early: `
+      send({method:'item/completed',params:{threadId,turnId:'${id}',item:{type:'userMessage'}}})
+      send({method:'thread/tokenUsage/updated',params:{threadId,turnId:'${id}',tokenUsage:{total:{inputTokens:9,outputTokens:2}}}})`,
+      }),
+    )
+    const result = run({ builder: 'claude' })
+    assert.deepEqual(result.report, id === 'first' ? report : undefined)
+    assert.deepEqual(
+      result.usage,
+      id === 'first' ? { inputTokens: 9, outputTokens: 2 } : null,
+    )
+  }
+})
 
 test('a rejected thread retains its resolved model and receives no evidence', (t) => {
   const { fake, run, calls } = fixture(t)

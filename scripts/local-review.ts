@@ -133,6 +133,10 @@ async function codex(
     let expected = 1
     let threadId: string | undefined
     let turnId: string | undefined
+    // Why: Codex can notify before replying to turn/start. Keep one provisional
+    // turn and publish neither its answer nor its usage until the reply matches.
+    let confirmed = false
+    let usage: Receipt['usage'] = null
     let answer: string | undefined
     let complete = false
     for await (const line of lines) {
@@ -222,8 +226,12 @@ async function codex(
             break
           }
           case 4:
-            if (!text(result.turn.id)) return
+            if (!text(result.turn.id) || (turnId && turnId !== result.turn.id))
+              return
             turnId = result.turn.id
+            confirmed = true
+            receipt.usage = usage
+            if (complete) child.stdin.end()
             break
           default:
             return
@@ -240,16 +248,19 @@ async function codex(
         )
           return
         complete = true
-        child.stdin.end()
+        if (confirmed) child.stdin.end()
       } else if (
         method === 'item/completed' ||
         method === 'thread/tokenUsage/updated'
       ) {
-        if (!turnId || params.threadId !== threadId || params.turnId !== turnId)
+        if (!threadId || params.threadId !== threadId || !text(params.turnId))
           return
-        if (method === 'thread/tokenUsage/updated')
-          receipt.usage = tokens(params.tokenUsage.total)
-        else if (
+        turnId ??= params.turnId
+        if (params.turnId !== turnId) return
+        if (method === 'thread/tokenUsage/updated') {
+          usage = tokens(params.tokenUsage.total)
+          if (confirmed) receipt.usage = usage
+        } else if (
           !['userMessage', 'reasoning', 'agentMessage'].includes(
             params.item.type,
           )
@@ -264,7 +275,7 @@ async function codex(
         }
       }
     }
-    if (complete && (await closed)[0] === 0) return answer
+    if (confirmed && complete && (await closed)[0] === 0) return answer
   } finally {
     lines.close()
     child.kill('SIGKILL')
