@@ -1579,7 +1579,13 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
               })),
           }),
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        // Early loss needs the first heartbeat to offer both messages.
+        // A comment alone can fail before the runner sees the redirect.
+        yield* untilTask(
+          id,
+          () => sessions[0]?.messages.length === 1,
+          failure === 'early loss' ? 'hold' : 'advance',
+        )
         yield* comment(id, 'Pending.')
         if (failure !== 'early loss')
           yield* untilTask(id, () => sessions[0]?.joined.length === 1)
