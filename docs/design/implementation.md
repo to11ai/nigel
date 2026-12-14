@@ -529,7 +529,7 @@ nigel init [<dir>]                           # writes a starting definition that
 nigel up [--data <dir>] [--port <number>] [--runs <number>]
 nigel doctor                                 # names what this machine lacks; it sends no model request
 nigel secret set <name>                      # reads the value from standard input
-nigel validate <dir>
+nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply <dir> [--project <id or name>]   # --project names the project to apply to, and a new name renames it
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
@@ -562,6 +562,14 @@ nigel task remove-payload <id> <cursor> --reason <text>
 Accept `-h`/`--help`, `-V`/`--version`, `--json` and `--no-color` anywhere before `--`. Everything after it is literal. Use separate flags. Reject unknown options and repeated single-value options, including two spellings of one flag. Check usage before showing version, then help. There are no command aliases.
 
 Exit with 0 for success, 1 for failure, 2 for wrong usage, 130 for Ctrl+C and 143 for SIGTERM. `task wait` has its own codes. A usage error gives `error.code` of `usage`, a message, usage and an example in JSON. A failed `test` keeps its report and adds `code: "failed"` alongside the existing optional `error` string.
+
+### Offline validation in 0.1-alpha
+
+`nigel validate` uses the same [directory and link root](definitions.md#tests-of-a-definition) as `nigel test`. It checks the definition without reading cases or contacting a server. For the [stored secret check](definitions.md#definition-files) it lists regular file names in `secrets/` under `NIGEL_DATA` (default `~/.nigel`). It never opens the files. A missing directory supplies no names. A link in place of the directory or a file does not count.
+
+At a terminal, group findings by file. In CI and pipes, print one line per finding. Keep the level, path, position when known, message, available hint and code. Count errors, warnings and unchecked findings separately. Errors give exit 1. With `--strict`, warnings and unchecked findings also give 1 without changing their levels.
+
+When the definition is valid, show the project and counts of stages (including loops and their contents), agent files, action stages and gates. `-v` or `--verbose` names the stages, harness types and whether each action can repeat. In alpha the local provider cannot close the network, so only `repeatable: true` counts. JSON always gives `ok`, `counts` and all `problems`, with `project`, `stages`, `harnesses` and `actions` for a valid definition. A failed check adds `code: "failed"`.
 
 ### One pull request per task in 0.1-alpha
 
