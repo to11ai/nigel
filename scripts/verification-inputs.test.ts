@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { type TestContext, test } from 'node:test'
+
+const observer = 'scripts/verification-inputs.ts'
+
+function repository(t: TestContext) {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const cwd = mkdtempSync('.amp/in/orb-backup/inputs-')
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+  }
+  function git(...args: string[]) {
+    return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
+  }
+  function write(path: string, text: string) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true })
+    writeFileSync(join(cwd, path), text)
+  }
+  function commit() {
+    git('add', '-A')
+    git('commit', '-qm', 'change')
+    return git('rev-parse', 'HEAD')
+  }
+  function run(base: string, head: string) {
+    return spawnSync(process.execPath, [resolve(observer), base, head], {
+      cwd,
+      env,
+      encoding: 'utf8',
+    })
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'Alice')
+  git('config', 'user.email', 'alice@example.org')
+  write(observer, readFileSync(observer, 'utf8'))
+  return { git, write, commit, run, cwd }
+}
+
+test('the base inventory sees its own rewrite, removed guidance and both names of a moved check', (t) => {
+  const { git, write, commit, run } = repository(t)
+  const rule = '.nigel/agents/review.md'
+  const before = '.github/workflows/check.yml'
+  const after = '.github/actions/check/action.yml'
+  write(rule, 'private instructions')
+  write(before, 'private check')
+  const base = commit()
+  git('rm', '-q', rule, before)
+  write(after, 'private check')
+  write(observer, `throw new Error('private candidate')`)
+  write('README.md', 'unrelated')
+  const head = commit()
+  const result = run(base, head)
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(result.stdout + result.stderr, /private/)
+  const file = (revision: string, path: string) => ({
+    mode: '100644',
+    oid: git('rev-parse', `${revision}:${path}`),
+  })
+  assert.deepEqual(JSON.parse(result.stdout), {
+    base,
+    head,
+    status: 'complete',
+    changes: [
+      { path: after, old: null, new: file(base, before) },
+      { path: before, old: file(base, before), new: null },
+      { path: rule, old: file(base, rule), new: null },
+      { path: observer, old: file(base, observer), new: file(head, observer) },
+    ],
+  })
+})
+
+test('only complete pinned trees can establish an empty inventory change', (t) => {
+  const { git, write, commit, run, cwd } = repository(t)
+  write('scripts/measure.json', 'rules')
+  const base = commit()
+  write('README.md', 'unrelated')
+  const head = commit()
+  write(observer, 'different observer')
+  const other = commit()
+  assert.deepEqual(JSON.parse(run(base, head).stdout), {
+    base,
+    head,
+    status: 'complete',
+    changes: [],
+  })
+  function unknown(from: string, to: string) {
+    const result = run(from, to)
+    assert.equal(result.status, 1)
+    assert.equal(result.stderr, '')
+    assert.deepEqual(JSON.parse(result.stdout), { status: 'unknown' })
+  }
+  unknown(other, head)
+  unknown(base, 'HEAD')
+  unknown(base, '0'.repeat(40))
+  const oid = git('rev-parse', `${head}:scripts/measure.json`)
+  rmSync(join(cwd, '.git/objects', oid.slice(0, 2), oid.slice(2)))
+  unknown(base, head)
+})
