@@ -577,7 +577,9 @@ Before rendering an apply reply in text or JSON, replace the configured token wi
 
 An interruption before the client starts sending the definition body reports `interrupted`. Once it starts sending the body, an interruption or lost reply can leave the write unconfirmed. Report `outcome_unknown` and ask the operator to check the active name and version before applying again. **Why.** Even an identical apply creates another version.
 
-`task cancel` reads the stable task id with a zero-timeout observation before [confirmation](cli-style.md#confirm-the-requested-action). Show the id and warn that the task cannot resume. Declining or reaching EOF exits with 1. Without a prompt require `--yes`. Send the optional nonblank comment with the cancellation to that id, even if the stage or project name changes. JSON returns the requested `id`, `state: "cancelled"` and the [recovery receipt](http-api.md). If the write may have committed without a matching receipt, report `outcome_unknown` and suggest `task wait` on the stable id before trying again. Never repeat the write automatically.
+`task cancel` reads the stable task id with a zero-timeout observation before [confirmation](cli-style.md#confirm-the-requested-action). Show the id and warn that the task cannot resume. Declining or reaching EOF exits with 1. Without a prompt require `--yes`. Send the optional nonblank comment with the cancellation to that id, even if the stage or project name changes. JSON returns the requested `id`, `state: "cancelled"` and the [recovery receipt](http-api.md).
+
+An interruption before the client starts sending the cancellation body reports `interrupted`, including while waiting for `100 Continue`. Once upload starts, if the write may have committed without a matching receipt, report `outcome_unknown` and suggest `task wait` on the stable id before trying again. Never repeat the write automatically.
 
 For a cancellation comment starting with a dash, use `nigel task cancel api#42 --yes --comment -- "- duplicate"`. After `--`, even `--yes` is literal text. Without the separator, `--comment --yes` lacks a comment and fails before connecting.
 

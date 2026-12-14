@@ -47,9 +47,10 @@ export async function cancelTask(
             })
         }
       }
-      submitting = task
       const reply = yield* client
-        .cancel(task, comment === undefined ? {} : { comment })
+        .cancel(task, comment === undefined ? {} : { comment }, () => {
+          submitting = task
+        })
         .pipe(
           Effect.mapError((error) => {
             if (error._tag === 'OutcomeUnknownError')

@@ -107,6 +107,7 @@ async function local(write: RequestListener) {
   if (!address || typeof address === 'string') throw Error('No port')
   return {
     env: { NIGEL_URL: `http://127.0.0.1:${address.port}`, NIGEL_TOKEN: token },
+    server,
     writes,
     [Symbol.asyncDispose]: () => server[Symbol.asyncDispose](),
   }
@@ -300,12 +301,42 @@ it('reports oversized and invalid comments without copying server text', async (
   }
 })
 
+it('interrupting before HTTP Continue sends no cancellation body', async () => {
+  const stop = new AbortController()
+  await using api = await local((_req, res) => res.end())
+  let bytes = 0
+  let requests = 0
+  api.server.on('checkContinue', (req) => {
+    requests++
+    req.on('data', (chunk) => {
+      bytes += chunk.length
+    })
+    stop.abort('SIGINT')
+  })
+  const result = await invoke(['api#42', '--yes', '--json'], {
+    env: api.env,
+    signal: stop.signal,
+  })
+  assert.equal(requests, 1)
+  assert.equal(bytes, 0)
+  assert.deepEqual(api.writes, [])
+  assert.equal(result.code, 130)
+  assert.equal(JSON.parse(result.stdout.join('')).error.code, 'interrupted')
+})
+
 it('distinguishes refusal from unknown outcomes and never resends', async () => {
   for (const mode of ['refused', 'lost', 'mismatch', 'interrupted']) {
     const stop = new AbortController()
+    let body = ''
     await using api = await local((req, res) => {
       if (mode === 'lost') return req.socket.destroy()
-      if (mode === 'interrupted') return stop.abort('SIGINT')
+      if (mode === 'interrupted') {
+        req.on('data', (chunk) => {
+          body += chunk
+        })
+        req.on('end', () => stop.abort('SIGINT'))
+        return
+      }
       if (mode === 'mismatch')
         return res.end(
           JSON.stringify({ cursor: '9', head: { ...head, task: 'another' } }),
@@ -320,6 +351,7 @@ it('distinguishes refusal from unknown outcomes and never resends', async () => 
       signal: stop.signal,
     })
     assert.equal(result.code, mode === 'interrupted' ? 130 : 1, mode)
+    if (mode === 'interrupted') assert.equal(body, '{}')
     const { error } = JSON.parse(result.stdout.join(''))
     assert.equal(
       error.code,
