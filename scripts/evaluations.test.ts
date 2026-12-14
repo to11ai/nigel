@@ -3,6 +3,20 @@ import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 
 const revision = 'a'.repeat(40)
+
+test('a standalone skill cannot disappear from a mixed change', () => {
+  assert.deepEqual(check(['docs/SKILL.md', 'scripts/ready.ts']).cases, [
+    'handoffs',
+    'ready',
+    'redirect-v1',
+  ])
+  assert.deepEqual(check(['.nigel/tests/SKILL.md']).cases, [
+    'handoffs',
+    'process',
+    'redirect-v1',
+  ])
+})
+
 function check(paths: string[], options = {}, status = 0, ...args: string[]) {
   const result = spawnSync(
     process.execPath,

@@ -162,7 +162,11 @@ it.effect(
           return git('rev-parse', 'HEAD')
         }
         mkdirSync(join(repo, 'scripts'))
-        for (const file of ['scripts/measure.ts', 'scripts/measure.json']) {
+        for (const file of [
+          'scripts/measure.ts',
+          'scripts/measure.json',
+          'scripts/evaluations.ts',
+        ]) {
           copyFileSync(join(root, file), join(repo, file))
           git('add', file)
         }
@@ -308,6 +312,9 @@ it.effect(
           small: true,
           additions: 1,
         })
+        assert.deepInclude(yield* action('evaluate', small), {
+          status: 'skipped',
+        })
         const reenter = Effect.gen(function* () {
           const stop = yield* next('standards_review')
           yield* report(stop, {
@@ -363,7 +370,19 @@ it.effect(
           small: false,
           security: true,
         })
-        yield* reenter
+        assert.deepInclude(yield* action('evaluate', sensitive), {
+          status: 'incomplete',
+        })
+        assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
+          type: 'task.needs_decision',
+          payload: { stage: 'evaluate', reason: 'stopped' },
+        })
+        yield* moveTask({
+          task,
+          stage: 'implement',
+          writer: 'person',
+          actor: alice,
+        })
         yield* handIn('implement', { head: large })
         yield* action('check', large, true)
       }).pipe(Effect.scoped),
