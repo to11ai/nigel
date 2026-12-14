@@ -15,6 +15,7 @@ import {
   conditionReads,
   currentResult,
   inspectTask,
+  recentTasks,
 } from '../engine/inspection.ts'
 import { cancelTask, raiseBudget } from '../engine/move.ts'
 import { retryTask } from '../engine/retry.ts'
@@ -47,6 +48,7 @@ import {
   Signal,
   SteeringText,
   TaskDetail,
+  TaskList,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
@@ -422,6 +424,14 @@ export function apiRoutes(
             404,
           )
         }),
+      ),
+    ),
+  )
+  app.get('/tasks', (c) =>
+    inspect(
+      c,
+      recentTasks.pipe(
+        Effect.map((tasks) => c.json(Schema.encodeSync(TaskList)({ tasks }))),
       ),
     ),
   )

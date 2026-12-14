@@ -1,5 +1,4 @@
 import { Cause, Effect, Exit, Option, Schema } from 'effect'
-import { ProtocolError } from '../api/client.ts'
 import type { ActivityPage, ConditionReads } from '../api/contract.ts'
 import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
@@ -8,7 +7,7 @@ import { configuredClient, readFault } from './client.ts'
 import type { parse } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
-import { matchesTask, taskSummary } from './show.ts'
+import { snapshot, taskSummary } from './show.ts'
 
 type Evidence = (typeof ActivityPage.Type.events)[number]
 type Style = ReturnType<typeof renderer>
@@ -30,8 +29,7 @@ function renderEvent(
   const time = new Date(at).toTimeString().slice(0, 8)
   const header = `${out.dim(summary(`${type} ${time} ${cursor}`))} ${summary(source)}`
   if (isRemovalMark(payload)) return `${header} (removed)`
-  const quote = (s: string) =>
-    raw ? s : s.split('\n').map(out.quote).join('\n')
+  const quote = (s: string) => (raw ? s : out.quoteLines(s))
   const p = isObject(payload) ? payload : {}
   const details = [
     p.stage,
@@ -138,13 +136,7 @@ export async function tailTask(
       let id = reference
       let through: string | undefined
       if (!json) {
-        const task = yield* client
-          .task(reference)
-          .pipe(Effect.mapError(readFault))
-        if (!matchesTask(task, reference))
-          return yield* Effect.fail(
-            readFault(new ProtocolError({ message: 'Unexpected task' })),
-          )
+        const task = yield* snapshot(client, reference)
         id = task.id
         through = task.streamCursor
         io.stdout(taskSummary(task, out).join('\n'))
