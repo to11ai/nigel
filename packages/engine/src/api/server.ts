@@ -5,6 +5,7 @@ import { getRequestListener } from '@hono/node-server'
 import { Effect, Schema } from 'effect'
 import { Hono } from 'hono'
 import { Failure, Health } from './contract.ts'
+import { downloads, type FileStore } from './files.ts'
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
   'ApiListenerError',
@@ -15,7 +16,10 @@ export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
   },
 ) {}
 
-export const listenForApi = Effect.fnUntraced(function* (token: string) {
+export const listenForApi = Effect.fnUntraced(function* (
+  token: string,
+  files?: FileStore,
+) {
   const listener = createServer()
   yield* Effect.acquireRelease(
     Effect.tryPromise({
@@ -38,7 +42,10 @@ export const listenForApi = Effect.fnUntraced(function* (token: string) {
   const bound = listener.address()
   if (!bound || typeof bound === 'string')
     return yield* Effect.die('Expected a TCP listener')
-  listener.on('request', getRequestListener(apiRoutes(bound.port, token).fetch))
+  listener.on(
+    'request',
+    getRequestListener(apiRoutes(bound.port, token, files).fetch),
+  )
   return bound.port
 })
 
@@ -46,7 +53,7 @@ function failure(code: string, message: string) {
   return Failure.make({ error: { code, message } })
 }
 
-export function apiRoutes(port: number, token: string) {
+export function apiRoutes(port: number, token: string, files?: FileStore) {
   const app = new Hono()
   const host = `127.0.0.1:${port}`
   const expected = Buffer.from(token)
@@ -78,5 +85,6 @@ export function apiRoutes(port: number, token: string) {
     c.json(failure('internal', 'Internal API error.'), 500),
   )
   app.get('/health', (c) => c.json(Health.make({ ok: true })))
+  if (files) app.get('/tasks/:id/files/:cursor', downloads(files))
   return app
 }
