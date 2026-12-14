@@ -32,6 +32,7 @@ const names = new Set([
   '.gitattributes',
   '.gitmodules',
   '.gitignore',
+  '.ignore',
   'biome.json',
   'biome.jsonc',
   '.biome.json',

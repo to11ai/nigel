@@ -123,8 +123,10 @@ test('nested Biome and Vitest configurations count outside inventory roots', (t)
   const { write, commit, run } = repository(t)
   const base = commit()
   const paths = [
+    '.ignore',
     'src/.biome.json',
     'src/.biome.jsonc',
+    'src/.ignore',
     'src/biome.jsonc',
     'src/vite.config.cjs',
     'src/vite.config.mts',
@@ -134,6 +136,7 @@ test('nested Biome and Vitest configurations count outside inventory roots', (t)
     'src/vitest.config.ts',
   ]
   for (const path of paths) write(path, '{}')
+  write('src/.ignore.example', 'unrelated')
   write('src/biome.jsonc.example', 'unrelated')
   write('src/vitest.config.ts.example', 'unrelated')
   const result = run(base, commit())
