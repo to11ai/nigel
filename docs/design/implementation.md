@@ -537,6 +537,7 @@ nigel task list [--project <name>] [--state <state>]
 nigel task show <id>
 nigel task tail <id> [--from-start] [--follow] [--raw]
 nigel task answer <id> <number> <text>
+nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
 nigel task comment <id> <text>
 nigel task redirect <id> <text>
@@ -570,6 +571,12 @@ After checking arguments, version and help, an online command connects through t
 Use `NIGEL_TOKEN` when set. Otherwise read `token` in `NIGEL_DATA` (default `~/.nigel`), allowing one final line ending. An empty or malformed token is a configuration error. Distinguish invalid configuration, an unavailable server, refused authentication and an incompatible reply. Give a check to make without printing credentials or copying a server error message.
 
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
+
+### Numbered questions in 0.1-alpha
+
+`task answer` takes one literal argument or a UTF-8 file. Only `--body-file -` reads standard input. Preserve line breaks and spaces. Blank answers are usage errors. `/skip` and `//skip` are answers as written. Only `task skip` closes the numbered question without an answer.
+
+JSON adds the requested `id` and `question` to the [write receipt or error](http-api.md). Report masking on the answer or the saved comment. A late answer exits with 1 even when saved as a comment: the question had already closed. Give its state, who closed it when known and the comment's cursor and destination. A late skip or an ended task saves no comment. If the write may have committed, report `outcome_unknown` and ask the person to inspect the task. Never repeat the write.
 
 ### Offline validation in 0.1-alpha
 

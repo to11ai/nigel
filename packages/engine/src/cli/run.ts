@@ -1,8 +1,10 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { Readable } from 'node:stream'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
+import { submitQuestion } from './answer.ts'
 import { parse, release } from './commands.ts'
 import {
   jsonLine,
@@ -17,6 +19,7 @@ import { waitForTask } from './wait.ts'
 
 export interface CliIo extends Terminal {
   env?: NodeJS.ProcessEnv
+  stdin?: Readable
   dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
@@ -38,7 +41,8 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp, id, timeout } = parse(argv)
+  const { name, flags, dir, error, help, showHelp, id, timeout, submission } =
+    parse(argv)
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -48,7 +52,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     tty: io.errorTty ?? io.tty,
     columns: io.errorColumns ?? io.columns,
   })
-  if (error) {
+  function usage(error: string) {
     if (json)
       io.stdout(
         jsonLine({
@@ -63,12 +67,15 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       )
     return name === 'wait' ? 1 : 2
   }
+  if (error) return usage(error)
   if (flags.has('--version')) {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
+  if (!showHelp && submission)
+    return submitQuestion(submission, io, json, out, err, usage)
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0
