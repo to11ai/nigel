@@ -4,6 +4,7 @@ import type { Handler } from 'hono'
 import type { BlobStore } from '../runner/blobs.ts'
 import type { Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { findTask } from '../store/task.ts'
 import { readFileVersions } from '../store/thread.ts'
 import { Failure, FileHeaders, fileTag } from './contract.ts'
 
@@ -36,9 +37,9 @@ export function downloads({ database, blobs }: FileStore): Handler {
   return (c) => {
     // Hono dispatches HEAD to GET and drops the body without consuming it.
     if (c.req.method === 'HEAD') return c.body(null, 405, { Allow: 'GET' })
-    const { id: task, cursor } = c.req.param()
+    const { id, cursor } = c.req.param()
     if (
-      !task ||
+      !id ||
       !cursor ||
       !/^e[1-9a-z][0-9a-z]{0,10}\.[0-9a-f]{8}$/.test(cursor)
     )
@@ -64,6 +65,7 @@ export function downloads({ database, blobs }: FileStore): Handler {
     active++
     const reply = Promise.withResolvers<Response>()
     const transfer = Effect.gen(function* () {
+      const task = yield* findTask(database, id)
       const check = attachment(database, task, cursor)
       const { size, digest } = yield* check
       const source = yield* blobs.read(task, digest)

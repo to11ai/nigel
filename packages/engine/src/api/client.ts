@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { get, type IncomingMessage } from 'node:http'
 import { Effect, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
+import { isId } from '../store/ids.ts'
 import { Failure, FileHeaders, fileTag, Health } from './contract.ts'
 
 export class IntegrityError extends Schema.TaggedError<IntegrityError>()(
@@ -128,9 +129,12 @@ export function apiClient(port: number, token: string) {
     }),
   )
 
-  const download = Effect.fnUntraced(function* (task: string, cursor: string) {
+  const download = Effect.fnUntraced(function* (
+    reference: string,
+    cursor: string,
+  ) {
     const { response } = yield* request(
-      `/tasks/${encodeURIComponent(task)}/files/${encodeURIComponent(cursor)}`,
+      `/tasks/${encodeURIComponent(reference)}/files/${encodeURIComponent(cursor)}`,
       'file',
     )
     if (!response) return yield* invalidReply()
@@ -145,7 +149,14 @@ export function apiClient(port: number, token: string) {
       'base64',
     ).toString('hex')
     const etag = headers.etag
-    if (!Number.isSafeInteger(size) || etag !== fileTag(task, cursor, digest)) {
+    const task = reference.includes('#')
+      ? etag.slice(1, etag.indexOf(':'))
+      : reference
+    if (
+      !Number.isSafeInteger(size) ||
+      (reference.includes('#') && !isId('tsk', task)) ||
+      etag !== fileTag(task, cursor, digest)
+    ) {
       response.destroy()
       return yield* invalidReply()
     }

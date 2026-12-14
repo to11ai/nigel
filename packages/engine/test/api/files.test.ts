@@ -95,6 +95,13 @@ it.effect(
         }
         assert.equal(tags[0], tags[3])
         assert.equal(new Set(tags).size, 3)
+        const short = yield* client.download('issue-to-pr#1', files.first)
+        assert.equal(short.task, files.id)
+        assert.equal(short.etag, tags[0])
+        assert.deepStrictEqual(
+          Buffer.concat(yield* Stream.runCollect(short.bytes)),
+          Buffer.from(files.bytes),
+        )
       }),
     ),
 )
@@ -242,6 +249,48 @@ it.effect(
         yield* check(files.id, files.first, 500, 'file_integrity_error')
         stored = undefined
         yield* check(files.id, files.first, 503, 'file_unavailable')
+      }),
+    ),
+)
+
+it.effect(
+  'storage returning extra bytes after the declared size never releases the last chunk',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const files = yield* recording
+        const prefix = files.bytes.slice(0, 2)
+        const app = apiRoutes(4321, token, {
+          database: files.database,
+          blobs: {
+            ...files.blobs,
+            read: () =>
+              Effect.succeed(
+                Stream.fromIterable([
+                  prefix,
+                  files.bytes.slice(2),
+                  Uint8Array.of(42),
+                ]),
+              ),
+          },
+        })
+        const response = yield* Effect.promise(async () =>
+          app.request(`/tasks/${files.id}/files/${files.first}`, {
+            headers: {
+              host: '127.0.0.1:4321',
+              authorization: `Bearer ${token}`,
+            },
+          }),
+        )
+        assert.equal(response.status, 200)
+        assert.equal(response.headers.get('content-length'), '5')
+        const reader = response.body?.getReader()
+        assert.isDefined(reader)
+        assert.deepStrictEqual(
+          (yield* Effect.promise(() => reader.read())).value,
+          prefix,
+        )
+        yield* Effect.flip(Effect.tryPromise(() => reader.read()))
       }),
     ),
 )

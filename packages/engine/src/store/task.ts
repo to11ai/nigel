@@ -5,6 +5,7 @@ import { DateTime, Effect, Schema } from 'effect'
 import type { Row, Statements } from './database.ts'
 import { Trust } from './event.ts'
 import { isId } from './ids.ts'
+import { Name, storeInput } from './input.ts'
 import { NotFoundError } from './not-found.ts'
 
 export const TaskState = Schema.Literals([
@@ -44,39 +45,39 @@ const highestNumber = 2_147_483_647
 export const taskColumns =
   'id, project, number, definition_version, title, inputs, labels, state, created_at, updated_at'
 
-/**
- * The id of the task that a text names: the id of a task, or the short form
- * `<name of the project>#<number>`. Any other text, and a text that names no
- * task, is a `NotFoundError`. Its caller hands it a decoded text, which
- * holds no zero character. Nothing that leaves the engine uses the short
- * form.
- */
-export const findTask = Effect.fnUntraced(function* (
-  on: Statements,
-  text: string,
-) {
-  const short = /^(.+)#([1-9][0-9]{0,9})$/u.exec(text)
-  const rows = isId('tsk', text)
-    ? yield* on.query('select id from tasks where id = $1', [text])
-    : // Why the limit: the column of the number holds no higher one, and
-      // the database would answer a higher one with an error.
-      short === null || Number(short[2]) > highestNumber
-      ? []
-      : yield* on.query(
-          `select tasks.id from tasks join projects on projects.id = tasks.project
+const missing = (text: string) =>
+  new NotFoundError({
+    what: 'task',
+    id: text,
+    message: `no task is named ${text}`,
+  })
+
+/** Resolve an id or `<name of the project>#<number>` to the task id. */
+export const findTask = storeInput(
+  Schema.Struct({ task: Name.task }),
+  (_on: Statements, task: string) => ({ task }),
+  Effect.fnUntraced(function* (
+    { task: text }: { task: string },
+    on: Statements,
+  ) {
+    const short = /^(.+)#([1-9][0-9]{0,9})$/u.exec(text)
+    const rows = isId('tsk', text)
+      ? yield* on.query('select id from tasks where id = $1', [text])
+      : // Why the limit: the column of the number holds no higher one, and
+        // the database would answer a higher one with an error.
+        short === null || Number(short[2]) > highestNumber
+        ? []
+        : yield* on.query(
+            `select tasks.id from tasks join projects on projects.id = tasks.project
             where projects.name = $1 and tasks.number = $2`,
-          [short[1], Number(short[2])],
-        )
-  const [row] = rows
-  if (row === undefined) {
-    return yield* new NotFoundError({
-      what: 'task',
-      id: text,
-      message: `no task is named ${text}`,
-    })
-  }
-  return String(row.id)
-})
+            [short[1], Number(short[2])],
+          )
+    const [row] = rows
+    if (row === undefined) return yield* missing(text)
+    return String(row.id)
+  }),
+  (_fault, _on, task) => Effect.fail(missing(task)),
+)
 
 export function taskOf(row: Row): Task {
   return {
