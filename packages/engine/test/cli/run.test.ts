@@ -253,6 +253,24 @@ test('an incomplete suite quotes the reason without printing a stack trace', asy
   ).toMatchObject({ code: 'failed', error })
 })
 
+test('a late abort cannot replace a suite failure', async () => {
+  const stop = new AbortController()
+  vi.spyOn(suite, 'runSuite').mockReturnValue(
+    Effect.sync(() => {
+      const result = {
+        complete: false as const,
+        cases: [],
+        error: 'Cleanup failed',
+      }
+      stop.abort()
+      return result
+    }),
+  )
+  const result = await invoke(['test', dir], { signal: stop.signal })
+  expect(result.code).toBe(1)
+  expect(result.error).toContain('Cleanup failed')
+})
+
 test('bare root, help and version discover only installed commands offline', async () => {
   const root = await invoke([])
   expect(root.code).toBe(0)

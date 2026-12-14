@@ -317,7 +317,7 @@ The observer measures elapsed time on the live monotonic clock from task creatio
 
 **The report.** The command reports each case in order and gives the number passed and the total. A failed case shows the first place the paths differ and each other difference it can observe independently. `--json` gives one document with `ok`, `problems` and `cases`, including the expected and actual paths and any incomplete execution. Only a complete, passing suite succeeds. See [exit codes](implementation.md#help-and-arguments-in-01-alpha).
 
-`complete` says whether execution and cleanup finished. A validation error leaves `cases` empty. Once the suite starts, `total` counts all checked cases and `passed` counts the observed passes. A handled interruption or infrastructure failure sets `complete` and `ok` to false, keeps the results already observed and gives the cause in `error`. Only text mode writes failures and usage errors to standard error.
+`complete` says whether execution and cleanup finished. A validation error leaves `cases` empty. Once the suite starts, `total` counts all checked cases and `passed` counts the observed passes. A handled interruption or infrastructure failure sets `complete` and `ok` to false, keeps the results already observed and gives the cause in `error`. Only an interruption that stopped the command sets `interrupted` to true. A later signal cannot replace a failure. Only text mode writes failures and usage errors to standard error.
 
 ## Skills
 

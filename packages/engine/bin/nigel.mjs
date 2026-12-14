@@ -21,7 +21,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   errorTty: Boolean(process.stderr.isTTY),
   errorColumns: process.stderr.columns,
   ci: Boolean(CI),
-  noColor: NO_COLOR !== undefined || TERM === 'dumb',
+  noColor: Boolean(NO_COLOR) || TERM === 'dumb',
   ascii:
     TERM === 'dumb' || /^(C|POSIX)$/i.test(LC_ALL || LC_CTYPE || LANG || ''),
   signal: stop.signal,

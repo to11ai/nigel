@@ -68,8 +68,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0
   }
   const { signal } = io
-  function readFailure(message: string) {
-    const stopped = signal?.aborted
+  function readFailure(message: string, stopped = false) {
     if (json)
       io.stdout(
         jsonLine({
@@ -78,7 +77,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           problems: [],
           cases: [],
           code: 'failed',
-          error: stopped ? 'interrupted' : message,
+          error: message,
+          interrupted: stopped || undefined,
         }),
       )
     else if (stopped)
@@ -89,17 +89,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       )
     return stopped ? 130 : 1
   }
+  if (signal?.aborted) return readFailure('interrupted', true)
   let checked: Effect.Success<ReturnType<typeof checkSuite>>
   try {
-    signal?.throwIfAborted()
     const top = await realpath(dir)
     const root = await definitionRoot(top)
     checked = await Effect.runPromise(checkSuite(top, { root }))
-    signal?.throwIfAborted()
   } catch (error) {
     return readFailure(error instanceof Error ? error.message : String(error))
   }
   const { suite, problems } = checked
+  if (suite && signal?.aborted) return readFailure('interrupted', true)
   if (!json && problems.length) {
     if (io.tty) io.stdout('Definition diagnostics:')
     for (const p of problems)
@@ -125,7 +125,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return Effect.sync(() => signal?.removeEventListener('abort', stop))
   })
   const result = await Effect.runPromise(runSuite(suite, interrupted))
-  const stopped = !result.complete && signal?.aborted
+  const stopped = result.interrupted
   if (!json && !result.complete) {
     const reason = result.error.split('\n', 1)[0] ?? ''
     io.stderr(

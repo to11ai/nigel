@@ -52,7 +52,7 @@ Keep routine replies and activity compact. Use a compact table for task lists. L
 
 ## Use the terminal's palette
 
-Use the terminal's own colours so the reader's theme applies. Honour `NO_COLOR`. Use bold for headings and important labels, dim text for timestamps, cursors, event types and secondary hints, and cyan for commands and actionable references. Use these marks for nigel's messages, with plain ASCII alternatives where needed. Use no emoji.
+Use the terminal's own colours so the reader's theme applies. Disable colour for a nonempty `NO_COLOR`, in CI or with `--no-color`. Use ASCII marks for `TERM=dumb` and the C and POSIX locales. A dumb terminal also gets no colour. Use bold for headings and important labels, dim text for timestamps, cursors, event types and secondary hints, and cyan for commands and actionable references. Use these marks for nigel's messages, with plain ASCII alternatives where needed. Use no emoji.
 
 | Meaning | Mark | ASCII | Colour | Example |
 | --- | --- | --- | --- | --- |
