@@ -42,6 +42,8 @@ Compare the actual diff and evidence with each approved requirement. Record the 
 
 If required evidence is missing, mark the review inconclusive and block landing. Investigate the gap and repeat the review once the evidence is available.
 
-Ask a person when the change departs from approved scope, requires an exception or leaves a material disagreement the requirements cannot settle. A person decides any new commitments involving design, compatibility, irreversible operations, dependencies, spending, trust boundaries or authority. While any required human decision is pending, block both review and landing. Review never replaces separate human approvals, including approval to activate a change.
+Where the design leaves a case open, an agent can [choose and document](../../AGENTS.md#documents) how to meet the approved requirements. That choice alone needs no human decision. Ask a person before departing from the design or approved scope, making an exception or taking on a new commitment involving design, compatibility, irreversible operations, dependencies, spending, trust boundaries or authority. A person also settles material disagreements the requirements cannot resolve.
+
+While any required human decision is pending, block both review and landing. Review never replaces separate human approvals, including approval to activate a change.
 
 Before landing, refresh [merge eligibility](issue-tracker.md#merge-eligibility), including holds and outstanding feedback. Review grants no merge rights. The [merge rules](../../AGENTS.md#commits-and-pull-requests), including human objections and the Fence when nigel builds itself, still apply.
