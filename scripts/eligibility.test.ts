@@ -298,6 +298,27 @@ test('a partial parent page hides the tree but preserves independent blockers', 
   assert.equal(stale.result.revision.tree, revision.tree)
 })
 
+for (const [fault, node] of [
+  ['null node', null],
+  ['missing name', {}],
+] as const) {
+  test(`incomplete labels (${fault}) keep the hold and revision`, () => {
+    const hold = { name: 'hold' }
+    const { result, summary } = report(
+      page({ labels: connection(hold, node) }),
+      {
+        labels: [hold, { name: 'other' }],
+      },
+    )
+    assert.equal(result.observation, 'incomplete')
+    assert.equal(result.status, 'blocked')
+    assert.deepEqual(result.revision, revision)
+    assert.ok(result.reasons.includes('PR on hold'))
+    assert.match(summary, /PR on hold/)
+    assert.match(summary, /Incomplete labels|Missing label name/)
+  })
+}
+
 test('partial pages, missing revisions, unsupported targets and query failures stay distinct', () => {
   const partial = report(page({ labels: { nodes: [], totalCount: 2 } }))
   assert.match(partial.summary, /Incomplete labels/)

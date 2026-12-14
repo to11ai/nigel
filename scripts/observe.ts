@@ -15,6 +15,11 @@ function unavailable(observation: string, reason: string) {
 }
 
 function names(labels: { name: string }[]) {
+  if (
+    !Array.isArray(labels) ||
+    !labels.every((label) => typeof label?.name === 'string' && label.name)
+  )
+    return undefined
   return JSON.stringify(labels.map((label) => label.name).sort())
 }
 
@@ -62,13 +67,15 @@ function snapshot() {
         ),
         revision,
       }
+    const eventLabels = names(expected?.labels)
+    const currentLabels = names(pr.labels?.nodes)
     if (
       !manual &&
       (!expected.base?.sha ||
         !expected.head?.sha ||
         !expected.base.ref ||
         typeof expected.draft !== 'boolean' ||
-        !Array.isArray(expected.labels))
+        eventLabels === undefined)
     )
       return unavailable('missing', 'Missing PR event fields')
     if (
@@ -77,9 +84,9 @@ function snapshot() {
           expected.head.sha !== revision.head ||
           expected.base.ref !== revision.branch ||
           (typeof pr.isDraft === 'boolean' && expected.draft !== pr.isDraft) ||
-          (Array.isArray(pr.labels?.nodes) &&
+          (currentLabels !== undefined &&
             pr.labels.nodes.length === pr.labels.totalCount &&
-            names(expected.labels) !== names(pr.labels.nodes)))) ||
+            eventLabels !== currentLabels))) ||
       revision.base !== env.TRUSTED_SHA ||
       moved ||
       current.matchingParents === false
