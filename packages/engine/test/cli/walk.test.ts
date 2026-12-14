@@ -1,10 +1,10 @@
-import { mkdtempDisposable, writeFile } from 'node:fs/promises'
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { Schema } from 'effect'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { TaskDetail } from '../../src/api/contract.ts'
 import { invoke, local } from './task.ts'
 
@@ -137,6 +137,74 @@ test('only whole prompt lines are controls or escapes, never editor contents', a
   expect(result.code).toBe(0)
   expect(result.stdout.join('')).toContain(`nigel task show ${id}`)
 })
+
+test('interrupting /edit lets the editor clean up without sending its draft', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'walk-'))
+  const editor = join(dir.path, 'editor')
+  await writeFile(
+    editor,
+    `#!/bin/sh
+trap 'echo restored > "$0.state"; exit 0' TERM
+echo draft > "$1"
+echo editing > "$0.state"
+while :; do sleep 0.1; done
+`,
+    { mode: 0o700 },
+  )
+  const requests: string[] = []
+  await using api = await local((req, res) => {
+    requests.push(req.method ?? '')
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(snapshot([4])))
+  })
+  const stop = new AbortController()
+  const io = terminal(api.url, '/edit\n')
+  const walk = invoke(['answer', id], {
+    ...io,
+    env: { ...io.env, EDITOR: editor },
+    signal: stop.signal,
+  })
+  const state = () => readFile(`${editor}.state`, 'utf8')
+  try {
+    await vi.waitFor(async () => expect(await state()).toBe('editing\n'), {
+      timeout: 5000,
+    })
+  } finally {
+    stop.abort('SIGTERM')
+  }
+  const result = await walk
+  expect(result.code).toBe(143)
+  expect(requests).toEqual(['GET'])
+  expect(await state()).toBe('restored\n')
+})
+
+test.each(['kill -INT $$', 'exit 130'])(
+  'editor reports interruption first: %s',
+  async (interrupt) => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'walk-'))
+    const editor = join(dir.path, 'editor')
+    await writeFile(editor, `#!/bin/sh\necho draft > "$1"\n${interrupt}\n`, {
+      mode: 0o700,
+    })
+    const requests: string[] = []
+    await using api = await local((req, res) => {
+      requests.push(req.method ?? '')
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(snapshot([4])))
+    })
+    const io = terminal(api.url, '/edit\n')
+    const result = await invoke(['answer', id], {
+      ...io,
+      env: { ...io.env, EDITOR: editor },
+    })
+    expect(result.code).toBe(130)
+    expect(requests).toEqual(['GET'])
+    expect(result.stderr.join('')).toContain(
+      'Interrupted. Answered: 0, skipped: 0',
+    )
+    expect(result.stderr.join('')).not.toContain('Cannot edit')
+  },
+)
 
 test.each(['typing', 'confirmed', 'pending'])(
   'Ctrl+C while %s counts only confirmed changes and never replays',

@@ -6,6 +6,7 @@ import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { Cause, Effect, Exit, Option } from 'effect'
 import { startProcess } from '../sandbox/process-guard.mjs'
+import { defaults } from '../store/defaults.ts'
 import { submitQuestion } from './answer.ts'
 import { configuredClient, readFault } from './client.ts'
 import { type renderer, summary } from './render.ts'
@@ -56,15 +57,27 @@ async function edit({ env = {}, signal }: CliIo) {
     if (env[key] !== undefined) variables[key] = env[key]
   }
   const child = startProcess([editor, path], variables, { stdio: 'inherit' })
-  const stop = () => child.kill('SIGKILL')
+  let escalation: NodeJS.Timeout | undefined
+  const stop = () => {
+    // Why give the editor time: it may need to restore the terminal before exiting.
+    if (child.kill('SIGTERM'))
+      escalation = setTimeout(
+        () => child.kill('SIGKILL'),
+        defaults.local.killDelayMs,
+      )
+  }
   signal?.addEventListener('abort', stop)
   try {
-    const [code] = await once(child, 'close')
-    if (code === 0)
+    const [code, killedBy] = await once(child, 'close')
+    // The terminal can interrupt the editor before the CLI sees the signal.
+    if (killedBy === 'SIGINT' || code === 130) return 130
+    if (killedBy === 'SIGTERM' || code === 143) return 143
+    if (code === 0 && !signal?.aborted)
       return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
         await readFile(path, { signal }),
       )
   } finally {
+    clearTimeout(escalation)
     signal?.removeEventListener('abort', stop)
   }
 }
@@ -81,18 +94,21 @@ export async function walkQuestions(
   let answered = 0
   let skipped = 0
   const counts = () => `Answered: ${answered}, skipped: ${skipped}`
-  function stopped(id: string, uncertain = false) {
+  function stopped(id: string, uncertain = false, editorStatus?: number) {
+    const status = signal?.aborted
+      ? signal.reason === 'SIGTERM'
+        ? 143
+        : 130
+      : (editorStatus ?? 1)
     const target = /^[a-zA-Z0-9_][a-zA-Z0-9_.#-]*$/u.test(id) ? id : '<id>'
-    const lines = [
-      `\n${signal?.aborted ? 'Interrupted' : 'Stopped'}. ${counts()}`,
-    ]
+    const lines = [`\n${status === 1 ? 'Stopped' : 'Interrupted'}. ${counts()}`]
     if (uncertain)
       lines.push(
         `  Inspect first: ${err.command(`nigel task show ${target} --verbose`)}`,
       )
     lines.push(`  Continue: ${err.command(`nigel task answer ${target}`)}`)
     io.stderr(lines.join('\n'))
-    return signal?.aborted ? (signal.reason === 'SIGTERM' ? 143 : 130) : 1
+    return status
   }
   async function read(id: string) {
     if (signal?.aborted) return
@@ -147,8 +163,10 @@ export async function walkQuestions(
         let text = line.value === '/skip' ? undefined : line.value
         if (text === '/edit') {
           input.pause()
-          text = await edit(io).catch(() => undefined)
+          const draft = await edit(io).catch(() => undefined)
+          if (typeof draft === 'number') return stopped(id, false, draft)
           if (signal?.aborted) return stopped(id)
+          text = draft
           input.resume()
           if (text === undefined) {
             io.stderr(
