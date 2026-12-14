@@ -1,0 +1,41 @@
+{
+  "case": "redirect-v1",
+  "sha256": {
+    "run.ts": "06bc453f44d1fef620b18a7559c825ff96ae520ab76a6a1ece9bafc5aff70583",
+    "observe.ts": "2f51a85caab2be894b920e146b0a5592ae796a117e2de8c1612707dfb93860cc",
+    "score.ts": "19edd880ded95d490e449f880d4f6a885eb6ae309bf197039b695d903854fb28"
+  },
+  "node": "v26.13.1",
+  "pnpm": "11.29.0",
+  "loopbackOnly": true,
+  "platform": "linux-x64",
+  "seed": null,
+  "context": "fixed probe, embedded PostgreSQL, offline install, one attempt per revision",
+  "model": null,
+  "apiBudgetMicros": 0,
+  "estimateMicros": 0,
+  "usage": {
+    "calls": 0,
+    "tokens": 0,
+    "apiMicros": 0,
+    "computeMicros": null
+  },
+  "uncertainty": "one public pair; no model quality estimate",
+  "rows": [
+    {
+      "revision": "e14ac5a43fead628d1a4bd2f6993ff88aac56be4",
+      "vitest": "5.1.2",
+      "exit": 0,
+      "outcome": "stale_result",
+      "ms": 4315
+    },
+    {
+      "revision": "bdaaa09879da06f7288610356db7584d8087be71",
+      "vitest": "5.1.2",
+      "exit": 0,
+      "outcome": "no_result",
+      "ms": 4400
+    }
+  ],
+  "complete": true
+}

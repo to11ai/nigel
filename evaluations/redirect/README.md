@@ -4,7 +4,7 @@ This public development case checks whether a task can advance on work the owner
 
 ## Agent input
 
-Give the reviewer only [input.md](input.md) and the relevant source excerpts from one revision. Set `revision` to one full id from `replay.sh` and run this in Bash from the repository root for each trial. The filter removes standalone comments in these pinned files because they explain the outcome.
+Give the reviewer only [input.md](input.md) and the relevant source excerpts from one revision. Set `revision` to one full id from `run.ts` and run this in Bash from the repository root for each trial. The filter removes standalone comments in these pinned files because they explain the outcome.
 
 ```bash
 set -eo pipefail
@@ -39,3 +39,31 @@ bash evaluations/redirect/replay.sh
 ```
 
 Both pins share the lockfile. After provisioning, the replay installs offline in disposable archives and starts embedded PostgreSQL even if a test database URL is set. The same probe runs in both archives. It checks delivery and the actual end event independently of the revision; the test store also checks the event fold. Only a zero exit with both expected observations reproduces the pair. A failed test or missing observation is not evidence of the defect.
+
+## Save and rescore a controlled pair
+
+The [saved pair](pair.json) reproduced the superseded plan before the fix and its rejection on the control. The two observations took 4,315 and 4,400 ms through the end of the probe, excluding cleanup. This is one public regression in fixed order. No reviewer, skill, model or random sampling participated. Calls, tokens and API charges were zero. Compute price is unknown (`null`). These results say nothing about model quality.
+
+For this run on Linux, after provisioning, we used a new network namespace with only loopback for PostgreSQL. Use an offline machine if namespaces are unavailable. Run only the trusted pins. `loopbackOnly` records the interfaces seen at startup; the runner itself does not isolate the network or prevent access to other files on the host.
+
+```bash
+set -euo pipefail
+unshare -U --map-current-user -n --keep-caps sh -ec '
+  ip link set lo up
+  ip -br link >&2
+  exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" NIGEL_TEST_DATABASE_URL=invalid node evaluations/redirect/run.ts 0
+' > observations.json
+node evaluations/redirect/score.ts < observations.json
+```
+
+The argument estimates API spend in millionths of a US dollar for the whole pair. `node evaluations/redirect/run.ts 84000` refuses the [illustrative paid estimate](../../docs/evaluation-runners.md) with exit 2 before any tool starts. Only `0` runs, and there is no paid or live write path. The installer uses the provisioned caches. The probe gets only PATH, a disposable HOME and CI, so the invalid database address cannot reach it. The runner removes each archive before starting the next. It includes the engine, build inputs, test helpers, setup, process fixture and probe, without historical tests, history, answer key or scorer. Keep private validation cases off this host.
+
+Copy just `score.ts` and `pair.json` to another directory. Run `node score.ts < pair.json` with Node alone. The scorer checks the record structure, both pins and exits and the observed labels against its own key. It does not authenticate the export. Compare the recorded SHA-256 values against trusted copies of the files before attributing a result to a particular version.
+
+| Input | Verdict | Exit |
+| --- | --- | --- |
+| Saved pair | `reproduced` | 0 |
+| Replace either observation with the other | `mismatch` | 1 |
+| Drop a row, set `complete` to false, lose usage or fail a probe | `incomplete` | 2 |
+
+Keep failed attempts separately. A missing process fixture during setup produced one failed test and no control. The scorer returned `incomplete`. The ordinary `pnpm check` exercises the export, negative controls and budget refusal without launching the historical engines.
