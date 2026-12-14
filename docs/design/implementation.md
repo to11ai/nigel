@@ -105,6 +105,7 @@ A tool or dependency is chosen as [AGENTS.md](../../AGENTS.md#dependencies) says
 | Patterns | `re2js`, exactly 2.10.0 | Checked on 2026-12-07 against its documentation and by trial. It is a port of RE2 to plain JavaScript, with no dependency and no install script, and its releases carry a proof of origin. It runs a pattern in a time that grows only with the length of the text: `^(a|aa)+$` on a text of 1,000 characters that does not fit ends in a few milliseconds. It refuses a back-reference, a look-ahead, a look-behind and a repeat count above 1,000, each with a message that names the part. [`src/definition/pattern.ts`](../../packages/engine/src/definition/pattern.ts) is the one module that imports it, and a guard test fails when another file does. A pattern that it does not take is a `PatternError` with its message, and a compiled pattern gives its source as its text form. The options with data are in #3. |
 | HTTP server | `hono` 4 and `@hono/node-server` 2, both with `^` ranges | The runner and the control plane each serve a separate Fetch application on Node. Hono types stay at the HTTP boundary. The options with data are in #13. |
 | MCP | `@modelcontextprotocol/server` 2 and, for tests, `@modelcontextprotocol/client` 2, both with `^` ranges | The SDK speaks Streamable HTTP and standard input and output. The engine keeps its own argument checks. The options with data are in #13. |
+| Claude Code over ACP | `@agentclientprotocol/claude-agent-acp`, optional, exact | The [Claude Code installation](plug-ins.md#plug-in-interfaces) pins the wrapper separately from the runner's ACP client. |
 
 A library that a later issue uses first is chosen when that issue starts, from options with current data:
 
@@ -114,17 +115,18 @@ A library that a later issue uses first is chosen when that issue starts, from o
 
 For 0.1-alpha the ACP client is `@agentclientprotocol/sdk` 2.15.0 (`experimental/v2`). The optional `@agentclientprotocol/claude-agent-acp` 0.117.1 uses Agent SDK 0.3.341 and Claude Code 2.1.341. Its own ACP library is 2.14.0. Check the protocol on the wire. The two libraries need not have the same version.
 
-nigel installs and runs without the optional wrapper. No library that calls a model is a direct dependency.
+nigel installs and runs without the optional wrapper. The wrapper brings its own model libraries. No library that calls a model is a direct dependency of any workspace package.
 
 - **Patterns.** The pattern engine runs a pattern in a time that grows only with the length of the text, in the way of RE2. The schema library takes it as its pattern engine through a setting, so a pattern of a declared schema that the engine does not take fails the compile of the schema with the message of the engine. A CEL library can run its own `text.matches(pattern)` on the engine of the runtime. So nigel registers a function `matches(text, pattern)` of its own, which runs on the pattern engine, and `nigel validate` refuses the form of the library. No library is patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
 - **Versions.** A dependency is written as a `^` range. The lock file fixes what an install takes, so a range moves nothing until a person updates the lock file. A few packages keep an exact version, so that their version changes only by an edit that names it:
   - `embedded-postgres`, because its version names the version of PostgreSQL that the tests run on.
   - `@effect/tsgo`, because each of its releases ships builds for the versions of TypeScript that it names, so it moves together with `typescript`.
   - `@effect/vitest`, because Effect releases it together with `effect` under one version number, and its modules are marked `@stability unstable`, so a minor release can break them.
-  - The CEL library, the pattern engine, and later the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
+  - The CEL library, the pattern engine, the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
 - **Installs.** nigel holds the credentials of its deployment. What gets installed, and when, counts for that.
   - An install takes exactly what the committed lock file names. Continuous integration installs with the frozen lock file, and a change of a dependency carries its change of the lock file in the same commit.
   - A new version of a dependency, also deep in the tree, is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). `minimumReleaseAge` in `pnpm-workspace.yaml` holds the same number. An exception names one package at one exact version, and a person approves it. pnpm also takes an exception for a whole package; nigel does not. **Why.** A dependency that was published an hour ago has been read by nobody.
+  - The owner approved eleven exact release-age exceptions for the pinned Claude Code installation: the optional wrapper, its own ACP library, the Agent SDK and its eight platform packages. [`minimumReleaseAgeExclude`](../../pnpm-workspace.yaml) lists each package and version. The seven-day rule still applies to every other release, including newer versions of those packages.
   - No install script of a dependency runs. Each package that has one is denied by name in `allowBuilds`. **Why.** pnpm fails an install that reaches a script on which nobody ruled, so a new script is seen.
   - pnpm refuses a release whose trust evidence is weaker than that of an earlier release (`trustPolicy: no-downgrade`), and a dependency deep in the tree from a git repository or a tarball address (`blockExoticSubdeps`).
   - The actions of the workflow are pinned to full commit hashes and are taken after the same number of days, by hand. Versions move by hand, without an update bot. The check has no audit step; a person runs the audit when a version moves.
@@ -527,7 +529,7 @@ nigel init [<dir>]                           # writes a starting definition that
 nigel up [--data <dir>] [--port <number>] [--runs <number>]
 nigel doctor                                 # names what this machine lacks; it sends no model request
 nigel secret set <name>                      # reads the value from standard input
-nigel validate <dir>
+nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply <dir> [--project <id or name>]   # --project names the project to apply to, and a new name renames it
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
@@ -560,6 +562,14 @@ nigel task remove-payload <id> <cursor> --reason <text>
 Accept `-h`/`--help`, `-V`/`--version`, `--json` and `--no-color` anywhere before `--`. Everything after it is literal. Use separate flags. Reject unknown options and repeated single-value options, including two spellings of one flag. Check usage before showing version, then help. There are no command aliases.
 
 Exit with 0 for success, 1 for failure, 2 for wrong usage, 130 for Ctrl+C and 143 for SIGTERM. `task wait` has its own codes. A usage error gives `error.code` of `usage`, a message, usage and an example in JSON. A failed `test` keeps its report and adds `code: "failed"` alongside the existing optional `error` string.
+
+### Offline validation in 0.1-alpha
+
+`nigel validate` uses the same [directory and link root](definitions.md#tests-of-a-definition) as `nigel test`. It checks the definition without reading cases or contacting a server. For the [stored secret check](definitions.md#definition-files) it lists regular file names in `secrets/` under `NIGEL_DATA` (default `~/.nigel`). It never opens the files. A missing directory supplies no names. A link in place of the directory or a file does not count.
+
+At a terminal, group findings by file. In CI and pipes, print one line per finding. Keep the level, path, position when known, message, available hint and code. Count errors, warnings and unchecked findings separately. Errors give exit 1. With `--strict`, warnings and unchecked findings also give 1 without changing their levels.
+
+When the definition is valid, show the project and counts of stages (including loops and their contents), agent files, action stages and gates. `-v` or `--verbose` names the stages, harness types and whether each action can repeat. In alpha the local provider cannot close the network, so only `repeatable: true` counts. JSON always gives `ok`, `counts` and all `problems`, with `project`, `stages`, `harnesses` and `actions` for a valid definition. A failed check adds `code: "failed"`.
 
 ### One pull request per task in 0.1-alpha
 

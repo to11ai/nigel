@@ -70,10 +70,7 @@ function covered(
   return missing.size === 0
 }
 
-export function review(input: unknown) {
-  if (!object(input) || !object(input.current) || !object(input.reports))
-    return { verdict: 'ask', reason: 'Missing review input' }
-  const { current, reports } = input
+export function selected(current: Record<string, unknown>) {
   const { entry, round, head, base, approval, securityRequired, specialists } =
     current
   if (
@@ -96,7 +93,19 @@ export function review(input: unknown) {
       ].includes(source),
     )
   )
-    return { verdict: 'ask', reason: 'Invalid current build' }
+    return
+  const sources = ['standards_review', 'requirements_review', ...specialists]
+  if (securityRequired) sources.push('security')
+  return sources
+}
+
+export function review(input: unknown) {
+  if (!object(input) || !object(input.current) || !object(input.reports))
+    return { verdict: 'ask', reason: 'Missing review input' }
+  const { current, reports } = input
+  const sources = selected(current)
+  if (!sources) return { verdict: 'ask', reason: 'Invalid current build' }
+  const { entry, round, head, base, approval } = current
   const counts = { critical: 0, high: 0, medium: 0, low: 0 }
   const routes = new Set<string>()
   const findings: {
@@ -106,59 +115,14 @@ export function review(input: unknown) {
     route: string
     evidence: string
   }[] = []
-  const sources = ['standards_review', 'requirements_review', ...specialists]
-  if (securityRequired) sources.push('security')
   for (const source of sources) {
-    const report = reports[source]
-    if (
-      !object(report) ||
-      report.version !== 1 ||
-      report.source !== source ||
-      report.status !== 'complete' ||
-      !Array.isArray(report.findings)
-    )
-      return { verdict: 'ask', reason: `Missing or incomplete ${source}` }
-    if (
-      report.entry !== entry ||
-      report.round !== round ||
-      report.head !== head ||
-      report.base !== base ||
-      report.approval !== approval
-    )
-      return { verdict: 'ask', reason: `Stale ${source}` }
-    const seen = new Set<string>()
-    const blockers = new Set<string>()
-    for (const finding of report.findings) {
-      if (!object(finding))
-        return { verdict: 'ask', reason: `Invalid ${source} finding` }
-      const { id, severity, route, evidence } = finding
-      if (
-        !text(id) ||
-        seen.has(id) ||
-        !text(evidence) ||
-        (severity !== 'critical' &&
-          severity !== 'high' &&
-          severity !== 'medium' &&
-          severity !== 'low') ||
-        (route !== 'ask' && route !== 'replan' && route !== 'correct')
-      )
-        return { verdict: 'ask', reason: `Invalid ${source} finding` }
-      seen.add(id)
+    const checked = checkReport(current, source, reports[source])
+    if (typeof checked === 'string') return { verdict: 'ask', reason: checked }
+    for (const { id, severity, route, evidence } of checked) {
       findings.push({ source, id, severity, route, evidence })
       counts[severity]++
-      if (severity === 'critical' || severity === 'high') {
-        blockers.add(id)
-        routes.add(route)
-      }
+      if (severity === 'critical' || severity === 'high') routes.add(route)
     }
-    if (
-      source === 'requirements_review' &&
-      !covered(current, report.coverage, blockers)
-    )
-      return {
-        verdict: 'ask',
-        reason: 'Invalid or incomplete requirement evidence',
-      }
   }
   const verdict =
     ['ask', 'replan', 'correct'].find((route) => routes.has(route)) ?? 'pass'
@@ -171,7 +135,60 @@ export function review(input: unknown) {
   }
 }
 
-export function runReview(command: (input: unknown) => unknown) {
+export function checkReport(
+  current: Record<string, unknown>,
+  source: string,
+  report: unknown,
+) {
+  const { entry, round, head, base, approval } = current
+  if (
+    !object(report) ||
+    report.version !== 1 ||
+    report.source !== source ||
+    report.status !== 'complete' ||
+    !Array.isArray(report.findings)
+  )
+    return `Missing or incomplete ${source}`
+  if (
+    report.entry !== entry ||
+    report.round !== round ||
+    report.head !== head ||
+    report.base !== base ||
+    report.approval !== approval
+  )
+    return `Stale ${source}`
+  const seen = new Set<string>()
+  const blockers = new Set<string>()
+  const findings = []
+  for (const finding of report.findings) {
+    if (!object(finding)) return `Invalid ${source} finding`
+    const { id, severity, route, evidence } = finding
+    if (
+      !text(id) ||
+      seen.has(id) ||
+      !text(evidence) ||
+      (severity !== 'critical' &&
+        severity !== 'high' &&
+        severity !== 'medium' &&
+        severity !== 'low') ||
+      (route !== 'ask' && route !== 'replan' && route !== 'correct')
+    )
+      return `Invalid ${source} finding`
+    seen.add(id)
+    findings.push({ id, severity, route, evidence } as const)
+    if (severity === 'critical' || severity === 'high') {
+      blockers.add(id)
+    }
+  }
+  if (
+    source === 'requirements_review' &&
+    !covered(current, report.coverage, blockers)
+  )
+    return 'Invalid or incomplete requirement evidence'
+  return findings
+}
+
+export async function runReview(command: (input: unknown) => unknown) {
   const raw = readFileSync(0, 'utf8')
   let input: unknown
   try {
@@ -179,7 +196,7 @@ export function runReview(command: (input: unknown) => unknown) {
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
-  const result = JSON.stringify(command(input))
+  const result = JSON.stringify(await command(input))
   const file = process.env.NIGEL_RESULT_FILE
   if (file) writeFileSync(file, result)
   console.log(result)
