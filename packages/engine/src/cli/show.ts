@@ -78,7 +78,19 @@ function actions(task: Task) {
   return next
 }
 
-function bytes(size: number) {
+function fileLines(files: Task['files'], verbose: boolean, out: Style) {
+  const lines = []
+  for (const f of files) {
+    lines.push(out.quote(`${f.path}  ${f.stage}  ${bytes(f.size)}`))
+    if (verbose)
+      lines.push(
+        `  ${out.dim(summary(f.cursor))}  ${summary(f.trust)}  ${summary(f.digest)}`,
+      )
+  }
+  return lines
+}
+
+export function bytes(size: number) {
   let unit = 0
   while (size >= 1000 && unit < 4) {
     size /= 1000
@@ -257,13 +269,7 @@ function renderTask(
     lines.push(summary(`  ${removed} (removed)`))
   if (files.length) {
     lines.push('', out.heading('Files'))
-    for (const f of files.slice(0, verbose ? undefined : 5)) {
-      lines.push(out.quote(`${f.path}  ${f.stage}  ${bytes(f.size)}`))
-      if (verbose)
-        lines.push(
-          `  ${out.dim(summary(f.cursor))}  ${summary(f.trust)}  ${summary(f.digest)}`,
-        )
-    }
+    lines.push(...fileLines(verbose ? files : files.slice(0, 5), verbose, out))
     if (!verbose && files.length > 5)
       lines.push(`  ${out.command(`nigel task files ${id}`)}`)
   }
@@ -304,9 +310,32 @@ function renderTask(
   return lines.join('\n')
 }
 
+export const incompatible = readFault(
+  new ProtocolError({ message: 'Unexpected task or event' }),
+)
+
+export const snapshot = Effect.fnUntraced(function* (
+  client: Effect.Success<ReturnType<typeof configuredClient>>,
+  reference: string,
+) {
+  const task = yield* client.task(reference).pipe(Effect.mapError(readFault))
+  if (
+    !isId('tsk', task.id) ||
+    task.head.task !== task.id ||
+    (reference !== task.id &&
+      reference !== `${task.projectName}#${task.number}`)
+  )
+    return yield* Effect.fail(incompatible)
+  return task
+})
+
 export async function showTask(
   reference: string,
-  { stage, verbose }: { stage: string | undefined; verbose: boolean },
+  {
+    stage,
+    verbose,
+    command,
+  }: { stage: string | undefined; verbose: boolean; command: 'show' | 'files' },
   io: CliIo,
   json: boolean,
   out: Style,
@@ -315,9 +344,6 @@ export async function showTask(
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
-      const incompatible = readFault(
-        new ProtocolError({ message: 'Unexpected inspection reply' }),
-      )
       if (stage !== undefined) {
         const current = yield* client
           .result(reference, stage)
@@ -325,17 +351,8 @@ export async function showTask(
         if (current.stage !== stage) return yield* Effect.fail(incompatible)
         return { current }
       }
-      const task = yield* client
-        .task(reference)
-        .pipe(Effect.mapError(readFault))
-      if (
-        !isId('tsk', task.id) ||
-        task.head.task !== task.id ||
-        (reference !== task.id &&
-          reference !== `${task.projectName}#${task.number}`)
-      )
-        return yield* Effect.fail(incompatible)
-      if (!verbose) return { task, body: undefined }
+      const task = yield* snapshot(client, reference)
+      if (!verbose || command === 'files') return { task, body: undefined }
       const event = yield* client
         .event(task.id, task.createdCursor)
         .pipe(Effect.mapError(readFault))
@@ -374,6 +391,18 @@ export async function showTask(
     return 0
   }
   const { task, body } = result.value
+  if (command === 'files') {
+    const { id, files } = task
+    io.stdout(
+      json
+        ? jsonLine({ id, files })
+        : [
+            `> ${files.length} current ${files.length === 1 ? 'file' : 'files'} for ${id}`,
+            ...fileLines(files, verbose, out),
+          ].join('\n'),
+    )
+    return 0
+  }
   const next = actions(task)
   io.stdout(
     json

@@ -8,6 +8,7 @@ import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
+import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
 import {
   jsonLine,
@@ -28,6 +29,8 @@ export interface CliIo extends Terminal {
   stdout: (line: string) => void
   stderr: (line: string) => void
   readLine?: (signal: AbortSignal) => Promise<string | undefined>
+  writeBytes?: (chunk: Uint8Array) => Promise<void>
+  progress?: (line: string) => void
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -46,6 +49,7 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  const parsed = parse(argv, io.tty)
   const {
     name,
     flags,
@@ -59,7 +63,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     comment,
     project,
     submission,
-  } = parse(argv)
+  } = parsed
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -89,10 +93,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
-  if (!showHelp && id !== undefined && name === 'show')
+  if (!showHelp && id !== undefined && name === 'download')
+    return downloadFile(id, parsed, io, out, err)
+  if (!showHelp && id !== undefined && (name === 'show' || name === 'files'))
     return showTask(
       id,
-      { stage, verbose: flags.has('--verbose') },
+      { stage, verbose: flags.has('--verbose'), command: name },
       io,
       json,
       out,

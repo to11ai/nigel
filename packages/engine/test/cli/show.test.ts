@@ -69,6 +69,7 @@ async function show(
   args: string[] = [],
   io: Partial<CliIo> = {},
   payload: unknown = { body: 'Original\n? Continue?' },
+  command = 'show',
 ) {
   const paths: string[] = []
   const server = createServer((req, res) => {
@@ -102,7 +103,7 @@ async function show(
   if (!address || typeof address === 'string') throw Error('No port')
   const stdout: string[] = []
   const stderr: string[] = []
-  const code = await runCli(['task', 'show', 'api#42', ...args], {
+  const code = await runCli(['task', command, 'api#42', ...args], {
     env: {
       NIGEL_URL: `http://127.0.0.1:${address.port}`,
       NIGEL_TOKEN: 'example',
@@ -113,6 +114,19 @@ async function show(
   })
   return { code, text: stdout.join('\n'), stderr, paths }
 }
+
+test('lists every current file with version evidence only in verbose text or JSON', async () => {
+  const list = (...args: string[]) => show({}, args, {}, undefined, 'files')
+  const plain = await list()
+  expect(plain.code).toBe(0)
+  expect(plain.text).toContain('  │ report-6  check  4.2 KB')
+  expect(plain.text).not.toContain('file-6')
+  expect((await list('--verbose')).text).toContain(`file-6  external  ${hash}`)
+  expect(JSON.parse((await list('--json')).text)).toEqual({
+    id,
+    files: task.files,
+  })
+})
 
 test('previews three questions and five files but returns the complete snapshot in JSON', async () => {
   const { code, text, stderr, paths } = await show()
