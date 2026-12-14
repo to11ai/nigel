@@ -139,10 +139,19 @@ export const readPage = storeInput(
         )
         // Why check the task first: before retention, a search for its event
         // would scan the whole thread on every page.
+        // Each removal nests the original counts one level deeper in kept.
         const [applied] = yield* tx.query(
           `select case when stream_deleted_at is not null then
-             (select payload->'deleted' from events
-              where task = $1 and type = 'retention.applied' order by position desc limit 1)
+             (with recursive chain (position, payload, removed, depth) as (
+                (select position, payload, removed, 0 from events
+                  where task = $1 and type = 'retention.applied' order by position desc limit 1)
+                union all
+                select m.position, m.payload, m.removed, chain.depth + 1
+                  from chain join events m on m.task = $1
+                   and m.cursor = chain.payload -> 'removed' ->> 'cursor'
+                 where chain.removed and m.type = 'payload.removed' and m.position > chain.position)
+              select payload #> array_fill('kept'::text, array[depth]) -> 'deleted'
+                from chain where not removed)
            end as deleted from tasks where id = $1`,
           [task],
         )

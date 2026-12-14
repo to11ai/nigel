@@ -208,6 +208,20 @@ it.effect(
         })
         assert.equal(page.events.at(-1)?.type, 'retention.applied')
         assert.deepEqual(page.retention, retention)
+        let target = page.nextCursor
+        for (const type of ['retention.applied', 'payload.removed']) {
+          assert.isNotNull(target)
+          assert.equal((yield* client.event(task, target)).type, type)
+          yield* removePayload(task, target, 'Private.', alice)
+          const remaining = yield* client.events(task, { after: target })
+          assert.deepEqual(remaining.retention, retention)
+          assert.deepEqual(
+            (yield* client.events(task, { after: cursor, class: 'stream' }))
+              .retention,
+            retention,
+          )
+          target = remaining.nextCursor
+        }
         const verdict = yield* client.verify(task)
         assert.isTrue(verdict.fits)
         if (verdict.fits)
