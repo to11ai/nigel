@@ -101,10 +101,14 @@ const submit = {
   args: { result: {} },
 } as const
 const prepare = Effect.fnUntraced(function* (process: string) {
-  const { outputHeadBytes, outputTailBytes } = defaults.runner
+  const { outputHeadBytes, outputTailBytes, batchEvents } = defaults.runner
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      Object.assign(defaults.runner, { outputHeadBytes, outputTailBytes })
+      Object.assign(defaults.runner, {
+        outputHeadBytes,
+        outputTailBytes,
+        batchEvents,
+      })
     }),
   )
   Object.assign(defaults.runner, { outputHeadBytes: 8, outputTailBytes: 6 })
@@ -137,16 +141,11 @@ for (const change of ['move', 'cancel']) {
       run: check
       environment: docker-node
 `)
+          // Why one event: the head fills a batch without a timer racing the reader.
+          Object.assign(defaults.runner, { batchEvents: 1 })
           const { stop, sandboxes, batches, beats } = yield* runWithFakes([], {
             answer: longCheck,
           })
-          // Why hold: waiting for a batch receipt must not add active time.
-          yield* untilTask(
-            id,
-            () => sandboxes[0]?.commands.at(-1)?.command[2] === 'check',
-            'hold',
-          )
-          yield* TestClock.adjust(defaults.runner.batchMs)
           yield* untilTask(id, () => batches.length > 0, 'hold')
           yield* TestClock.adjust(2000)
           const stopping = yield* Effect.forkChild(stop, {
@@ -410,6 +409,8 @@ for (const end of [
       agent: planner
       prompt: Plan.
 `)
+          const interrupt = end === 'stop' || end === 'cancel'
+          if (interrupt) Object.assign(defaults.runner, { batchEvents: 1 })
           const { sessions, sandboxes, batches, stop } = yield* runWithFakes(
             [submit],
             {
@@ -427,14 +428,12 @@ for (const end of [
                   : { stderr: 'ok' },
             },
           )
-          // Why hold: prepare must still be running when its head arrives.
+          // Only uninterrupted commands wait for the periodic flush.
           yield* untilTask(
             id,
-            () => sandboxes[0]?.commands.at(-1)?.command[2] === 'prepare',
-            'hold',
+            () => batches.length > 0,
+            interrupt ? 'hold' : 'advance',
           )
-          yield* TestClock.adjust(defaults.runner.batchMs)
-          yield* untilTask(id, () => batches.length > 0, 'hold')
           const head = { ...setup, text: '12345678' }
           assert.deepStrictEqual(
             batches.flatMap((b) => b.events.map((e) => e.payload)),
