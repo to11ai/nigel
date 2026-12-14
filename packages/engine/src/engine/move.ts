@@ -133,7 +133,7 @@ export const postComment = Effect.fnUntraced(function* (
     })
   }
   const path: CommentPath = runs.length > 0 ? 'run' : 'thread'
-  return path
+  return { cursor: added.cursor, destination: path }
 })
 
 interface Answers {

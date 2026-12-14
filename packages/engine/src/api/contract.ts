@@ -1,9 +1,49 @@
 import { Schema } from 'effect'
+import { Event } from '../store/event.ts'
 import { Usage } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { TaskState } from '../store/task.ts'
 
 export const Health = Schema.Struct({ ok: Schema.Literal(true) })
+
+export const SteeringText = Schema.Struct({
+  text: Schema.String,
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys({ keepPossibleSecrets: 'keep_possible_secrets' }))
+
+const masking = Schema.optionalKey(
+  Schema.Struct({ replacements: Schema.Int.check(Schema.isGreaterThan(0)) }),
+)
+export const Comment = Schema.Struct({
+  cursor: Schema.NonEmptyString,
+  destination: Schema.Literals(['thread', 'run']),
+  masking,
+})
+
+export const Closure = Schema.Struct({
+  state: Schema.Literals(['answered', 'skipped', 'closed']),
+  by: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.String,
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+    }),
+  ),
+})
+export const LateComment = Schema.Struct({
+  type: Schema.Literal('comment.added'),
+  ...Comment.fields,
+})
+
+export const Steering = Schema.Struct({
+  cursor: Schema.NonEmptyString,
+  head: Schema.Struct({
+    task: Schema.NonEmptyString,
+    cursor: Schema.NonEmptyString,
+    hash: Event.fields.hash,
+  }),
+  masking,
+})
 
 export const FileHeaders = Schema.Struct({
   'content-type': Schema.Literal('application/octet-stream'),

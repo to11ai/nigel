@@ -4,11 +4,16 @@ import { Effect, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import {
+  Closure,
+  Comment,
   CurrentResult,
   Failure,
   FileHeaders,
   fileTag,
   Health,
+  LateComment,
+  Steering,
+  SteeringText,
   TaskDetail,
   Verdict,
   type Verify,
@@ -43,12 +48,21 @@ export class ProtocolError extends Schema.TaggedError<ProtocolError>()(
 const invalidReply = () =>
   new ProtocolError({ message: 'Invalid local API reply.' })
 
+export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>()(
+  'OutcomeUnknownError',
+  { message: Schema.String },
+) {}
+
+const uncertain = () =>
+  new OutcomeUnknownError({ message: 'The change may have committed.' })
+
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
     path: string,
     format: 'json' | 'file',
     limit: number,
-    input?: typeof Verify.Type,
+    input?: unknown,
+    write = false,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -57,6 +71,7 @@ export function apiClient(port: number, token: string) {
       (controller) => Effect.sync(() => controller.abort()),
     )
     let received = false
+    let connected = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
         const response = await new Promise<IncomingMessage>(
@@ -66,17 +81,24 @@ export function apiClient(port: number, token: string) {
                 hostname: '127.0.0.1',
                 port,
                 path,
-                method: input ? 'POST' : 'GET',
+                method: write || input ? 'POST' : 'GET',
                 signal: AbortSignal.any([signal, controller.signal]),
                 // Why a private connection: the global agent can use an environment proxy.
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(input && { 'Content-Type': 'application/json' }),
+                  ...(input !== undefined && {
+                    'Content-Type': 'application/json',
+                  }),
                 },
               },
               resolve,
             )
+              .on('socket', (socket) =>
+                socket.once('connect', () => {
+                  connected = true
+                }),
+              )
               .on('error', reject)
               .end(JSON.stringify(input))
           },
@@ -110,11 +132,11 @@ export function apiClient(port: number, token: string) {
         return { status, body: JSON.parse(text) as unknown } as const
       },
       catch: () =>
-        received
+        received || (write && connected)
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
-    const reply = yield* input
+    const reply = yield* write || input
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
@@ -215,6 +237,53 @@ export function apiClient(port: number, token: string) {
       Effect.mapError(invalidReply),
     )
   })
+  const write = Effect.fnUntraced(function* <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    limit: number,
+    input: unknown,
+  ) {
+    const { body } = yield* Effect.scoped(
+      exchange(path, 'json', limit, input, true),
+    ).pipe(
+      Effect.mapError((error) =>
+        error._tag === 'ProtocolError' ||
+        (error._tag === 'ApiError' && error.error.code === 'outcome_unknown')
+          ? uncertain()
+          : error,
+      ),
+    )
+    return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
+      Effect.mapError(uncertain),
+    )
+  })
+  const question = (
+    task: string,
+    number: number,
+    action: 'answer' | 'skip',
+    input?: typeof SteeringText.Encoded,
+  ) =>
+    write(
+      `${taskPath(task)}/questions/${number}/${action}`,
+      Steering,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.mapError((error) => {
+        if (error._tag !== 'ApiError' || error.error.code !== 'not_open')
+          return error
+        const { details, committed } = error.error
+        if (
+          error.status !== 409 ||
+          !Schema.is(Closure)(details) ||
+          (action === 'answer'
+            ? !Schema.is(LateComment)(committed)
+            : committed !== undefined)
+        )
+          return uncertain()
+        return error
+      }),
+    )
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
       `${taskPath(task)}/verify`,
@@ -223,6 +292,23 @@ export function apiClient(port: number, token: string) {
       head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
     )
   return {
+    answer: (task: string, number: number, input: typeof SteeringText.Type) =>
+      question(task, number, 'answer', Schema.encodeSync(SteeringText)(input)),
+    skip: (task: string, number: number) => question(task, number, 'skip'),
+    redirect: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/redirect`,
+        Steering,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
+    comment: (task: string, input: typeof SteeringText.Type) =>
+      write(
+        `${taskPath(task)}/comments`,
+        Comment,
+        defaults.health.replyBytes,
+        Schema.encodeSync(SteeringText)(input),
+      ),
     health: read('/health', Health, defaults.health.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
