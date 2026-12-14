@@ -569,6 +569,8 @@ After checking arguments, version and help, an online command connects through t
 
 Use `NIGEL_TOKEN` when set. Otherwise read `token` in `NIGEL_DATA` (default `~/.nigel`), allowing one final line ending. An empty or malformed token is a configuration error. Distinguish invalid configuration, an unavailable server, refused authentication and an incompatible reply. Give a check to make without printing credentials or copying a server error message.
 
+`task verify` splits `--head` at the last colon. It requires a nonempty cursor and 64 hexadecimal digits, which it sends in lowercase. The server checks the cursor. A consistent thread does not prove the claims in it. Report the checked event count and list output deleted by retention separately. A mismatch exits with 1 and names the first cursor, field and event type when known. JSON keeps the [verification verdict](http-api.md), adds the requested `id` and includes `headMatches` only when the check reached a supplied head. An earlier event mismatch leaves that comparison unknown.
+
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
 
 ### Offline validation in 0.1-alpha

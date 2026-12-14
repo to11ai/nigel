@@ -13,6 +13,7 @@ import {
   type Terminal,
 } from './render.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
+import { verifyTask } from './verify.ts'
 import { waitForTask } from './wait.ts'
 
 export interface CliIo extends Terminal {
@@ -38,7 +39,8 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp, id, timeout } = parse(argv)
+  const { name, flags, dir, error, help, showHelp, id, timeout, head } =
+    parse(argv)
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -67,8 +69,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
-  if (!showHelp && id !== undefined)
+  if (!showHelp && id !== undefined) {
+    if (name === 'verify') return verifyTask(id, head, io, json, out, err)
     return waitForTask(id, timeout, io, json, out, err)
+  }
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0

@@ -1,13 +1,37 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { Effect } from 'effect'
+import { Cause, Effect, Option } from 'effect'
 import {
   type ApiError,
   apiClient,
   type ConnectionError,
   type ProtocolError,
 } from '../api/client.ts'
+import { jsonLine, type renderer } from './render.ts'
+import type { CliIo } from './run.ts'
+
+export function reportReadFailure(
+  cause: Cause.Cause<{ code: string; message: string }>,
+  operation: 'Wait' | 'Verification',
+  io: CliIo,
+  json: boolean,
+  err: ReturnType<typeof renderer>,
+) {
+  const stopped = Cause.hasInterruptsOnly(cause)
+  const error = stopped
+    ? {
+        code: 'interrupted',
+        message: `${operation} interrupted. The task was not cancelled.`,
+      }
+    : Option.getOrElse(Cause.findErrorOption(cause), () => ({
+        code: 'failed',
+        message: `${operation} failed. Check the server.`,
+      }))
+  if (json) io.stdout(jsonLine({ error }))
+  else io.stderr(`${err.error} ${error.message} [${error.code}]`)
+  return stopped ? (io.signal?.reason === 'SIGTERM' ? 143 : 130) : 1
+}
 
 const invalid = {
   code: 'invalid_config',
@@ -30,6 +54,22 @@ export function readFault(error: ApiError | ConnectionError | ProtocolError) {
         message: 'Incompatible reply. Check the server address and version.',
       }
     case 'ApiError':
+      if (error.status === 500 && error.error.code === 'internal')
+        return {
+          code: 'internal',
+          message: 'Internal API error. Check the server.',
+        }
+      if (
+        error.status === 400 &&
+        error.error.code === 'invalid_cursor' &&
+        error.error.field === 'head'
+      )
+        return {
+          code: 'invalid_cursor',
+          field: 'head',
+          message:
+            'Invalid cursor. Check that the saved head belongs to this task.',
+        }
       if (error.status === 401)
         return {
           code: 'unauthorized',

@@ -29,6 +29,41 @@ async function local(handler: RequestListener) {
 }
 
 const id = 'tsk_01m904g9m0fparxt416r4hcvvb'
+test('verify groups counts and dims event details only for people', async () => {
+  const mismatch = {
+    fits: false,
+    field: 'payload_hash',
+    cursor: 'cursor',
+    type: 'comment.added',
+  }
+  let changed = false
+  await using api = await local((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(changed ? mismatch : { fits: true, events: 12345 }))
+  })
+  const env = { NIGEL_URL: api.url, NIGEL_TOKEN: 'example' }
+  const args = ['verify', id]
+  expect((await invoke(args, { env })).stdout[0]).toContain('12,345 events')
+  changed = true
+  const terminal = await invoke(args, { env, tty: true, columns: 30 })
+  expect(terminal.stdout[0]).toContain('\x1b[2mcursor\x1b[0m')
+  expect(terminal.stdout[0]).toContain('\x1b[2mcomment.added\x1b[0m')
+  const json = await invoke([...args, '--json'], { env, tty: true })
+  expect(JSON.parse(json.stdout.join(''))).toEqual({ id, ...mismatch })
+})
+
+test('verify keeps an internal error code without repeating the server message', async () => {
+  await using api = await local((_req, res) => {
+    res.writeHead(500, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { code: 'internal', message: 'private' } }))
+  })
+  const env = { NIGEL_URL: api.url, NIGEL_TOKEN: 'example' }
+  const result = await invoke(['verify', id, '--json'], { env })
+  expect(result.code).toBe(1)
+  expect(JSON.parse(result.stdout.join('')).error.code).toBe('internal')
+  expect(result.stdout.join('')).not.toContain('private')
+})
+
 const head = { task: id, cursor: '9', hash: 'a'.repeat(64) }
 test('wait makes successive authenticated reads without a deadline and prints only the outcome', async () => {
   const requests: unknown[] = []

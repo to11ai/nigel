@@ -3,6 +3,7 @@ import { Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { listenForApi } from '../../src/api/server.ts'
+import { runCli } from '../../src/cli/run.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -186,7 +187,8 @@ it.effect(
         yield* submit(attempt, { plan: 'plan' })
         yield* report(attempt, { state: 'succeeded' })
         yield* cancelTask({ task, writer: 'person', actor: alice })
-        const client = apiClient(yield* listenForApi('local', app), 'local')
+        const port = yield* listenForApi('local', app)
+        const client = apiClient(port, 'local')
         const output = yield* client.events(task, { class: 'stream' })
         assert.equal(output.events[0]?.cursor, cursor)
         yield* TestClock.adjust('91 days')
@@ -224,6 +226,13 @@ it.effect(
         }
         const verdict = yield* client.verify(task)
         assert.isTrue(verdict.fits)
+        const checked = yield* verifyCommand(port, 0, task)
+        assert.include(checked.text, 'Output deleted by retention')
+        assert.include(
+          checked.text,
+          `${attempt.run}, attempt ${attempt.attempt}: ${output.events.length} stream`,
+        )
+        assert.deepEqual(checked.json, { id: task, ...verdict })
         if (verdict.fits)
           assert.equal(
             verdict.retention?.[0]?.streamEvents,
@@ -233,6 +242,28 @@ it.effect(
     ),
 )
 
+const verifyCommand = Effect.fnUntraced(function* (
+  port: number,
+  status: number,
+  ...args: string[]
+) {
+  const lines: string[] = []
+  const errors: string[] = []
+  for (const flags of [[], ['--json']]) {
+    const code = yield* Effect.promise(() =>
+      runCli(['task', 'verify', ...args, ...flags], {
+        env: { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: 'local' },
+        stdout: (line) => lines.push(line),
+        stderr: (line) => errors.push(line),
+      }),
+    )
+    assert.equal(code, status)
+  }
+  assert.deepEqual(errors, [])
+  assert.lengthOf(lines, 2)
+  return { text: lines[0] ?? '', json: JSON.parse(lines[1] ?? '') }
+})
+
 it.effect(
   'distinguishes a missing tail from a changed payload and an invalid head cursor',
   () =>
@@ -241,12 +272,62 @@ it.effect(
         const { task } = yield* createProjectAndTask
         const kept = yield* comment(task, 'kept')
         const head = yield* comment(task, 'tail')
-        const client = apiClient(yield* listenForApi('local', app), 'local')
+        const port = yield* listenForApi('local', app)
+        const client = apiClient(port, 'local')
+        const saved = `${head.cursor}:${head.hash.toUpperCase()}`
+        const errors: string[] = []
+        const status = yield* Effect.promise(() =>
+          runCli(
+            ['task', 'verify', task, '--head', `other:${saved}`, '--json'],
+            {
+              env: {
+                NIGEL_URL: `http://127.0.0.1:${port}`,
+                NIGEL_TOKEN: 'local',
+              },
+              stdout: (line) => errors.push(line),
+              stderr: (line) => assert.fail(line),
+            },
+          ),
+        )
+        assert.equal(status, 1)
+        assert.include(JSON.parse(errors.join('')).error, {
+          code: 'invalid_cursor',
+          field: 'head',
+        })
+        const matched = yield* verifyCommand(
+          port,
+          0,
+          'issue-to-pr#1',
+          '--head',
+          saved,
+        )
+        assert.include(matched.text, 'Saved head matches')
+        assert.include(matched.text, '5 events')
+        assert.deepEqual(matched.json, {
+          id: 'issue-to-pr#1',
+          fits: true,
+          events: 5,
+          headMatches: true,
+        })
         yield* owner.query(
           'delete from events where task = $1 and cursor = $2',
           [task, head.cursor],
         )
         assert.isTrue((yield* client.verify(task)).fits)
+        const retained = yield* verifyCommand(port, 0, task)
+        assert.include(retained.text, 'consistent')
+        assert.notInclude(retained.text, 'Saved head')
+        assert.deepEqual(retained.json, { id: task, fits: true, events: 4 })
+        const missing = yield* verifyCommand(port, 1, task, '--head', saved)
+        assert.include(missing.text, 'Saved head missing or mismatched')
+        assert.include(missing.text, head.cursor)
+        assert.deepEqual(missing.json, {
+          id: task,
+          fits: false,
+          field: 'head',
+          cursor: head.cursor,
+          headMatches: false,
+        })
         assert.deepEqual(yield* client.verify(task, head), {
           fits: false,
           field: 'head',
@@ -262,6 +343,16 @@ it.effect(
           `update events set payload = '{}' where task = $1 and cursor = $2`,
           [task, kept.cursor],
         )
+        const changed = yield* verifyCommand(port, 1, task, '--head', saved)
+        for (const detail of ['comment.added', 'payload_hash', kept.cursor])
+          assert.include(changed.text, detail)
+        assert.deepEqual(changed.json, {
+          id: task,
+          fits: false,
+          type: 'comment.added',
+          field: 'payload_hash',
+          cursor: kept.cursor,
+        })
         assert.deepEqual(yield* client.verify(task), {
           fits: false,
           type: 'comment.added',

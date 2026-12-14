@@ -17,6 +17,7 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
   const success = paint(32, ascii ? 'OK' : '✓')
   const command = (text: string) => paint(36, text)
   const heading = (text: string) => paint(1, text)
+  const dim = (text: string) => paint(2, text)
 
   function quote(text: string) {
     const gutter = ascii ? '  | ' : '  │ '
@@ -35,8 +36,18 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     return result
   }
 
-  return { error, success, attention: paint(33, '!'), command, heading, quote }
+  return {
+    error,
+    success,
+    attention: paint(33, '!'),
+    command,
+    heading,
+    dim,
+    quote,
+  }
 }
+
+export const count = new Intl.NumberFormat('en-US').format
 
 export function renderHelp(
   help: ReturnType<typeof parse>['help'],

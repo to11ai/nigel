@@ -54,20 +54,41 @@ const timeoutOption = {
   type: 'duration',
   default: null,
 }
+const taskArgument = [
+  {
+    name: 'id',
+    type: 'task id or project#number',
+    required: true,
+    default: null,
+  },
+]
 const wait = {
   name: 'wait',
   description:
     'Wait for one outcome. Exit: 0 finished, 1 fault or usage, 2 cancelled, 3 needs decision, 4 waiting for a person, 5 timeout.',
-  arguments: [
-    {
-      name: 'id',
-      type: 'task id or project#number',
-      required: true,
-      default: null,
-    },
-  ],
+  arguments: taskArgument,
   options: [...globalOptions, timeoutOption],
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
+  commands: [],
+}
+const headOption = {
+  ...flag(
+    '--head',
+    'Also check a saved <cursor>:<hash> (64 hexadecimal digits)',
+  ),
+  type: 'cursor:hash',
+  default: null,
+}
+const verify = {
+  name: 'verify',
+  description:
+    'Check the retained thread for consistency, not the truth of its claims.',
+  arguments: taskArgument,
+  options: [...globalOptions, headOption],
+  examples: [
+    'nigel task verify api#42',
+    `nigel task verify api#42 --head e3.12345678:${'ab'.repeat(32)}`,
+  ],
   commands: [],
 }
 const task = {
@@ -76,7 +97,7 @@ const task = {
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [wait],
+  commands: [wait, verify],
 }
 interface Command {
   name: string
@@ -102,6 +123,7 @@ export function parse(argv: string[]) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let head: { cursor: string; hash: string } | undefined
   let current: Command = root
   let command = release.name
   for (let i = 0; i < argv.length; i++) {
@@ -135,6 +157,21 @@ export function parse(argv: string[]) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (arg === headOption.name) {
+        if (current !== verify) {
+          error ??= 'Use --head after task verify.'
+          continue
+        }
+        const saved = argv[i + 1] ?? ''
+        const separator = saved.lastIndexOf(':')
+        const hash = saved.slice(separator + 1)
+        if (separator < 1 || !/^[0-9a-fA-F]{64}$/u.test(hash))
+          error ??=
+            'Expected <cursor>:<hash> with 64 hexadecimal digits after --head.'
+        else {
+          head = { cursor: saved.slice(0, separator), hash: hash.toLowerCase() }
+          i++
+        }
       }
     }
   }
@@ -157,7 +194,7 @@ export function parse(argv: string[]) {
   }
   const [value] = args
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait) {
+  else if (current.arguments === taskArgument) {
     if (
       value === undefined
         ? !flags.has('--help') && !flags.has('--version')
@@ -197,7 +234,8 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait ? value : undefined,
+    id: current.arguments === taskArgument ? value : undefined,
+    head,
     timeout,
   }
 }
