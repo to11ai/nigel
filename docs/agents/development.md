@@ -34,4 +34,10 @@ For `/pr`, after opening or updating the PR, verify the closing link directly. F
 
 For every split, independently refresh the paginated `dependencies/blocked_by` reads. Compare repository and issue numbers against the saved mapping. The command checks child edges only: separately match the parent blockers exactly or, for a standalone split, match each ticket's full blocker set. In both cases require every `existing[].blockedBy` link, allowing unrelated blockers on existing issues. Investigate differences even on a pass.
 
-A person judges the evidence against the diff. Before landing follow [merge eligibility](issue-tracker.md#merge-eligibility) and the separate authority rules in `AGENTS.md`.
+## Review the implementation
+
+In every maintainer-led development queue, an agent independent of the implementer may perform the semantic review of a routine PR within an approved ticket. Compare the actual diff and evidence with each approved requirement. Record the base, head, conclusion and supporting evidence. Repeat the review when the diff or requirements change. A score or structural check alone cannot establish conformance.
+
+If evidence is missing, block and investigate. Ask a person when the change departs from approved scope, requires an exception or leaves a material disagreement the requirements cannot settle. A person decides any new commitments involving design, compatibility, irreversible operations, dependencies, spending, trust boundaries or authority. Preserve every explicit human approval, including any separate approval to activate a change.
+
+Once independent review establishes conformance, no additional human sign-off is needed for that review. Before landing, refresh [merge eligibility](issue-tracker.md#merge-eligibility), including holds and outstanding feedback. Review grants no merge rights. The [merge rules](../../AGENTS.md#commits-and-pull-requests), including human objections and the Fence when nigel builds itself, still apply.
