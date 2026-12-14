@@ -197,10 +197,7 @@ process:
             with:
               BASE_COMMIT: task.results.measure.base
               HEAD_COMMIT: task.results.measure.head
-            run: |
-              evidence="/etc/nigel/evaluations/$BASE_COMMIT-$HEAD_COMMIT.json"
-              test -f "$evidence" || evidence=/dev/null
-              node scripts/evaluations.ts --check "$BASE_COMMIT" "$HEAD_COMMIT" < "$evidence" > "$NIGEL_RESULT_FILE"
+            run: node scripts/evaluations.ts --check "$BASE_COMMIT" "$HEAD_COMMIT" /etc/nigel/evaluations > "$NIGEL_RESULT_FILE"
             repeatable: true
             result:
               type: object

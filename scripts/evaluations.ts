@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { measure, requireBaseScript } from './measure.ts'
 
 function select(paths: string[]) {
@@ -258,7 +259,29 @@ const controls = new Map([
   ['build', ['passed', 'pre_existing']],
 ])
 
-async function check(base: string, head: string) {
+function operatorEvidence(directory: string, name: string) {
+  if (!process.geteuid?.()) throw new Error('Untrusted evaluation account')
+  const file = resolve(directory, name)
+  const paths = [file]
+  for (let path = dirname(file); ; path = dirname(path)) {
+    paths.push(path)
+    if (dirname(path) === path) break
+  }
+  // Why: checking from the root prevents a writable parent from replacing a checked child.
+  for (const path of paths.reverse()) {
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    if (!entry) return ''
+    if (
+      entry.uid !== 0 ||
+      (entry.mode & 0o022) !== 0 ||
+      !(path === file ? entry.isFile() : entry.isDirectory())
+    )
+      throw new Error('Untrusted evaluation evidence or directory')
+  }
+  return readFileSync(file, 'utf8')
+}
+
+async function check(base: string, head: string, directory?: string) {
   const { files, evaluateSkills } = await measure(base, head)
   requireBaseScript(base, import.meta.filename, 'scripts/evaluations.ts')
   if (!files.length || files.some((file) => file.pathHex))
@@ -271,11 +294,11 @@ async function check(base: string, head: string) {
       reason: 'No guidance or skill evaluation inputs changed',
     }
 
-  const {
-    base: recorded,
-    run,
-    ...options
-  } = JSON.parse(readFileSync(0, 'utf8') || '{}')
+  const evidence =
+    directory === undefined
+      ? readFileSync(0, 'utf8')
+      : operatorEvidence(directory, `${base}-${head}.json`)
+  const { base: recorded, run, ...options } = JSON.parse(evidence || '{}')
   const report = evaluate(
     {
       ...options,
@@ -329,12 +352,12 @@ async function check(base: string, head: string) {
 }
 
 async function main() {
-  const [mode, base, head] = process.argv.slice(2)
-  if (mode === '--check' && base && head && process.argv.length === 5)
-    return check(base, head)
+  const [mode, base, head, directory] = process.argv.slice(2)
+  if (mode === '--check' && base && head && process.argv.length <= 6)
+    return check(base, head, directory)
   const reporting = mode === '--report'
   if (process.argv.length !== (reporting ? 3 : 2))
-    throw new Error('Expected --report or --check BASE HEAD')
+    throw new Error('Expected --report or --check BASE HEAD [DIRECTORY]')
   return evaluate(JSON.parse(readFileSync(0, 'utf8')), reporting)
 }
 

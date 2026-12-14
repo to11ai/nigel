@@ -59,10 +59,15 @@ test('the build checks observed routing and both review outcomes even on a move'
   const unrelated = commit()
   git('mv', path, 'review.md')
   const head = commit()
-  function check(revision: string, evidence: object, status: number) {
+  function check(
+    revision: string,
+    evidence: object,
+    status: number,
+    ...args: string[]
+  ) {
     const run = spawnSync(
       process.execPath,
-      [resolve('scripts/evaluations.ts'), '--check', base, revision],
+      [resolve('scripts/evaluations.ts'), '--check', base, revision, ...args],
       {
         cwd,
         input: JSON.stringify(evidence),
@@ -89,6 +94,10 @@ test('the build checks observed routing and both review outcomes even on a move'
   }
   const run = { id: missing.id, complete: true, rows: [row] }
   assert.equal(check(head, { base, run }, 0).status, 'complete')
+  write(`${base}-${head}.json`, JSON.stringify({ base, run }))
+  const untrusted = check(head, { base, run }, 2, cwd)
+  assert.equal(untrusted.status, 'incomplete')
+  assert.match(untrusted.reason, /Untrusted evaluation/)
   for (const change of [
     { positive: false },
     { negative: true },

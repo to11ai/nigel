@@ -64,4 +64,6 @@ For example, a review trial row with correct routing and a false alarm on the co
 {"case":"redirect-v1","trial":1,"exit":0,"apiMicros":0,"positive":true,"negative":false,"observations":["stale_result","stale_result"]}
 ```
 
-An independent evaluator checks the source, revision and work against the rubric before supplying observations. The factory operator installs this JSON at `/etc/nigel/evaluations/BASE-HEAD.json` with the ids substituted. Keep the directory and files outside the builder's write authority. Only store nonsecret results and opaque references there. The command checks consistency, not authorship. Never copy expected answers, builder claims or structural test results into observations. When the evidence is unavailable, leave it absent.
+An independent evaluator checks the source, revision and work against the rubric before supplying observations. Never copy expected answers, builder claims or structural test results into observations. Local stdin checks consistency only.
+
+The factory passes `/etc/nigel/evaluations` after `HEAD` instead of reading stdin. The operator installs `BASE-HEAD.json` there with the ids substituted. Use a dedicated unprivileged factory account. The command refuses a root caller and requires a root-owned regular file and root-owned directories all the way to `/`, without symlinks or group or other write permissions. This protects the operator's copy. The operator still verifies authorship. Only store nonsecret results and opaque references there. When the evidence is unavailable, leave it absent.
