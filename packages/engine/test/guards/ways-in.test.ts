@@ -44,6 +44,7 @@ const noText: Listed = {
     canonical: 'writes a value in canonical form without reaching the database',
     withHalvesReplaced:
       'gives a value back with its texts mended, and asks the database nothing',
+    zeroCharacterAt: 'locates a zero character without reaching the database',
   },
   'src/store/hash.ts': {
     sha256: 'hashes a text without reaching the database',

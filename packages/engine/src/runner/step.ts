@@ -196,10 +196,12 @@ const replaced = (text: string, spans: ReadonlyArray<Span>) => {
   return out + text.slice(from)
 }
 
-const masked = (masker: Masker, text: string) =>
-  masker.pattern === undefined
-    ? text
-    : replaced(text, spansOf(masker.pattern, text))
+export function maskText(masker: Masker, text: string) {
+  const spans = masker.pattern ? spansOf(masker.pattern, text) : []
+  return { text: replaced(text, spans), replacements: spans.length }
+}
+
+const masked = (masker: Masker, text: string) => maskText(masker, text).text
 
 // The text, mended and masked.
 const safe = (masker: Masker, text: string) => masked(masker, mended(text))
