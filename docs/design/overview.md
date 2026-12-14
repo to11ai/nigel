@@ -37,7 +37,8 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 ## Ground rules
 
 - **Language:** TypeScript, written with Effect ([why](../adr/0001-effect-as-the-programming-model.md)). It runs on Node.js, at the version that [Layout](implementation.md#layout) names.
-- **The engine never runs its own agent loop.** It starts a harness in a sandbox with a goal, tools and a budget, and records what happens.
+- **The engine never runs its own agent loop.** The control plane enforces the process and records what happens. The runner starts a harness with a goal, tools and a budget. The harness drives the agent loop.
+- **Split placement is the default for qualified harnesses on isolating providers (from 0.2).** The harness runs in its own sandbox without a workspace. The runner checks each file or command request against the run's permissions and carries out allowed calls in the work sandbox. In other configurations the harness runs inside the work sandbox by default. The agent file can override the default with a [supported placement](runs-and-sandboxes.md#what-an-agent-can-reach).
 - **Every signal passes triage before it becomes a task.**
 - **Control lives at the edges:** sandbox, tool access, spend and human approval.
 - **Storage is Postgres.** There is no message broker.
@@ -73,6 +74,8 @@ The words of nigel and what each one means are in [GLOSSARY.md](../../GLOSSARY.m
 
 ## The flow
 
+This example shows an agent run with split placement.
+
 ```
 outside system
    │ webhook
@@ -80,8 +83,8 @@ outside system
 connector ──► signal ──► triage ──► task ──► stage ──► run (queued)
                             │                              │ claimed with a lease
                             └─ follow-up on an             ▼
-                               existing task           runner ──► sandbox ──► harness
-                                                           │
+                               existing task           runner ◄──► harness sandbox (agent loop)
+                                                           ├─────► work sandbox (files and commands)
    thread (ordered events) ◄───────────────────────────────┘
         │
         ├─► process engine: judges whether a stage passed, enters the next stages
