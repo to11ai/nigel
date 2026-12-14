@@ -126,6 +126,36 @@ it.effect(
     }),
 )
 
+it.effect('flags common token shapes without echoing the pasted text', () =>
+  Effect.gen(function* () {
+    const { check } = ContentCheck.local(Effect.succeed(local))
+    const suffix = 'example'.repeat(5)
+    for (const suspect of [
+      ...[
+        'sk_live_',
+        'sk_test_',
+        'rk_live_',
+        'AIza',
+        'glpat-',
+        'npm_',
+        'xapp-',
+        'xoxe-',
+      ].map((prefix) => prefix + suffix),
+      ...['AKIA', 'ASIA'].map((prefix) => prefix + 'EXAMPLE0'.repeat(2)),
+      `eyJ${suffix}.eyJ${suffix}.${suffix}`,
+      '-----BEGIN ENCRYPTED PRIVATE KEY-----',
+      '-----BEGIN DSA PRIVATE KEY-----',
+    ]) {
+      const error = yield* Effect.flip(check({ comment: `sample: ${suspect}` }))
+      assert.equal(error.code, 'possible_secret')
+      assert.equal(error.field, 'comment')
+      assert.notInclude(JSON.stringify(error), suspect)
+    }
+    const text = `sk_test_${'a'.repeat(19)} eyJ${suffix}.example`
+    assert.deepEqual(yield* check({ text }), { content: { text } })
+  }),
+)
+
 it.effect(
   'checks token boundaries in definition files and counts overlapping spans once',
   () =>

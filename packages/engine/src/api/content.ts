@@ -22,8 +22,13 @@ const Content = Schema.Struct({
 })
 type Content = typeof Content.Type
 
-const possibleSecret =
-  /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\bBearer +[\w.~+/-]{20,}/i
+const possibleSecrets = [
+  /\b(?:sk-|[sr]k_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprse]-|xapp-|glpat-|npm_|AIza)[\w-]{20,}/i,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
+  /\bBearer +[\w.~+/-]{20,}/i,
+  /\beyJ[\w-]{5,128}\.[\w-]+\.[\w-]+/,
+  /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED |DSA )?PRIVATE KEY-----/i,
+]
 
 const invalid = () =>
   new ContentError({
@@ -107,7 +112,7 @@ export class ContentCheck extends Context.Service<
               unsafe ??= field
             if (
               keepPossibleSecrets !== true &&
-              possibleSecret.test(masked.text)
+              possibleSecrets.some((pattern) => pattern.test(masked.text))
             )
               possible ??= field
             replacements += masked.replacements
