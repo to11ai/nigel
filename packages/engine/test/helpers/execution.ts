@@ -103,7 +103,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     steering: SteeringMessage[]
     settled: Effect.Effect<void>
   })[] = []
-  const { stop } = yield* startRunner(
+  const { stop, full } = yield* startRunner(
     'runner-1',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
     places,
@@ -196,6 +196,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
   )
   return {
     stop,
+    full,
     sessions: adapter.record,
     sandboxes: provider.record,
     batches,

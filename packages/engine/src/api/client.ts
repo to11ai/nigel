@@ -1,17 +1,30 @@
+import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
 import { Effect, Option, Schema, Stream } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
+import { isId } from '../store/ids.ts'
 import {
+  CurrentResult,
   Evidence,
   Failure,
+  FileHeaders,
+  fileTag,
   Health,
   Page,
   type PageQuery,
+  TaskDetail,
   Verdict,
   type Verify,
 } from './contract.ts'
+
+export class IntegrityError extends Schema.TaggedError<IntegrityError>()(
+  'IntegrityError',
+  {
+    message: Schema.String,
+  },
+) {}
 
 export class ApiError extends Schema.TaggedError<ApiError>()('ApiError', {
   status: Schema.Int,
@@ -36,16 +49,18 @@ const invalidReply = () =>
   new ProtocolError({ message: 'Invalid local API reply.' })
 
 export function apiClient(port: number, token: string) {
-  const read = Effect.fnUntraced(function* <A, I>(
+  const exchange = Effect.fnUntraced(function* (
     path: string,
-    schema: Schema.Codec<A, I>,
+    format: 'json' | 'file' | 'text',
     limit: number,
     input?: typeof Verify.Type,
-    mediaType = 'application/json',
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
-    // Why one promise: interruption must abort the body read too.
+    const controller = yield* Effect.acquireRelease(
+      Effect.sync(() => new AbortController()),
+      (controller) => Effect.sync(() => controller.abort()),
+    )
     let received = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
@@ -57,7 +72,7 @@ export function apiClient(port: number, token: string) {
                 port,
                 path,
                 method: input ? 'POST' : 'GET',
-                signal,
+                signal: AbortSignal.any([signal, controller.signal]),
                 // Why a private connection: the global agent can use an environment proxy.
                 agent: false,
                 headers: {
@@ -73,12 +88,16 @@ export function apiClient(port: number, token: string) {
         )
         received = true
         const status = response.statusCode
+        if (status === 200 && format === 'file') return { response } as const
         const media = response.headers['content-type']
           ?.split(';')[0]
           ?.trim()
           .toLowerCase()
         if (
-          media !== (status === 200 ? mediaType : 'application/json') ||
+          media !==
+            (status === 200 && format === 'text'
+              ? 'text/plain'
+              : 'application/json') ||
           Number(response.headers['content-length']) > limit ||
           status === undefined ||
           (status !== 200 && (status < 400 || status > 599))
@@ -100,14 +119,14 @@ export function apiClient(port: number, token: string) {
         return {
           status,
           body: media === 'text/plain' ? text : (JSON.parse(text) as unknown),
-        }
+        } as const
       },
       catch: () =>
         received
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
-    const { status, body } = yield* path !== '/health'
+    const reply = yield* input
       ? receive
       : receive.pipe(
           Effect.timeoutOrElse({
@@ -122,20 +141,95 @@ export function apiClient(port: number, token: string) {
               ),
           }),
         )
+    if (reply.response) return reply
+    const { status, body } = reply
     if (status >= 400) {
       const { error } = yield* Schema.decodeUnknownEffect(Failure)(body).pipe(
         Effect.mapError(invalidReply),
       )
       return yield* new ApiError({ status, error })
     }
+    return reply
+  })
+  const segment = (text: string) => encodeURIComponent(text.toWellFormed())
+  const taskPath = (id: string) => `/tasks/${segment(id)}`
+
+  const download = Effect.fnUntraced(function* (
+    reference: string,
+    cursor: string,
+  ) {
+    const { response } = yield* exchange(
+      `${taskPath(reference)}/files/${segment(cursor)}`,
+      'file',
+      defaults.health.replyBytes,
+    )
+    if (!response) return yield* invalidReply()
+    const headers = response.headers
+    if (headers['content-encoding'] || !Schema.is(FileHeaders)(headers)) {
+      response.destroy()
+      return yield* invalidReply()
+    }
+    const size = Number(headers['content-length'])
+    const digest = Buffer.from(
+      headers['content-digest'].slice(9, -1),
+      'base64',
+    ).toString('hex')
+    const etag = headers.etag
+    const task = reference.includes('#')
+      ? etag.slice(1, etag.indexOf(':'))
+      : reference
+    if (
+      !Number.isSafeInteger(size) ||
+      (reference.includes('#') && !isId('tsk', task)) ||
+      etag !== fileTag(task, cursor, digest)
+    ) {
+      response.destroy()
+      return yield* invalidReply()
+    }
+    const mismatch = () =>
+      new IntegrityError({ message: 'File length or digest did not match.' })
+    const bytes = Stream.suspend(() => {
+      const hash = createHash('sha256')
+      let length = 0
+      return Stream.fromAsyncIterable<Uint8Array, IntegrityError>(
+        response,
+        mismatch,
+      ).pipe(
+        Stream.map((part) => {
+          length += part.byteLength
+          hash.update(part)
+          return part
+        }),
+        Stream.onEnd(
+          Effect.suspend(() =>
+            length === size && hash.digest('hex') === digest
+              ? Effect.void
+              : Effect.fail(mismatch()),
+          ),
+        ),
+        Stream.ensuring(
+          Effect.sync(() => {
+            response.destroy()
+          }),
+        ),
+      )
+    })
+    return { task, cursor, size, digest, etag, bytes } as const
+  })
+  const read = Effect.fnUntraced(function* <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    limit: number,
+    input?: typeof Verify.Type,
+  ) {
+    const { body } = yield* Effect.scoped(exchange(path, 'json', limit, input))
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(invalidReply),
     )
   })
-  const segment = (value: string) => encodeURIComponent(value.toWellFormed())
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
-      `/tasks/${segment(task)}/verify`,
+      `${taskPath(task)}/verify`,
       Verdict,
       defaults.verificationReplyBytes,
       head ? { head: { cursor: head.cursor, hash: head.hash } } : {},
@@ -148,7 +242,7 @@ export function apiClient(port: number, token: string) {
     if (options.after !== undefined) query.set('after', options.after)
     if (options.class !== undefined) query.set('class', options.class)
     const page = yield* read(
-      `/tasks/${segment(task)}/events?${query}`,
+      `${taskPath(task)}/events?${query}`,
       Page,
       defaults.thread.replyBytes,
     )
@@ -181,24 +275,36 @@ export function apiClient(port: number, token: string) {
     )
   const event = Effect.fnUntraced(function* (task: string, cursor: string) {
     const evidence = yield* read(
-      `/tasks/${segment(task)}/events/${segment(cursor)}`,
+      `${taskPath(task)}/events/${segment(cursor)}`,
       Evidence,
       defaults.thread.replyBytes,
     )
     if (evidence.cursor !== cursor) return yield* invalidReply()
     return evidence
   })
-  const content = (task: string, digest: string) =>
-    read(
-      `/tasks/${segment(task)}/contents/${segment(digest)}`,
-      Schema.String,
-      defaults.content.bytes,
-      undefined,
-      'text/plain',
+  const content = Effect.fnUntraced(function* (task: string, digest: string) {
+    const { body } = yield* Effect.scoped(
+      exchange(
+        `${taskPath(task)}/contents/${segment(digest)}`,
+        'text',
+        defaults.content.bytes,
+      ),
     )
+    if (typeof body !== 'string') return yield* invalidReply()
+    return body
+  })
   return {
     health: read('/health', Health, defaults.health.replyBytes),
+    task: (id: string) =>
+      read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
+    result: (id: string, stage: string) =>
+      read(
+        `${taskPath(id)}/results/${segment(stage)}`,
+        CurrentResult,
+        defaults.inspection.replyBytes,
+      ),
     verify,
+    download,
     events,
     history,
     event,

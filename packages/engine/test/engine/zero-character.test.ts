@@ -6,6 +6,7 @@ import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
+import { currentResult, inspectTask } from '../../src/engine/inspection.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
@@ -156,6 +157,7 @@ describe('a zero character in text that enters the engine', () => {
             actor: alice,
           }
           const ways = [
+            ['current result', 'stage', currentResult({ task, stage: zero })],
             [
               'move',
               'comment',
@@ -524,6 +526,8 @@ describe('a zero character in text that enters the engine', () => {
           const [first] = yield* readThread(database, task)
           const of = { run: zero, attempt: 1 }
           const noTask = [
+            ['inspect task', inspectTask({ task: zero })],
+            ['current result', currentResult({ task: zero, stage: 'plan' })],
             ['move', moveTask({ task: zero, stage: 'plan', ...who })],
             ['cancel', cancelTask({ task: zero, ...who })],
             ['read gate', readGate({ task: zero, gate: 'plan_approval' })],
@@ -1060,6 +1064,12 @@ describe('a zero character in text that enters the engine', () => {
             { what: 'task', id: zero },
           ],
           ['event: cursor', readEvent(none, task, zero), 'CursorError', {}],
+          [
+            'resolve short task',
+            findTask(none, `${zero}#1`),
+            'NotFoundError',
+            { what: 'task', id: `${zero}#1` },
+          ],
           [
             'file versions',
             readFileVersions(none, zero, []),

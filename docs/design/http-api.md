@@ -94,6 +94,10 @@ The client returns `replayed` and the CLI exits with zero for either success. If
 
 From 0.1-alpha `GET /tasks/:id` shows where the task stands. Read the task and its process head in one repeatable-read transaction without taking the task's write lock. **Why.** A decision between two reads could otherwise leave a waiting task with no open gate or question in the reply.
 
+The client reads `task(id)` and `result(id, stage)` under the [inspection limits](implementation.md#default-numbers). Both routes take no query fields. The task reply lists `needs` as id and state pairs, `questions` and `gates` as open entries, and `files` with the attachment cursor, path, stage, trust, digest and size. `run` is the queued, running, waiting or paused run, otherwise `null`. `time_limit_ms` includes any raise and is `null` without a limit. The runner reports capacity from the same occupied places it counts when claiming, sampled when the API sends the reply.
+
+`results` lists sources only: `stage`, `visit`, `type`, `cursor` and either `run` with `by_hand` or `gate`. The result route adds `value` without changing its keys. `removed_results` lists the affected stage names. `provisional` gives the running or waiting attempt's `run`, `attempt`, reported `active_ms` and `usage`, otherwise `null`.
+
 - **Joining a live thread.** Return `stream_cursor` from the same snapshot. It names the last event of either class. Subscribe after it to catch changes since the read. **Why.** The head anchors verification and names only the newest process event. Output may already follow it.
 - **Current state.** Show identity, title, labels, definition version, state, reason, stage, visits, dependencies and their states, open questions, open gates with their digests, the current run, active time, time limit and current file catalogue. The thread holds the body in `task.created`, earlier stage entries, closed questions and gates, earlier attempts and replaced file versions. File bytes travel separately.
 - **Results.** Give the stage, producing visit, source event type and cursor, and the run or gate that supplied each current result. Use `run.ended` for agent, action and manual results (`by_hand` for a manual result), and `gate.answered` for an approval or signal. Never infer the source from equal values or the current visit. **Why.** Visit 3 can still hold the result of visit 2.
@@ -142,9 +146,13 @@ From 0.1-alpha the `cursor` of `artifact.added` identifies one file version with
 
 Return 200 with `application/octet-stream`, exact `Content-Length` (including zero), `Content-Disposition: attachment`, `Cache-Control: private, no-store` and the [board's download headers](people-and-boards.md#boards). Derive a strong `ETag` from the immutable attachment identity and content digest. Release database locks before streaming. Respect backpressure and stop on disconnect.
 
+Send `Content-Digest: sha-256=:<base64>:` and `ETag: "<task>:<cursor>:<lowercase hex digest>"`. Resolve a short reference once. Use the full task id for the tag, storage, removal checks and client metadata. The client checks the tag against the requested version. It uses the health client's limits for the wait for headers and for JSON errors, not for the binary body. `HEAD` gives 405 without starting a download.
+
 Through 0.1 an interrupted download starts again from the beginning. From 0.2 the API supports a single HTTP byte range. The CLI resumes only after confirming the same version. Otherwise it starts afresh or asks for another destination. No public signed links, multipart ranges or resumable external uploads.
 
 Once removal commits, refuse new reads and range requests for that version. The local control plane interrupts active downloads as soon as it learns of the removal. Track the attachment, not just its digest: a separate attachment of the same bytes remains available. Bytes already delivered cannot be recalled.
+
+Check the cursor [periodically](implementation.md#default-numbers) even when a reader stalls, and again before sending the final chunk. Withhold that chunk until storage reaches EOF and the size and digest match. **Why.** A client can treat the last byte of `Content-Length` as success before the server closes the connection.
 
 | Before the response starts | HTTP error |
 | --- | --- |

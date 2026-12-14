@@ -312,7 +312,9 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
       if (cleanup === 'stuck stop') {
         const start = runner.startRunner
         vi.spyOn(runner, 'startRunner').mockImplementationOnce((...args) =>
-          start(...args).pipe(Effect.as({ stop: Effect.never })),
+          start(...args).pipe(
+            Effect.map((started) => ({ ...started, stop: Effect.never })),
+          ),
         )
         const sleep = live.sleep.bind(live)
         vi.spyOn(live, 'sleep').mockImplementation((duration) =>
