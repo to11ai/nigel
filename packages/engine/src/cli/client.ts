@@ -103,5 +103,8 @@ export const configuredClient = Effect.fnUntraced(function* (
     })
   }
   if (!/^[!-~]+$/u.test(token)) return yield* Effect.fail(invalid)
-  return apiClient(port, token)
+  return {
+    ...apiClient(port, token),
+    redact: (text: string) => text.replaceAll(token, '[redacted]'),
+  }
 })
