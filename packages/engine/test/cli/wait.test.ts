@@ -50,10 +50,39 @@ test('wait makes successive authenticated reads without a deadline and prints on
   expect(result.stdout).toEqual([expect.stringContaining('finished')])
   expect(result.stdout[0]).toContain('api#42')
   expect(result.stderr).toEqual([])
-  expect(requests).toEqual(
-    Array(2).fill(['/tasks/api%2342/wait?timeout=30000', 'Bearer example']),
-  )
+  expect(requests).toEqual([
+    ['/tasks/api%2342/wait?timeout=30000', 'Bearer example'],
+    [`/tasks/${id}/wait?timeout=30000`, 'Bearer example'],
+  ])
 })
+
+test.each([id, 'api#42'])(
+  'wait rejects another task’s outcome for %s',
+  async (reference) => {
+    let first = true
+    await using api = await local((_req, res) => {
+      const open = first && reference !== id
+      first = false
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          state: open ? 'open' : 'finished',
+          reason: null,
+          head: open
+            ? head
+            : { ...head, task: 'tsk_01m904g9m0fparxt416r4hcvvc' },
+        }),
+      )
+    })
+    const result = await invoke(['wait', reference, '--json'], {
+      env: { NIGEL_URL: api.url, NIGEL_TOKEN: 'example' },
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.join('')).error.code).toBe(
+      'incompatible_reply',
+    )
+  },
+)
 
 test.each([
   ['finished', 0, null, null],
