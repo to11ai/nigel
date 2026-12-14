@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer, get, type ServerResponse } from 'node:http'
+import { promisify } from 'node:util'
 import { assert, it } from '@effect/vitest'
 import { Effect, Exit, Fiber } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
@@ -88,6 +90,24 @@ it.effect('reports only liveness over the loopback listener', () =>
     assert.deepEqual(reply, { ok: true })
     const invalid = yield* Effect.flip(apiClient(port + 0.5, token).health)
     assert.equal(invalid._tag, 'ConnectionError')
+  }),
+)
+
+it.effect('contacts the listener directly even with an environment proxy', () =>
+  Effect.gen(function* () {
+    const port = yield* listenForApi(token)
+    const script = `
+      import { Effect } from 'effect'
+      import { apiClient } from './src/api/client.ts'
+      await Effect.runPromise(apiClient(${port}, 'local-control').health)
+    `
+    yield* Effect.promise((signal) =>
+      promisify(execFile)(
+        process.execPath,
+        ['--use-env-proxy', '--input-type=module', '--eval', script],
+        { signal, env: { HTTP_PROXY: 'http://127.0.0.1:1' } },
+      ),
+    )
   }),
 )
 

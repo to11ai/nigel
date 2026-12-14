@@ -1,3 +1,5 @@
+import { get, type IncomingMessage } from 'node:http'
+import { buffer } from 'node:stream/consumers'
 import { Effect, Schema } from 'effect'
 import { Failure, Health } from './contract.ts'
 
@@ -31,28 +33,40 @@ export function apiClient(port: number, token: string) {
     let received = false
     const { status, body } = yield* Effect.tryPromise({
       try: async (signal) => {
-        const response = await fetch(`http://127.0.0.1:${port}/health`, {
-          signal,
-          redirect: 'manual',
-          headers: { Authorization: `Bearer ${token}` },
-        })
+        const response = await new Promise<IncomingMessage>(
+          (resolve, reject) => {
+            get(
+              {
+                hostname: '127.0.0.1',
+                port,
+                path: '/health',
+                signal,
+                // Why a private connection: the global agent can use an environment proxy.
+                agent: false,
+                headers: { Authorization: `Bearer ${token}` },
+              },
+              resolve,
+            ).on('error', reject)
+          },
+        )
         received = true
-        const media = response.headers
-          .get('content-type')
+        const status = response.statusCode
+        const media = response.headers['content-type']
           ?.split(';')[0]
           ?.trim()
           .toLowerCase()
         if (
           media !== 'application/json' ||
-          (response.status !== 200 && response.status < 400)
+          status === undefined ||
+          (status !== 200 && (status < 400 || status > 599))
         ) {
-          await response.body?.cancel()
+          response.destroy()
           throw invalidReply()
         }
         const text = new TextDecoder('utf-8', { fatal: true }).decode(
-          await response.arrayBuffer(),
+          await buffer(response),
         )
-        return { status: response.status, body: JSON.parse(text) as unknown }
+        return { status, body: JSON.parse(text) as unknown }
       },
       catch: () =>
         received
