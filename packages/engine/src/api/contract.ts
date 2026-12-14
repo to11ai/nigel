@@ -1,6 +1,125 @@
 import { Schema } from 'effect'
+import { Usage } from '../store/event-types.ts'
+import { TaskState } from '../store/task.ts'
 
 export const Health = Schema.Struct({ ok: Schema.Literal(true) })
+
+const text = Schema.String
+const integer = Schema.Int
+const source = { stage: text, visit: integer, cursor: text }
+const run = {
+  ...source,
+  type: Schema.Literal('run.ended'),
+  run: text,
+  byHand: Schema.Boolean,
+}
+const gate = { ...source, type: Schema.Literal('gate.answered'), gate: text }
+const byHand = { byHand: 'by_hand' } as const
+export const CurrentResult = Schema.Union([
+  Schema.Struct({ ...run, value: Schema.Json }).pipe(Schema.encodeKeys(byHand)),
+  Schema.Struct({ ...gate, value: Schema.Json }),
+])
+export const TaskDetail = Schema.Struct({
+  used: Schema.Struct({
+    activeMs: integer,
+    tokens: Schema.Array(
+      Schema.Struct({
+        model: text,
+        kind: text,
+        count: Schema.Union([
+          integer,
+          text.check(Schema.isPattern(/^[0-9]+$/u)),
+        ]),
+      }),
+    ),
+    costUsd: Schema.NullOr(Schema.Finite),
+    complete: integer,
+    partial: integer,
+    unknown: integer,
+  }).pipe(Schema.encodeKeys({ activeMs: 'active_ms', costUsd: 'cost_usd' })),
+  provisional: Schema.NullOr(
+    Schema.Struct({
+      run: text,
+      attempt: integer,
+      activeMs: integer,
+      usage: Usage,
+    }).pipe(Schema.encodeKeys({ activeMs: 'active_ms' })),
+  ),
+  steering: Schema.Struct({
+    outstanding: integer,
+    unconfirmedAtAttemptEnd: integer,
+  }).pipe(
+    Schema.encodeKeys({
+      unconfirmedAtAttemptEnd: 'unconfirmed_at_attempt_end',
+    }),
+  ),
+  results: Schema.Array(
+    Schema.Union([
+      Schema.Struct(run).pipe(Schema.encodeKeys(byHand)),
+      Schema.Struct(gate),
+    ]),
+  ),
+  removedResults: Schema.Array(text),
+  id: text,
+  project: text,
+  number: integer,
+  definitionVersion: integer,
+  title: text,
+  labels: Schema.Array(text),
+  state: TaskState,
+  reason: Schema.NullOr(text),
+  stage: Schema.NullOr(text),
+  visits: Schema.Record(text, integer),
+  needs: Schema.Array(Schema.Struct({ id: text, state: TaskState })),
+  questions: Schema.Array(
+    Schema.Struct({
+      number: integer,
+      run: text,
+      text,
+      asked: Schema.NullOr(Schema.Array(text)),
+    }),
+  ),
+  gates: Schema.Array(
+    Schema.Struct({ gate: text, entry: integer, kind: text, digest: text }),
+  ),
+  run: Schema.NullOr(
+    Schema.Struct({
+      id: text,
+      stage: text,
+      entry: integer,
+      kind: text,
+      state: text,
+      attempt: Schema.NullOr(integer),
+    }),
+  ),
+  queuedRun: Schema.NullOr(
+    Schema.Struct({
+      id: text,
+      waitsForPlace: Schema.NullOr(Schema.Boolean),
+    }).pipe(Schema.encodeKeys({ waitsForPlace: 'waits_for_place' })),
+  ),
+  files: Schema.Array(
+    Schema.Struct({
+      path: text,
+      digest: text,
+      size: integer,
+      stage: text,
+      cursor: text,
+      trust: text,
+    }),
+  ),
+  timeLimitMs: Schema.NullOr(integer),
+  head: Schema.Struct({ task: text, cursor: text, hash: text }),
+  streamCursor: text,
+}).pipe(
+  Schema.encodeKeys({
+    removedResults: 'removed_results',
+    definitionVersion: 'definition_version',
+    queuedRun: 'queued_run',
+    timeLimitMs: 'time_limit_ms',
+    streamCursor: 'stream_cursor',
+  }),
+)
 
 export const Failure = Schema.Struct({
   error: Schema.Struct({

@@ -209,6 +209,42 @@ it.effect(
 )
 
 it.effect(
+  'accepts large results but closes oversized inspection replies before EOF',
+  () =>
+    Effect.gen(function* () {
+      const value = { user_key: 'x'.repeat(70 * 1024) }
+      let oversized = false
+      const api = yield* responder((res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (oversized) {
+          res.setHeader('Content-Length', 64 * 1024 * 1024 + 1)
+          res.flushHeaders()
+          return
+        }
+        res.end(
+          JSON.stringify({
+            value,
+            stage: 'plan',
+            type: 'run.ended',
+            visit: 1,
+            cursor: 'one',
+            run: 'run',
+            by_hand: false,
+            extra: true,
+          }),
+        )
+      })
+      const result = api.result('task', 'plan')
+      const reply = yield* result
+      assert.deepEqual(reply.value, value)
+      assert.notProperty(reply, 'extra')
+      oversized = true
+      assert.equal((yield* Effect.flip(result))._tag, 'ProtocolError')
+      assert.equal((yield* Effect.flip(api.task('task')))._tag, 'ProtocolError')
+    }),
+)
+
+it.effect(
   'a stalled listener cannot hold the health call past five seconds',
   () =>
     Effect.gen(function* () {
