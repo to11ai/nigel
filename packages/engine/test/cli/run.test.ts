@@ -457,6 +457,26 @@ async function applyServer(reply: unknown, status = 200) {
 }
 
 test.each([false, true])(
+  'interrupting apply during local validation sends nothing (json: %s)',
+  async (json) => {
+    const stop = new AbortController()
+    await using api = await applyServer(null)
+    const result = await invoke(['apply', dir, ...(json ? ['--json'] : [])], {
+      env: api.env,
+      signal: stop.signal,
+      dataDir: () => {
+        stop.abort('SIGINT')
+        return dir
+      },
+    })
+    expect(result.code).toBe(130)
+    if (json) expect(JSON.parse(result.text).error.code).toBe('interrupted')
+    else expect(result.error).toContain('[interrupted]')
+    expect(api.requests).toEqual([])
+  },
+)
+
+test.each([false, true])(
   'interrupting apply reports uncertainty only after dispatch (sent: %s)',
   async (sent) => {
     const stop = new AbortController()
@@ -606,6 +626,56 @@ test('apply retains local warnings and server diagnostics on refusal', async () 
   expect(human.error).toContain('name_taken')
   expect(human.error).toContain('secret_not_stored')
 })
+
+test.each([200, 422])(
+  'apply redacts the configured token throughout a %s reply',
+  async (status) => {
+    const token = 'local_control'
+    const problems = [
+      {
+        level: status === 200 ? 'warning' : 'error',
+        code: 'example',
+        file: `${token}.yaml`,
+        path: `/${token}`,
+        message: `Bearer ${token}`,
+        hint: `Check ${token}`,
+      },
+    ]
+    await using api = await applyServer(
+      status === 200
+        ? {
+            project,
+            name: token,
+            created: false,
+            renamed_from: token,
+            version: 2,
+            changed: [`skills/${token}`],
+            problems,
+          }
+        : {
+            error: {
+              code: 'invalid_definition',
+              message: 'Invalid definition.',
+              field: token,
+              problems,
+            },
+          },
+      status,
+    )
+    await writeFile(join(dir, 'token'), `${token}\n`)
+    const env = { NIGEL_URL: api.env.NIGEL_URL, NIGEL_DATA: dir }
+    const human = await invoke(['apply', dir], { env })
+    const json = await invoke(['apply', dir, '--json'], { env })
+    expect(human.code).toBe(status === 200 ? 0 : 1)
+    expect(json.code).toBe(human.code)
+    expect(human.text + human.error + json.text + json.error).not.toContain(
+      token,
+    )
+    const value = JSON.parse(json.text)
+    expect((value.error ?? value).problems[0].hint).toBe('Check [redacted]')
+    expect(human.text + human.error).toContain('Bearer [redacted]')
+  },
+)
 
 test('apply identifies unavailable writes without echoing server credentials', async () => {
   await using api = await applyServer(

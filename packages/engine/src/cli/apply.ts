@@ -28,7 +28,10 @@ const refusals = new Map([
   ['body_too_large', 'Reduce the size of the definition.'],
 ])
 
-function refusal(fault: ApiError): ApiError['error'] {
+function refusal(
+  fault: ApiError,
+  redact: (text: string) => string,
+): ApiError['error'] {
   if (fault.status === 401) return readFault(fault)
   const { code, field, problems } = fault.error
   const message = refusals.get(code)
@@ -40,9 +43,23 @@ function refusal(fault: ApiError): ApiError['error'] {
   return {
     code,
     message,
-    ...(field && { field }),
+    ...(field && { field: redact(field) }),
     ...(problems && { problems }),
   }
+}
+
+function diagnostics(
+  problems: readonly Problem[],
+  redact: (text: string) => string,
+) {
+  return once(problems).map((p) => ({
+    ...p,
+    code: redact(p.code),
+    path: redact(p.path),
+    message: redact(p.message),
+    ...(p.file && { file: redact(p.file) }),
+    ...(p.hint && { hint: redact(p.hint) }),
+  }))
 }
 
 export async function applyDefinition(
@@ -54,9 +71,11 @@ export async function applyDefinition(
   err: ReturnType<typeof renderer>,
 ) {
   let dispatched = false
+  let redact = (text: string) => text
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
+      redact = client.redact
       return yield* client
         .apply({ files, ...(project !== undefined && { project }) }, () => {
           dispatched = true
@@ -64,7 +83,7 @@ export async function applyDefinition(
         .pipe(
           Effect.mapError((error) => {
             if (error._tag === 'OutcomeUnknownError') return uncertain
-            if (error._tag === 'ApiError') return refusal(error)
+            if (error._tag === 'ApiError') return refusal(error, redact)
             return readFault(error)
           }),
         )
@@ -85,7 +104,10 @@ export async function applyDefinition(
                 : 'Check the client configuration.',
             },
     )
-    const findings = once([...(error.problems ?? []), ...problems])
+    const findings = diagnostics(
+      [...(error.problems ?? []), ...problems],
+      redact,
+    )
     if (json)
       io.stdout(
         jsonLine({
@@ -102,8 +124,15 @@ export async function applyDefinition(
     }
     return stopped ? (io.signal?.reason === 'SIGTERM' ? 143 : 130) : 1
   }
-  const reply = result.value
-  const findings = once([...reply.problems, ...problems])
+  const saved = result.value
+  const reply = {
+    ...saved,
+    project: redact(saved.project),
+    name: redact(saved.name),
+    ...(saved.renamedFrom && { renamedFrom: redact(saved.renamedFrom) }),
+    changed: saved.changed.map(redact),
+  }
+  const findings = diagnostics([...reply.problems, ...problems], redact)
   if (json) io.stdout(jsonLine({ ...reply, problems: findings }))
   else {
     const { name, created, renamedFrom, version, changed } = reply

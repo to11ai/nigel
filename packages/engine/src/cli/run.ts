@@ -78,6 +78,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const { signal } = io
   const interruptionStatus = () => (signal?.reason === 'SIGTERM' ? 143 : 130)
   function readFailure(error: unknown, stopped = false) {
+    if (name === 'apply' && (stopped || signal?.aborted)) {
+      const fault = { code: 'interrupted', message: 'Apply interrupted.' }
+      if (json) io.stdout(jsonLine({ error: fault }))
+      else io.stderr(`${err.error} ${fault.message} [${fault.code}]`)
+      return interruptionStatus()
+    }
     const message = error instanceof Error ? error.message : String(error)
     if (json)
       io.stdout(
