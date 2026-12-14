@@ -116,6 +116,8 @@ The client reads `task(id)` and `result(id, stage)` under the [inspection limits
 
 Read incrementally from the database for both historical pages and the live stream. Apply the class filter before the [page limits](implementation.md#default-numbers). Only matching events count towards either limit. Never split an event. If the first matching event alone exceeds the byte budget, send it alone so the reader can advance. Check for one more matching event to set `has_more` without advancing the cursor past it. An empty page always has `has_more: false`.
 
+Count the UTF-8 bytes of each compact JSON event, excluding the page envelope and separators. Read the page, lookahead and retention totals in one snapshot. Reject repeated query fields with 422 `invalid_input`. The client's page and exact reads preserve unfamiliar events as evidence. Its historical `Stream` skips unfamiliar types and versions and shows unfamiliar actor kinds as `unknown`.
+
 After retention, every historical page, even an empty or filtered one, includes `retention` with `stream_events_deleted` and `transcripts_deleted`. These are the recorded totals for the task, regardless of the cursor. Omit `retention` until it has run. Historical and live reads continue after a valid cursor even if retention deleted its event. Keep the original cursors and leave gaps empty.
 
 ## Live reads and waits
