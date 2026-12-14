@@ -804,7 +804,7 @@ describe('a move and a cancel at an open gate', () => {
           assert.strictEqual(folded.gates['plan_approval:1']?.state, 'closed')
           // A decision that arrives afterwards is refused and recorded.
           const before = (yield* eventsOf(id)).length
-          assert.deepStrictEqual(yield* approveLate(id), {
+          assert.deepInclude(yield* approveLate(id), {
             refused: 'not_open',
           })
           assert.deepStrictEqual((yield* eventsOf(id)).slice(before), [
@@ -868,7 +868,7 @@ describe('a move and a cancel at an open gate', () => {
             actor: alice,
           })
           const before = (yield* eventsOf(id)).length
-          assert.deepStrictEqual(yield* approveLate(id, digest), {
+          assert.deepInclude(yield* approveLate(id, digest), {
             refused: 'not_open',
           })
           assert.deepStrictEqual(

@@ -1,5 +1,5 @@
 import { Schema } from 'effect'
-import { Usage } from '../store/event-types.ts'
+import { eventTypes, Usage } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { TaskState } from '../store/task.ts'
 
@@ -24,6 +24,44 @@ export function fileTag(task: string, cursor: string, digest: string) {
 
 const text = Schema.String
 const integer = Schema.Int
+const opened = eventTypes['gate.opened'].payload.fields
+export const Opening = Schema.Struct({
+  task: text,
+  gate: text,
+  kind: opened.kind,
+  entry: opened.entry,
+  role: opened.role,
+  deadline: opened.deadline,
+  description: Schema.optionalKey(text),
+  subject: Schema.Json,
+  size: opened.size,
+  salt: Schema.optionalKey(text),
+  digest: opened.digest,
+})
+const answer = {
+  digest: Schema.optionalKey(text),
+  board: Schema.optionalKey(eventTypes['gate.answered'].payload.fields.board),
+  shown: Schema.optionalKey(eventTypes['gate.answered'].payload.fields.shown),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}
+const keep = { keepPossibleSecrets: 'keep_possible_secrets' } as const
+export const Decision = Schema.Struct({
+  ...answer,
+  decision: Schema.Literals(['approved', 'rejected']),
+  note: Schema.optionalKey(text),
+}).pipe(Schema.encodeKeys(keep))
+export const Signal = Schema.Struct({ ...answer, payload: Schema.Json }).pipe(
+  Schema.encodeKeys(keep),
+)
+export const GateReply = Schema.Struct({
+  cursor: Schema.NonEmptyString,
+  head: Schema.Struct({
+    task: Schema.NonEmptyString,
+    cursor: Schema.NonEmptyString,
+    hash: opened.digest,
+  }),
+  masking: Schema.optionalKey(Schema.Struct({ replacements: integer })),
+})
 const source = { stage: text, visit: integer, cursor: text }
 const run = {
   ...source,

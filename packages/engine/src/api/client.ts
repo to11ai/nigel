@@ -1,18 +1,28 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
 import { Effect, Schema, Stream } from 'effect'
+import { gateDigest } from '../engine/digest.ts'
 import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import {
   CurrentResult,
+  Decision,
   Failure,
   FileHeaders,
   fileTag,
+  GateReply,
   Health,
+  Opening,
+  Signal,
   TaskDetail,
   Verdict,
   type Verify,
 } from './contract.ts'
+
+export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>()(
+  'OutcomeUnknownError',
+  { message: Schema.String },
+) {}
 
 export class IntegrityError extends Schema.TaggedError<IntegrityError>()(
   'IntegrityError',
@@ -48,7 +58,7 @@ export function apiClient(port: number, token: string) {
     path: string,
     format: 'json' | 'file',
     limit: number,
-    input?: typeof Verify.Type,
+    input?: unknown,
   ) {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return yield* new ConnectionError({ message: 'Invalid local API port.' })
@@ -57,6 +67,7 @@ export function apiClient(port: number, token: string) {
       (controller) => Effect.sync(() => controller.abort()),
     )
     let received = false
+    let connected = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
         const response = await new Promise<IncomingMessage>(
@@ -72,11 +83,18 @@ export function apiClient(port: number, token: string) {
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(input && { 'Content-Type': 'application/json' }),
+                  ...(input !== undefined && {
+                    'Content-Type': 'application/json',
+                  }),
                 },
               },
               resolve,
             )
+              .on('socket', (socket) =>
+                socket.once('connect', () => {
+                  connected = true
+                }),
+              )
               .on('error', reject)
               .end(JSON.stringify(input))
           },
@@ -110,7 +128,7 @@ export function apiClient(port: number, token: string) {
         return { status, body: JSON.parse(text) as unknown } as const
       },
       catch: () =>
-        received
+        received || (connected && input !== undefined)
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
     })
@@ -208,12 +226,51 @@ export function apiClient(port: number, token: string) {
     path: string,
     schema: Schema.Codec<A, I>,
     limit: number,
-    input?: typeof Verify.Type,
+    input?: unknown,
   ) {
     const { body } = yield* Effect.scoped(exchange(path, 'json', limit, input))
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(invalidReply),
     )
+  })
+  const write = <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    limit: number,
+    input: unknown,
+  ) =>
+    read(path, schema, limit, input).pipe(
+      Effect.mapError((error) =>
+        error._tag === 'ProtocolError' ||
+        (error._tag === 'ApiError' && error.error.code === 'outcome_unknown')
+          ? new OutcomeUnknownError({
+              message: 'The write may have committed.',
+            })
+          : error,
+      ),
+    )
+  const gatePath = (id: string, name: string) =>
+    `${taskPath(id)}/gates/${segment(name)}`
+  const gate = Effect.fnUntraced(function* (id: string, name: string) {
+    const opening = yield* read(
+      gatePath(id, name),
+      Opening,
+      defaults.inspection.replyBytes,
+    )
+    const mismatch = () =>
+      new IntegrityError({ message: 'Gate opening does not match.' })
+    if (
+      opening.gate !== name ||
+      (id.includes('#') ? !isId('tsk', opening.task) : opening.task !== id)
+    )
+      return yield* mismatch()
+    if (opening.salt !== undefined) {
+      const digest = yield* gateDigest({ ...opening, salt: opening.salt }).pipe(
+        Effect.mapError(mismatch),
+      )
+      if (digest !== opening.digest) return yield* mismatch()
+    }
+    return opening
   })
   const verify = (task: string, head?: (typeof Verify.Type)['head']) =>
     read(
@@ -233,6 +290,21 @@ export function apiClient(port: number, token: string) {
         defaults.inspection.replyBytes,
       ),
     verify,
+    gate,
+    decideGate: (id: string, name: string, input: typeof Decision.Type) =>
+      write(
+        `${gatePath(id, name)}/decision`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Decision)(input),
+      ),
+    signalGate: (id: string, name: string, input: typeof Signal.Type) =>
+      write(
+        `${gatePath(id, name)}/signal`,
+        GateReply,
+        defaults.health.replyBytes,
+        Schema.encodeSync(Signal)(input),
+      ),
     download,
   }
 }

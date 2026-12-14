@@ -150,6 +150,32 @@ it.effect(
     }),
 )
 
+it.effect('never repeats a gate answer after losing its outcome', () =>
+  Effect.gen(function* () {
+    for (const lost of [true, false]) {
+      let requests = 0
+      const client = yield* responder((res) => {
+        requests++
+        if (lost) res.destroy()
+        else
+          res.writeHead(503, { 'Content-Type': 'application/json' }).end(
+            JSON.stringify({
+              error: { code: 'outcome_unknown', message: 'Unknown outcome.' },
+            }),
+          )
+      })
+      const error = yield* Effect.flip(
+        client.decideGate('task', 'gate', {
+          decision: 'approved',
+          digest: 'inspected',
+        }),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
+      assert.equal(requests, 1)
+    }
+  }),
+)
+
 it.effect('the client rejects truncated files and same-length corruption', () =>
   Effect.gen(function* () {
     const digest =
