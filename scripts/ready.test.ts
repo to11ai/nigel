@@ -224,6 +224,247 @@ function blocker(number: number, state = 'OPEN') {
   return { number, state, repository }
 }
 
+function afterMerge() {
+  const child = {
+    ...blocker(2, 'CLOSED'),
+    url: 'https://github.com/acme/api/issues/2',
+    stateReason: 'COMPLETED',
+    assignees: { totalCount: 1 },
+    closedByPullRequestsReferences: connection(
+      { url: 'https://github.com/acme/api/pull/10', state: 'MERGED' },
+      { url: 'https://github.com/acme/web/pull/12', state: 'OPEN' },
+    ),
+  }
+  const first = page([
+    { ...ticket(1), subIssues: connection(child) },
+    { ...ticket(3), blockedBy: connection(child) },
+    { ...ticket(4), blockedBy: connection(child, blocker(5)) },
+    ticket(5),
+    ticket(6),
+  ])
+  Object.assign(first.data.repository, { recent: connection(child) })
+  const pullRequest = {
+    number: 10,
+    state: 'MERGED',
+    body: 'Also see #5',
+    baseRefName: 'main',
+    headRefName: 'topic',
+    headRefOid: 'a'.repeat(40),
+    isCrossRepository: false,
+    headRef: { target: { oid: 'a'.repeat(40) } },
+    closingIssuesReferences: connection(child),
+  }
+  return {
+    pages: [first],
+    pulls: {},
+    merged: { data: { repository: { ...repository, pullRequest } } },
+  }
+}
+
+function reconcile(input: ReturnType<typeof afterMerge>) {
+  return spawnSync(
+    process.execPath,
+    ['scripts/attention.ts', '--merged', '10', '--replay', '--json'],
+    {
+      encoding: 'utf8',
+      input: JSON.stringify(input),
+      env: {},
+    },
+  )
+}
+
+test('manual, repeated and delayed refresh use current closing links and readiness', () => {
+  const snapshot = afterMerge()
+  const manual = reconcile(snapshot)
+  assert.equal(manual.status, 0, manual.stdout)
+  assert.equal(reconcile(snapshot).stdout, manual.stdout)
+  const queue = JSON.parse(manual.stdout)
+  assert.equal(queue.completed.length, 1)
+  assert.match(queue.completed[0].reason, /#10/)
+  assert.match(JSON.stringify(queue.human), /All children completed/)
+  assert.deepEqual(
+    queue.available.map((a: { url: string }) => a.url),
+    ['https://github.com/acme/api/issues/3'],
+  )
+  assert.match(queue.stale[0].url, /issues\/2$/)
+  assert.equal(queue.stale[0].reason, 'Current assignees on completed #2: 1')
+  assert.deepEqual(queue.stale.slice(1), [
+    {
+      url: 'https://github.com/acme/web/pull/12',
+      reason: 'Open claim on completed #2',
+    },
+  ])
+  assert.match(queue.cleanup[0].reason, /topic/)
+  snapshot.pages[0]?.data.repository.issues.nodes.splice(1, 1, {
+    ...ticket(3),
+    assignees: { totalCount: 1 },
+  })
+  const delayed = reconcile(snapshot)
+  assert.deepEqual(JSON.parse(delayed.stdout).available, [])
+  assert.equal(reconcile(snapshot).stdout, delayed.stdout)
+})
+
+test('cleanup accepts a full SHA-256 head but not an abbreviation', () => {
+  const snapshot = afterMerge()
+  const pr = snapshot.merged.data.repository.pullRequest
+  for (const length of [63, 64]) {
+    pr.headRefOid = 'b'.repeat(length)
+    pr.headRef.target.oid = pr.headRefOid
+    const result = reconcile(snapshot)
+    assert.equal(result.status, 0, result.stdout)
+    const queue = JSON.parse(result.stdout)
+    if (length === 64) assert.equal(queue.cleanup[0]?.head, pr.headRefOid)
+    else assert.deepEqual(queue.cleanup, [])
+  }
+})
+
+test('preserve changed tips, open heads, dependent bases and declared stacks', () => {
+  for (const kind of ['tip', 'head', 'base', 'marker', 'fork', 'default']) {
+    const snapshot = afterMerge()
+    const pr = snapshot.merged.data.repository.pullRequest
+    const repo = snapshot.pages[0]?.data.repository
+    assert.ok(repo)
+    if (kind === 'tip') pr.headRef.target.oid = 'b'.repeat(40)
+    if (kind === 'fork') pr.isCrossRepository = true
+    if (kind === 'default') {
+      pr.headRefName = 'main'
+      pr.baseRefName = 'release'
+    }
+    if (kind === 'marker')
+      repo.issues.nodes.splice(4, 1, {
+        ...ticket(6),
+        blockedBy: connection(blocker(2, 'CLOSED')),
+        body: 'Stack base: #2',
+      })
+    if (kind === 'head' || kind === 'base' || kind === 'default')
+      repo.pullRequests = connection({
+        ...blocker(11),
+        body: 'Closes #2',
+        isCrossRepository: false,
+        headRef: { name: kind === 'head' ? 'topic' : 'next' },
+        baseRefName: kind === 'base' ? 'topic' : 'main',
+      })
+    const result = reconcile(snapshot)
+    assert.equal(result.status, 0, result.stdout)
+    const queue = JSON.parse(result.stdout)
+    assert.deepEqual(queue.cleanup, [], kind)
+    assert.equal(queue.keep.length, 1)
+    if (kind === 'default') assert.deepEqual(queue.stack, [])
+    if (kind === 'marker') assert.match(queue.stack[0].url, /issues\/6$/)
+    if (kind === 'base') {
+      assert.match(queue.stack[0].url, /pull\/11$/)
+      assert.match(queue.stale[2].url, /pull\/11$/)
+    }
+  }
+})
+
+test('both stack reviews name the merge target even off the default branch', () => {
+  const snapshot = afterMerge()
+  snapshot.merged.data.repository.pullRequest.baseRefName = 'release'
+  const repo = snapshot.pages[0]?.data.repository
+  assert.ok(repo)
+  repo.issues.nodes[4] = {
+    ...ticket(6),
+    blockedBy: connection(blocker(2, 'CLOSED')),
+    body: 'Stack base: #2',
+  }
+  repo.pullRequests = connection({
+    ...blocker(11),
+    body: '',
+    isCrossRepository: false,
+    headRef: { name: 'next' },
+    baseRefName: 'topic',
+  })
+  const result = reconcile(snapshot)
+  assert.equal(result.status, 0, result.stdout)
+  const queue = JSON.parse(result.stdout)
+  assert.equal(queue.stack.length, 2)
+  for (const action of queue.stack)
+    assert.match(action.reason, /against release/)
+  assert.deepEqual(queue.cleanup, [])
+})
+
+test('a mention cannot explain a completion, even when it unblocks a ticket', () => {
+  const snapshot = afterMerge()
+  const pr = snapshot.merged.data.repository.pullRequest
+  pr.body = 'See #2'
+  pr.closingIssuesReferences = connection()
+  const result = reconcile(snapshot)
+  assert.equal(result.status, 0, result.stdout)
+  const queue = JSON.parse(result.stdout)
+  assert.doesNotMatch(queue.completed[0].reason, /#10/)
+  assert.deepEqual(queue.available, [])
+  assert.deepEqual(queue.stale, [])
+})
+
+test('a conflicting child observation cannot release work after a merge', () => {
+  const snapshot = afterMerge()
+  const repo = snapshot.pages[0]?.data.repository
+  assert.ok(repo)
+  repo.issues.nodes[0] = {
+    ...ticket(1),
+    subIssues: connection({
+      url: 'https://github.com/acme/api/issues/2',
+      state: 'OPEN',
+      stateReason: null,
+    }),
+  }
+  const result = reconcile(snapshot)
+  assert.equal(result.status, 1, result.stdout)
+  assert.equal(JSON.parse(result.stdout).status, 'unknown')
+})
+
+for (const state of ['OPEN', 'NOT_PLANNED']) {
+  test(`closing issues still require complete claims when ${state}`, () => {
+    const snapshot = afterMerge()
+    const links =
+      snapshot.merged.data.repository.pullRequest.closingIssuesReferences
+    const issue = links.nodes[0]
+    assert.ok(issue)
+    if (state === 'OPEN') {
+      Object.assign(issue, {
+        number: 5,
+        url: 'https://github.com/acme/api/issues/5',
+        state,
+        stateReason: null,
+      })
+    } else issue.stateReason = 'NOT_PLANNED'
+    const complete = reconcile(snapshot)
+    assert.equal(complete.status, 0, complete.stdout)
+    assert.match(
+      JSON.stringify(JSON.parse(complete.stdout).human),
+      /without completion/,
+    )
+    issue.closedByPullRequestsReferences.totalCount = 101
+    const partial = reconcile(snapshot)
+    assert.equal(partial.status, 1, partial.stdout)
+    assert.equal(JSON.parse(partial.stdout).status, 'unknown')
+    assert.match(JSON.parse(partial.stdout).reason, /Incomplete claims/)
+  })
+}
+
+test('missing, repeated or contradictory evidence yields no candidates', () => {
+  const snapshot = afterMerge()
+  const pr = snapshot.merged.data.repository.pullRequest
+  const links = pr.closingIssuesReferences
+  for (const change of [
+    { number: 12 },
+    { state: 'OPEN' },
+    { baseRefName: '' },
+    { closingIssuesReferences: { ...links, totalCount: 2 } },
+    { closingIssuesReferences: connection(...links.nodes, ...links.nodes) },
+    {
+      closingIssuesReferences: connection({ ...links.nodes[0], state: 'OPEN' }),
+    },
+  ]) {
+    const input = afterMerge()
+    Object.assign(input.merged.data.repository.pullRequest, change)
+    const result = reconcile(input)
+    assert.equal(result.status, 1, result.stdout)
+    assert.equal(JSON.parse(result.stdout).status, 'unknown')
+  }
+})
+
 test('reject the whole observation before printing any candidates', () => {
   const first = page([ticket(1)], 3, 'a')
   for (const [pages, reason] of [
