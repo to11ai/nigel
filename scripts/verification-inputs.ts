@@ -39,8 +39,11 @@ const names = new Set([
   'turbo.json',
   'turbo.jsonc',
   'tsconfig.json',
-  'vitest.config.ts',
 ])
+for (const extension of ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs']) {
+  names.add(`vitest.config.${extension}`)
+  names.add(`vite.config.${extension}`)
+}
 
 function git(args: string[], input?: string) {
   return execFileSync('git', ['--no-replace-objects', ...args], {
@@ -112,7 +115,8 @@ function compare(base: string, head: string) {
   const after = tree(head)
   const source = before.get(observer)
   if (
-    source?.mode !== '100644' ||
+    !source ||
+    !['100644', '100755'].includes(source.mode) ||
     !git(['cat-file', 'blob', source.oid]).equals(
       readFileSync(import.meta.filename),
     )

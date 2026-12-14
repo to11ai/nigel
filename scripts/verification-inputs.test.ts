@@ -119,12 +119,23 @@ test('a replacement parent counts alongside the named rules it hides in either d
   }
 })
 
-test('nested Biome rules count outside inventory roots', (t) => {
+test('nested Biome and Vitest configurations count outside inventory roots', (t) => {
   const { write, commit, run } = repository(t)
   const base = commit()
-  const paths = ['src/.biome.json', 'src/.biome.jsonc', 'src/biome.jsonc']
+  const paths = [
+    'src/.biome.json',
+    'src/.biome.jsonc',
+    'src/biome.jsonc',
+    'src/vite.config.cjs',
+    'src/vite.config.mts',
+    'src/vitest.config.cts',
+    'src/vitest.config.js',
+    'src/vitest.config.mjs',
+    'src/vitest.config.ts',
+  ]
   for (const path of paths) write(path, '{}')
   write('src/biome.jsonc.example', 'unrelated')
+  write('src/vitest.config.ts.example', 'unrelated')
   const result = run(base, commit())
   assert.deepEqual(
     JSON.parse(result.stdout).changes.map(
@@ -134,10 +145,9 @@ test('nested Biome rules count outside inventory roots', (t) => {
   )
 })
 
-test('making a check executable changes its mode but preserves its blob id', (t) => {
-  const { git, write, commit, run } = repository(t)
-  const path = 'scripts/check.sh'
-  write(path, 'exit 0')
+test('either regular observer mode is trusted with identical bytes and mode changes count', (t) => {
+  const { git, commit, run } = repository(t)
+  const path = observer
   const base = commit()
   const oid = git('rev-parse', `${base}:${path}`)
   git('update-index', '--chmod=+x', path)
@@ -146,6 +156,14 @@ test('making a check executable changes its mode but preserves its blob id', (t)
   assert.deepEqual(JSON.parse(run(base, head).stdout).changes, [
     { path, old: { mode: '100644', oid }, new: { mode: '100755', oid } },
   ])
+  assert.deepEqual(JSON.parse(run(head, base).stdout).changes, [
+    { path, old: { mode: '100755', oid }, new: { mode: '100644', oid } },
+  ])
+  git('update-index', '--add', '--cacheinfo', `120000,${oid},${path}`)
+  git('commit', '-qm', 'link observer')
+  assert.deepEqual(JSON.parse(run(git('rev-parse', 'HEAD'), base).stdout), {
+    status: 'unknown',
+  })
 })
 
 test('only complete pinned trees can establish an empty inventory change', (t) => {
