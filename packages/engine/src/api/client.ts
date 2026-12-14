@@ -1,6 +1,6 @@
 import { get, type IncomingMessage } from 'node:http'
-import { buffer } from 'node:stream/consumers'
 import { Effect, Schema } from 'effect'
+import { defaults } from '../store/defaults.ts'
 import { Failure, Health } from './contract.ts'
 
 export class ApiError extends Schema.TaggedError<ApiError>()('ApiError', {
@@ -57,14 +57,23 @@ export function apiClient(port: number, token: string) {
           .toLowerCase()
         if (
           media !== 'application/json' ||
+          Number(response.headers['content-length']) >
+            defaults.health.replyBytes ||
           status === undefined ||
           (status !== 200 && (status < 400 || status > 599))
         ) {
           response.destroy()
           throw invalidReply()
         }
+        const chunks: Buffer[] = []
+        let bytes = 0
+        for await (const chunk of response) {
+          bytes += chunk.length
+          if (bytes > defaults.health.replyBytes) throw invalidReply()
+          chunks.push(chunk)
+        }
         const text = new TextDecoder('utf-8', { fatal: true }).decode(
-          await buffer(response),
+          Buffer.concat(chunks, bytes),
         )
         return { status, body: JSON.parse(text) as unknown }
       },
@@ -72,7 +81,19 @@ export function apiClient(port: number, token: string) {
         received
           ? invalidReply()
           : new ConnectionError({ message: 'Cannot reach the local API.' }),
-    })
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: defaults.health.timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            received
+              ? invalidReply()
+              : new ConnectionError({
+                  message: 'Local API did not answer in time.',
+                }),
+          ),
+      }),
+    )
     if (status >= 400) {
       const { error } = yield* Schema.decodeUnknownEffect(Failure)(body).pipe(
         Effect.mapError(invalidReply),

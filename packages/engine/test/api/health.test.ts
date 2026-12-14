@@ -4,6 +4,7 @@ import { createServer, get, type ServerResponse } from 'node:http'
 import { promisify } from 'node:util'
 import { assert, it } from '@effect/vitest'
 import { Effect, Exit, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
@@ -178,6 +179,51 @@ it.effect('distinguishes a closed listener from an invalid reply', () =>
       'ConnectionError',
     )
   }),
+)
+
+it.effect(
+  'counts streamed health bytes and closes oversized replies before EOF',
+  () =>
+    Effect.gen(function* () {
+      const limit = 64 * 1024
+      const json = '{"ok":true,"extra":"é"}'
+      const padding = ' '.repeat(limit - Buffer.byteLength(json))
+      let mode = 'exact'
+      const { health } = yield* responder((res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (mode === 'declared') {
+          res.setHeader('Content-Length', limit + 1)
+          res.flushHeaders()
+          return
+        }
+        res.write(padding)
+        res.write(json)
+        if (mode === 'exact') res.end()
+        else res.write(' ')
+      })
+      assert.deepEqual(yield* health, { ok: true })
+      for (mode of ['streamed', 'declared']) {
+        assert.equal((yield* Effect.flip(health))._tag, 'ProtocolError')
+      }
+    }),
+)
+
+it.effect(
+  'a stalled listener cannot hold the health call past five seconds',
+  () =>
+    Effect.gen(function* () {
+      const started = Promise.withResolvers<void>()
+      const closed = Promise.withResolvers<void>()
+      const { health } = yield* responder((res) => {
+        res.once('close', () => closed.resolve())
+        started.resolve()
+      })
+      const fiber = yield* Effect.forkChild(Effect.flip(health))
+      yield* Effect.promise(() => started.promise)
+      yield* TestClock.adjust(5000)
+      assert.equal((yield* Fiber.join(fiber))._tag, 'ConnectionError')
+      yield* Effect.promise(() => closed.promise)
+    }),
 )
 
 it.effect('interrupting a partial reply closes the connection', () =>
