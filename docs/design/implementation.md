@@ -380,6 +380,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Health and task recovery client reply and total wait | 64 KiB and 5 s |
 | Task creation client reply, including replay | 64 KiB |
 | Task and result inspection client reply and total wait | 64 MiB and 5 s |
+| Recent tasks across all projects | 20 |
 | Verification client reply including retention | 4 MiB |
 | HTTP body to apply a definition | 32 MiB |
 | HTTP body to create a task | 2 MiB |
@@ -533,7 +534,7 @@ nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply [<dir>] [--project <id or name>] # --project names the project to apply to, and a new name renames it
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
-nigel task list [--project <name>] [--state <state>]
+nigel task list [--project <name>] [--state <state>]   # filters from 0.1
 nigel task show <id> [--verbose]
 nigel task tail <id> [--from-start] [--follow] [--raw]
 nigel task answer <id> <number> <text>
@@ -577,6 +578,8 @@ Before rendering an apply reply in text or JSON, replace the configured token wi
 An interruption before the client starts sending the definition body reports `interrupted`. Once it starts sending the body, an interruption or lost reply can leave the write unconfirmed. Report `outcome_unknown` and ask the operator to check the active name and version before applying again. **Why.** Even an identical apply creates another version.
 
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
+
+`task list` shows [recent tasks](http-api.md#task-inspection) in a compact table with the reference, state, stage (`-` when absent) and quoted title. JSON keeps the API reply, including the stable ids. Filtering, sorting and pagination controls start in 0.1.
 
 `task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
 

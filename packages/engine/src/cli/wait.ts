@@ -1,6 +1,6 @@
-import { Cause, Effect, Exit, Option } from 'effect'
+import { Effect, Exit } from 'effect'
 import type { Observation } from '../api/contract.ts'
-import { configuredClient, readFault } from './client.ts'
+import { configuredClient, readFault, reportReadFailure } from './client.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
@@ -56,21 +56,14 @@ export async function waitForTask(
     }),
     { signal: io.signal },
   )
-  if (Exit.isFailure(result)) {
-    const stopped = Cause.hasInterruptsOnly(result.cause)
-    const error = stopped
-      ? {
-          code: 'interrupted',
-          message: 'Wait interrupted. The task was not cancelled.',
-        }
-      : Option.getOrElse(Cause.findErrorOption(result.cause), () => ({
-          code: 'failed',
-          message: 'Wait failed. Check the server.',
-        }))
-    if (json) io.stdout(jsonLine({ error }))
-    else io.stderr(`${err.error} ${error.message} [${error.code}]`)
-    return stopped ? (io.signal?.reason === 'SIGTERM' ? 143 : 130) : 1
-  }
+  if (Exit.isFailure(result))
+    return reportReadFailure(
+      result.cause,
+      io,
+      json,
+      err,
+      'Wait interrupted. The task was not cancelled.',
+    )
   const observation = result.value
   const { state, reason } = observation
   const code = status[state]

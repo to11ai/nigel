@@ -33,6 +33,7 @@ import {
   Steering,
   SteeringText,
   TaskDetail,
+  TaskList,
   Verdict,
   type Verify,
 } from './contract.ts'
@@ -638,6 +639,7 @@ export function apiClient(port: number, token: string) {
         keep_possible_secrets: keepPossibleSecrets,
       }),
     health: read('/health', Health, defaults.health.replyBytes),
+    listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
     result: (id: string, stage: string) =>

@@ -7,6 +7,7 @@ import { checkSuite } from '../definition/cases.ts'
 import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { parse, release } from './commands.ts'
+import { listTasks } from './list.ts'
 import {
   jsonLine,
   renderCase,
@@ -88,6 +89,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return showTask(id, flags.has('--verbose'), io, json, out, err)
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
+  if (!showHelp && name === 'list') return listTasks(io, json, out, err)
   if (!showHelp && submission)
     return submitQuestion(submission, io, json, out, err, usage)
   if (showHelp || dir === undefined) {
