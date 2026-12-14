@@ -504,7 +504,7 @@ nigel secret set <name>                      # reads the value from standard inp
 nigel validate <dir>
 nigel test <dir>                             # runs the cases of a definition with the fakes
 nigel apply <dir> [--project <id or name>]   # --project names the project to apply to, and a new name renames it
-nigel task create --project <name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
+nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
 nigel task list [--project <name>] [--state <state>]
 nigel task show <id>
 nigel task tail <id> [--from-start] [--follow] [--raw]
