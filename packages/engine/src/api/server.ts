@@ -21,6 +21,7 @@ import {
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
+import { liveReads } from './live.ts'
 
 interface ApiOptions {
   readonly full?: (() => boolean) | undefined
@@ -63,9 +64,13 @@ export const listenForApi = Effect.fnUntraced(function* (
   const bound = listener.address()
   if (!bound || typeof bound === 'string')
     return yield* Effect.die('Expected a TCP listener')
+  const live = liveReads(database)
+  yield* Effect.forkScoped(live.listen)
   listener.on(
     'request',
-    getRequestListener(apiRoutes(bound.port, token, database, options).fetch),
+    getRequestListener(
+      apiRoutes(bound.port, token, database, options, live).fetch,
+    ),
   )
   return bound.port
 })
@@ -169,6 +174,7 @@ export function apiRoutes(
   token: string,
   database: Database['Service'],
   { full, blobs }: ApiOptions = {},
+  live = liveReads(database),
 ) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
@@ -218,6 +224,8 @@ export function apiRoutes(
       return c.json(failure('invalid_input', 'Unexpected field.', field), 422)
     await next()
   }
+  app.get('/tasks/:id/wait', live.wait)
+  app.get('/tasks/:id/events/stream', live.stream)
   app.get('/tasks/:id/events/:cursor', noQuery, async (c) => {
     const result = await readTask(c, (task) =>
       readEvent(database, task, c.req.param('cursor')),

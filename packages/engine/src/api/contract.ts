@@ -38,6 +38,7 @@ export const CurrentResult = Schema.Union([
   Schema.Struct({ ...run, value: Schema.Json }).pipe(Schema.encodeKeys(byHand)),
   Schema.Struct({ ...gate, value: Schema.Json }),
 ])
+const head = Schema.Struct({ task: text, cursor: text, hash: text })
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,
@@ -128,7 +129,7 @@ export const TaskDetail = Schema.Struct({
     }),
   ),
   timeLimitMs: Schema.NullOr(integer),
-  head: Schema.Struct({ task: text, cursor: text, hash: text }),
+  head,
   streamCursor: text,
 }).pipe(
   Schema.encodeKeys({
@@ -151,6 +152,18 @@ export const PageQuery = Schema.Struct({
   after: Schema.optional(Schema.String),
   class: Schema.optional(Event.fields.class),
 })
+export const Observation = Schema.Struct({
+  state: TaskState,
+  reason: Schema.NullOr(text),
+  head,
+  waitsFor: Schema.optionalKey(
+    Schema.Struct({
+      gates: Schema.Array(text),
+      questions: Schema.Array(integer),
+    }),
+  ),
+}).pipe(Schema.encodeKeys({ waitsFor: 'waits_for' }))
+
 const { hash_v, payload_hash, prev_hash, ...fields } = Event.fields
 export const Evidence = Schema.Struct({
   ...fields,

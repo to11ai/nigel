@@ -92,6 +92,7 @@ export const testDatabaseUpTo = (last?: string) =>
 // expect it or pass over it.
 const deadlockIsDefect = (database: Database['Service']) =>
   Database.of({
+    listen: database.listen,
     query: (text, parameters) =>
       dieOnDeadlock(database.query(text, parameters)),
     transaction: (body) =>
