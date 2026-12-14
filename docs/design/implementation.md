@@ -29,9 +29,9 @@ The [HTTP API and client](http-api.md) define the control routes, replies, live 
   - **Tool replies.** MCP carries the whole `ToolReply` as JSON text, with `isError: true` for a refusal, including an unknown tool or invalid arguments. A call that reaches an ended attempt and is refused gets the tool error `lease_lost`. An unexpected failure gives the caller a generic internal error. Only the runner gets the details.
   - **File attachments.** The runner checks `add_artifact` against the engine's argument schema before reading a workspace file. It passes malformed calls straight to the engine so a file error cannot hide the argument fault. The HTTP body limit applies to the call. The file travels from the workspace to the blob store without crossing MCP.
 - **User tools over MCP (from 0.2).** An assistant can use the CLI from 0.1. In 0.2 a local assistant can also start `nigel mcp` over standard input and output. Remote assistants use Streamable HTTP. Both forms use the same operations, checks and thread as the HTTP API, with [a token that cannot decide](people-and-boards.md#people-watching-and-steering). Neither needs a runner or claims a run. The server shares the MCP library and protocol conventions with the runner, but has its own tools and credentials. A token for the [engine tools](tasks-and-process.md#what-an-agent-can-do) of an attempt grants no access to user tools.
-- **The command line shows text safely.** On a terminal it shows every control character of an event text as a mark, except a line break and a tab, and it starts each event on a line of its own with its type. `--raw` prints the stored text. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads. The colours and the progress lines of a command show as marks.
+- **The command line shows text safely.** Follow the [CLI style guide](cli-style.md) for all commands. In outside text replace U+0000–001F except LF and tab, U+007F–009F, U+200B–200F, U+202A–202E, U+2060–2069 and U+FEFF with U+FFFD. Flatten line breaks and tabs in summaries. Start each event on a line of its own with its type. Only `tail --raw` on redirected stdout can print stored text directly. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads.
 - **A decision returns the head.** The command line prints the [head](tasks-and-process.md#what-the-thread-proves) returned with a [gate answer](http-api.md#gate-inspection-and-answers).
-- **Every command can print JSON.** With `--json` a command prints one JSON document and nothing else, so a script can read it.
+- **Every command can print JSON.** Only `--json` selects it. Write one document to stdout even on failure, except for the event stream which writes one per line. Escape unsafe characters so parsing recovers the original text. Keep field types and meanings stable, including structured diagnostics.
 - **[Errors and refusals](http-api.md#errors-and-refusals)** distinguish a fault of the input, a conflict with current state and an uncertain write.
 - **Health** (from 0.2). The control plane and the relay each serve a route that says that the process lives, and one that says that it can work: the database answers, and each worker made its last round in time. The control plane also serves a few numbers for the operator: the queued runs, the lost leases, the age of the oldest row that no worker has claimed, and the depth of the outbox. A log line never holds the content of an event or the value of a secret.
 - **A description and a limit** (from 0.2). The API publishes a description of its routes, and it limits the requests of one token in a period.
@@ -528,7 +528,7 @@ nigel up [--data <dir>] [--port <number>] [--runs <number>]
 nigel doctor                                 # names what this machine lacks; it sends no model request
 nigel secret set <name>                      # reads the value from standard input
 nigel validate <dir>
-nigel test <dir>                             # runs the cases of a definition with the fakes
+nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply <dir> [--project <id or name>]   # --project names the project to apply to, and a new name renames it
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
 nigel task list [--project <name>] [--state <state>]
@@ -552,6 +552,14 @@ nigel task remove-payload <id> <cursor> --reason <text>
 ```
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
+
+### Help and arguments in 0.1-alpha
+
+`nigel` alone and a group without a command show their own [help](cli-style.md#help-and-usage). Help and version work offline even with invalid configuration. Report the engine version. Generate text and JSON help from the parser's command definitions. `--help --json` names the command, description, usage, arguments and options with types, aliases, defaults, required combinations, repeatability, examples and available subcommands.
+
+Accept `-h`/`--help`, `-V`/`--version`, `--json` and `--no-color` anywhere before `--`. Everything after it is literal. Use separate flags. Reject unknown options and repeated single-value options, including two spellings of one flag. Check usage before showing version, then help. There are no command aliases.
+
+Exit with 0 for success, 1 for failure, 2 for wrong usage, 130 for Ctrl+C and 143 for SIGTERM. `task wait` has its own codes. A usage error gives `error.code` of `usage`, a message, usage and an example in JSON. A failed `test` keeps its report and adds `code: "failed"` alongside the existing optional `error` string.
 
 ### One pull request per task in 0.1-alpha
 
