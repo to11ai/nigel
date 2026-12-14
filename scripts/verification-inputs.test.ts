@@ -33,10 +33,10 @@ function repository(t: TestContext) {
     git('commit', '-qm', 'change')
     return git('rev-parse', 'HEAD')
   }
-  function run(base: string, head: string) {
+  function run(base: string, head: string, hook: NodeJS.ProcessEnv = {}) {
     return spawnSync(process.execPath, [resolve(observer), base, head], {
       cwd,
-      env,
+      env: { ...env, ...hook },
       encoding: 'utf8',
     })
   }
@@ -167,6 +167,28 @@ test('either regular observer mode is trusted with identical bytes and mode chan
   assert.deepEqual(JSON.parse(run(git('rev-parse', 'HEAD'), base).stdout), {
     status: 'unknown',
   })
+})
+
+test('hook settings cannot replace the checkout or supply missing commits', (t) => {
+  const local = repository(t)
+  const other = repository(t)
+  local.write('AGENTS.md', 'local')
+  other.write('AGENTS.md', 'other')
+  const base = local.commit()
+  const foreign = other.commit()
+  const dir = resolve(other.cwd, '.git')
+  const objects = join(dir, 'objects')
+  for (const hook of [
+    { GIT_DIR: dir },
+    { GIT_COMMON_DIR: dir },
+    { GIT_OBJECT_DIRECTORY: objects },
+    { GIT_ALTERNATE_OBJECT_DIRECTORIES: objects },
+  ]) {
+    assert.equal(local.run(base, base, hook).status, 0)
+    const result = local.run(foreign, foreign, hook)
+    assert.equal(result.status, 1)
+    assert.deepEqual(JSON.parse(result.stdout), { status: 'unknown' })
+  }
 })
 
 test('only complete pinned trees can establish an empty inventory change', (t) => {

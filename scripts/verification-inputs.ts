@@ -46,9 +46,14 @@ for (const extension of ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs']) {
   names.add(`vite.config.${extension}`)
 }
 
+// Why: a hook can redirect Git to another checkout or supply missing objects.
+const env = { ...process.env }
+for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key]
+env.GIT_NO_LAZY_FETCH = '1'
+
 function git(args: string[], input?: string) {
   return execFileSync('git', ['--no-replace-objects', ...args], {
-    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    env,
     input,
     stdio: ['pipe', 'pipe', 'ignore'],
     maxBuffer: 4 * 1024 * 1024,
