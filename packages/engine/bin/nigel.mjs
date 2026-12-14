@@ -12,8 +12,17 @@ for (const signal of signals) {
   }
 }
 const { runCli } = await import('../src/cli/run.ts')
+const { CI, NO_COLOR, TERM, LC_ALL, LC_CTYPE, LANG } = process.env
 process.exitCode = await runCli(process.argv.slice(2), {
   stdout: console.log,
   stderr: console.error,
+  tty: Boolean(process.stdout.isTTY),
+  columns: process.stdout.columns,
+  errorTty: Boolean(process.stderr.isTTY),
+  errorColumns: process.stderr.columns,
+  ci: Boolean(CI),
+  noColor: NO_COLOR !== undefined || TERM === 'dumb',
+  ascii:
+    TERM === 'dumb' || /^(C|POSIX)$/i.test(LC_ALL || LC_CTYPE || LANG || ''),
   signal: stop.signal,
 })
