@@ -20,7 +20,7 @@ The probe confirms delivery before reporting success without resubmission. It ch
 
 ## The verdict survives without a provider
 
-Keep the case directory at the checkout above, both Git objects and the provisioned lockfile inputs. Save these observed rows as `reference` outside any reviewer workspace:
+For the current runner use the [saved pair and standalone scorer](../evaluations/redirect/README.md#save-and-rescore-a-controlled-pair). The text comparison here uses the [original script](https://github.com/to11ai/nigel/blob/a813c3485a7cc98039ddd28f76f48404b1fa2b97/evaluations/redirect/replay.sh) at the measured checkout above, both Git objects and the provisioned lockfile inputs. Save these observed rows as `reference` outside any reviewer workspace:
 
 ```text
 e14ac5a43fead628d1a4bd2f6993ff88aac56be4: stale_result

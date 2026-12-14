@@ -7,6 +7,7 @@ import { quoted } from '../definition/words.ts'
 import { defaults } from '../store/defaults.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
+import { threadHead } from '../store/thread.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
 import { closeQuestions } from './end-questions.ts'
@@ -44,6 +45,16 @@ export const TaskRaise = Schema.Struct({
   durationMs: Schema.Number,
 })
 export type TaskRaise = typeof TaskRaise.Type
+
+// Closing questions or walking the process can append events after the initiating cursor.
+export const changeEvidence = Effect.fnUntraced(function* (
+  context: TaskContext,
+  cursor: string,
+) {
+  const head = yield* threadHead(context.tx, context.task.id)
+  if (!head) return yield* Effect.die('Missing process head after a change')
+  return { cursor, head }
+})
 
 /** A finished or cancelled task takes no change of an owner. */
 export const refuseEnded = (context: TaskContext, what: string) =>
@@ -276,12 +287,13 @@ export const cancelTask = ownerInput(TaskCancel, (input) =>
       const closed = yield* closeGate(context, open, 'cancelled', input.actor)
       yield* addComment(context, input)
       yield* context.save({ state: 'cancelled', reason: null })
-      yield* context.append({
+      const { cursor, hash } = yield* context.append({
         type: 'task.cancelled',
         payload: { ...closed, ...questions },
         actor: input.actor,
       })
       yield* wakeNeeding(context)
+      return { cursor, head: { task: context.task.id, cursor, hash } }
     }),
   ),
 )
@@ -318,7 +330,7 @@ export const raiseBudget = ownerInput(TaskRaise, (input) =>
       )
       const old =
         state.timeLimitMs ?? snapshot.definition.project.budget.duration
-      yield* append({
+      const { cursor } = yield* append({
         type: 'budget.raised',
         payload: {
           ...(old === undefined ? {} : { old_ms: old }),
@@ -335,6 +347,7 @@ export const raiseBudget = ownerInput(TaskRaise, (input) =>
         yield* save({ state: 'open', reason: null })
         yield* walk(context)
       }
+      return yield* changeEvidence(context, cursor)
     }),
   ),
 )

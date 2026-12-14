@@ -311,7 +311,7 @@ it.effect.each([
       const commit = yield* Deferred.make<void>()
       const change =
         when === 'cancel'
-          ? cancelTask({ task, ...by })
+          ? Effect.asVoid(cancelTask({ task, ...by }))
           : when === 'move'
             ? moveTask({ task, stage: 'triage', ...by })
             : runnerGone('runner-1')
