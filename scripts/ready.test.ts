@@ -287,6 +287,7 @@ test('manual, repeated and delayed refresh use current closing links and readine
     ['https://github.com/acme/api/issues/3'],
   )
   assert.match(queue.stale[0].url, /issues\/2$/)
+  assert.equal(queue.stale[0].reason, 'Current assignees on completed #2: 1')
   assert.deepEqual(queue.stale.slice(1), [
     {
       url: 'https://github.com/acme/web/pull/12',
@@ -325,14 +326,17 @@ test('preserve changed tips, open heads, dependent bases and declared stacks', (
     assert.ok(repo)
     if (kind === 'tip') pr.headRef.target.oid = 'b'.repeat(40)
     if (kind === 'fork') pr.isCrossRepository = true
-    if (kind === 'default') pr.headRefName = 'main'
+    if (kind === 'default') {
+      pr.headRefName = 'main'
+      pr.baseRefName = 'release'
+    }
     if (kind === 'marker')
       repo.issues.nodes.splice(4, 1, {
         ...ticket(6),
         blockedBy: connection(blocker(2, 'CLOSED')),
         body: 'Stack base: #2',
       })
-    if (kind === 'head' || kind === 'base')
+    if (kind === 'head' || kind === 'base' || kind === 'default')
       repo.pullRequests = connection({
         ...blocker(11),
         body: 'Closes #2',
@@ -345,6 +349,7 @@ test('preserve changed tips, open heads, dependent bases and declared stacks', (
     const queue = JSON.parse(result.stdout)
     assert.deepEqual(queue.cleanup, [], kind)
     assert.equal(queue.keep.length, 1)
+    if (kind === 'default') assert.deepEqual(queue.stack, [])
     if (kind === 'marker') assert.match(queue.stack[0].url, /issues\/6$/)
     if (kind === 'base') {
       assert.match(queue.stack[0].url, /pull\/11$/)

@@ -342,7 +342,7 @@ function reconcile(
     if (assignees.totalCount)
       queue.stale.push({
         url,
-        reason: `${assignees.totalCount} assigned after completion`,
+        reason: `Current assignees on completed #${id}: ${assignees.totalCount}`,
       })
     // GitHub returns merged PRs even with includeClosedPrs:false.
     for (const claim of claims.nodes)
@@ -389,7 +389,7 @@ function reconcile(
       for (const id of new Set(stackedClaims(pull.body, name)))
         if (completed.has(id))
           queue.stale.push({ url, reason: `Stack claim on completed #${id}` })
-    if (pr.isCrossRepository !== false) continue
+    if (pr.isCrossRepository !== false || branch === base) continue
     if (pull.baseRefName === branch) {
       active = true
       queue.stack.push({
