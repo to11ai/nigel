@@ -106,11 +106,13 @@ async function download(
       return
     }
     res.writeHead(200, { 'content-type': 'application/json' })
-    if (req.url?.endsWith('/events/e9.12345678')) {
+    if (req.url?.includes('/events/')) {
       res.end(
         JSON.stringify({
-          task: id,
-          cursor: 'e9.12345678',
+          task: req.url.endsWith('/mismatch')
+            ? 'tsk_01m904g9m0fparxt416r4hcvvc'
+            : id,
+          cursor: req.url.split('/').at(-1),
           class: 'process',
           type: 'artifact.added',
           v: 1,
@@ -193,11 +195,30 @@ test('the executable saves a retained attachment under its original basename', a
     dir.path,
   )
   expect(result.paths).toEqual([
-    '/tasks/api%2342/events/e9.12345678',
+    '/tasks/api%2342',
+    `/tasks/${id}/events/e9.12345678`,
     `/tasks/${id}/files/e9.12345678`,
   ])
   expect(result.text).toMatch(/Verified.*4 B\n {2}│ previous.bin/)
   expect(await readFile(join(dir.path, 'previous.bin'))).toEqual(data)
+})
+
+test('a short reference cannot download an event from a different task', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+  const result = await download([
+    '--cursor',
+    'mismatch',
+    '-o',
+    join(dir.path, 'saved'),
+    '--json',
+  ])
+  expect(result.paths).toEqual([
+    '/tasks/api%2342',
+    `/tasks/${id}/events/mismatch`,
+  ])
+  expect(result.code).toBe(1)
+  expect(JSON.parse(result.text).error.code).toBe('incompatible_reply')
+  expect(await readdir(dir.path)).toEqual([])
 })
 
 test('only explicit consent replaces a regular file, never a symlink', async () => {
@@ -391,5 +412,7 @@ test('only slow terminal downloads report bytes and percent, then clear progress
   expect(lines.at(-1)).toBe('')
   lines.length = 0
   expect((await download([...args, '--json'], io, slow)).code).toBe(0)
+  expect(lines).toEqual([])
+  expect((await download(args, { ...io, ascii: true }, slow)).code).toBe(0)
   expect(lines).toEqual([])
 })

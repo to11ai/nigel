@@ -86,12 +86,14 @@ const select = Effect.fnUntraced(function* (
 ) {
   const client = yield* configuredClient(io.env ?? {})
   if (options.cursor) {
+    const id = isId('tsk', reference)
+      ? reference
+      : (yield* snapshot(client, reference)).id
     const event = yield* client
-      .event(reference, options.cursor)
+      .event(id, options.cursor)
       .pipe(Effect.mapError(fileFault))
-    const { task: id, payload, cursor, trust } = event
-    if (!isId('tsk', id) || (!reference.includes('#') && id !== reference))
-      return yield* Effect.fail(incompatible)
+    if (event.task !== id) return yield* Effect.fail(incompatible)
+    const { payload, cursor, trust } = event
     if (event.type !== 'artifact.added') return yield* Effect.fail(missing)
     if (isRemovalMark(payload)) return yield* Effect.fail(removed)
     if (event.v !== 1) return yield* Effect.fail(incompatible)
@@ -267,7 +269,11 @@ async function save(
   {
     await using handle = await open(path, 'wx', 0o600)
     const progress =
-      io.tty && !io.ci && !options.flags.has('--json') && io.progress
+      io.tty &&
+      !io.ascii &&
+      !io.ci &&
+      !options.flags.has('--json') &&
+      io.progress
     let count = 0
     let visible = false
     const timer = progress
