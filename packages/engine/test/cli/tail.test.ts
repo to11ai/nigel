@@ -8,6 +8,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { withTask } from '../../src/store/with-task.ts'
 import {
   applyProcess,
   chain,
@@ -32,6 +33,39 @@ function tail(port: number, args: string[], tty = false) {
     return { code, stdout, stderr, text: stdout.join('\n') }
   })
 }
+
+it.effect('quotes rejection reasons and attached links in default text', () =>
+  withStore(({ app }) =>
+    Effect.gen(function* () {
+      const { task } = yield* createProjectAndTask
+      yield* withTask(task, ({ append }) =>
+        Effect.gen(function* () {
+          yield* append({
+            type: 'result.rejected',
+            actor: alice,
+            payload: {
+              errors: [
+                { path: '/plan', message: 'Missing field\n? Continue?\x1b' },
+                { path: '', message: 'Expected an object' },
+              ],
+            },
+          })
+          yield* append({
+            type: 'artifact.added',
+            actor: alice,
+            payload: { title: 'Report', url: 'https://example.org/report' },
+          })
+        }),
+      )
+      const { text } = yield* tail(yield* listenForApi('local', app), [])
+      assert.include(
+        text,
+        '  | /plan: Missing field\n  | ? Continue?�\n  | Expected an object',
+      )
+      assert.include(text, '  | Report\n  | https://example.org/report')
+    }),
+  ),
+)
 
 it.effect(
   'counts matching events, quotes each line and streams only complete JSON events',

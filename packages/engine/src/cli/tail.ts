@@ -71,6 +71,18 @@ function renderEvent(
   }
   const lines = [[header, summary(activity)].filter(Boolean).join(' ')]
   if (typeof p.reason === 'string') lines.push(quote(p.reason))
+  if (type === 'artifact.added') {
+    if (typeof p.title === 'string') lines.push(quote(p.title))
+    if (typeof p.url === 'string') lines.push(quote(p.url))
+  }
+  if (type === 'result.rejected' && Array.isArray(p.errors)) {
+    for (const error of p.errors) {
+      if (isObject(error) && typeof error.message === 'string')
+        lines.push(
+          quote(error.path ? `${error.path}: ${error.message}` : error.message),
+        )
+    }
+  }
   if (typeof p.path === 'string') lines.push(quote(p.path))
   if (typeof p.note === 'string') lines.push(quote(p.note))
   if (type === 'run.ended') {
