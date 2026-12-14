@@ -45,6 +45,54 @@ const untilWaitingForLock = (owner: Database['Service']) =>
   })
 
 describe('applying a definition', () => {
+  it.effect('still reads snapshots accepted before the path limit', () =>
+    withStore(({ app, owner }) =>
+      Effect.gen(function* () {
+        const { project, version } = yield* applyFixture()
+        const file = 'x'.repeat(1024)
+        yield* owner.query(
+          `update definitions set files = files || $2::jsonb where project = $1`,
+          [project, JSON.stringify({ [`skills/docs/${file}`]: 'old' })],
+        )
+        const snapshot = yield* loadDefinition(app, project, version)
+        assert.strictEqual(snapshot.definition.skills.docs?.[file], 'old')
+      }),
+    ),
+  )
+
+  it.effect(
+    'checks the same UTF-8 path limit as validation and keeps the active version on refusal',
+    () =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          const files = yield* fixtureFiles
+          const path = `skills/docs/${'é'.repeat(506)}`
+          const exact = { ...files, [path]: 'x' }
+          assert.isTrue(validateDefinition(exact).ok)
+          const first = yield* applyFiles(exact)
+          const longer = { ...files, [`${path}x`]: 'x' }
+          const checked = validateDefinition(longer)
+          assert.isFalse(checked.ok)
+          assert.deepInclude(checked.problems[0], {
+            code: 'limit',
+            file: `${path}x`,
+          })
+          assert.deepStrictEqual(yield* applyDefinition(longer, alice), {
+            applied: false,
+            problems: checked.problems,
+          })
+          assert.strictEqual(
+            (yield* activeDefinition(app, first.project))?.version,
+            first.version,
+          )
+          assert.strictEqual(
+            (yield* applyFiles(files)).version,
+            first.version + 1,
+          )
+        }),
+      ),
+  )
+
   it.effect(
     'ignores cases even when the caller supplies the whole folder',
     () =>
