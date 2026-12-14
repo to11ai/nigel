@@ -195,20 +195,30 @@ it.effect(
         const frame = (event: typeof first) =>
           `id: ${event.cursor}\ndata: ${JSON.stringify(event)}\n\n`
         const paths: string[] = []
-        const requests = Array.from({ length: 5 }, () =>
+        const gateways = [502, 503, 504].map((status) => ({
+          status,
+          closed: Promise.withResolvers<void>(),
+        }))
+        const requests = Array.from({ length: 4 }, () =>
           Promise.withResolvers<void>(),
         )
         const server = createServer((req, res) => {
           requests[paths.length]?.resolve()
+          const gateway = gateways[paths.length]
           paths.push(req.url ?? '')
-          if (paths.length <= 2)
-            return res.writeHead(paths.length === 1 ? 502 : 503).end()
+          if (gateway) {
+            // Leave the body unfinished. Only the client can close this socket.
+            res.once('close', () => gateway.closed.resolve())
+            res.writeHead(gateway.status)
+            res.write('incomplete')
+            return
+          }
           res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-          if (paths.length === 3)
+          if (paths.length === 4)
             return res.end(
               `: idle\n\n${frame(first)}${frame(second).slice(0, -1)}`,
             )
-          if (paths.length === 4)
+          if (paths.length === 5)
             return res.end(`${frame(second)}event: end\ndata: {}\n\n`)
           res.end('id: bad\ndata: {}\n\n')
         })
@@ -229,11 +239,18 @@ it.effect(
         const reading = yield* Effect.forkChild(
           Stream.runCollect(client.follow(task)),
         )
-        for (const [index, ms] of [1000, 2000, 1000].entries()) {
+        for (const [index, ms] of [1000, 2000, 4000, 1000].entries()) {
           const request = requests[index]
           assert.isDefined(request)
           yield* Effect.promise(() => request.promise)
-          yield* TestClock.withLive(Effect.sleep(30))
+          const gateway = gateways[index]
+          if (gateway)
+            yield* TestClock.withLive(
+              Effect.promise(() => gateway.closed.promise).pipe(
+                Effect.timeout(1000),
+              ),
+            )
+          else yield* TestClock.withLive(Effect.sleep(30))
           yield* TestClock.adjust(ms - 1)
           assert.lengthOf(paths, index + 1)
           yield* TestClock.adjust(1)
@@ -244,7 +261,7 @@ it.effect(
           [first.cursor, second.cursor],
         )
         assert.equal(
-          paths[3],
+          paths[4],
           `/tasks/${task}/events/stream?after=${first.cursor}`,
         )
         assert.equal(
