@@ -6,14 +6,18 @@ import { Effect, Schema } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
-import { threadHead } from '../store/thread.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
 import { endQuestions, finishWait } from './end-questions.ts'
 import { endAtTaskLimit, taskTimeUsedUp } from './end-run.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
-import { addSteering, postComment, refuseEnded } from './move.ts'
+import {
+  addSteering,
+  changeEvidence,
+  postComment,
+  refuseEnded,
+} from './move.ts'
 import {
   type PromptText,
   retoldAnswer,
@@ -38,16 +42,6 @@ export const QuestionAnswer = Schema.Struct({
   text: Text,
 })
 export type QuestionAnswer = typeof QuestionAnswer.Type
-
-// Closing questions can append further events before the lock is released.
-export const steeringEvidence = Effect.fnUntraced(function* (
-  context: TaskContext,
-  cursor: string,
-) {
-  const head = yield* threadHead(context.tx, context.task.id)
-  if (!head) return yield* Effect.die(new Error('Missing head after steering'))
-  return { cursor, head }
-})
 
 /**
  * Answers a question in one change. An answer to an open question appends
@@ -104,7 +98,7 @@ export const answerQuestion = ownerInput(QuestionAnswer, (input) =>
       yield* closeQuestion(context, question, 'answered', input, input.text)
       return {
         closed: 'answered',
-        ...(yield* steeringEvidence(context, answered.cursor)),
+        ...(yield* changeEvidence(context, answered.cursor)),
       } as const
     }),
   ),
@@ -139,7 +133,7 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
       yield* closeQuestion(context, question, 'skipped', input)
       return {
         closed: 'skipped',
-        ...(yield* steeringEvidence(context, skipped.cursor)),
+        ...(yield* changeEvidence(context, skipped.cursor)),
       } as const
     }),
   ),

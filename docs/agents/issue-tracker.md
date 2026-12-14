@@ -49,6 +49,8 @@ Run `pnpm attention --merged 123` after PR #123 merges, or refresh manually with
 
 `pnpm eligibility 123` reads PR #123 in the current repository with one `gh api graphql` query. Add `--json` for the revision, verdict, linked reasons and separate merge authority. `pnpm eligibility 123 --replay < response.json` reads one recorded query response instead. Neither mode writes to GitHub or calls a model.
 
+A `hold` label in any letter case blocks eligibility. A missing or incomplete list of labels cannot clear the hold. Refresh the report after removal.
+
 The report checks the default branch, the head and base against the proposed merge's parents, the merge commit and tree, required checks on the head, native blockers of closing issues, review requests, change requests and unresolved threads. Pending checks and incomplete review history give `unknown` unless GitHub independently reports a blocker, such as a failed check or a current request for changes. An incomplete query, including a connection truncated at 100 entries, cannot establish eligibility. Both `blocked` and `unknown` exit 1.
 
 A green head does not identify the [integration result that ran](../integration-strategies.md). The report retains earlier failures of the same required job in its check suite even when the rollup shows a successful retry. A skipped or neutral required check does not prove success. GitHub's `BLOCKED` while a check is pending does not by itself prove a failure. The query checks native dependencies on closing issues and their parents. Deeper ancestry gives `unknown`.

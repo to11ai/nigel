@@ -104,6 +104,11 @@ export interface Statements {
 export class Database extends Context.Service<
   Database,
   Statements & {
+    /** Ends when the dedicated notification session drops. */
+    listen?(
+      wake: (task: string) => void,
+      ready: () => void,
+    ): Effect.Effect<void>
     /**
      * Runs `body` on one connection inside a transaction. The transaction
      * commits when `body` succeeds, and it rolls back when `body` fails or is
@@ -129,6 +134,40 @@ export class Database extends Context.Service<
       (pool) => Effect.promise(() => pool.end()),
     )
     return Database.of({
+      listen: (wake, ready) =>
+        Effect.acquireUseRelease(
+          Effect.sync(
+            () =>
+              new Client({
+                connectionString: address,
+                connectionTimeoutMillis: auxiliaryConnectMs,
+              }),
+          ),
+          (client) =>
+            Effect.callback<void>((resume) => {
+              let closed = false
+              const end = () => {
+                if (!closed) resume(Effect.void)
+                closed = true
+              }
+              client
+                .on('error', end)
+                .on('end', end)
+                .on('notification', (message) => {
+                  if (!closed && message.payload) wake(message.payload)
+                })
+              client
+                .connect()
+                .then(() => client.query('listen nigel_task'))
+                .then(() => {
+                  if (!closed) ready()
+                }, end)
+              return Effect.sync(() => {
+                closed = true
+              })
+            }),
+          (client) => Effect.promise(() => client.end()),
+        ),
       query: (text, parameters) => run(pool, text, parameters),
       transaction: (body) =>
         Effect.acquireUseRelease(
@@ -189,7 +228,7 @@ const backends = new WeakMap<PoolClient, number>()
 // of this very transaction. A cancel that comes when no statement runs changes
 // nothing, and a rollback that a cancel ends leaves a connection that is not
 // given out again; the server then ends its transaction.
-const cancelConnectMs = 3_000
+const auxiliaryConnectMs = 3_000
 
 const cancelOnInterrupt = (
   address: string,
@@ -206,7 +245,7 @@ const cancelOnInterrupt = (
         // rollback still comes, once the statement ends.
         const canceller = new Client({
           connectionString: address,
-          connectionTimeoutMillis: cancelConnectMs,
+          connectionTimeoutMillis: auxiliaryConnectMs,
         })
         canceller.on('error', () => {})
         await canceller.connect()

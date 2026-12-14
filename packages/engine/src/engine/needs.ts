@@ -12,16 +12,9 @@ import { TaskRefusedError } from './errors.ts'
 const refuse = (message: string) =>
   Effect.fail(new TaskRefusedError({ input: 'needs', message }))
 
-/**
- * The needs of a new task of the project: ids of tasks or their short forms.
- * It locks each of those tasks, one at a time in the order of their ids, and
- * reads their state under the lock. It gives the ids, in that order, and
- * those that are not finished. A need that names no task of the project and
- * a need that was cancelled are refused.
- */
-export const lockNeeds = Effect.fnUntraced(function* (
+/** Resolve names without consulting states that may have changed since creation. */
+export const resolveNeeds = Effect.fnUntraced(function* (
   tx: Statements,
-  project: string,
   needs: ReadonlyArray<string>,
 ) {
   // The text that named each id, for the message of a refusal.
@@ -35,7 +28,15 @@ export const lockNeeds = Effect.fnUntraced(function* (
     }
     if (!named.has(id)) named.set(id, need)
   }
-  const ids = [...named.keys()].sort()
+  return { named, ids: [...named.keys()].sort() }
+})
+
+/** Lock each need in id order and return those still waiting. */
+export const lockNeeds = Effect.fnUntraced(function* (
+  tx: Statements,
+  project: string,
+  { named, ids }: Effect.Success<ReturnType<typeof resolveNeeds>>,
+) {
   const waiting: string[] = []
   const cancelled: string[] = []
   for (const id of ids) {
@@ -55,7 +56,7 @@ export const lockNeeds = Effect.fnUntraced(function* (
       `a task cannot need a cancelled task, and ${cancelled.join(', ')} ${cancelled.length === 1 ? 'is' : 'are'} cancelled`,
     )
   }
-  return { needs: ids, waiting }
+  return waiting
 })
 
 /**

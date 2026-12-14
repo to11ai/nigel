@@ -62,11 +62,15 @@ export function waysInAmong(
   exported: ReadonlyArray<Exported>,
   files: ReadonlyArray<SourceFile>,
 ): Exported[] {
+  const sources = files.map(({ path, text }) => ({
+    path,
+    imports: importsOf(text),
+  }))
   const importers = (way: Exported) =>
-    files.filter(
+    sources.filter(
       (file) =>
         file.path !== way.path &&
-        importsOf(file.text).some(
+        file.imports.some(
           ({ specifier, names }) =>
             specifier.startsWith('.') &&
             join(dirname(file.path), specifier) === way.path &&
