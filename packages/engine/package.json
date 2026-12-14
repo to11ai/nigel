@@ -22,6 +22,9 @@
     "re2js": "2.10.0",
     "yaml": "^2.9.1"
   },
+  "optionalDependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.1"
+  },
   "devDependencies": {
     "@effect/tsgo": "0.74.1",
     "@effect/vitest": "4.1.7",
