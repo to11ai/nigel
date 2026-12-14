@@ -1064,6 +1064,84 @@ it.effect.each(['on', 'before'] as const)(
     ),
 )
 
+it.effect('a withdrawn redirect leaves a refusal for the next redirect', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, waiting } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const { sessions, beats } = yield* runWithFakes(
+        (turn) =>
+          turn === 1
+            ? [
+                { type: 'wait', duration: 5000 },
+                { type: 'idle', background: ['build'], after: 5000 },
+                { type: 'say', text: 'Back.' },
+                ask,
+              ]
+            : [{ type: 'hang' }],
+        {
+          injectMidTurn: true,
+          secondSend: Effect.succeed('not_delivered'),
+          harness: {
+            delivery: (_, text) => (text.endsWith('Old.') ? { insert } : {}),
+          },
+        },
+      )
+      yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
+      yield* comment(id, 'Pending.')
+      yield* comment(id, 'Accepted.')
+      yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+      yield* TestClock.adjust(5000)
+      const by = { task: id, actor: alice, writer: 'person' } as const
+      yield* redirectTask({ ...by, text: 'Old.' })
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 3)
+      const pending = 'Comment from alice:\n\nPending.'
+      assert.strictEqual(
+        sessions[0]?.attempts[2]?.message,
+        `${pending}\n\nRedirect from alice:\n\nOld.`,
+      )
+      // Removal lets the background turn ask while insertion is still pending.
+      const old = (yield* readSteering({ task: id }))[2]
+      yield* removePayload(id, old?.events[0] ?? '', 'Obsolete.', alice)
+      yield* waiting
+      yield* untilTask(id, () => (sessions[0]?.attempts.length ?? 0) >= 4)
+      assert.strictEqual(
+        sessions[0]?.attempts[3]?.key,
+        sessions[0]?.attempts[2]?.key,
+      )
+      const before = beats.length
+      yield* untilTask(id, () => beats.length >= before + 2)
+      assert.deepStrictEqual(
+        beats[before]?.steering.map((m) => m.id),
+        [1],
+      )
+      assert.lengthOf(sessions[0]?.attempts ?? [], 4)
+      const confirmations = () =>
+        beats.flatMap((b) => b.attempts[0]?.confirmed ?? [])
+      assert.deepStrictEqual(confirmations(), [{ id: 2, way: 'during_turn' }])
+      yield* comment(id, 'Later.')
+      yield* redirectTask({ ...by, text: 'New.' })
+      yield* untilTask(id, () => (sessions[0]?.messages.length ?? 0) >= 3)
+      assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
+        'Comment from alice:\n\nAccepted.',
+        `${pending}\n\nComment from alice:\n\nLater.\n\nRedirect from alice:\n\nNew.`,
+      ])
+      yield* untilTask(id, () => confirmations().length >= 4)
+      assert.deepStrictEqual(confirmations(), [
+        { id: 2, way: 'during_turn' },
+        { id: 1, way: 'next_turn' },
+        { id: 4, way: 'next_turn' },
+        { id: 5, way: 'next_turn' },
+      ])
+      yield* beats.at(-1)?.settled ?? Effect.void
+      assert.deepStrictEqual(
+        (yield* readSteering({ task: id })).map((m) => m.state),
+        ['delivered', 'delivered', 'removed', 'delivered', 'delivered'],
+      )
+    }),
+  ),
+)
+
 it.effect(
   'a comment joining a silent restart proves there is work to interrupt',
   () =>

@@ -1280,10 +1280,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const batch = messages.splice(0, count)
           // A settled refusal is behind the send cursor. Only carry it on a
           // redirect, and use the current offer so removals stay out.
-          if (last.kind === 'redirect' && refused.size) {
+          if (last.kind === 'redirect' && refused.size)
             batch.unshift(...offered.filter((m) => refused.has(m.id)))
-            refused.clear()
-          }
           const texts = batch.map((m) => m.text)
           if (first) texts.unshift(prompt)
           delivery = {
@@ -1298,6 +1296,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
           const sending = send(texts.join('\n\n'))
           const confirm = (way: 'next_turn' | 'during_turn') => {
             sendingRedirect = false
+            if (last.kind === 'redirect') refused.clear()
             for (const { id, kind } of batch) {
               if (kind === 'redirect') held.redirects.add(id)
               held.confirmed.push({ id, way })
@@ -1429,7 +1428,12 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
             refusedComment = false
             expected = previous
             held.sent = priorId
-            held.steering.unshift(...batch)
+            if (last.kind === 'redirect') {
+              // Removal can let a question withdraw this redirect. Rebuild
+              // from the next heartbeat instead of retrying removed text.
+              sendingRedirect = false
+              held.steering = []
+            } else held.steering.unshift(...batch)
           }
           if (way === 'not_delivered' && delivery.startsTurn && !expired)
             return failed('could_not_run')
