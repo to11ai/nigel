@@ -9,7 +9,7 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | Method and path | Input and reply |
 | --- | --- |
 | `GET /health` | Local health only |
-| `POST /definitions` | `files` maps relative paths to text. Optional `project` selects an existing project. Return `project`, `version`, `problems` and sorted `changed` paths, including deletions. On 422 `invalid_definition` keep the active definition. |
+| `POST /definitions` | `files` maps relative paths to text. Optional `project` selects an existing project. Return the stable id `project`, current `name`, `created` (boolean), `renamed_from` only on rename, `version`, `problems` and sorted `changed` paths, including deletions. On 422 `invalid_definition` keep the active definition. |
 | `POST /tasks` | `project`, `title` and optional `body`, `labels`, `start`, `needs`, `creation_ref`. See [creation and replay](#creation-references). |
 | `GET /tasks/:id` | [Current snapshot](#task-inspection) with a verification head and stream cursor |
 | `GET /tasks/:id/results/:stage` | Current result and source |

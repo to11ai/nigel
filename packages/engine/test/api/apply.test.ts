@@ -50,6 +50,8 @@ it.effect(
         const original = yield* fixtureFiles
         const files = { ...original, 'skills/docs/old.md': 'old' }
         const first = yield* apply({ files })
+        assert.isTrue(first.created)
+        assert.equal(first.name, 'issue-to-pr')
         assert.equal(first.version, 1)
         assert.deepEqual(first.changed, Object.keys(files).sort())
         assert.isTrue(
@@ -58,11 +60,19 @@ it.effect(
           ),
         )
         const same = yield* apply({ files, project: 'issue-to-pr' })
-        assert.deepEqual(same, { ...first, version: 2, changed: [] })
+        assert.deepEqual(same, {
+          ...first,
+          created: false,
+          version: 2,
+          changed: [],
+        })
         const changed = yield* apply({
           files: { ...named(original, 'acme'), 'skills/docs/new.md': 'new' },
           project: first.project,
         })
+        assert.isFalse(changed.created)
+        assert.equal(changed.renamedFrom, 'issue-to-pr')
+        assert.equal(changed.name, 'acme')
         assert.equal(changed.project, first.project)
         assert.equal(changed.version, 3)
         assert.deepEqual(changed.changed, [

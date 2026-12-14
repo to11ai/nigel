@@ -387,10 +387,12 @@ export function apiClient(port: number, token: string) {
     schema: Schema.Codec<A, I>,
     limit: number,
     input: unknown,
+    onDispatch?: () => void,
   ) {
     let started = false
     const onSend = () => {
       started = true
+      onDispatch?.()
     }
     const result = yield* read(path, schema, limit, { input, onSend }).pipe(
       Effect.mapError((error) =>
@@ -603,12 +605,13 @@ export function apiClient(port: number, token: string) {
         defaults.health.replyBytes,
         Schema.encodeSync(SteeringText)(input),
       ),
-    apply: (input: typeof Apply.Type) =>
+    apply: (input: typeof Apply.Type, onDispatch?: () => void) =>
       write(
         '/definitions',
         Applied,
         defaults.controlBytes.definition,
         Schema.encodeSync(Apply)(input),
+        onDispatch,
       ),
     createTask: ({
       creationRef,
