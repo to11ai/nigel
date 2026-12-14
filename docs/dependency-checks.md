@@ -1,6 +1,49 @@
 # Dependency and dead-code checks
 
-Keep the guards. For a suspected cycle or a private import, the installed Biome can already show the offending edges. For a removed caller, search for the imported name across the checkout and inspect the declaration. **No current check reports the lost caller.** Knip is the first candidate for a separately approved trial of that gap. No tool, rule or exception is adopted here.
+**Run the two import guards and Biome after changing imports.** Neither reports a lost caller. The optional Knip trial catches that case in the engine. It adds no workspace dependency, fix step or CI gate. Keep `pnpm check` before committing.
+
+## Read the result while editing
+
+From the root of a provisioned checkout, run these independently before editing, after saving and after repair. Read both outputs even if one fails. The guards name the import site and forbidden package. Biome needs the whole project: inspect `diagnostics` even on exit 0.
+
+```sh
+packages/engine/node_modules/.bin/vitest run --root packages/engine test/guards/one-module-per-library test/guards/no-undeclared-import
+node_modules/.bin/biome lint --only=suspicious/noImportCycles --only=correctness/noPrivateImports --reporter=json --max-diagnostics=none .
+```
+
+For the isolated trial, use a trusted checkout. From its root, provision once in a fresh temporary directory outside the checkout. Keep the printed path for later shells. Only the tool version is pinned here. Keep the temporary lockfile to repeat the same resolution.
+
+```sh
+trial=$(mktemp -d) &&
+  printf '%s\n' '{"private":true,"packageManager":"pnpm@11.29.0"}' > "$trial/package.json" &&
+  pnpm --dir "$trial" add --ignore-workspace --ignore-scripts --save-exact knip@6.40.0 &&
+  printf '%s\n' '{"ignoreExportsUsedInFile":true}' > "$trial/knip.json" &&
+  printf '%s\n' "$trial"
+```
+
+After setup succeeds, run this **in the foreground** at each of the same three points. Set `trial` to the printed path if the shell changed. No model or further install is needed. Compare `issues` by file, category and name, not line number. Read the declaration and callers before acting. A missing report, failed command or malformed JSON leaves the result unknown.
+
+```sh
+"$trial/node_modules/.bin/knip" -c "$trial/knip.json" -W packages/engine --include files,exports,dependencies,cycles --reporter json --no-exit-code
+```
+
+In a visible interactive terminal, replace `--reporter json --no-exit-code` with `--watch` for updates on save. Stop with Ctrl-C. Restart after changing configuration or roots. **Piped watch output was silent**, even with the JSON reporter. An agent should read the foreground response before its next edit. Neither silence nor exit 0 means no findings. Discard only the disposable tool directory when finished.
+
+## The trial caught the lost caller but missed the editor target
+
+Fresh [10230443](https://github.com/to11ai/nigel/tree/10230443a0d62d1967c80214f1ddd7676526a321) checkout, Linux x64 orb, Node 26.13.1, pnpm 11.29.0, offline frozen workspace install. First clean process and three fresh processes after the [probe edits](#a-caller-disappeared-and-the-declaration-stayed-green), including startup through output and exit. No cache flush. Bytes include stderr with color off, not billed tokens.
+
+| Foreground check | First (ms) | Edited (ms) | Edited bytes | What appeared and cleared |
+| --- | ---: | ---: | ---: | --- |
+| Knip 6.40.0 | 1,251 | 1,098–1,158 | 1,194 | `render.ts:11:17` named `jsonLine` only after removing its last caller. Restoring `run.ts` cleared just that finding. `neverRead`, `probe`, `orphan.ts`, `acme-unused` and the runtime cycle remained until repair. |
+| Biome 2.6.9 | 557 | 513–541 | 1,064 | Both runtime edges and the private import at `probe.ts:5:10`. Three warnings, then zero. |
+| Two Vitest guards | 614 | 571–598 | 1,822 | `src/cli/probe.ts:1` imported `re2js` outside `src/definition/pattern.ts`; line 2 imported `vitest`. Exit 1, then all nine tests passed. |
+
+The agent read `{"issues":[]}` before seeding and after full repair. Knip missed both package rules and the private import. Neither cycle check mislabeled the type-only pair. In a pseudo-terminal the first watch report took 1,171 ms. All six alternating removals and six restores updated correctly in 191–274 ms from write to complete terminal report. Ten of twelve missed the 200 ms objective. All beat one second, but no foreground Knip run did. These times exclude installation, harness scheduling and time until a reader acts.
+
+The legal [CLI bin](../packages/engine/package.json) stayed quiet even with `test/cli/run.test.ts` moved outside the checkout for the probes. Removing the bin mapping alone also stayed quiet, so that case cannot prove manifest discovery. As a separate control, `src/cli/external.mjs` containing `export const external = 1` appeared as unused until adding `"acme": "src/cli/external.mjs"` to `bin`. No clean control raised an alarm with this configuration.
+
+Without the temporary config, the engine scan listed 20 exports across 17 files, including the locally called `plain`. These are visibility candidates, not evidence of dead code. Ignoring local uses hides a lost external caller if a local use remains. Tests can also keep a symbol live. This scope excludes type exports and root scripts. An unscoped default run called manually invoked scripts such as `scripts/check-report.ts` unused. Recheck roots and noise before considering adoption.
 
 ## A caller disappeared and the declaration stayed green
 
@@ -45,7 +88,7 @@ Reject that shortcut. It also listed `plain`, called by `summary` locally: the e
 
 ## The peer checks answer different questions
 
-These are pinned source and Actions observations. Peer job times do not estimate nigel performance. Specialist accuracy, cold and incremental cost on nigel remain unknown without approval to run them.
+These are pinned source and Actions observations. Peer job times do not estimate nigel performance.
 
 - n8n's [global lint](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/.github/workflows/test-linting-reusable.yml#L74-L76) [passed on master](https://github.com/n8n-io/n8n/actions/runs/48921459610/job/150461436497). Its [193-line wrapper](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/scripts/check-boundaries.mjs) parses Turbo text and compares multisets of file, specifier and rule. Moving a line costs nothing and a duplicate still counts. Borrow the identity, not the parser. Its separate [PR check](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/.github/workflows/ci-pr-quality.yml#L269-L294) runs even without manifest edits. [Knip config](https://github.com/n8n-io/n8n/blob/51a1e384065dee75257fb14c660a43f416024f45/knip.ts) makes every source an entry and disables file and export findings. [PR head](https://github.com/n8n-io/n8n/actions/runs/48920665448/job/150458841953) passed; [pinned check](https://github.com/n8n-io/n8n/actions/runs/48972854622/job/150627477829) skipped.
 - Temporal's [PR-only call](https://github.com/temporalio/sdk-typescript/blob/7e15b0d802d2685930de5d11ff797b271f14a82c/.github/workflows/on-pull-request.yml#L505-L508) [builds before pruning](https://github.com/temporalio/sdk-typescript/blob/7e15b0d802d2685930de5d11ff797b271f14a82c/.github/workflows/conventions.yml#L65-L78). [Knip 6.40.0](https://github.com/temporalio/sdk-typescript/blob/7e15b0d802d2685930de5d11ff797b271f14a82c/package.json#L50-L67) selects exports and types including namespace members, excluding files and dependencies. [Local uses and generated exceptions](https://github.com/temporalio/sdk-typescript/blob/7e15b0d802d2685930de5d11ff797b271f14a82c/knip.json) reduce noise but hide redundant visibility. [PR head](https://github.com/temporalio/sdk-typescript/actions/runs/48882008150/job/150347191687) passed; [pinned push](https://github.com/temporalio/sdk-typescript/actions/runs/48890080217/job/150354018259) skipped.
@@ -57,4 +100,4 @@ For an edit today, read the removed binding from the diff and run the search bef
 
 The engine maintainers own [adapter isolation](../packages/engine/test/guards/one-module-per-library.test.ts), [production dependencies](../packages/engine/test/guards/no-undeclared-import.test.ts) and [ways in](../packages/engine/test/guards/ways-in.ts). An uncalled operation can be intentional under the [input contract](design/implementation.md#how-the-code-uses-effect). Simplify import parsing only if a replacement passes the existing form tests and rejects both seeded violations with locations. Keep [test setup](../packages/engine/vitest.config.ts), root scripts and CLI roots explicit. Separate test-only use from production reachability.
 
-If missed callers recur, ask maintainers before a report-only Knip trial. Two peer users, [agent guidance](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/docs/src/content/docs/blog/for-editors-and-agents.mdx), [typed JSON](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/reporters/json.ts), [watch updates](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/util/watch.ts) and [analysis of files, exports and runtime cycles](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/graph/analyze.ts) justify testing one tool. Its [Node range](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/package.json) fits CI. Verify pnpm workspace discovery and TS 7 resolution offline. Drop it if maintaining roots and reviewing noise outweigh saved searches, or if the unchanged export fails to reach the editing agent. Keep justified roots separate from historical findings keyed by rule, path and symbol. Never delete on a verdict alone.
+Two peer users, [agent guidance](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/docs/src/content/docs/blog/for-editors-and-agents.mdx), [typed JSON](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/reporters/json.ts), [watch updates](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/util/watch.ts) and [analysis of files, exports and runtime cycles](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/graph/analyze.ts) justified the Knip trial. Defer adoption until a real batch shows whether the saved searches outweigh setup and review costs. Keep justified roots separate from historical findings keyed by rule, path and symbol. Never delete on a verdict alone.
