@@ -10,12 +10,20 @@ import type { CliIo } from './run.ts'
 
 export class SecretListingError extends Error {}
 
-async function storedNames(data: string) {
-  const dir = join(data, 'secrets')
+async function storedNames(dataDir: () => string) {
   try {
+    const dir = join(dataDir(), 'secrets')
     if (!(await lstat(dir)).isDirectory()) return []
-    const entries = await readdir(dir, { withFileTypes: true })
-    return entries.filter((entry) => entry.isFile()).map((entry) => entry.name)
+    const names: string[] = []
+    for (const name of await readdir(dir)) {
+      try {
+        if ((await lstat(join(dir, name))).isFile()) names.push(name)
+      } catch (error) {
+        // A concurrent removal affects only this name.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+    return names
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return []
@@ -26,7 +34,11 @@ async function storedNames(data: string) {
   }
 }
 
-export async function checkLocal(top: string, root: string, dataDir?: string) {
+export async function checkLocal(
+  top: string,
+  root: string,
+  dataDir?: () => string,
+) {
   const storedSecrets = dataDir ? await storedNames(dataDir) : []
   return readDefinitionDir(top, { root }).pipe(
     Effect.map((files) => {

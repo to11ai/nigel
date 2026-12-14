@@ -15,7 +15,7 @@ import {
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 
 export interface CliIo extends Terminal {
-  dataDir?: string
+  dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
   errorTty?: boolean

@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { Dirent } from 'node:fs'
 import {
   mkdir,
   mkdtemp,
@@ -55,7 +56,7 @@ async function both(code: number, args = ['test', dir]) {
   const out: string[] = []
   const err: string[] = []
   const io = {
-    dataDir: dir,
+    dataDir: () => dir,
     stdout: (s: string) => out.push(s),
     stderr: (s: string) => err.push(s),
   }
@@ -149,8 +150,8 @@ process:
 })
 
 test('validate identifies a failed secret listing without blaming the definition', async () => {
-  const dataDir = join(dir, 'data')
-  await symlink('data', dataDir)
+  const dataDir = () => join(dir, 'data')
+  await symlink('data', dataDir())
   const result = await invoke(['validate', dir], { dataDir })
   expect(result).toMatchObject({ code: 1, text: '' })
   expect(result.error).toContain('Cannot list stored secret names')
@@ -160,7 +161,7 @@ test('validate identifies a failed secret listing without blaming the definition
   expect(JSON.parse(json.text).error).toContain(
     'Check access to the data folder',
   )
-  expect(JSON.stringify([result, json])).not.toContain(dataDir)
+  expect(JSON.stringify([result, json])).not.toContain(dataDir())
 
   const missing = await invoke(['validate', join(dir, 'missing')], { dataDir })
   expect(missing).toMatchObject({ code: 1, text: '' })
@@ -175,6 +176,12 @@ test('validate checks only stored names and strict rejects a warning alone', asy
   await mkdir(join(dir, 'agents'))
   await writeFile(join(dir, 'secrets/PRESENT'), 'private-value')
   await symlink('PRESENT', join(dir, 'secrets/ABSENT'))
+  const isFile = Dirent.prototype.isFile
+  vi.spyOn(Dirent.prototype, 'isFile').mockImplementation(function (
+    this: Dirent,
+  ) {
+    return this.name === 'ABSENT' || isFile.call(this)
+  })
   await writeFile(
     join(dir, 'agents/editor.md'),
     `---
@@ -513,6 +520,36 @@ test.each([
     })
   },
 )
+
+test('the executable can show help without a home directory', () => {
+  const executable = fileURLToPath(
+    new URL('../../bin/nigel.mjs', import.meta.url),
+  )
+  const preload = `import os from 'node:os'
+    import { syncBuiltinESMExports } from 'node:module'
+    os.homedir = () => { throw new Error('no home') }
+    syncBuiltinESMExports()`
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      `data:text/javascript,${encodeURIComponent(preload)}`,
+      executable,
+      'validate',
+      '--help',
+    ],
+    {
+      env: { PATH: process.env.PATH },
+      encoding: 'utf8',
+      timeout: 15000,
+    },
+  )
+  expect(result).toMatchObject({
+    status: 0,
+    stderr: '',
+    stdout: expect.stringContaining('Usage: nigel validate'),
+  })
+}, 20000)
 
 test('the executable ignores broken configuration and never inherits a parent definition', async () => {
   const executable = fileURLToPath(
