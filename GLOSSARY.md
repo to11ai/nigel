@@ -320,6 +320,56 @@ _Avoid_: wrapper alone
 The small process under which the `local` provider starts each process of a run. It ends them when the runner is gone.
 _Avoid_: guard alone, which is a part of an expression
 
+### External operations
+
+**Approved tool catalogue**:
+The versions of one server's tools that a project accepts. An agent can select a subset. A call still needs permission.
+
+**Invocation**:
+One accepted tool call. Several exchanges with the destination can belong to the same invocation.
+
+**External effect**:
+A change outside nigel, such as the creation of an issue.
+
+**External subject**:
+The resource an operation can affect, within a destination and account. Merging and closing one pull request are different effects on the same subject.
+
+**Effect key**:
+The identity of an intended external change across attempts. Equal arguments alone do not mean the same change.
+
+**Dispatch**:
+One authorised submission of an operation. A repeat is a new dispatch of the same intended effect.
+
+**Reconciliation**:
+Checking the destination for evidence of what happened to an earlier operation.
+
+**Compensation**:
+A separate action that counteracts an earlier effect. Closing an issue compensates for opening it without undoing its history.
+
+**Asynchronous external operation**:
+Work an outside system accepts and that nigel can observe after the original call ends. A timeout alone establishes no such operation.
+
+**Operation handle**:
+A reference a caller can use to follow one asynchronous external operation. The reference grants no access by itself.
+
+**Wait occurrence**:
+One durable wait for a fixed set of operations. Resuming it keeps its identity and deadline. Waiting again starts a new occurrence.
+
+**Yield**:
+An agent's request to set its assignment aside until a condition is met or the wait expires. A yield alone does not mean execution stopped.
+
+**Operation requirement**:
+What a project requires an operation to establish before work can progress. It can outlive the agent that started the operation.
+
+**Capacity grant**:
+An allocation for one opportunity to submit work. It gives no permission to submit or spend.
+
+**Execution expenditure**:
+What it costs to carry out an assignment, including paid recovery. A fee for placing an advertisement is execution expenditure.
+
+**Business expenditure**:
+Money an assignment commits on behalf of its owner, such as the amount an advertising campaign may spend.
+
 ### People and outside systems
 
 **Connector**:

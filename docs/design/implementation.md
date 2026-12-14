@@ -110,11 +110,11 @@ A library that a later issue uses first is chosen when that issue starts, from o
 
 | For | Chosen by | Version |
 | --- | --- | --- |
-| ACP client | #14, which also chooses the version of the protocol | exact |
-| Claude Code over ACP, an optional dependency | #14 | exact |
 | Command line | #16 | `^` range |
 
-nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
+For 0.1-alpha the ACP client is `@agentclientprotocol/sdk` 2.15.0 (`experimental/v2`). The optional `@agentclientprotocol/claude-agent-acp` 0.117.1 uses Agent SDK 0.3.341 and Claude Code 2.1.341. Its own ACP library is 2.14.0. Check the protocol on the wire. The two libraries need not have the same version.
+
+nigel installs and runs without the optional wrapper. No library that calls a model is a direct dependency.
 
 - **Patterns.** The pattern engine runs a pattern in a time that grows only with the length of the text, in the way of RE2. The schema library takes it as its pattern engine through a setting, so a pattern of a declared schema that the engine does not take fails the compile of the schema with the message of the engine. A CEL library can run its own `text.matches(pattern)` on the engine of the runtime. So nigel registers a function `matches(text, pattern)` of its own, which runs on the pattern engine, and `nigel validate` refuses the form of the library. No library is patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
 - **Versions.** A dependency is written as a `^` range. The lock file fixes what an install takes, so a range moves nothing until a person updates the lock file. A few packages keep an exact version, so that their version changes only by an edit that names it:
@@ -497,6 +497,26 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | A turn is sent again after the provider was unreachable or overloaded (from 0.4) | five times, after a pause that grows |
 | Wait for a quota whose end the provider does not name (from 0.4) | 6 h |
 | Runs that a runner holds at the same time with the `local` provider | 4; `nigel up --runs` changes it, and from 0.2 a setting of the runner does |
+
+### External operations from 0.2
+
+These limits apply to [mediated calls](runs-and-sandboxes.md#external-mcp-sessions) and [recovery](external-effects.md#operating-recovery). The attempt shares its allowances with its descendants. Lower destination limits still apply.
+
+| What | Default |
+| --- | --- |
+| External MCP connection, then discovery and readiness | 15 s per connection, 60 s total per server |
+| Reconnection after a transient transport failure | Start at 1 s, double with jitter up to 30 s, at most 5 attempts in 2 min per server session. Reset after 60 s stable |
+| Concurrent external calls | 16 per attempt, 4 per server within it, 1 when concurrency safety is unknown |
+| Waiting external calls | 64 per attempt, 32 per server within it |
+| Automatic read repeats | None unless explicitly allowed, then at most 2 per invocation within its deadline, 20 per server per attempt and 50 per attempt |
+| One caller's observation wait | 30 s, at most 45 s and never past the effective deadline |
+| One recovery request | 30 s |
+| Automatic investigation of an unknown outcome | 15 min |
+| Consecutive transient observation failures | 8 |
+| Observation of accepted asynchronous work | 24 h, with intervals increasing from 15 s to 5 min |
+| Automatic mutation replays after ambiguous dispatch | 1 per effect only when independently safe. More needs explicit qualification |
+| Authority for one risky retry | 15 min, shortened by any earlier approval or operation limit |
+| Hold on new writes for an operation and authority | 3 consecutive ambiguous outcomes in 5 min, immediately on loss of verified identity or contract |
 
 ## Commands in 0.1
 
