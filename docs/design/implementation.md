@@ -535,6 +535,7 @@ nigel apply [<dir>] [--project <id or name>] # --project names the project to ap
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
 nigel task list [--project <name>] [--state <state>]
 nigel task show <id> [--verbose]
+nigel task result show <id> <stage>
 nigel task tail <id> [--from-start] [--follow] [--raw]
 nigel task answer <id> <number> <text>
 nigel task skip <id> <number>
@@ -580,6 +581,8 @@ An interruption before the client starts sending the definition body reports `in
 `task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
 
 Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
+
+For each retained result, `task show` gives the `task result show` command with the stable task id. That command reads the [current result](http-api.md#task-inspection) once. Show the producing entry, source event, cursor and run or gate before quoting the complete value. JSON returns the client result. A failed check with a verdict is a successful read (exit 0). A missing or removed result gives `result_not_found` or `result_removed` (exit 1). Never search earlier entries for a replacement.
 
 ### Offline validation in 0.1-alpha
 

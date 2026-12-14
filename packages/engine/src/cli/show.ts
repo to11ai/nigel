@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit, Option } from 'effect'
 import { ProtocolError } from '../api/client.ts'
-import type { TaskDetail } from '../api/contract.ts'
+import type { CurrentResult, TaskDetail } from '../api/contract.ts'
+import { stageNamePattern } from '../definition/stage.ts'
 import { isId } from '../store/ids.ts'
 import { isObject, isRemovalMark } from '../store/structure.ts'
 import { configuredClient, readFault } from './client.ts'
@@ -124,6 +125,31 @@ function usage(
   return lines
 }
 
+function resultSummary(r: Task['results'][number]) {
+  const entry = `${r.stage}, entry ${r.visit}`
+  if (r.type !== 'run.ended' || !r.verdict) return entry
+  return `${entry}: ${r.verdict.ok ? 'passed' : 'failed'} (exit ${r.verdict.exitCode})`
+}
+
+function renderResult(r: typeof CurrentResult.Type, out: Style) {
+  const source =
+    r.type === 'run.ended'
+      ? `run ${r.run}${r.byHand ? ' (by hand)' : ''}`
+      : `gate ${r.gate}`
+  // JSON escapes controls in keys and values before the renderer sees them.
+  // Leave literal backslashes intact, including text such as "\\u001b".
+  const value = JSON.stringify(r.value, null, 2).replace(
+    /\\(?:\\|[bfr]|u00[01][0-9a-f])/gu,
+    (match) => (match === '\\\\' ? match : '�'),
+  )
+  return [
+    `> ${out.heading(resultSummary(r))}`,
+    `  ${summary(source)}, ${out.dim(`${r.type} ${summary(r.cursor)}`)}`,
+    '',
+    out.quoteLines(value),
+  ].join('\n')
+}
+
 function renderTask(
   task: Task,
   next: string[],
@@ -131,7 +157,6 @@ function renderTask(
   out: Style,
 ) {
   const verbose = body !== undefined
-  const quote = (text: string) => text.split('\n').map(out.quote).join('\n')
   const { id, projectName, number, state, stage, questions, run, files } = task
   const lines = [
     `> ${out.heading(summary(`${projectName}#${number}`))}  ${state}  ${summary(stage ?? '(no stage)')}`,
@@ -179,7 +204,11 @@ function renderTask(
     for (const q of questions.slice(0, verbose ? undefined : 3))
       lines.push(
         `  Agent question ${q.number}:`,
-        !q.text ? '  (removed)' : verbose ? quote(q.text) : out.quote(q.text),
+        !q.text
+          ? '  (removed)'
+          : verbose
+            ? out.quoteLines(q.text)
+            : out.quote(q.text),
       )
   }
   for (const action of next) {
@@ -194,7 +223,7 @@ function renderTask(
   if (task.labels.length)
     lines.push(`  Labels: ${summary(task.labels.join(', '))}`)
   if (body === null) lines.push('  Original body: (removed)')
-  else if (body) lines.push('  Original body:', quote(body))
+  else if (body) lines.push('  Original body:', out.quoteLines(body))
   if (run)
     lines.push(
       summary(
@@ -208,15 +237,21 @@ function renderTask(
   if (task.results.length || task.removedResults.length)
     lines.push('', out.heading('Results'))
   for (const r of task.results) {
-    let result = `  ${r.stage}, entry ${r.visit}`
-    if (r.type === 'run.ended' && r.verdict) {
-      result += `: ${r.verdict.ok ? 'passed' : 'failed'} (exit ${r.verdict.exitCode})`
-      if (!r.verdict.ok && state === 'open' && stage)
-        result += `; process continues at ${stage}`
-    }
+    let result = `  ${resultSummary(r)}`
+    if (
+      r.type === 'run.ended' &&
+      r.verdict?.ok === false &&
+      state === 'open' &&
+      stage
+    )
+      result += `; process continues at ${stage}`
     lines.push(
       summary(result) + (verbose ? `  ${out.dim(summary(r.cursor))}` : ''),
     )
+    if (stageNamePattern.test(r.stage))
+      lines.push(
+        `    ${out.command(`nigel task result show ${id} ${r.stage}`)}`,
+      )
   }
   for (const removed of task.removedResults)
     lines.push(summary(`  ${removed} (removed)`))
@@ -271,7 +306,7 @@ function renderTask(
 
 export async function showTask(
   reference: string,
-  verbose: boolean,
+  { stage, verbose }: { stage: string | undefined; verbose: boolean },
   io: CliIo,
   json: boolean,
   out: Style,
@@ -280,12 +315,19 @@ export async function showTask(
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
+      const incompatible = readFault(
+        new ProtocolError({ message: 'Unexpected inspection reply' }),
+      )
+      if (stage !== undefined) {
+        const current = yield* client
+          .result(reference, stage)
+          .pipe(Effect.mapError(readFault))
+        if (current.stage !== stage) return yield* Effect.fail(incompatible)
+        return { current }
+      }
       const task = yield* client
         .task(reference)
         .pipe(Effect.mapError(readFault))
-      const incompatible = readFault(
-        new ProtocolError({ message: 'Unexpected task or creation event' }),
-      )
       if (
         !isId('tsk', task.id) ||
         task.head.task !== task.id ||
@@ -319,8 +361,17 @@ export async function showTask(
           message: 'Cannot inspect task. Check the server.',
         }))
     if (json) io.stdout(jsonLine({ error }))
+    else if (error.code === 'invalid_input')
+      io.stderr(
+        `${err.error} Unknown stage. Check the stage name. [${error.code}]`,
+      )
     else io.stderr(`${err.error} ${error.message} [${error.code}]`)
     return stopped ? (io.signal?.reason === 'SIGTERM' ? 143 : 130) : 1
+  }
+  if (result.value.current !== undefined) {
+    const { current } = result.value
+    io.stdout(json ? jsonLine(current) : renderResult(current, out))
+    return 0
   }
   const { task, body } = result.value
   const next = actions(task)

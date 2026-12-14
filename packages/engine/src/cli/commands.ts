@@ -1,4 +1,5 @@
 import { parseDuration } from '../definition/duration.ts'
+import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
 import { isId } from '../store/ids.ts'
 import { engineVersion } from '../store/snapshots.ts'
@@ -102,13 +103,32 @@ const show = {
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
   commands: [],
 }
+const resultShow = {
+  name: 'show',
+  description: 'Read the complete current stage result and its source',
+  arguments: [
+    ...wait.arguments,
+    { name: 'stage', type: 'stage name', required: true, default: null },
+  ],
+  options: globalOptions,
+  examples: ['nigel task result show api#42 check'],
+  commands: [],
+}
+const result = {
+  name: 'result',
+  description: 'Inspect stage results',
+  arguments: [],
+  options: globalOptions,
+  examples: resultShow.examples,
+  commands: [resultShow],
+}
 const task = {
   name: 'task',
   description: 'Check task progress',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [show, wait],
+  commands: [show, result, wait],
 }
 interface Command {
   name: string
@@ -197,15 +217,22 @@ export function parse(argv: string[]) {
       flags.add(option.name)
     }
   }
-  const [value] = args
+  const [value, stage] = args
+  const takesId = current === wait || current === show || current === resultShow
+  const needsArgs = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait || current === show) {
+  else if (takesId) {
     if (
       value === undefined
-        ? !flags.has('--help') && !flags.has('--version')
+        ? needsArgs
         : !isId('tsk', value) && !/^.+#[1-9][0-9]{0,9}$/u.test(value)
     )
       error ??= 'Expected a task id or project#number.'
+    if (
+      current === resultShow &&
+      (stage === undefined ? needsArgs : !stageNamePattern.test(stage))
+    )
+      error ??= 'Expected a stage name.'
   } else if (value === '') error ??= 'Expected a directory.'
   const usage = [
     command,
@@ -239,7 +266,8 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait || current === show ? value : undefined,
+    id: takesId ? value : undefined,
+    stage: current === resultShow ? stage : undefined,
     project,
     timeout,
   }

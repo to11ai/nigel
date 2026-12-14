@@ -40,8 +40,18 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp, id, timeout, project } =
-    parse(argv)
+  const {
+    name,
+    flags,
+    dir,
+    error,
+    help,
+    showHelp,
+    id,
+    stage,
+    timeout,
+    project,
+  } = parse(argv)
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -71,7 +81,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0
   }
   if (!showHelp && id !== undefined && name === 'show')
-    return showTask(id, flags.has('--verbose'), io, json, out, err)
+    return showTask(
+      id,
+      { stage, verbose: flags.has('--verbose') },
+      io,
+      json,
+      out,
+      err,
+    )
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (showHelp || dir === undefined) {

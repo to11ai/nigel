@@ -42,6 +42,7 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     command,
     heading,
     quote,
+    quoteLines: (text: string) => text.split('\n').map(quote).join('\n'),
     dim: (text: string) => paint(2, text),
   }
 }
