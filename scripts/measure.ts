@@ -25,7 +25,7 @@ function matches(path: string, rules: string[]) {
 }
 
 // Why: Git samples only the beginning of a blob for zero bytes. Scan both sides
-// before accepting a small change. The batch headers and separators contain no zero bytes.
+// before accepting a small change or sending a patch. The batch headers and separators contain no zero bytes.
 async function containsZero(blobs: Set<string>) {
   const child = spawn('git', ['--no-replace-objects', 'cat-file', '--batch'])
   const closed = once(child, 'close')
@@ -38,7 +38,7 @@ async function containsZero(blobs: Set<string>) {
   return found
 }
 
-async function measure(base: string, head: string) {
+export async function measure(base: string, head: string) {
   for (const id of [base, head]) {
     if (
       !/^[a-f0-9]{40}$/.test(id) ||
@@ -67,27 +67,55 @@ async function measure(base: string, head: string) {
     throw new Error('Invalid measurement rules')
   const mergeBase = git('merge-base', '--all', base, head).trim()
   if (mergeBase.includes('\n')) throw new Error('Multiple merge bases')
-  const report = await changes(mergeBase, head, rules)
-  return { base, head, mergeBase, ...report }
+  const { blobs, ...report } = await changes(mergeBase, head, rules)
+  return { report: { base, head, mergeBase, ...report }, blobs }
+}
+
+function diff(mergeBase: string) {
+  return [
+    ...gitOptions,
+    `--attr-source=${mergeBase}`,
+    'diff',
+    '--diff-algorithm=myers',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-relative',
+    '--ignore-submodules=none',
+  ]
+}
+
+export async function patch({
+  report,
+  blobs,
+}: Awaited<ReturnType<typeof measure>>) {
+  const { mergeBase, head, small } = report
+  if (!small && (await containsZero(blobs))) throw new Error('Binary change')
+  const bytes = execFileSync(
+    'git',
+    [
+      ...diff(mergeBase),
+      '--patch',
+      '--no-color',
+      '--submodule=short',
+      mergeBase,
+      head,
+      '--',
+    ],
+    { env, maxBuffer: 16 * 1024 * 1024 },
+  )
+  return new TextDecoder('utf8', { fatal: true }).decode(bytes)
 }
 
 async function* diffRecords(mergeBase: string, head: string) {
   const child = spawn(
     'git',
     [
-      ...gitOptions,
-      `--attr-source=${mergeBase}`,
-      'diff',
+      ...diff(mergeBase),
       '--raw',
       '--no-abbrev',
       '--numstat',
       '-z',
-      '--diff-algorithm=myers',
-      '--no-renames',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-relative',
-      '--ignore-submodules=none',
       mergeBase,
       head,
       '--',
@@ -176,6 +204,32 @@ async function changes(
     files.push(file)
   }
   const security = files.some((file) => file.security)
+  const paths = files.map((file) => file.path)
+  const touches = (pattern: RegExp) => paths.some((path) => pattern.test(path))
+  const guidance = touches(/(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/)
+  const evaluateSkills =
+    guidance ||
+    touches(
+      /^(\.agents\/skills|\.claude\/skills|\.nigel\/(agents|skills)|evaluations)\//,
+    )
+  const ci = touches(/^\.github\/(workflows|actions)\//)
+  const specialists = []
+  if (
+    touches(
+      /^packages\/engine\/src\/(definition|engine|store|runs|runner|harness|sandbox)\//,
+    )
+  )
+    specialists.push('adversarial_review')
+  if (touches(/^packages\/engine\/(src\/(cli|api|local)|bin)\//))
+    specialists.push('ux_review')
+  if (
+    guidance ||
+    touches(/^(packages\/engine\/(src|test|bin)|scripts)\/.*\.(ts|tsx|mjs)$/s)
+  )
+    specialists.push('comment_review')
+  if (ci) specialists.push('ci_security_review')
+  if (ci || evaluateSkills || touches(/^(\.nigel|scripts|docs\/agents)\//))
+    specialists.push('integrity_review')
   const small =
     files.length > 0 &&
     regular &&
@@ -188,9 +242,20 @@ async function changes(
         matches(file.path, rules.allowed),
     ) &&
     !(await containsZero(blobs))
-  return { additions, deletions, small, security, files }
+  return {
+    blobs,
+    additions,
+    deletions,
+    small,
+    security,
+    specialists,
+    evaluateSkills,
+    files,
+  }
 }
 
-const [base, head] = process.argv.slice(2)
-if (!base || !head) throw new Error('Expected base and head')
-console.log(JSON.stringify(await measure(base, head)))
+if (import.meta.main) {
+  const [base, head] = process.argv.slice(2)
+  if (!base || !head) throw new Error('Expected base and head')
+  console.log(JSON.stringify((await measure(base, head)).report))
+}

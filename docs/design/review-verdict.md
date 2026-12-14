@@ -9,6 +9,33 @@ The input has two objects, `current` and `reports`. The caller supplies `current
 - `entry` and `round` are the positive build entry and round numbers. `head` and `base` are full lowercase commit ids (40 or 64 hexadecimal digits). `approval` identifies the immutable set of approved requirements, including the original criteria and constraints even when there is no plan.
 - `requirements` lists the distinct ids of those requirements and cannot be empty. Optional `deferrals` lists authorized exceptions, each with a requirement `id`, `authority` and `owner`, at most once per requirement.
 - `securityRequired` is a boolean. `reports` always needs `standards_review` and `requirements_review`. It needs `security` only when this flag is true. Otherwise the command never reads that report, since a skipped stage can retain an earlier result.
+- `specialists` is the distinct list from [measurement](implementation.md#measuring-a-pushed-change-01), including an empty list when none apply. Never infer it from the reports received. Both commands refuse a missing list, duplicates or unknown names. Each selected specialist owes the same version 1 report as Standards. A report outside the selection cannot affect the decision.
+
+## Specialist selection
+
+The trusted base selects the union of reviews for all changed paths, including deletions. A small change never waives a selected check.
+
+| Source | When it applies | What the reviewer checks |
+| --- | --- | --- |
+| `adversarial_review` | Engine source under `definition`, `engine`, `store`, `runs`, `runner`, `harness` or `sandbox` | Concrete failure cases, especially cancellation, retries, consistency and cleanup |
+| `ux_review` | Engine `bin` or source under `cli`, `api` or `local` | Public behaviour, errors and machine-readable output |
+| `comment_review` | TypeScript, TSX or MJS in engine source, tests, bin or repository scripts, or an `AGENTS.md`, `CLAUDE.md` or `SKILL.md` file | Whether guidance still describes what the code does |
+| `ci_security_review` | GitHub workflows or reusable actions | Permissions and handling of inputs in automation |
+| `integrity_review` | Those CI paths, skill evaluation inputs, `.nigel/`, `scripts/` or `docs/agents/` | Whether the change weakens verification or its evidence. Judge proposed rules under the approved rules. |
+
+`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/` and `evaluations/`. Run both cases that should select the skill and controls that should not, and check the resulting behaviour. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
+
+## One local review
+
+From the [trusted measurement checkout](implementation.md#measuring-a-pushed-change-01), run `node scripts/local-review.ts < request.json`. Supply `current` as above, one selected `source`, and `evidence`: nonblank text with that reviewer's instructions, approved criteria and supporting context only. Never include credentials, builder commentary or another review. The command repeats measurement, checks the security flag and ordered specialist list, and sends the patch from the measured merge base to the recorded head. Binary changes, invalid UTF-8 and patches over 16 MiB leave the review incomplete rather than sending a partial change.
+
+Set `builder` to `astra` for Claude Opus 5.5 (Sonnet 5.5 for `comment_review`) or `claude` for GPT-6.3 Astra. For `unknown`, supply an explicit `reviewer` of `astra` or `claude`. A choice cannot override a known builder.
+
+Use a trusted `PATH` and a dedicated login-only `HOME` with paid overages and automatic credit purchases disabled at the provider. Sign in with `claude auth login` (Claude.ai) or `codex login` (ChatGPT). Do not configure tools, instructions or provider overrides. The command starts in a new empty directory without inherited API keys. Claude runs in safe print mode without tools or session persistence. Codex requires an unconfigured profile and an ephemeral read-only app-server thread. **Why.** The app server reports the resolved model and rerouting; `codex exec --json` alone does not establish model identity. Each CLI process has ten minutes. The command never retries with a different account or API.
+
+The JSON result gives `durationMs`, the observed `model` and `usage` (`inputTokens` and `outputTokens` as reported by the provider). Unknown model or usage is `null`, not zero. Only `status: complete` includes a validated `report` for `reports[source]`. A completed report can contain blockers. Missing login, exhausted quota, model changes, incomplete output and stale evidence give `status: incomplete` without a report. Keep the result private and use the verdict command to judge the full set.
+
+Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known, leave the model unknown and mark the review incomplete. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
 
 ## Version 1 reports
 
@@ -39,4 +66,4 @@ The builder's `answers` file has `version: 1`, the original `entry`, `round`, `h
 
 The two caller lists default to empty and allow one record per pair each. Missing, duplicate, extra or mismatched answers, unmatched replies and invalid input give `status: ask` without partial evidence.
 
-For [each preparation stage](../roadmap.md#01-nigel-builds-nigel), run the same command separately with one argument: `standards_review`, `requirements_review` or `security` when required. The version 1 output names that source, the original build and `answerHead`. It pairs each of that source's `findings` in report order with its `answer`. It includes no other reports, counts, routing summary or extra fields.
+For [each preparation stage](../roadmap.md#01-nigel-builds-nigel), run the same command separately with one argument: the required source name. The version 1 output names that source, the original build and `answerHead`. It pairs each of that source's `findings` in report order with its `answer`. It includes no other reports, counts, routing summary or extra fields.

@@ -1547,6 +1547,7 @@ it.effect(
         const run = yield* queuedRun(id)
         const transcripts = memoryTranscripts()
         const form = yield* inProcess
+        const removed = yield* Deferred.make<void>()
         let stored = false
         const { sessions, sandboxes } = yield* runWithFakes(
           [submit, { type: 'hang' }],
@@ -1555,8 +1556,13 @@ it.effect(
             transcripts,
             overrides: {
               confirm: (input) => {
+                if (input.run !== run || input.attempt !== 1)
+                  return form.confirm(input)
                 stored = !!transcripts.read(input)
-                return form.confirm(input)
+                return Effect.andThen(
+                  Deferred.await(removed),
+                  form.confirm(input),
+                )
               },
             },
           },
@@ -1570,6 +1576,7 @@ it.effect(
         )
         assert.isDefined(created)
         yield* removePayload(id, created.cursor, 'private', alice)
+        yield* Deferred.succeed(removed, undefined)
         const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
         assert.strictEqual(task.state, 'cancelled')
         assert.deepInclude(task.runs[run], {

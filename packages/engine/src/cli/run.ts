@@ -3,11 +3,23 @@ import { dirname, join } from 'node:path'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
-import { jsonLine, renderCase, renderProblem, summary } from './render.ts'
+import { parse, release } from './commands.ts'
+import {
+  jsonLine,
+  renderCase,
+  renderer,
+  renderHelp,
+  renderProblem,
+  type Terminal,
+} from './render.ts'
+import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 
-export interface CliIo {
+export interface CliIo extends Terminal {
+  dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
+  errorTty?: boolean
+  errorColumns?: number
   signal?: AbortSignal
 }
 
@@ -24,49 +36,103 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const json = argv.includes('--json')
-  const args = argv.filter((arg) => arg !== '--json')
-  const [command, dir] = args
-  if (
-    command !== 'test' ||
-    !dir ||
-    dir.startsWith('-') ||
-    args.length !== 2 ||
-    argv.length > 3
-  ) {
-    const message = 'usage: nigel test <dir> [--json]'
-    io.stderr(message)
-    if (json) io.stdout(jsonLine({ error: { code: 'usage', message } }))
+  const { name, flags, dir, error, help, showHelp } = parse(argv)
+  const json = flags.has('--json')
+  const noColor = io.noColor || flags.has('--no-color')
+  const out = renderer({ ...io, noColor })
+  const err = renderer({
+    ...io,
+    noColor,
+    tty: io.errorTty ?? io.tty,
+    columns: io.errorColumns ?? io.columns,
+  })
+  if (error) {
+    if (json)
+      io.stdout(
+        jsonLine({
+          error: { code: 'usage', message: error },
+          usage: help.usage,
+          example: help.examples[0],
+        }),
+      )
+    else
+      io.stderr(
+        `${err.error} ${error}\n  Usage: ${err.command(help.usage)}\n  Example: ${err.command(help.examples[0] ?? help.usage)}\n  [usage]`,
+      )
     return 2
   }
-  let checked: Effect.Success<ReturnType<typeof checkSuite>>
-  try {
-    const top = await realpath(dir)
-    const root = await definitionRoot(top)
-    checked = await Effect.runPromise(checkSuite(top, { root }))
-  } catch (error) {
+  if (flags.has('--version')) {
+    io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
+    return 0
+  }
+  if (showHelp || dir === undefined) {
+    io.stdout(json ? jsonLine(help) : renderHelp(help, out))
+    return 0
+  }
+  const { signal } = io
+  const interruptionStatus = () => (signal?.reason === 'SIGTERM' ? 143 : 130)
+  function readFailure(error: unknown, stopped = false) {
     const message = error instanceof Error ? error.message : String(error)
-    io.stderr(summary(`error: ${message}`))
     if (json)
       io.stdout(
         jsonLine({
           ok: false,
           complete: false,
           problems: [],
-          cases: [],
+          ...(name === 'test'
+            ? { cases: [] }
+            : { counts: { errors: 0, warnings: 0, unchecked: 0 } }),
+          code: 'failed',
           error: message,
+          interrupted: stopped || undefined,
+        }),
+      )
+    else if (stopped)
+      io.stderr(
+        `${err.error} Definition ${name === 'validate' ? 'validation' : 'test'} interrupted [failed]`,
+      )
+    else if (error instanceof SecretListingError)
+      io.stderr(`${err.error} ${message} [failed]`)
+    else
+      io.stderr(
+        `${err.error} Cannot read definition. Check the directory.\n${err.quote(message)}\n  [failed]`,
+      )
+    return stopped ? interruptionStatus() : 1
+  }
+  if (signal?.aborted) return readFailure('interrupted', true)
+  let checked: Effect.Success<ReturnType<typeof checkSuite>>
+  try {
+    const top = await realpath(dir)
+    const root = await definitionRoot(top)
+    if (name === 'validate') {
+      const result = await checkLocal(top, root, io.dataDir)
+      if (signal?.aborted) return readFailure('interrupted', true)
+      return reportValidation(result, flags, io, out)
+    }
+    checked = await Effect.runPromise(checkSuite(top, { root }))
+  } catch (error) {
+    return readFailure(error)
+  }
+  const { suite, problems } = checked
+  if (suite && signal?.aborted) return readFailure('interrupted', true)
+  if (!json && problems.length) {
+    if (io.tty) io.stdout('Definition diagnostics:')
+    for (const p of problems)
+      io.stdout(io.tty ? out.quote(renderProblem(p)) : renderProblem(p))
+  }
+  if (!suite) {
+    if (json)
+      io.stdout(
+        jsonLine({
+          ok: false,
+          complete: false,
+          code: 'failed',
+          problems,
+          cases: [],
         }),
       )
     return 1
   }
-  const { suite, problems } = checked
-  if (!json) for (const p of problems) io.stdout(renderProblem(p))
-  if (!suite) {
-    if (json)
-      io.stdout(jsonLine({ ok: false, complete: false, problems, cases: [] }))
-    return 1
-  }
-  const { signal } = io
   const interrupted = Effect.callback<'interrupted'>((resume) => {
     const stop = () => resume(Effect.succeed('interrupted'))
     if (signal?.aborted) stop()
@@ -74,16 +140,37 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return Effect.sync(() => signal?.removeEventListener('abort', stop))
   })
   const result = await Effect.runPromise(runSuite(suite, interrupted))
-  if (!result.complete)
-    io.stderr(summary(`error: incomplete suite: ${result.error}`))
+  const stopped = result.interrupted
+  if (!json && !result.complete) {
+    const reason = result.error.split('\n', 1)[0] ?? ''
+    io.stderr(
+      stopped
+        ? `${err.error} incomplete suite: interrupted [failed]`
+        : `${err.error} Incomplete suite\n${err.quote(reason)}\n  [failed]`,
+    )
+  }
   const passed = result.cases.filter((c) => !c.problems.length).length
   const total = suite.cases.length
   const ok = result.complete && passed === total
-  if (json) io.stdout(jsonLine({ ok, problems, ...result, passed, total }))
+  if (json)
+    io.stdout(
+      jsonLine({
+        ok,
+        code: ok ? undefined : 'failed',
+        problems,
+        ...result,
+        passed,
+        total,
+      }),
+    )
   else {
-    for (const c of result.cases)
-      for (const line of renderCase(c)) io.stdout(line)
+    for (const c of result.cases) {
+      if (io.tty)
+        io.stdout(`${c.problems.length ? out.error : out.success} Case`)
+      for (const line of renderCase(c))
+        io.stdout(io.tty ? out.quote(line) : line)
+    }
     io.stdout(`${passed} of ${total} passed`)
   }
-  return ok ? 0 : 1
+  return stopped ? interruptionStatus() : ok ? 0 : 1
 }

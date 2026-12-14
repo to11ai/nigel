@@ -29,9 +29,9 @@ The [HTTP API and client](http-api.md) define the control routes, replies, live 
   - **Tool replies.** MCP carries the whole `ToolReply` as JSON text, with `isError: true` for a refusal, including an unknown tool or invalid arguments. A call that reaches an ended attempt and is refused gets the tool error `lease_lost`. An unexpected failure gives the caller a generic internal error. Only the runner gets the details.
   - **File attachments.** The runner checks `add_artifact` against the engine's argument schema before reading a workspace file. It passes malformed calls straight to the engine so a file error cannot hide the argument fault. The HTTP body limit applies to the call. The file travels from the workspace to the blob store without crossing MCP.
 - **User tools over MCP (from 0.2).** An assistant can use the CLI from 0.1. In 0.2 a local assistant can also start `nigel mcp` over standard input and output. Remote assistants use Streamable HTTP. Both forms use the same operations, checks and thread as the HTTP API, with [a token that cannot decide](people-and-boards.md#people-watching-and-steering). Neither needs a runner or claims a run. The server shares the MCP library and protocol conventions with the runner, but has its own tools and credentials. A token for the [engine tools](tasks-and-process.md#what-an-agent-can-do) of an attempt grants no access to user tools.
-- **The command line shows text safely.** On a terminal it shows every control character of an event text as a mark, except a line break and a tab, and it starts each event on a line of its own with its type. `--raw` prints the stored text. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads. The colours and the progress lines of a command show as marks.
+- **The command line shows text safely.** Follow the [CLI style guide](cli-style.md) for all commands. In outside text replace U+0000–001F except LF and tab, U+007F–009F, U+200B–200F, U+202A–202E, U+2060–2069 and U+FEFF with U+FFFD. Flatten line breaks and tabs in summaries. Start each event on a line of its own with its type. Only `tail --raw` on redirected stdout can print stored text directly. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads.
 - **A decision returns the head.** The command line prints the [head](tasks-and-process.md#what-the-thread-proves) returned with a [gate answer](http-api.md#gate-inspection-and-answers).
-- **Every command can print JSON.** With `--json` a command prints one JSON document and nothing else, so a script can read it.
+- **Every command can print JSON.** Only `--json` selects it. Write one document to stdout even on failure, except for the event stream which writes one per line. Escape unsafe characters so parsing recovers the original text. Keep field types and meanings stable, including structured diagnostics.
 - **[Errors and refusals](http-api.md#errors-and-refusals)** distinguish a fault of the input, a conflict with current state and an uncertain write.
 - **Health** (from 0.2). The control plane and the relay each serve a route that says that the process lives, and one that says that it can work: the database answers, and each worker made its last round in time. The control plane also serves a few numbers for the operator: the queued runs, the lost leases, the age of the oldest row that no worker has claimed, and the depth of the outbox. A log line never holds the content of an event or the value of a secret.
 - **A description and a limit** (from 0.2). The API publishes a description of its routes, and it limits the requests of one token in a period.
@@ -105,26 +105,28 @@ A tool or dependency is chosen as [AGENTS.md](../../AGENTS.md#dependencies) says
 | Patterns | `re2js`, exactly 2.10.0 | Checked on 2026-12-07 against its documentation and by trial. It is a port of RE2 to plain JavaScript, with no dependency and no install script, and its releases carry a proof of origin. It runs a pattern in a time that grows only with the length of the text: `^(a|aa)+$` on a text of 1,000 characters that does not fit ends in a few milliseconds. It refuses a back-reference, a look-ahead, a look-behind and a repeat count above 1,000, each with a message that names the part. [`src/definition/pattern.ts`](../../packages/engine/src/definition/pattern.ts) is the one module that imports it, and a guard test fails when another file does. A pattern that it does not take is a `PatternError` with its message, and a compiled pattern gives its source as its text form. The options with data are in #3. |
 | HTTP server | `hono` 4 and `@hono/node-server` 2, both with `^` ranges | The runner and the control plane each serve a separate Fetch application on Node. Hono types stay at the HTTP boundary. The options with data are in #13. |
 | MCP | `@modelcontextprotocol/server` 2 and, for tests, `@modelcontextprotocol/client` 2, both with `^` ranges | The SDK speaks Streamable HTTP and standard input and output. The engine keeps its own argument checks. The options with data are in #13. |
+| Claude Code over ACP | `@agentclientprotocol/claude-agent-acp`, optional, exact | The [Claude Code installation](plug-ins.md#plug-in-interfaces) pins the wrapper separately from the runner's ACP client. |
 
 A library that a later issue uses first is chosen when that issue starts, from options with current data:
 
 | For | Chosen by | Version |
 | --- | --- | --- |
-| ACP client | #14, which also chooses the version of the protocol | exact |
-| Claude Code over ACP, an optional dependency | #14 | exact |
 | Command line | #16 | `^` range |
 
-nigel installs and runs without the Claude Code adapter. No library that calls a model is a dependency.
+For 0.1-alpha the ACP client is `@agentclientprotocol/sdk` 2.15.0 (`experimental/v2`). The optional `@agentclientprotocol/claude-agent-acp` 0.117.1 uses Agent SDK 0.3.341 and Claude Code 2.1.341. Its own ACP library is 2.14.0. Check the protocol on the wire. The two libraries need not have the same version.
+
+nigel installs and runs without the optional wrapper. The wrapper brings its own model libraries. No library that calls a model is a direct dependency of any workspace package.
 
 - **Patterns.** The pattern engine runs a pattern in a time that grows only with the length of the text, in the way of RE2. The schema library takes it as its pattern engine through a setting, so a pattern of a declared schema that the engine does not take fails the compile of the schema with the message of the engine. A CEL library can run its own `text.matches(pattern)` on the engine of the runtime. So nigel registers a function `matches(text, pattern)` of its own, which runs on the pattern engine, and `nigel validate` refuses the form of the library. No library is patched. The engine never asks the schema library for all errors of a check, because a length limit would then not stop a pattern.
 - **Versions.** A dependency is written as a `^` range. The lock file fixes what an install takes, so a range moves nothing until a person updates the lock file. A few packages keep an exact version, so that their version changes only by an edit that names it:
   - `embedded-postgres`, because its version names the version of PostgreSQL that the tests run on.
   - `@effect/tsgo`, because each of its releases ships builds for the versions of TypeScript that it names, so it moves together with `typescript`.
   - `@effect/vitest`, because Effect releases it together with `effect` under one version number, and its modules are marked `@stability unstable`, so a minor release can break them.
-  - The CEL library, the pattern engine, and later the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
+  - The CEL library, the pattern engine, the ACP library and each wrapper, because a stored thread or a stored snapshot depends on their behaviour.
 - **Installs.** nigel holds the credentials of its deployment. What gets installed, and when, counts for that.
   - An install takes exactly what the committed lock file names. Continuous integration installs with the frozen lock file, and a change of a dependency carries its change of the lock file in the same commit.
   - A new version of a dependency, also deep in the tree, is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). `minimumReleaseAge` in `pnpm-workspace.yaml` holds the same number. An exception names one package at one exact version, and a person approves it. pnpm also takes an exception for a whole package; nigel does not. **Why.** A dependency that was published an hour ago has been read by nobody.
+  - The owner approved twelve exact release-age exceptions for the pinned Claude Code installation: the ACP client, the optional wrapper, its own ACP library, the Agent SDK and its eight platform packages. [`minimumReleaseAgeExclude`](../../pnpm-workspace.yaml) lists each package and version. The seven-day rule still applies to every other release, including newer versions of those packages.
   - No install script of a dependency runs. Each package that has one is denied by name in `allowBuilds`. **Why.** pnpm fails an install that reaches a script on which nobody ruled, so a new script is seen.
   - pnpm refuses a release whose trust evidence is weaker than that of an earlier release (`trustPolicy: no-downgrade`), and a dependency deep in the tree from a git repository or a tarball address (`blockExoticSubdeps`).
   - The actions of the workflow are pinned to full commit hashes and are taken after the same number of days, by hand. Versions move by hand, without an update bot. The check has no audit step; a person runs the audit when a version moves.
@@ -499,6 +501,26 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Wait for a quota whose end the provider does not name (from 0.4) | 6 h |
 | Runs that a runner holds at the same time with the `local` provider | 4; `nigel up --runs` changes it, and from 0.2 a setting of the runner does |
 
+### External operations from 0.2
+
+These limits apply to [mediated calls](runs-and-sandboxes.md#external-mcp-sessions) and [recovery](external-effects.md#operating-recovery). The attempt shares its allowances with its descendants. Lower destination limits still apply.
+
+| What | Default |
+| --- | --- |
+| External MCP connection, then discovery and readiness | 15 s per connection, 60 s total per server |
+| Reconnection after a transient transport failure | Start at 1 s, double with jitter up to 30 s, at most 5 attempts in 2 min per server session. Reset after 60 s stable |
+| Concurrent external calls | 16 per attempt, 4 per server within it, 1 when concurrency safety is unknown |
+| Waiting external calls | 64 per attempt, 32 per server within it |
+| Automatic read repeats | None unless explicitly allowed, then at most 2 per invocation within its deadline, 20 per server per attempt and 50 per attempt |
+| One caller's observation wait | 30 s, at most 45 s and never past the effective deadline |
+| One recovery request | 30 s |
+| Automatic investigation of an unknown outcome | 15 min |
+| Consecutive transient observation failures | 8 |
+| Observation of accepted asynchronous work | 24 h, with intervals increasing from 15 s to 5 min |
+| Automatic mutation replays after ambiguous dispatch | 1 per effect only when independently safe. More needs explicit qualification |
+| Authority for one risky retry | 15 min, shortened by any earlier approval or operation limit |
+| Hold on new writes for an operation and authority | 3 consecutive ambiguous outcomes in 5 min, immediately on loss of verified identity or contract |
+
 ## Commands in 0.1
 
 From 0.1-alpha `nigel up` starts the database, control plane and runner on one machine. A person can apply an existing definition and operate its tasks through the CLI, including [inspection and download at a gate](#api-and-cli). The clean install with `nigel init`, local administration including `nigel secret set`, and diagnostics with `nigel doctor` come with 0.1.
@@ -508,8 +530,8 @@ nigel init [<dir>]                           # writes a starting definition that
 nigel up [--data <dir>] [--port <number>] [--runs <number>]
 nigel doctor                                 # names what this machine lacks; it sends no model request
 nigel secret set <name>                      # reads the value from standard input
-nigel validate <dir>
-nigel test <dir>                             # runs the cases of a definition with the fakes
+nigel validate [<dir>] [--strict] [--verbose]
+nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply <dir> [--project <id or name>]   # --project names the project to apply to, and a new name renames it
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
 nigel task list [--project <name>] [--state <state>]
@@ -533,6 +555,22 @@ nigel task remove-payload <id> <cursor> --reason <text>
 ```
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
+
+### Help and arguments in 0.1-alpha
+
+`nigel` alone and a group without a command show their own [help](cli-style.md#help-and-usage). Help and version work offline even with invalid configuration. Report the engine version. Generate text and JSON help from the parser's command definitions. `--help --json` names the command, description, usage, arguments and options with types, aliases, defaults, required combinations, repeatability, examples and available subcommands.
+
+Accept `-h`/`--help`, `-V`/`--version`, `--json` and `--no-color` anywhere before `--`. Everything after it is literal. Use separate flags. Reject unknown options and repeated single-value options, including two spellings of one flag. Check usage before showing version, then help. There are no command aliases.
+
+Exit with 0 for success, 1 for failure, 2 for wrong usage, 130 for Ctrl+C and 143 for SIGTERM. `task wait` has its own codes. A usage error gives `error.code` of `usage`, a message, usage and an example in JSON. A failed `test` keeps its report and adds `code: "failed"` alongside the existing optional `error` string.
+
+### Offline validation in 0.1-alpha
+
+`nigel validate` uses the same [directory and link root](definitions.md#tests-of-a-definition) as `nigel test`. It checks the definition without reading cases or contacting a server. For the [stored secret check](definitions.md#definition-files) it lists regular file names in `secrets/` under `NIGEL_DATA` (default `~/.nigel`). It never opens the files. A missing directory supplies no names. A link in place of the directory or a file does not count.
+
+At a terminal, group findings by file. In CI and pipes, print one line per finding. Keep the level, path, position when known, message, available hint and code. Count errors, warnings and unchecked findings separately. Errors give exit 1. With `--strict`, warnings and unchecked findings also give 1 without changing their levels.
+
+When the definition is valid, show the project and counts of stages (including loops and their contents), agent files, action stages and gates. `-v` or `--verbose` names the stages, harness types and whether each action can repeat. In alpha the local provider cannot close the network, so only `repeatable: true` counts. JSON always gives `ok`, `counts` and all `problems`, with `project`, `stages`, `harnesses` and `actions` for a valid definition. A failed check adds `code: "failed"`.
 
 ### One pull request per task in 0.1-alpha
 
@@ -573,6 +611,8 @@ The command reads Git's output one record at a time. When a path is not valid UT
 An empty component, `.`, `..` or `.git` in any case makes a path sensitive before the rules apply. This check treats both slash and backslash as separators. **Why.** A reader of the report could resolve such a name outside the directory the rules matched.
 
 The rules match exact paths, directory prefixes ending in `/` and sensitive file names at any depth. A nonempty change is small only within the inclusive line limit, with every path allowed, no sensitive path and only countable regular files. A zero byte anywhere on either side rules it out, even beyond the part Git samples. A sensitive path calls for security review regardless of the line count.
+
+The report selects [specialist reviews and skill evaluation](review-verdict.md#specialist-selection) in `specialists` and `evaluateSkills` from the same diff as the counts. The runnable definition requires both fields even while it stops before review.
 
 ## Testing
 

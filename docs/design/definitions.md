@@ -240,6 +240,16 @@ Rules for definitions:
 - `nigel validate` says what it did not check, for example a host that only a connector instance knows, or a command whose text it read and whose effect it cannot see. Each such part is a problem with the level `unchecked`: `command_unchecked` stands at the `run` of each action stage and at the `setup` and the `start` of each environment that has commands.
 - Against a deployment, `nigel validate` also names each secret that the definition names and the deployment has not stored (`secret_not_stored`, a warning at `harness.auth` and `secrets` of an agent file, `secrets` of an action stage and `secrets` of an environment), and each environment that no connected runner can serve. The caller passes the names of the stored secrets; without them nothing is said about stored secrets.
 
+## External tool servers
+
+From 0.2 each project owns its external MCP servers, catalogue approvals and grants. The deployment can restrict a grant but cannot make one for the project. The name `nigel` belongs to the engine. Import personal configuration only on explicit request for review. Never load it at startup.
+
+Discovery grants nothing. A refresh outside task execution shows the differences to a person and in machine-readable form. Publish a complete revision per server or keep the previous one. Reject duplicates, incomplete listings, repeated cursors and changes during enumeration. An outage does not prove a removal. Approval binds the server identity and each tool's name, description, schemas and other model-visible semantics. A changed or reintroduced tool needs renewed approval. An unrelated addition leaves existing approvals intact.
+
+Project grants and agent selections name exact tools or `*` with optional exact exclusions on one server. The wildcard selects eligible tools in the approved snapshot. A narrower selection cannot undo an exclusion or exceed its grant. A project can opt to follow additions. Even then a new tool stays hidden until the project classifies it as a read or a write and binds each write to an [approved recovery contract](external-effects.md). A trusted integration manifest can supply these decisions for a matching server and tool definition. Server hints alone cannot.
+
+`nigel validate` checks the declarations and shows the selection without contacting a server. `nigel apply` snapshots the catalogue, grants, transport, endpoint or command, arguments, environment declarations and credential references. A revision applies to future tasks. Selecting an earlier revision cannot undo a revocation or roll back the server. The [runner](runs-and-sandboxes.md#external-mcp-sessions) checks each call separately.
+
 ## Tests of a definition
 
 A definition folder can hold cases in `tests/<name>.yaml`. A case runs the process through the real engine, with the fake harness and the fake sandbox, and without a model.
@@ -259,9 +269,9 @@ expect:
   state: finished
 ```
 
-`nigel test <dir>` runs the cases without a separate runner process, a model or a login. A case supplies what the runs and the people hand in. The process alone decides what happens next.
+`nigel test [<dir>]` runs the cases without a separate runner process, a model or a login. Without a directory it reads `.nigel` in the current directory only. A case supplies what the runs and the people hand in. The process alone decides what happens next.
 
-From 0.1-alpha the command runs from a checkout as `node packages/engine/bin/nigel.mjs test <dir>`. The nearest folder with a `.git` entry, starting at the definition folder itself, sets the root for links. Without one the definition folder is the root. The [v1 case schema](../../packages/engine/schemas/v1/case.json) shows the forms an editor can check without the process. Only the command knows which stage takes which form and what its result must hold.
+From 0.1-alpha the command runs from a checkout as `node packages/engine/bin/nigel.mjs test [<dir>]`. The nearest folder with a `.git` entry, starting at the definition folder itself, sets the root for links. Without one the definition folder is the root. The [v1 case schema](../../packages/engine/schemas/v1/case.json) shows the forms an editor can check without the process. Only the command knows which stage takes which form and what its result must hold.
 
 The command reads only regular `.yaml` files directly under `tests/`. It refuses links, subfolders and files with another ending. The same YAML rules and [limits](implementation.md#default-numbers) apply to the suite as to a definition, with separate counts for files and bytes. `nigel validate` and `nigel apply` ignore cases. A case is no part of the definition snapshot.
 
@@ -315,9 +325,9 @@ A [limit on inactivity](implementation.md#default-numbers) in real time applies 
 
 The observer measures elapsed time on the live monotonic clock from task creation, then from each observation of progress. If a read finishes before the timer fires, the observer counts its events before checking the limit again. At the limit it records the last observed state, stage and path. A `stall` problem names the type of the last event that showed progress. Stopping the runner and cancelling an unfinished task together get a fresh interval of the same length. If cleanup fails, runs out of time or cannot keep the next case isolated, the command reports the infrastructure failure and marks the suite incomplete. Otherwise it runs the next case.
 
-**The report.** The command reports each case in order and gives the number passed and the total. A failed case shows the first place the paths differ and each other difference it can observe independently. `--json` gives one document with `ok`, `problems` and `cases`, including the expected and actual paths and any incomplete execution. The command exits with 0 only for a complete, passing suite, 2 for wrong usage and 1 for other failures.
+**The report.** The command reports each case in order and gives the number passed and the total. A failed case shows the first place the paths differ and each other difference it can observe independently. `--json` gives one document with `ok`, `problems` and `cases`, including the expected and actual paths and any incomplete execution. Only a complete, passing suite succeeds. See [exit codes](implementation.md#help-and-arguments-in-01-alpha).
 
-`complete` says whether execution and cleanup finished. A validation error leaves `cases` empty. Once the suite starts, `total` counts all checked cases and `passed` counts the observed passes. A handled interruption or infrastructure failure sets `complete` and `ok` to false, keeps the results already observed and gives the cause in `error` and on standard error. Wrong usage gives `error.code` equal to `usage` and prints usage on standard error.
+`complete` says whether execution and cleanup finished. A validation error leaves `cases` empty. Once the suite starts, `total` counts all checked cases and `passed` counts the observed passes. A handled interruption or infrastructure failure sets `complete` and `ok` to false, keeps the results already observed and gives the cause in `error`. Only an interruption that stopped the command sets `interrupted` to true. A later signal cannot replace a failure. Only text mode writes failures and usage errors to standard error.
 
 ## Skills
 

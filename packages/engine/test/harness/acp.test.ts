@@ -2,10 +2,12 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Exit, Fiber, Scope, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Schedule, Scope, Stream } from 'effect'
+import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
+import type { Sandbox } from '../../src/sandbox/types.ts'
 
 const sandbox = Effect.gen(function* () {
   const root = yield* Effect.acquireRelease(
@@ -19,7 +21,83 @@ const sandbox = Effect.gen(function* () {
 const installation = {
   command: [process.execPath, join(import.meta.dirname, 'acp-peer.mjs')],
   executable: '/checked/claude',
+  wrapperVersion: '0.117.1',
 }
+
+const start = (scenario: string, box: Sandbox) =>
+  startAcpSession(installation, {
+    sandbox: box,
+    env: { CASE: scenario },
+    delegation: false,
+    instructions: 'Check',
+    tools: {
+      address: 'http://localhost/mcp',
+      token: 'test',
+      tools: [],
+      connected: Effect.never,
+      call: () => Effect.die('unexpected call'),
+    },
+  })
+
+it.live(
+  'minimal HTTP peer gets a cancelled permission and idle ends no turn',
+  () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(
+        start('minimal', yield* sandbox),
+      )
+      const events = yield* Effect.forkScoped(Stream.runCollect(session.events))
+      const raw = yield* Effect.forkScoped(Stream.runCollect(session.raw))
+      yield* Scope.close(scope, Exit.void)
+      assert.deepStrictEqual(yield* Fiber.join(events), [])
+      const text = Buffer.concat(yield* Fiber.join(raw)).toString()
+      assert.include(text, 'session/request_permission')
+      assert.include(text, 'state_update')
+      assert.include(text, '"result":{"sessionId":"root"}')
+    }),
+)
+
+it.live.each([
+  ['v1', 'protocol'],
+  ['broken', 'protocol'],
+  ['unmatched', 'protocol'],
+  ['missing-version', 'harness_version'],
+  ['no-http', 'protocol'],
+  ['bad-http', 'protocol'],
+  ['wrong-version', 'harness_version'],
+  ['login', 'login'],
+  ['gone', 'not_started'],
+  ['bad-session', 'protocol'],
+] as const)('%s fails startup with %s', ([scenario, reason]) =>
+  Effect.gen(function* () {
+    assert.strictEqual(
+      (yield* Effect.flip(start(scenario, yield* sandbox))).reason,
+      reason,
+    )
+  }),
+)
+
+it.live(
+  'closing the scope rejects a pending session/new and stops the peer',
+  () =>
+    Effect.gen(function* () {
+      const box = yield* sandbox
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const pending = yield* Effect.forkScoped(
+        Scope.provide(scope)(start('pending', box)),
+      )
+      const pid = yield* Effect.tryPromise(() =>
+        readFile(join(box.workspace, 'pending'), 'utf8'),
+      ).pipe(Effect.retry({ schedule: Schedule.spaced(10), times: 200 }))
+      yield* Scope.close(scope, Exit.void)
+      assert.strictEqual(
+        (yield* Effect.flip(Fiber.join(pending))).reason,
+        'not_started',
+      )
+      assert.throws(() => process.kill(Number(pid), 0), /ESRCH/)
+    }),
+)
 
 it.effect('a process handle alone does not prove the wrapper started', () =>
   Effect.gen(function* () {
