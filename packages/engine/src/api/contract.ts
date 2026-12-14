@@ -1,9 +1,63 @@
 import { Schema } from 'effect'
-import { Usage } from '../store/event-types.ts'
+import { Problem } from '../definition/problem.ts'
+import { Actor, Event } from '../store/event.ts'
+import { eventTypes, Usage } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
 import { TaskState } from '../store/task.ts'
 
 export const Health = Schema.Struct({ ok: Schema.Literal(true) })
+
+export const SteeringText = Schema.Struct({
+  text: Schema.String,
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys({ keepPossibleSecrets: 'keep_possible_secrets' }))
+
+const masking = Schema.optionalKey(
+  Schema.Struct({ replacements: Schema.Int.check(Schema.isGreaterThan(0)) }),
+)
+export const Comment = Schema.Struct({
+  cursor: Schema.NonEmptyString,
+  destination: Schema.Literals(['thread', 'run']),
+  masking,
+})
+
+export const Closure = Schema.Struct({
+  state: Schema.Literals(['answered', 'skipped', 'closed']),
+  by: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.String,
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+    }),
+  ),
+})
+export const LateComment = Schema.Struct({
+  type: Schema.Literal('comment.added'),
+  ...Comment.fields,
+})
+
+export const Steering = Schema.Struct({
+  cursor: Schema.NonEmptyString,
+  head: Schema.Struct({
+    task: Schema.NonEmptyString,
+    cursor: Schema.NonEmptyString,
+    hash: Event.fields.hash,
+  }),
+  masking,
+})
+
+export const Apply = Schema.Struct({
+  files: Schema.Record(Schema.String, Schema.String),
+  project: Schema.optionalKey(Schema.String),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys({ keepPossibleSecrets: 'keep_possible_secrets' }))
+
+export const Applied = Schema.Struct({
+  project: Schema.NonEmptyString,
+  version: Schema.Int.check(Schema.isGreaterThan(0)),
+  problems: Schema.Array(Problem),
+  changed: Schema.Array(Schema.String),
+})
 
 export const FileHeaders = Schema.Struct({
   'content-type': Schema.Literal('application/octet-stream'),
@@ -24,29 +78,51 @@ export function fileTag(task: string, cursor: string, digest: string) {
 
 const text = Schema.String
 const integer = Schema.Int
-const Head = Schema.Struct({ task: text, cursor: text, hash: text })
-const recoveryFields = {
+const opened = eventTypes['gate.opened'].payload.fields
+export const Opening = Schema.Struct({
+  task: text,
+  gate: text,
+  kind: opened.kind,
+  entry: opened.entry,
+  role: opened.role,
+  deadline: opened.deadline,
+  description: Schema.optionalKey(text),
+  subject: Schema.Json,
+  size: opened.size,
+  salt: Schema.optionalKey(text),
+  digest: opened.digest,
+})
+const answer = {
+  digest: Schema.optionalKey(text),
+  board: Schema.optionalKey(eventTypes['gate.answered'].payload.fields.board),
+  shown: Schema.optionalKey(eventTypes['gate.answered'].payload.fields.shown),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}
+const keep = { keepPossibleSecrets: 'keep_possible_secrets' } as const
+const recovery = {
   comment: Schema.optionalKey(text),
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
 }
-const recoveryKeys = { keepPossibleSecrets: 'keep_possible_secrets' } as const
-export const Recovery = Schema.Struct(recoveryFields).pipe(
-  Schema.encodeKeys(recoveryKeys),
-)
+export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
 export const Raise = Schema.Struct({
-  ...recoveryFields,
+  ...recovery,
   // Why accept all numbers here: a nonfinite client value travels as JSON null
   // and gets the same field refusal as any other invalid limit.
   durationMs: Schema.Number,
-}).pipe(Schema.encodeKeys({ ...recoveryKeys, durationMs: 'duration_ms' }))
-
+}).pipe(Schema.encodeKeys({ ...keep, durationMs: 'duration_ms' }))
 export const Recovered = Schema.Struct({
-  cursor: text,
-  head: Head,
-  run: Schema.optionalKey(text),
-  masking: Schema.optionalKey(Schema.Struct({ replacements: integer })),
+  ...Steering.fields,
+  run: Schema.optionalKey(Schema.NonEmptyString),
 })
-
+export const Decision = Schema.Struct({
+  ...answer,
+  decision: Schema.Literals(['approved', 'rejected']),
+  note: Schema.optionalKey(text),
+}).pipe(Schema.encodeKeys(keep))
+export const Signal = Schema.Struct({ ...answer, payload: Schema.Json }).pipe(
+  Schema.encodeKeys(keep),
+)
+export const GateReply = Steering
 const source = { stage: text, visit: integer, cursor: text }
 const run = {
   ...source,
@@ -150,7 +226,7 @@ export const TaskDetail = Schema.Struct({
     }),
   ),
   timeLimitMs: Schema.NullOr(integer),
-  head: Head,
+  head: Schema.Struct({ task: text, cursor: text, hash: text }),
   streamCursor: text,
 }).pipe(
   Schema.encodeKeys({
@@ -169,6 +245,44 @@ export const Verify = Schema.Struct({
 })
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const PageQuery = Schema.Struct({
+  after: Schema.optional(Schema.String),
+  class: Schema.optional(Event.fields.class),
+})
+const { hash_v, payload_hash, prev_hash, ...fields } = Event.fields
+export const Evidence = Schema.Struct({
+  ...fields,
+  cursor: Schema.NonEmptyString,
+  actor: Schema.Struct({ ...Actor.fields, kind: Schema.NonEmptyString }),
+  payload: Schema.Json,
+  hashV: hash_v,
+  payloadHash: payload_hash,
+  prevHash: prev_hash,
+}).pipe(
+  Schema.encodeKeys({
+    hashV: 'hash_v',
+    payloadHash: 'payload_hash',
+    prevHash: 'prev_hash',
+  }),
+)
+
+export const Page = Schema.Struct({
+  events: Schema.Array(Evidence),
+  nextCursor: Schema.NullOr(Schema.String),
+  hasMore: Schema.Boolean,
+  retention: Schema.optionalKey(
+    Schema.Struct({
+      streamEventsDeleted: Count,
+      transcriptsDeleted: Count,
+    }).pipe(
+      Schema.encodeKeys({
+        streamEventsDeleted: 'stream_events_deleted',
+        transcriptsDeleted: 'transcripts_deleted',
+      }),
+    ),
+  ),
+}).pipe(Schema.encodeKeys({ nextCursor: 'next_cursor', hasMore: 'has_more' }))
+
 const DeletedOutput = Schema.Struct({
   run: Schema.NonEmptyString,
   attempt: Count,
@@ -199,7 +313,7 @@ export const Failure = Schema.Struct({
     message: Schema.NonEmptyString,
     field: Schema.optionalKey(Schema.String),
     details: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
-    problems: Schema.optionalKey(Schema.Array(Schema.Json)),
+    problems: Schema.optionalKey(Schema.Array(Problem)),
     committed: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   }),
 })

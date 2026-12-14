@@ -46,6 +46,7 @@ export const TaskRaise = Schema.Struct({
 })
 export type TaskRaise = typeof TaskRaise.Type
 
+// Closing questions or walking the process can append events after the initiating cursor.
 export const changeEvidence = Effect.fnUntraced(function* (
   context: TaskContext,
   cursor: string,
@@ -143,7 +144,7 @@ export const postComment = Effect.fnUntraced(function* (
     })
   }
   const path: CommentPath = runs.length > 0 ? 'run' : 'thread'
-  return path
+  return { cursor: added.cursor, destination: path }
 })
 
 interface Answers {
