@@ -19,7 +19,7 @@ The [inventory](../../scripts/verification-inputs.ts) covers repository automati
 
 Exit 0 gives JSON with `status: complete`, `base`, `head` and `changes` in path order. Each path has `old` and `new` Git modes and object ids (`oid`), with `null` for absence. A move between covered names gives a deletion and an addition. Treat paths as untrusted data. A difference calls for inspection. An empty list grants no approval.
 
-Missing commits or inventoried objects, a different observer, invalid UTF-8 paths, paths longer than 4,096 UTF-16 units, unsupported entries or a Git read over 4 MiB or 10 seconds give `status: unknown` and exit 1 without partial results. The command reads local object metadata and the base observer only.
+Missing commits or inventoried objects, a different observer, invalid UTF-8 paths, paths longer than 4,096 UTF-16 units, unsupported modes on inventoried paths or a Git read over 4 MiB or 10 seconds give `status: unknown` and exit 1 without partial results. The command reads local object metadata and the base observer only.
 
 ## Specialist selection
 
