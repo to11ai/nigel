@@ -44,6 +44,7 @@ import { byHand, driftOfTask } from '../helpers/fold.ts'
 import { call, claimed, report, steer, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, comment, startAttempt, withStore } from '../helpers/store.ts'
+import { timed } from '../helpers/timing.ts'
 
 const bob: Actor = { kind: 'user', id: 'bob', name: 'bob' }
 
@@ -245,7 +246,7 @@ const eventAt = (task: string, cursor: string) =>
 
 // Removes the payload of the event of a cursor as bob.
 const remove = (task: string, cursor: string, reason = 'A secret leaked.') =>
-  removePayload(task, cursor, reason, bob)
+  removePayload(task, cursor, reason, bob).pipe(timed('remove'))
 
 const verify = (task: string) =>
   Effect.flatMap(Database, (database) => verifyThread(database, task))
@@ -1957,7 +1958,7 @@ const tablesHolding = (owner: Statements, text: string) =>
       if (Number(row?.n) > 0) holding.push(String(tablename))
     }
     return holding
-  })
+  }).pipe(timed('scan'))
 
 // A plan, then a review whose prompt shows the plan, with the lines of its
 // `with`, and a signal gate after the review.

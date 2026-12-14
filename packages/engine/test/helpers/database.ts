@@ -5,6 +5,7 @@ import { inject } from 'vitest'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
 import { driftOf, forget } from './fold.ts'
+import { timed } from './timing.ts'
 
 export interface TestDatabaseService {
   readonly name: string
@@ -50,11 +51,15 @@ export const testDatabaseUpTo = (last?: string) =>
         const drop = onServer(`drop database ${name} with (force)`)
         // Why signal first: a forced drop that finds open connections waits
         // in 100 ms steps. Let them exit while the drop connects.
-        if (!template) return drop.pipe(Effect.orDie)
+        if (!template) return drop.pipe(Effect.orDie, timed('drop'))
         return onServer(
           'select pg_terminate_backend(pid) from pg_stat_activity where datname = $1',
           [name],
-        ).pipe(Effect.orDie, Effect.ensuring(drop.pipe(Effect.orDie)))
+        ).pipe(
+          Effect.orDie,
+          Effect.ensuring(drop.pipe(Effect.orDie)),
+          timed('drop'),
+        )
       },
     )
     if (!template) {
@@ -80,11 +85,12 @@ export const testDatabaseUpTo = (last?: string) =>
           ),
           Effect.ensuring(Effect.sync(() => forget(name))),
           Effect.orDie,
+          timed('fold'),
         ),
       )
     }
     return { name, owner, app } satisfies TestDatabaseService
-  })
+  }).pipe(timed('setup'))
 
 // Why: a change waits for the lock of its own task alone, so two changes can
 // never wait for each other. A deadlock that the server reports (40P01) is
