@@ -37,6 +37,12 @@ The JSON result gives `durationMs`, the observed `model` and `usage` (`inputToke
 
 Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known, leave the model unknown and mark the review incomplete. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
 
+## One local round
+
+Run `node scripts/local-review.ts --round < request.json` from the same trusted checkout. Omit `source` and supply `evidence` as an object keyed by source. The trusted caller supplies a separate brief under the rules for one review. The command checks that every selected source has a nonblank brief before starting any session. Extra briefs and supplied reports do not count.
+
+The command measures once and starts all selected sessions concurrently. Each receives the same patch and build identity, its own source and brief, and only for Requirements, the requirement ids and deferrals. It returns the private results in `sessions` keyed by source and judges their reports in selection order with the verdict command's rules. A missing or invalid report gives `verdict: ask` even when every other reviewer passed. SIGINT or SIGTERM stops active reviewer processes and gives `ask`. Never use a partial result or a previous result file if the command did not finish.
+
 ## Version 1 reports
 
 Each report has `version: 1`, `source` equal to its stage name, `status: complete`, the same `entry`, `round`, `head`, `base` and `approval` as `current`, and a `findings` array. Each finding has an `id` unique within its source, `evidence` explaining the failure, `severity` (`critical`, `high`, `medium` or `low`) and `route` (`correct`, `replan` or `ask`). Two sources can use the same id for distinct findings. Votes, recommendations and supplied counts have no effect.
