@@ -6,6 +6,7 @@ import { Effect, Schema } from 'effect'
 import { defaults } from '../store/defaults.ts'
 import type { Actor, Trust } from '../store/event.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
+import { threadHead } from '../store/thread.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
 import { trustOf, Writer } from './create.ts'
 import { endQuestions, finishWait } from './end-questions.ts'
@@ -38,17 +39,15 @@ export const QuestionAnswer = Schema.Struct({
 })
 export type QuestionAnswer = typeof QuestionAnswer.Type
 
-/**
- * The reply to an answer or a skip: the question closed, or it was not open
- * any more, with the state that it had and who closed it.
- */
-export type QuestionReply =
-  | { readonly closed: 'answered' | 'skipped' }
-  | {
-      readonly refused: 'not_open'
-      readonly state: 'answered' | 'skipped' | 'closed'
-      readonly by?: Actor
-    }
+// Closing questions can append further events before the lock is released.
+export const steeringEvidence = Effect.fnUntraced(function* (
+  context: TaskContext,
+  cursor: string,
+) {
+  const head = yield* threadHead(context.tx, context.task.id)
+  if (!head) return yield* Effect.die(new Error('Missing head after steering'))
+  return { cursor, head }
+})
 
 /**
  * Answers a question in one change. An answer to an open question appends
@@ -89,10 +88,10 @@ export const answerQuestion = ownerInput(QuestionAnswer, (input) =>
           payload: { number: question.number, state: question.state },
           actor: input.actor,
         })
-        yield* postComment(context, input)
-        return notOpen(question)
+        const comment = yield* postComment(context, input)
+        return { ...notOpen(question), comment }
       }
-      yield* context.append({
+      const answered = yield* context.append({
         type: 'question.answered',
         payload: {
           number: question.number,
@@ -103,7 +102,10 @@ export const answerQuestion = ownerInput(QuestionAnswer, (input) =>
         trust: trustOf[input.writer],
       })
       yield* closeQuestion(context, question, 'answered', input, input.text)
-      return { closed: 'answered' } satisfies QuestionReply
+      return {
+        closed: 'answered',
+        ...(yield* steeringEvidence(context, answered.cursor)),
+      } as const
     }),
   ),
 )
@@ -125,7 +127,7 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
       const question = yield* readQuestion(context, input.question)
       // Why nothing is appended: a late skip holds no text to keep.
       if (question.state !== 'open') return notOpen(question)
-      yield* context.append({
+      const skipped = yield* context.append({
         type: 'question.skipped',
         payload: {
           number: question.number,
@@ -135,7 +137,10 @@ export const skipQuestion = ownerInput(QuestionSkip, (input) =>
         actor: input.actor,
       })
       yield* closeQuestion(context, question, 'skipped', input)
-      return { closed: 'skipped' } satisfies QuestionReply
+      return {
+        closed: 'skipped',
+        ...(yield* steeringEvidence(context, skipped.cursor)),
+      } as const
     }),
   ),
 )
@@ -185,8 +190,8 @@ const readQuestion = Effect.fnUntraced(function* (
   } satisfies Question
 })
 
-const notOpen = (question: Question): QuestionReply => ({
-  refused: 'not_open',
+const notOpen = (question: Question) => ({
+  refused: 'not_open' as const,
   state: question.state as Exclude<Question['state'], 'open'>,
   ...(question.by === null ? {} : { by: question.by }),
 })

@@ -40,6 +40,7 @@ export const defaults = {
     needs: 100,
   },
   health: { replyBytes: 64 * 1024, timeoutMs: 5_000 },
+  applications: { concurrent: 2 },
   downloads: { concurrent: 8, removalCheckMs: 250 },
   inspection: { replyBytes: 64 * 1024 * 1024 },
   verificationReplyBytes: 4 * 1024 * 1024,

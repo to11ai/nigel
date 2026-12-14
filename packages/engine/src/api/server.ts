@@ -1,7 +1,11 @@
 import { timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { getRequestListener } from '@hono/node-server'
+import {
+  getRequestListener,
+  type Http2Bindings,
+  type HttpBindings,
+} from '@hono/node-server'
 import { Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
@@ -10,21 +14,29 @@ import { withHalvesReplaced } from '../store/canonical.ts'
 import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { applyDefinition } from '../store/snapshots.ts'
 import { findTask } from '../store/task.ts'
 import { readEvent, readPage, verifyThread } from '../store/thread.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  Applied,
+  Apply,
   CurrentResult,
   Failure,
   Health,
   PageQuery,
+  SteeringText,
   TaskDetail,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
+import { steer } from './steering.ts'
+import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
+  readonly writes?: WriteOptions
 }
 
 export class ApiListenerError extends Schema.TaggedError<ApiListenerError>()(
@@ -63,10 +75,11 @@ export const listenForApi = Effect.fnUntraced(function* (
   const bound = listener.address()
   if (!bound || typeof bound === 'string')
     return yield* Effect.die('Expected a TCP listener')
-  listener.on(
-    'request',
-    getRequestListener(apiRoutes(bound.port, token, database, options).fetch),
+  const handle = getRequestListener(
+    apiRoutes(bound.port, token, database, options).fetch,
   )
+  listener.on('request', handle)
+  listener.on('checkContinue', handle)
   return bound.port
 })
 
@@ -76,7 +89,10 @@ function failure(code: string, message: string, field?: string) {
   })
 }
 
-type Control = { Variables: { body: unknown } }
+type Control = {
+  Bindings: HttpBindings | Http2Bindings
+  Variables: { body: unknown }
+}
 
 function readFailure(
   c: Context<Control>,
@@ -99,10 +115,14 @@ const jsonType =
 // Name an unexpected member in full, but report an incomplete input as a unit.
 function invalidField(issue: SchemaIssue.Issue) {
   const path: PropertyKey[] = []
-  while (issue._tag === 'Composite' || issue._tag === 'Pointer') {
+  while (
+    issue._tag === 'Composite' ||
+    issue._tag === 'Pointer' ||
+    issue._tag === 'Encoding'
+  ) {
     if (issue._tag === 'Composite') issue = issue.issues[0]
     else {
-      path.push(...issue.path)
+      if (issue._tag === 'Pointer') path.push(...issue.path)
       issue = issue.issue
     }
   }
@@ -112,10 +132,13 @@ function invalidField(issue: SchemaIssue.Issue) {
   ).replaceAll('\u0000', '\ufffd')
 }
 
-function controlBody(limit: number): MiddlewareHandler<Control> {
+function controlBody(
+  limit: number,
+  bodyless = false,
+): MiddlewareHandler<Control> {
   return async (c, next) => {
     if (
-      !jsonType.test(c.req.header('Content-Type') ?? '') ||
+      (!bodyless && !jsonType.test(c.req.header('Content-Type') ?? '')) ||
       (c.req.header('Content-Encoding') ?? 'identity').toLowerCase() !==
         'identity'
     )
@@ -126,6 +149,9 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
     const tooLarge = () =>
       c.json(failure('body_too_large', 'Request exceeds the byte limit.'), 413)
     if (Number(c.req.header('Content-Length')) > limit) return tooLarge()
+    // Why wait: an upload still in flight can obscure an early refusal when the socket closes.
+    if (c.req.header('Expect')?.toLowerCase() === '100-continue')
+      c.env?.outgoing.writeContinue()
     const chunks: Uint8Array[] = []
     let bytes = 0
     const stream = c.req.raw.body
@@ -144,6 +170,12 @@ function controlBody(limit: number): MiddlewareHandler<Control> {
         reader.releaseLock()
       }
     }
+    if (bodyless && !bytes) return next()
+    if (bodyless && !jsonType.test(c.req.header('Content-Type') ?? ''))
+      return c.json(
+        failure('invalid_input', 'Skip takes no body.', 'body'),
+        422,
+      )
     let raw: unknown
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(
@@ -168,7 +200,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs }: ApiOptions = {},
+  { full, blobs, writes }: ApiOptions = {},
 ) {
   const app = new Hono<Control>()
   const host = `127.0.0.1:${port}`
@@ -333,7 +365,147 @@ export function apiRoutes(
     ),
   )
   const limits = defaults.controlBytes
-  app.post('/definitions', controlBody(limits.definition))
+  const withText =
+    (action: 'comment' | 'answer' | 'redirect') =>
+    async (c: Context<Control>) => {
+      const decoded = Schema.decodeUnknownResult(SteeringText)(c.var.body, {
+        onExcessProperty: 'error',
+      })
+      if (Result.isFailure(decoded))
+        return c.json(
+          failure(
+            'invalid_input',
+            'Invalid steering input.',
+            invalidField(decoded.failure.issue),
+          ),
+          422,
+        )
+      return steer(c, database, writes, { action, ...decoded.success })
+    }
+  app.post(
+    '/tasks/:id/comments',
+    controlBody(limits.other),
+    withText('comment'),
+  )
+  app.post(
+    '/tasks/:id/redirect',
+    controlBody(limits.other),
+    withText('redirect'),
+  )
+  app.post(
+    '/tasks/:id/questions/:number/answer',
+    controlBody(limits.other),
+    withText('answer'),
+  )
+  app.post(
+    '/tasks/:id/questions/:number/skip',
+    controlBody(limits.other, true),
+    async (c) => {
+      if (c.var.body !== undefined) {
+        const field =
+          c.var.body &&
+          typeof c.var.body === 'object' &&
+          !Array.isArray(c.var.body)
+            ? Object.keys(c.var.body)[0]
+            : undefined
+        return c.json(
+          failure(
+            'invalid_input',
+            'Skip takes no body.',
+            field?.replaceAll('\u0000', '\ufffd') ?? 'body',
+          ),
+          422,
+        )
+      }
+      return steer(c, database, writes, { action: 'skip' })
+    },
+  )
+  let applying = 0
+  const capacity: MiddlewareHandler<Control> = async (c, next) => {
+    if (applying >= defaults.applications.concurrent) {
+      c.header('Retry-After', '1')
+      return c.json(
+        failure('capacity_exceeded', 'Too many definition applications.'),
+        503,
+      )
+    }
+    applying++
+    try {
+      await next()
+    } finally {
+      applying--
+    }
+  }
+  app.post(
+    '/definitions',
+    capacity,
+    controlBody(limits.definition),
+    async (c) => {
+      if (!writes)
+        return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
+      const input = Schema.decodeUnknownResult(Apply)(c.var.body, {
+        onExcessProperty: 'error',
+      })
+      if (Result.isFailure(input))
+        return c.json(
+          failure(
+            'invalid_input',
+            'Invalid definition input.',
+            invalidField(input.failure.issue),
+          ),
+          422,
+        )
+      const { files, project, keepPossibleSecrets } = input.success
+      const commit = trackCommit(database)
+      const result = await Effect.runPromise(
+        writes.content.check({ files }, keepPossibleSecrets).pipe(
+          Effect.flatMap(() =>
+            applyDefinition(
+              files,
+              { ...writes.user, kind: 'user' },
+              { project },
+            ),
+          ),
+          Effect.provideService(Database, commit.database),
+          Effect.provideService(TransactionClock, writes.clock),
+          Effect.result,
+        ),
+        { signal: c.req.raw.signal },
+      )
+      if (Result.isFailure(result)) {
+        const error = result.failure
+        switch (error._tag) {
+          case 'ContentError':
+            return c.json(
+              failure(error.code, error.message, error.field),
+              error.status,
+            )
+          case 'NotFoundError':
+            return c.json(
+              failure('not_found', 'Project not found.', 'project'),
+              404,
+            )
+          case 'NoAnswerError':
+            return commit.noAnswer()
+          default:
+            return c.json(failure('internal', 'Internal API error.'), 500)
+        }
+      }
+      const reply = result.success
+      if (!reply.applied)
+        return c.json(
+          Failure.make({
+            error: {
+              code: 'invalid_definition',
+              message: 'Invalid definition.',
+              problems: reply.problems,
+            },
+          }),
+          422,
+        )
+      return c.json(Schema.encodeSync(Applied)(reply))
+    },
+  )
   app.post('/tasks', controlBody(limits.task))
   app.post('/tasks/:id/gates/:name/signal', controlBody(limits.signal))
   app.post('/tasks/:id/verify', controlBody(limits.other), async (c) => {
