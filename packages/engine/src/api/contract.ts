@@ -1,5 +1,6 @@
 import { Schema } from 'effect'
 import { Problem } from '../definition/problem.ts'
+import { defaults } from '../store/defaults.ts'
 import { Actor, Event } from '../store/event.ts'
 import { eventTypes, Usage } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
@@ -160,6 +161,18 @@ export const CurrentResult = Schema.Union([
   Schema.Struct({ ...gate, value: Schema.Json }),
 ])
 const head = Schema.Struct({ task: text, cursor: text, hash: text })
+export const TaskList = Schema.Struct({
+  tasks: Schema.Array(
+    Schema.Struct({
+      id: text,
+      reference: text,
+      state: TaskState,
+      stage: Schema.NullOr(text),
+      title: text,
+    }),
+  ).check(Schema.isMaxLength(defaults.inspection.recentTasks)),
+})
+
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,

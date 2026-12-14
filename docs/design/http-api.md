@@ -11,6 +11,7 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | `GET /health` | Local health only |
 | `POST /definitions` | `files` maps relative paths to text. Optional `project` selects an existing project. Return `project`, `version`, `problems` and sorted `changed` paths, including deletions. On 422 `invalid_definition` keep the active definition. |
 | `POST /tasks` | `project`, `title` and optional `body`, `labels`, `start`, `needs`, `creation_ref`. See [creation and replay](#creation-references). |
+| `GET /tasks` | [Recent tasks](#task-inspection) across all projects. No query parameters. |
 | `GET /tasks/:id` | [Current snapshot](#task-inspection) with a verification head and stream cursor |
 | `GET /tasks/:id/results/:stage` | Current result and source |
 | `GET /tasks/:id/events` | [Historical page](#reading-events) with optional `after` and `class` (`process` or `stream`) |
@@ -94,6 +95,8 @@ Under the project lock, check the reference before checking the current definiti
 The client returns `replayed` and the CLI exits with zero for either success. If secret rotation changes the masked input, the comparison can give `creation_conflict`. Never keep a second digest of the unmasked input to avoid the conflict. The [removal rules](tasks-and-process.md#what-the-thread-proves) govern the comparison digest.
 
 ## Task inspection
+
+From 0.1-alpha `GET /tasks` returns `tasks`, an array of up to [20 tasks](implementation.md#default-numbers) in descending order of creation time, then descending task id for equal times. Each row has the stable `id`, `reference` (current project name and task number, such as `api#42`), `state`, `stage` (null before entry) and `title`. The client reads the list in one request. **Why creation time.** Activity on an older task should not push a newly created task off the list.
 
 From 0.1-alpha `GET /tasks/:id` shows where the task stands. Read the task and its process head in one repeatable-read transaction without taking the task's write lock. **Why.** A decision between two reads could otherwise leave a waiting task with no open gate or question in the reply.
 

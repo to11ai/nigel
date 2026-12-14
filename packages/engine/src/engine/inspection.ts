@@ -1,5 +1,6 @@
 import { Effect, Schema } from 'effect'
 import { Database, type Statements } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
@@ -12,6 +13,23 @@ import { graphOf } from './graph.ts'
 import { ownerInput } from './input.ts'
 import { filesOf, structured } from './prompt.ts'
 import { steeringOf } from './steering.ts'
+
+export const recentTasks = Effect.gen(function* () {
+  const db = yield* Database
+  const rows = yield* db.query(
+    `select t.id, p.name, t.number, t.state, t.stage, t.title
+       from tasks t join projects p on p.id = t.project
+      order by t.created_at desc, t.id desc limit $1`,
+    [defaults.inspection.recentTasks],
+  )
+  return rows.map((row) => ({
+    id: String(row.id),
+    reference: `${row.name}#${row.number}`,
+    state: row.state as TaskState,
+    stage: row.stage as string | null,
+    title: String(row.title),
+  }))
+})
 
 const snapshot = <A, E>(
   task: string,

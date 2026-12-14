@@ -4,6 +4,7 @@ import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
 import { parse, release } from './commands.ts'
+import { listTasks } from './list.ts'
 import {
   jsonLine,
   renderCase,
@@ -69,6 +70,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
+  if (!showHelp && name === 'list') return listTasks(io, json, out, err)
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0

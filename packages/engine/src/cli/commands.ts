@@ -1,5 +1,6 @@
 import { parseDuration } from '../definition/duration.ts'
 import { didYouMean } from '../definition/words.ts'
+import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import { engineVersion } from '../store/snapshots.ts'
 
@@ -70,13 +71,21 @@ const wait = {
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
 }
+const list = {
+  name: 'list',
+  description: `List the ${defaults.inspection.recentTasks} newest tasks across projects, newest first`,
+  arguments: [],
+  options: globalOptions,
+  examples: ['nigel task list', 'nigel task list --json'],
+  commands: [],
+}
 const task = {
   name: 'task',
   description: 'Check task progress',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [wait],
+  commands: [list, wait],
 }
 interface Command {
   name: string

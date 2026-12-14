@@ -18,10 +18,11 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
   const command = (text: string) => paint(36, text)
   const heading = (text: string) => paint(1, text)
 
-  function quote(text: string) {
+  function quote(text: string, offset = 0) {
     const gutter = ascii ? '  | ' : '  │ '
-    let result = gutter
-    let used = 0
+    const below = tty && offset > 0 && offset + gutter.length + 2 > columns
+    let result = below ? `\n${gutter}` : gutter
+    let used = below ? 0 : offset
     for (const char of summary(text)) {
       // Allow two cells for non-ASCII even when the terminal counts one.
       const width = char > '~' ? 2 : 1
