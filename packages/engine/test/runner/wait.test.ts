@@ -1579,7 +1579,13 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
               })),
           }),
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        // Early loss needs the first heartbeat to offer both messages.
+        // A comment alone can fail before the runner sees the redirect.
+        yield* untilTask(
+          id,
+          () => sessions[0]?.messages.length === 1,
+          failure === 'early loss' ? 'hold' : 'advance',
+        )
         yield* comment(id, 'Pending.')
         if (failure !== 'early loss')
           yield* untilTask(id, () => sessions[0]?.joined.length === 1)
@@ -2427,17 +2433,35 @@ it.effect('a refused comment gets no confirmation with the next one', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id } = yield* asking()
+      const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const release = yield* Deferred.make<void>()
       const { sessions } = yield* runWithFakes(
-        [{ type: 'wait', duration: 3000 }, submit],
+        [{ ...permission, allow: [submit] }],
         {
+          // A result accepted before the steering reply stops mid-turn delivery.
+          adapter: holdPermission((answer) =>
+            Effect.andThen(Deferred.await(release), answer),
+          ),
+          harness: {
+            delivery: (_, text) =>
+              text.endsWith('Refused.') ? { insert } : {},
+          },
           injectMidTurn: true,
-          secondSend: Effect.succeed('not_delivered'),
         },
       )
       yield* untilTask(id, () => sessions[0]?.messages.length === 1)
       yield* comment(id, 'Refused.')
       yield* comment(id, 'Accepted.')
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+      assert.strictEqual(
+        sessions[0]?.attempts[1]?.message,
+        'Comment from alice:\n\nRefused.',
+      )
+      yield* Deferred.succeed(insert, 'reject')
+      yield* untilTask(id, () => sessions[0]?.joined.length === 1)
+      yield* Deferred.succeed(release, undefined)
       yield* untilTask(id, (t) => t.state === 'finished')
+      assert.lengthOf(sessions[0]?.attempts ?? [], 3)
       assert.deepStrictEqual(sessions[0]?.joined, [
         'Comment from alice:\n\nAccepted.',
       ])
@@ -2816,7 +2840,12 @@ it.effect.each(['early', 'late'])(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined))
-        yield* a.waiting
+        // Why hold: the session must restart before the first claim tick.
+        yield* untilTask(
+          a.id,
+          (t) => t.runs[a.run]?.state === 'waiting',
+          'hold',
+        )
         const b = yield* asking()
         yield* TestClock.adjust(2200)
         assert.strictEqual(claims, 1)
@@ -3226,6 +3255,13 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting, answer } = yield* asking('3s')
+        const form = yield* inProcess
+        const order: string[] = []
+        let sends = 0
+        const lateReceipt = Effect.gen(function* () {
+          yield* Effect.sleep(4000)
+          order.push('receipt')
+        })
         const { sessions } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -3235,15 +3271,32 @@ it.effect(
                   ask,
                   { type: 'wait', duration: 6000 },
                 ],
-          { ackDelay: 4000 },
+          {
+            adapter: (base) => ({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  send: (text, key) =>
+                    Effect.tap(session.send(text, key), () =>
+                      ++sends === 2 ? lateReceipt : Effect.void,
+                    ),
+                })),
+            }),
+            overrides: {
+              callTool: (input) => {
+                if (input.tool === ask.name) order.push('ask')
+                return form.callTool(input)
+              },
+            },
+          },
         )
         yield* waiting
         yield* answer
         yield* untilTask(id, () => sessions[0]?.messages.length === 2)
-        const start = yield* Clock.currentTimeMillis
         yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
-        assert.isBelow((yield* Clock.currentTimeMillis) - start, 3000)
         yield* TestClock.adjust(4500)
+        assert.deepEqual(order, ['ask', 'ask', 'receipt'])
         assert.isFalse(sessions[0]?.ended)
         const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
         assert.isAtLeast(end.runs[run]?.activeMs ?? 0, 6000)
