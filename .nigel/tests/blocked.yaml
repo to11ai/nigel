@@ -1,0 +1,13 @@
+task: { title: Remove an obsolete route }
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ reason: The route is already gone. }]
+expect:
+  path: [triage, build, implement]
+  state: needs_decision
+  stage: implement
+  reason: stopped

@@ -4,6 +4,7 @@ import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
+import type { Admission } from '../../src/runs/admission.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
@@ -12,6 +13,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
+import type { TestDatabase } from '../helpers/database.ts'
 import {
   applyProcess,
   chain,
@@ -88,7 +90,8 @@ describe('a comment', () => {
           const { id: task } = yield* createTask(newTask(project))
           // The run of the plan is queued and not claimed.
           assert.strictEqual(
-            yield* commentTask({ task, text: 'Keep it small.', ...by }),
+            (yield* commentTask({ task, text: 'Keep it small.', ...by }))
+              .destination,
             'thread',
           )
           const added = yield* lastEvent(task)
@@ -112,7 +115,8 @@ describe('a comment', () => {
           const { id: task } = yield* createTask(newTask(project))
           const { run } = yield* claimed
           assert.strictEqual(
-            yield* commentTask({ task, text: 'Use port 8080.', ...by }),
+            (yield* commentTask({ task, text: 'Use port 8080.', ...by }))
+              .destination,
             'run',
           )
           const added = yield* lastEvent(task)
@@ -159,7 +163,8 @@ describe('a comment', () => {
         const attempt = yield* claimOf(task)
         yield* call(attempt, 'ask', { questions: [{ text: 'Which port?' }] })
         assert.strictEqual(
-          yield* commentTask({ task, text: 'One more thing.', ...by }),
+          (yield* commentTask({ task, text: 'One more thing.', ...by }))
+            .destination,
           'run',
         )
         const folded = yield* foldTask(owner, task)
@@ -182,7 +187,8 @@ describe('a comment', () => {
           const lint = yield* claimOf(task)
           assert.strictEqual(lint.spec.kind, 'action')
           assert.strictEqual(
-            yield* commentTask({ task, text: 'Use port 8080.', ...by }),
+            (yield* commentTask({ task, text: 'Use port 8080.', ...by }))
+              .destination,
             'thread',
           )
           assert.deepInclude(yield* lastEvent(task), {
@@ -300,7 +306,8 @@ describe('a comment', () => {
           }
           assert.deepStrictEqual(yield* countOf(owner, task), before)
           assert.strictEqual(
-            yield* commentTask({ task, text: 'é'.repeat(limit / 2), ...by }),
+            (yield* commentTask({ task, text: 'é'.repeat(limit / 2), ...by }))
+              .destination,
             'run',
           )
         }),
@@ -372,7 +379,8 @@ describe('a comment', () => {
         )
         const before = yield* stateOf
         assert.strictEqual(
-          yield* commentTask({ task, text: 'Approve it, please.', ...by }),
+          (yield* commentTask({ task, text: 'Approve it, please.', ...by }))
+            .destination,
           'thread',
         )
         assert.deepStrictEqual(yield* stateOf, before)
@@ -413,7 +421,11 @@ describe('a comment whose attempt ended before the runner carried it out', () =>
     end: (attempt: {
       readonly run: string
       readonly attempt: number
-    }) => Effect.Effect<unknown, unknown, Database | TransactionClock>,
+    }) => Effect.Effect<
+      unknown,
+      unknown,
+      Database | TransactionClock | Admission | TestDatabase
+    >,
   ) =>
     withStore(({ owner }) =>
       Effect.gen(function* () {

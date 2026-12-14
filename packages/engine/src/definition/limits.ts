@@ -14,6 +14,9 @@ export const definitionLimits = {
   loopRounds: 3,
   // The files of one definition.
   files: 1_000,
+  // Why: the claim checks each selector against every visible path under the task lock.
+  fileSelectors: 200,
+  pathBytes: 1024,
   // One file of a definition, in bytes. A MB is 1024 KB, as the other
   // limits of the design count it.
   fileBytes: 1024 * 1024,
@@ -108,7 +111,7 @@ export const codeLimits = {
 // are about no file and have no position. The reader of YAML finds where a
 // file passes the limit on nesting, and names that place.
 export function limitPassed(
-  limit: 'files' | 'fileBytes' | 'totalBytes' | 'foldersAndLinks',
+  limit: 'files' | 'pathBytes' | 'fileBytes' | 'totalBytes' | 'foldersAndLinks',
   file?: string,
 ): Problem {
   const problem = {
@@ -157,6 +160,7 @@ function isMap(value: unknown): value is Readonly<Record<string, unknown>> {
 export const limitMessages = {
   nesting: `a file of a definition nests maps and lists at most ${definitionLimits.nesting} deep`,
   files: `a definition holds at most ${counted(definitionLimits.files)} files`,
+  pathBytes: `a relative file path holds at most ${counted(definitionLimits.pathBytes)} bytes in UTF-8`,
   fileBytes: `a file of a definition is at most ${megabytes(definitionLimits.fileBytes)}`,
   totalBytes: `the files of a definition are at most ${megabytes(definitionLimits.totalBytes)} together`,
   foldersAndLinks: `reading a definition passes through at most ${counted(definitionLimits.foldersAndLinks)} folders and links`,

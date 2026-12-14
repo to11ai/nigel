@@ -4,6 +4,7 @@
 // emptied (see What the thread proves in docs/design/tasks-and-process.md).
 
 import { DateTime, Effect, Schema } from 'effect'
+import { Admission } from '../runs/admission.ts'
 import { canonical } from './canonical.ts'
 import { deleteUnreferenced } from './content.ts'
 import { type CursorError, positionOf } from './cursor.ts'
@@ -89,7 +90,10 @@ export const removePayload = storeInput(
     actor,
     cursor,
   }),
-  ({ task, cursor, reason, actor }) => remove(task, cursor, reason, actor),
+  ({ task, cursor, reason, actor }) =>
+    Effect.flatMap(Admission, (admission) =>
+      remove(task, cursor, reason, actor, admission),
+    ),
 )
 
 // The removal, once its input is decoded.
@@ -98,10 +102,11 @@ function remove(
   cursor: string,
   reason: string,
   actor: Actor,
+  admission: Admission['Service'],
 ): Effect.Effect<
   RemovalReply,
   CursorError | NotFoundError | DatabaseError | NoAnswerError,
-  Database | TransactionClock
+  Database | TransactionClock | Admission
 > {
   return withTask(task, ({ tx, at, append }) =>
     Effect.gen(function* () {
@@ -118,6 +123,8 @@ function remove(
       if (isRemovalMark(row.payload)) {
         return { removed: false, code: 'already_removed' } as const
       }
+      // Why before commit: a prompt awaiting handover can already hold this text.
+      admission.invalidateRecovery(task)
       const type = String(row.type)
       const run = row.run === null ? undefined : String(row.run)
       const payload: Members = isObject(row.payload) ? row.payload : {}
@@ -141,6 +148,42 @@ function remove(
       )
       const digests = only.map((row) => String(row.digest))
 
+      // The catalogue reaches the attempt even when the prompt omits a
+      // file. Both the omissions and the readers survive event removal.
+      const file = type === 'artifact.added' && 'path' in payload
+      const history = (yield* tx.query(
+        `select ${eventColumns} from events
+          where task = $1 and ((type = 'run.spec' and removed)
+            or ($2 and type = 'run.started' and (removed or payload -> 'omittedFiles' ? $3)))
+          order by position`,
+        [task, file, cursor],
+      )).map(eventOf)
+      const removals = history.some((event) => isRemovalMark(event.payload))
+        ? removalsByCursor(
+            (yield* tx.query(
+              `select ${eventColumns} from events
+                  where task = $1 and type = 'payload.removed'
+                  order by position`,
+              [task],
+            )).map(eventOf),
+          )
+        : new Map<string, Event>()
+      const omitted = new Set<string>()
+      const removedReaders: string[] = []
+      for (const event of history) {
+        const kept = allowingRemoval(event, removals)?.kept ?? event.payload
+        if (!isObject(kept)) continue
+        if (event.type === 'run.started') {
+          if (
+            Array.isArray(kept.omittedFiles) &&
+            kept.omittedFiles.includes(cursor)
+          )
+            omitted.add(`${event.run}:${event.attempt}`)
+        } else if (Array.isArray(kept.events) && kept.events.includes(cursor)) {
+          removedReaders.push(String(event.run))
+        }
+      }
+
       // A prior removal may have deleted the prompt or the list. Both
       // are salted, so no other event refers to either of them.
       const specs = (yield* tx.query(
@@ -153,11 +196,11 @@ function remove(
           where s.task = $1 and s.type = 'run.spec' and not s.removed
             and s.payload -> 'events' ? $2
           order by s.position`,
-        [task, cursor, type === 'artifact.added' && 'path' in payload],
+        [task, cursor, file],
       )).map((spec) => ({
         run: String(spec.run),
         attempt: Number(spec.attempt),
-        prompt: spec.prompt,
+        prompt: omitted.has(`${spec.run}:${spec.attempt}`) ? null : spec.prompt,
         files: spec.files,
       }))
       // The prompt of a run.spec that is removed itself is among the
@@ -169,32 +212,6 @@ function remove(
           ? [{ run: String(run), attempt: Number(row.attempt) }]
           : []
       const prompts = [...own, ...specs.filter(({ prompt }) => prompt !== null)]
-      // The runs of the run.spec events that were removed before and listed
-      // the event. Why the removal events are read: the list of a removed
-      // run.spec is structure, and its removal event kept it.
-      const removedSpecs = (yield* tx.query(
-        `select ${eventColumns} from events
-          where task = $1 and type = 'run.spec' and removed
-          order by position`,
-        [task],
-      )).map(eventOf)
-      const removals =
-        removedSpecs.length === 0
-          ? new Map<string, Event>()
-          : removalsByCursor(
-              (yield* tx.query(
-                `select ${eventColumns} from events
-                  where task = $1 and type = 'payload.removed'
-                  order by position`,
-                [task],
-              )).map(eventOf),
-            )
-      const removedReaders = removedSpecs
-        .filter((spec) => {
-          const listed = allowingRemoval(spec, removals)?.kept.events
-          return Array.isArray(listed) && listed.includes(cursor)
-        })
-        .map((spec) => String(spec.run))
 
       // 4. The copies that the state of the task keeps.
       const emptied = yield* emptyCopies(tx, at, task, type, run, payload)
@@ -288,7 +305,7 @@ function remove(
       // step 3, the prompts and the lists, to which nothing refers
       // any more.
       yield* tx.query('select remove_payload($1, $2)', [task, position])
-      if (type === 'artifact.added' && 'path' in payload) {
+      if (file) {
         // This file made any older delete obsolete, even one that failed
         // for good and will never reach the worker's check.
         yield* tx.query(
@@ -510,6 +527,10 @@ const emptyCopies = Effect.fnUntraced(function* (
   const emptied: Array<EmptiedCopy> = []
   if (type === 'task.created') {
     yield* tx.query(`update tasks set title = '' where id = $1`, [task])
+    yield* tx.query(
+      'update creation_references set creation_digest = null where task = $1',
+      [task],
+    )
     emptied.push({ what: 'title' })
     const body = yield* tx.query(
       `update tasks set inputs = jsonb_set(inputs, '{body}', '""')

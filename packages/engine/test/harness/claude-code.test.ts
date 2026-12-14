@@ -17,6 +17,7 @@ import {
 } from '../../src/harness/claude-code.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
+import type { Dispatch } from '../../src/runs/admission.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 
 const directory = Effect.acquireRelease(
@@ -93,10 +94,12 @@ it.effect(
       const adapters = yield* HarnessAdapters.fromList([claude, fake])
       assert.deepStrictEqual(adapters.harnesses, {})
       const input = yield* spec
-      yield* (yield* adapters.get('fake')).start(input)
+      const launch: Dispatch = (_, start) => start()
+      yield* (yield* adapters.get('fake')).start(launch, input)
       const error = yield* Effect.flip(
-        (yield* adapters.get('claude-code')).start(input),
+        (yield* adapters.get('claude-code')).start(launch, input),
       )
+      if (error._tag !== 'HarnessStartError') assert.fail(error.message)
       assert.strictEqual(error.reason, 'harness_version')
       assert.include(error.message, 'Install')
       assert.include(

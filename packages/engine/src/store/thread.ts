@@ -7,6 +7,7 @@ import type { DefinitionFiles } from '../definition/parse.ts'
 import { canonical } from './canonical.ts'
 import { type CursorError, cursorOf, positionOf } from './cursor.ts'
 import type {
+  Database,
   DatabaseError,
   NoAnswerError,
   Row,
@@ -14,7 +15,7 @@ import type {
 } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
-import { eventTypeOf } from './event-types.ts'
+import { eventTypeOf, type PayloadOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { Name, storeInput, Text } from './input.ts'
 import { NotFoundError } from './not-found.ts'
@@ -99,6 +100,214 @@ export const readThread = storeInput(
     return rows.map(eventOf)
   }),
 )
+
+export const readEvent = storeInput(
+  Schema.Struct({ task: Name.task, cursor: Text }),
+  (_on: Statements, task: string, cursor: string) => ({ task, cursor }),
+  Effect.fnUntraced(function* (
+    { task, cursor }: { task: string; cursor: string },
+    on: Statements,
+  ) {
+    const position = yield* positionOf(task, cursor)
+    const [row] = yield* on.query(
+      `select ${eventColumns} from events where task = $1 and position = $2`,
+      [task, position],
+    )
+    return row && eventOf(row)
+  }),
+)
+
+/** Keep the lookahead and the deletion totals in the same snapshot. */
+export const readPage = storeInput(
+  Schema.Struct({ task: Name.task, cursor: Schema.optional(Text) }),
+  (
+    _db: Database['Service'],
+    task: string,
+    options: Pick<ReadOptions, 'after' | 'class'>,
+  ) => ({ task, cursor: options.after }),
+  Effect.fnUntraced(function* (
+    { task, cursor }: { task: string; cursor?: string | undefined },
+    db: Database['Service'],
+    _task: unknown,
+    options: Pick<ReadOptions, 'after' | 'class'>,
+  ) {
+    const after = cursor === undefined ? 0 : yield* positionOf(task, cursor)
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.query(
+          'set transaction isolation level repeatable read, read only',
+        )
+        // Why check the task first: before retention, a search for its event
+        // would scan the whole thread on every page.
+        // Each removal nests the original counts one level deeper in kept.
+        const [applied] = yield* tx.query(
+          `select case when stream_deleted_at is not null then
+             (with recursive chain (position, payload, removed, depth) as (
+                (select position, payload, removed, 0 from events
+                  where task = $1 and type = 'retention.applied' order by position desc limit 1)
+                union all
+                select m.position, m.payload, m.removed, chain.depth + 1
+                  from chain join events m on m.task = $1
+                   and m.cursor = chain.payload -> 'removed' ->> 'cursor'
+                 where chain.removed and m.type = 'payload.removed' and m.position > chain.position)
+              select payload #> array_fill('kept'::text, array[depth]) -> 'deleted'
+                from chain where not removed)
+           end as deleted from tasks where id = $1`,
+          [task],
+        )
+        if (!applied)
+          return yield* new NotFoundError({
+            what: 'task',
+            id: task,
+            message: `no task has the id ${task}`,
+          })
+        const deleted = applied.deleted as
+          | PayloadOf<'retention.applied'>['deleted']
+          | null
+        return {
+          ...(yield* boundedPage(tx, task, after, cursor, options.class)),
+          ...(deleted && {
+            retention: {
+              stream_events_deleted: deleted.stream_events,
+              transcripts_deleted: deleted.transcripts,
+            },
+          }),
+        }
+      }),
+    )
+  }),
+)
+
+export const readLivePage = storeInput(
+  Schema.Struct({
+    task: Name.task,
+    cursor: Schema.Struct({
+      after: Schema.optional(Text),
+      through: Schema.optional(Text),
+    }),
+  }),
+  (
+    _db: Database['Service'],
+    task: string,
+    after?: string,
+    through?: string,
+  ) => ({ task, cursor: { after, through } }),
+  Effect.fnUntraced(function* (
+    {
+      task,
+      cursor: { after: cursor, through },
+    }: { task: string; cursor: { after?: string; through?: string } },
+    db: Database['Service'],
+  ) {
+    const after = cursor === undefined ? 0 : yield* positionOf(task, cursor)
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.query(
+          'set transaction isolation level repeatable read, read only',
+        )
+        if (through === undefined) {
+          const [last] = yield* tx.query(
+            `select cursor from events where task = $1
+             and exists (select 1 from tasks where id = $1 and state in ('finished','cancelled'))
+             and not exists (select 1 from runs where task = $1 and holder is not null)
+           order by position desc limit 1`,
+            [task],
+          )
+          if (last) through = String(last.cursor)
+        }
+        const end =
+          through === undefined ? null : yield* positionOf(task, through)
+        return {
+          ...(yield* boundedPage(tx, task, after, cursor, undefined, end)),
+          through,
+        }
+      }),
+    )
+  }),
+)
+
+const boundedPage = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  after: number,
+  cursor?: string,
+  kind?: Event['class'],
+  end: number | null = null,
+) {
+  // Why fetch one at a time: the count limit alone can admit a gigabyte of payloads.
+  yield* tx.query(
+    `declare history no scroll cursor for select ${eventColumns} from events
+            where task = $1 and position > $2 and ($3::text is null or class = $3)
+              and ($5::bigint is null or position <= $5)
+            order by position limit $4`,
+    [task, after, kind ?? null, defaults.thread.page + 1, end],
+  )
+  const events: Event[] = []
+  let bytes = 0
+  let hasMore = false
+  for (;;) {
+    const [row] = yield* tx.query('fetch next from history')
+    if (!row) break
+    const event = eventOf(row)
+    bytes += Buffer.byteLength(JSON.stringify(event))
+    if (
+      events.length === defaults.thread.page ||
+      (events.length > 0 && bytes > defaults.thread.pageBytes)
+    ) {
+      hasMore = true
+      break
+    }
+    events.push(event)
+  }
+  return {
+    events,
+    next_cursor: events.at(-1)?.cursor ?? cursor ?? null,
+    has_more: hasMore,
+  }
+})
+
+type FilePayload = Extract<PayloadOf<'artifact.added'>, { path: string }>
+
+/** Only the named attachments, including replaced versions and removal marks. */
+export const readFileVersions = storeInput(
+  Schema.Struct({ task: Name.task, cursor: Schema.Array(Text) }),
+  (_on: Statements, task: string, cursor: ReadonlyArray<string>) => ({
+    task,
+    cursor,
+  }),
+  Effect.fnUntraced(function* (
+    { task, cursor }: { task: string; cursor: ReadonlyArray<string> },
+    on: Statements,
+  ) {
+    yield* taskExists(on, task)
+    const rows = yield* on.query(
+      `select ${eventColumns}, removed from events
+        where task = $1 and type = 'artifact.added' and cursor = any($2::text[])
+          and (removed or payload ? 'path')`,
+      [task, cursor],
+    )
+    const files = new Map<string, FilePayload | 'removed'>()
+    let removals: ReadonlyMap<string, Event> | undefined
+    for (const row of rows) {
+      if (!row.removed) {
+        files.set(String(row.cursor), row.payload as FilePayload)
+        continue
+      }
+      // Only a file keeps a size in the structure of its removal.
+      removals ??= removalsByCursor((yield* removalRows(on, task)).map(eventOf))
+      if (allowingRemoval(eventOf(row), removals)?.kept.size !== undefined)
+        files.set(String(row.cursor), 'removed')
+    }
+    return files
+  }),
+)
+
+const removalRows = (on: Statements, task: string) =>
+  on.query(
+    `select ${eventColumns} from events
+      where task = $1 and type = 'payload.removed' order by position`,
+    [task],
+  )
 
 // The rows of one page of a thread, after a position, with their positions.
 const rowsAfter = (
@@ -326,11 +535,7 @@ const verifyOnce = Effect.fnUntraced(function* (
   // The removal events, by their own cursor, with their places. Why they are
   // read first: the removal event that a mark names comes later in the
   // thread.
-  const removals = yield* on.query(
-    `select ${eventColumns} from events
-      where task = $1 and type = 'payload.removed' order by position`,
-    [task],
-  )
+  const removals = yield* removalRows(on, task)
   const allowed = removalsByCursor(removals.map(eventOf))
   const places = new Map(
     removals.map((row) => [String(row.cursor), Number(row.position)]),

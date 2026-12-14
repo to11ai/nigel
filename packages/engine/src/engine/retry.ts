@@ -9,10 +9,9 @@ import {
   actionErrors,
   actionResult,
   declaredStage,
-  formErrors,
-  type ResultError,
   schemaErrors,
 } from '../runs/end.ts'
+import { formErrors, type ResultError } from '../runs/result-form.ts'
 import { noFields } from '../runs/tool-call.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { newId } from '../store/ids.ts'
@@ -23,7 +22,7 @@ import { armFailed } from './background.ts'
 import { Writer } from './create.ts'
 import { TaskRefusedError } from './errors.ts'
 import { ownerInput } from './input.ts'
-import { addComment } from './move.ts'
+import { addComment, changeEvidence } from './move.ts'
 import { byStage, type ProcessState, readState } from './state.ts'
 import { walk } from './walk.ts'
 
@@ -63,13 +62,16 @@ export const retryTask = ownerInput(TaskRetry, (input) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
       const reason = yield* decisionReason(context)
-      if (reason === 'engine_fault') return yield* armFailed(context, input)
+      if (reason === 'engine_fault') {
+        const cursor = yield* armFailed(context, input)
+        return yield* changeEvidence(context, cursor)
+      }
       if (!reason?.startsWith('run_failed:')) {
         return yield* refuseState(context, reason, 'a retry')
       }
       const run = yield* failedRun(context, yield* readState(tx, task.id))
       yield* tx.query('update runs set retried = true where id = $1', [run.id])
-      yield* append({
+      const { cursor } = yield* append({
         type: 'task.retried',
         payload: { run: run.id },
         actor: input.actor,
@@ -77,6 +79,14 @@ export const retryTask = ownerInput(TaskRetry, (input) =>
       yield* addComment(context, input)
       yield* save({ state: 'open', reason: null })
       yield* walk(context)
+      const [queued] = yield* tx.query(
+        "select id from runs where task = $1 and state = 'queued'",
+        [task.id],
+      )
+      return {
+        ...(yield* changeEvidence(context, cursor)),
+        ...(queued && { run: String(queued.id) }),
+      }
     }),
   ),
 )

@@ -25,15 +25,48 @@ const runs = {
 } as const
 
 export const defaults = {
+  cases: { inactivityMs: 30_000 },
+  controlBytes: {
+    definition: 32 * 1024 * 1024,
+    task: 2 * 1024 * 1024,
+    signal: 1024 * 1024,
+    other: 512 * 1024,
+  },
+  newTask: {
+    titleBytes: 1024,
+    bodyBytes: 256 * 1024,
+    labels: 100,
+    labelBytes: 256,
+    needs: 100,
+  },
+  health: { replyBytes: 64 * 1024, timeoutMs: 5_000 },
+  creationReplyBytes: 64 * 1024,
+  applications: { concurrent: 2 },
+  downloads: { concurrent: 8, removalCheckMs: 250 },
+  live: {
+    waits: 64,
+    streams: 64,
+    heartbeatMs: 15_000,
+    writeMs: 60_000,
+    waitMs: 30_000,
+    pollMs: 5000,
+    disconnectedMs: 300,
+    reconnectMs: 1000,
+    maxReconnectMs: 15_000,
+  },
+  inspection: { replyBytes: 64 * 1024 * 1024 },
+  verificationReplyBytes: 4 * 1024 * 1024,
   mcp: { bodyBytes: 8 * 1024 * 1024, outstanding: 4 },
   plugins: { cleanupMs: 15_000 },
+  fileChunkBytes: 256 * 1024,
   local: { warmMs: 7_200_000, killDelayMs: 5_000, drainBytes: 1024 * 1024 },
   // The limits of a value that is written in the canonical form.
   canonical: canonicalLimits,
-  // The events in one page of a thread, the bytes of the canonical form of
-  // the payload of one event, and the characters of the longest cursor.
+  // Page and reply limits, canonical payload bytes and the longest cursor.
   thread: {
     page: 500,
+    pageBytes: 4 * 1024 * 1024,
+    replyBytes: 8 * 1024 * 1024,
     payload: eventLimits.payloadBytes,
     cursorChars: eventLimits.cursorChars,
   },
@@ -85,16 +118,20 @@ export const defaults = {
     heartbeatMs: 1000,
     warmMs: 600_000,
     interruptMs: 15_000,
+    actionStopMs: 15_000,
     afterResultMs: 600_000,
     reminderMs: 300_000,
     claimMs: 1000,
+    recoverMs: 300_000,
     backgroundIdleMs: 10 * 60 * 1000,
     setupMs: 30 * 60 * 1000,
     batchMs: 500,
     batchEvents: 50,
     transcriptBytes: 64 * 1024 ** 2,
     startMs: 300_000,
+    timedTurns: 256,
     firstEventMs: 300_000,
+    commentNoticeMs: 10_000,
     silenceNoticeMs: 300_000,
     silenceFailureMs: 1_800_000,
     maskedChars: 8,
@@ -114,6 +151,8 @@ export const defaults = {
   // Then the bytes of one file of a task, the bytes of the files of one
   // task together, the paths of one task, and the bytes of one path in UTF-8.
   tools: {
+    filePageEntries: 100,
+    filePageBytes: 64 * 1024,
     updates: 200,
     updateBytes: 64 * 1024,
     artifacts: 20,
@@ -155,6 +194,8 @@ export const defaults = {
   // characters of a prompt with its marks, above which it is cut, and the
   // first characters that a result keeps which the cut shortens.
   prompt: {
+    fileEntries: 50,
+    fileBytes: 16 * 1024,
     callChars: 200,
     openCalls: 100,
     outputChars: 4000,

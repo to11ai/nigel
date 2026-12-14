@@ -1,18 +1,24 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-const query = `query($owner:String!, $name:String!, $after: String, $first:Boolean!) {
+const query = `query($owner:String!, $name:String!, $after: String, $first:Boolean!, $children:Boolean!) {
   repository(owner:$owner, name:$name) {
     nameWithOwner
     defaultBranchRef { name }
     pullRequests(states: OPEN, first: 100) @include(if:$first) {
       totalCount nodes { body ...Pull }
     }
+    ... @include(if:$first) {
+      recent: issues(states:CLOSED, first:50, orderBy:{field:UPDATED_AT,direction:DESC}) @include(if:$children) {
+        totalCount nodes { url state stateReason }
+      }
+    }
     issues(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
       totalCount pageInfo { hasNextPage endCursor }
       nodes {
         number title body parent { number repository { nameWithOwner } }
-        subIssues { totalCount } assignees { totalCount }
+        subIssues(first:100) { totalCount nodes @include(if:$children) { url state stateReason } }
+        assignees { totalCount }
         labels(first: 100) { totalCount nodes { name } }
         blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }
         closedByPullRequestsReferences(first: 100, includeClosedPrs: false) {
@@ -27,6 +33,7 @@ fragment Pull on PullRequest {
 }`
 
 type Connection<T> = { totalCount: number; nodes: T[] }
+type Progress = { url: string; state: string; stateReason: string | null }
 type Reference = { number: number; repository: { nameWithOwner: string } }
 type Pull = Reference & {
   baseRefName: string
@@ -39,19 +46,23 @@ type Issue = {
   title: string
   body: string
   parent: Reference | null
-  subIssues: { totalCount: number }
+  subIssues: {
+    totalCount: number
+    nodes?: Progress[]
+  }
   assignees: { totalCount: number }
   labels: Connection<{ name: string }>
   blockedBy: Connection<Reference & { state: string }>
   closedByPullRequestsReferences: Connection<Pull>
 }
-type Page = {
+export type Page = {
   errors?: unknown
   data: {
     repository: {
       nameWithOwner: string
       defaultBranchRef: { name: string }
       pullRequests?: Connection<Pull & { body: string }>
+      recent?: Connection<Progress>
       issues: Connection<Issue> & {
         pageInfo: { hasNextPage: boolean; endCursor: string | null }
       }
@@ -59,7 +70,7 @@ type Page = {
   }
 }
 
-function github(after: string | null): Page {
+export function github(after: string | null, children = false): Page {
   const args = [
     'api',
     'graphql',
@@ -69,6 +80,8 @@ function github(after: string | null): Page {
     'name={repo}',
     '-F',
     `first=${after === null}`,
+    '-F',
+    `children=${children}`,
     '-f',
     `query=${query}`,
   ]
@@ -89,9 +102,10 @@ function incompletePull(pr: Pull) {
   )
 }
 
-function read(next: (cursor: string | null) => Page | undefined) {
+export function read(next: (cursor: string | null) => Page | undefined) {
   const issues = new Map<number, Issue>()
   let pulls: (Pull & { body: string })[] = []
+  let recent: Connection<Progress> | undefined
   const seen = new Set<string>()
   let cursor: string | null = null
   let base: string | undefined
@@ -116,6 +130,7 @@ function read(next: (cursor: string | null) => Page | undefined) {
     )
       throw Error('Incomplete or inconsistent issue pages')
     if (!cursor) {
+      recent = repo.recent
       const list = repo.pullRequests
       if (
         !list ||
@@ -176,7 +191,7 @@ function read(next: (cursor: string | null) => Page | undefined) {
   } while (cursor)
   if (issues.size !== count)
     throw Error(`Incomplete issue pages: received ${issues.size} of ${count}`)
-  return { issues, base, name, pulls }
+  return { issues, base, name, pulls, recent }
 }
 
 function checkGraph(issues: Map<number, Issue>, name: string) {
@@ -230,7 +245,7 @@ function markerText(body: string) {
   return body.replace(/^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/gm, '')
 }
 
-function openDecision(issue: Issue) {
+export function openDecision(issue: Issue) {
   return /^(?:#+[ \t]+(?:Decisions to settle|Open decisions|Outstanding decisions)\s*$|(?:\[ \][ \t]+)?Decision:)/im.test(
     issue.body,
   )
@@ -240,8 +255,9 @@ function openBlockers(issue: Issue) {
   return issue.blockedBy.nodes.filter((b) => b.state === 'OPEN')
 }
 
-function templateReferences(body: string, name: string) {
+export function templateReferences(body: string, name: string) {
   let section = ''
+  let noBlockers = false
   const parents = new Set<string>()
   const blockers = new Set<string>()
   for (const line of body.split(/\r?\n/)) {
@@ -254,7 +270,13 @@ function templateReferences(body: string, name: string) {
     let kind = section
     if (prefix) kind = prefix[1] ? 'parent' : 'blocked by'
     if (kind !== 'parent' && kind !== 'blocked by') continue
-    for (const item of line.slice(prefix?.[0].length ?? 0).split(',')) {
+    const list = line.slice(prefix?.[0].length ?? 0)
+    if (
+      kind === 'blocked by' &&
+      /^none(?: \(can start immediately\))?\.?$/i.test(list.trim())
+    )
+      noBlockers = true
+    for (const item of list.split(',')) {
       const match =
         /^\[?(?:([\w.-]+\/[\w.-]+)#|#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i.exec(
           item.trim(),
@@ -267,10 +289,10 @@ function templateReferences(body: string, name: string) {
       if (match[0].length !== item.trim().length) break
     }
   }
-  return { parents, blockers }
+  return { parents, blockers, noBlockers }
 }
 
-function* stackedClaims(body: string, name: string) {
+export function* stackedClaims(body: string, name: string) {
   const closing =
     /^(?:and )?(?:this (?:PR |pull request |change )?)?(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+(?:(?:([\w.-]+\/[\w.-]+))?#|GH-|https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)\b/i
   for (const sentence of markerText(body).split(/[\r\n]|[.!?](?=\s)/)) {
@@ -288,7 +310,7 @@ function* stackedClaims(body: string, name: string) {
   }
 }
 
-function report({
+export function report({
   issues,
   base: defaultBase,
   name,
@@ -458,28 +480,30 @@ function report({
   })
 }
 
-function printLine(line: string) {
+export function printLine(line: string) {
   console.log(line.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' '))
 }
 
-const json = process.argv.includes('--json')
-try {
-  const pages: Page[] | undefined = process.argv.includes('--replay')
-    ? JSON.parse(readFileSync(0, 'utf8'))
-    : undefined
-  if (process.argv.includes('--replay') && !Array.isArray(pages))
-    throw Error('Expected an array of GitHub pages')
-  const rows = report(read(pages ? () => pages.shift() : github))
-  if (pages?.length) throw Error('Unexpected repeated or extra pages')
-  if (json) console.log(JSON.stringify(rows))
-  else
-    for (const row of rows)
-      printLine(
-        `#${row.number} ${row.status}: ${row.reason}; base ${row.base ?? 'unknown'}${row.parent ? `; parent ${row.parent}` : ''} | ${row.title}`,
-      )
-} catch (error) {
-  const reason = error instanceof Error ? error.message : String(error)
-  if (json) console.log(JSON.stringify({ status: 'unknown', reason }))
-  else printLine(`unknown: ${reason}`)
-  process.exitCode = 1
+if (import.meta.main) {
+  const json = process.argv.includes('--json')
+  try {
+    const pages: Page[] | undefined = process.argv.includes('--replay')
+      ? JSON.parse(readFileSync(0, 'utf8'))
+      : undefined
+    if (process.argv.includes('--replay') && !Array.isArray(pages))
+      throw Error('Expected an array of GitHub pages')
+    const rows = report(read(pages ? () => pages.shift() : github))
+    if (pages?.length) throw Error('Unexpected repeated or extra pages')
+    if (json) console.log(JSON.stringify(rows))
+    else
+      for (const row of rows)
+        printLine(
+          `#${row.number} ${row.status}: ${row.reason}; base ${row.base ?? 'unknown'}${row.parent ? `; parent ${row.parent}` : ''} | ${row.title}`,
+        )
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    if (json) console.log(JSON.stringify({ status: 'unknown', reason }))
+    else printLine(`unknown: ${reason}`)
+    process.exitCode = 1
+  }
 }

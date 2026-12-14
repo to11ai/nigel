@@ -27,6 +27,47 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 `pnpm ready --replay < pages.json` reads an array of recorded GraphQL responses instead of contacting GitHub. A cycle, repeated page, incomplete response (including more than 100 open PRs in the repository or 100 labels, blockers or closing PRs per issue) or failed query exits 1 with `unknown` and no candidates. Individual unknown tickets remain in a complete report, which exits 0.
 
+## Who needs to act
+
+`pnpm attention` groups linked actions by who needs to act. Add `--json` for one array per group. It reads the [readiness](#ticket-readiness) pages and makes one [eligibility](#merge-eligibility) query per open PR. It writes nothing to GitHub, calls no model and gives no permission to start, close or merge anything. Refresh before acting.
+
+- `work` shows claims and PR work such as drafts. `ready` and `blocked` retain the other known readiness outcomes. `human` calls for decisions, including checking an open parent's own criteria when all its native children completed. It also flags differences between an explicit blocker list in the ticket and GitHub's native relationships, even on claimed tickets. Native relationships govern.
+- `verification` shows check and merge problems or the need to verify integration. `review` shows open invitations, outstanding reviews, objections and threads. A PR can need both. A reason marked `unknown` lacks evidence. A missing PR response or incomplete child list goes in `unknown`. A failed readiness scan exits 1 with `unknown`; individual unknowns leave the report usable and exit 0.
+- `completed` shows issues GitHub closed as completed among the 50 most recently updated closed issues and the children of open parents (up to 100 per parent). It counts each URL once. Closing as not planned does not count.
+
+`pnpm attention --replay < snapshot.json` takes an object with `pages` (readiness responses, including `subIssues.nodes` and the first page's `recent` connection, each with `url`, `state` and `stateReason` per issue) and `pulls` (eligibility responses keyed by PR number). Replay never contacts GitHub.
+
+### After a merge
+
+Run `pnpm attention --merged 123` after PR #123 merges, or refresh manually with the same command if the notification never arrives. The number selects the PR. The command keeps no event history and reads current facts every time. Only GitHub's `closingIssuesReferences` on the merged PR can link a completion to it. An open or abandoned issue needs human attention. A partial query, foreign issue, inconsistent merge or truncated list of closing issues or claims (limit 100 each) exits 1 with `unknown`. For offline replay add the merge query response as `merged` in the snapshot and pass both flags.
+
+- `available` lists currently ready tickets with a completed prerequisite from this PR, including prerequisites inherited from a parent. It cannot establish when a ticket first became ready. `stale` flags assignments and open PR claims left on those completed issues for review.
+- `stack` identifies tickets declaring a completed base and PRs still targeting the merged branch. Recheck the intended base and integration before retargeting. Check the parent's own criteria under `human` separately.
+- `cleanup` suggests reviewing a remote branch only for a local PR into the default branch, with the live tip equal to the merged head, no open PR using the branch as head or base and no outstanding stack declaration for the completed issues. Otherwise `keep` applies. The default branch is never a candidate. Recheck the tip, dependents, protections and any local or unpublished work before acting. The report never changes a claim, branch, PR or issue.
+
+## Merge eligibility
+
+`pnpm eligibility 123` reads PR #123 in the current repository with one `gh api graphql` query. Add `--json` for the revision, verdict, linked reasons and separate merge authority. `pnpm eligibility 123 --replay < response.json` reads one recorded query response instead. Neither mode writes to GitHub or calls a model.
+
+A `hold` label in any letter case blocks eligibility. A missing or incomplete list of labels cannot clear the hold. Refresh the report after removal.
+
+The report checks the default branch, the head and base against the proposed merge's parents, the merge commit and tree, required checks on the head, native blockers of closing issues, review requests, change requests and unresolved threads. Pending checks and incomplete review history give `unknown` unless GitHub independently reports a blocker, such as a failed check or a current request for changes. An incomplete query, including a connection truncated at 100 entries, cannot establish eligibility. Both `blocked` and `unknown` exit 1.
+
+A green head does not identify the [integration result that ran](../integration-strategies.md). The report retains earlier failures of the same required job in its check suite even when the rollup shows a successful retry. A skipped or neutral required check does not prove success. GitHub's `BLOCKED` while a check is pending does not by itself prove a failure. The query checks native dependencies on closing issues and their parents. Deeper ancestry gives `unknown`.
+
+The report counts open invitations separately from required reviews. A change request blocks unless the same reviewer later approves the current head and the caller verifies withdrawal. The author type and ID must both match: a bot can withdraw only its own objection. A reply or thread resolution does not suffice. For a dismissed review the command checks the original state in the dismissal history and requires a fresh approval after dismissal. Missing history gives `unknown`. The command does not interpret prose.
+
+`pnpm eligibility 123 --evidence result.json --trusted-sha256 <digest>` can report `eligible` (exit 0) only against live GitHub state. **The caller must independently verify the source and freshness of the evidence** and supply its lowercase SHA-256 from a trusted channel outside the change. Hashing an untrusted file yourself proves nothing about its origin. The digest checks the exact bytes. Neither a file nor a replay can declare itself trusted. Run the command from a trusted checkout and refresh the evidence before acting.
+
+The caller supplies one compact UTF-8 JSON object (`JSON.stringify` without indentation, to reject duplicate keys). Include exactly the `revision` object from `--json` for the result actually verified: PR URL including repository and number, `updatedAt`, target `branch`, `base`, `head`, proposed `merge` and `tree`. Include four other fields, each `passed`, `failed` or `unknown`:
+
+- `checks`: the required checks passed on the exact integration result and `pnpm check` passed on the head.
+- `dependencies`: the caller verified the full set of prerequisites, including any outside GitHub.
+- `reviews`: all required reviews apply, every finding is settled and each person who objected lifted their own objection.
+- `confirmations`: every applicable human decision is confirmed, or the caller verified none applies.
+
+Only four passes can supplement a clean observation. They cannot remove any GitHub blocker. Eligibility grants no permission. Read and triage access rule out merging. Write access alone leaves the caller's authority `unknown` under the [merge rules](../../AGENTS.md#commits-and-pull-requests).
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_

@@ -3,7 +3,10 @@
 
 import { Effect, Result, Schema } from 'effect'
 import { listed, quoted } from '../definition/words.ts'
+import { canonical } from '../store/canonical.ts'
+import { defaults } from '../store/defaults.ts'
 import type { Trust } from '../store/event.ts'
+import { sha256 } from '../store/hash.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { withNewTask } from '../store/with-task.ts'
@@ -11,7 +14,7 @@ import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf, startNamed } from './graph.ts'
 import { ownerInput } from './input.ts'
-import { lockNeeds } from './needs.ts'
+import { lockNeeds, resolveNeeds } from './needs.ts'
 import { walk } from './walk.ts'
 
 /**
@@ -33,6 +36,7 @@ export const trustOf: Record<Writer, Trust> = {
 export const NewTask = Schema.Struct({
   /** The project, by its id or by its name. */
   project: Name.project,
+  creationRef: Schema.optional(Text),
   /** Masked by the layer that calls, before it calls. */
   title: Text,
   /** Masked by the layer that calls, before it calls. */
@@ -52,10 +56,22 @@ export type NewTask = typeof NewTask.Type
 export interface CreatedTask {
   readonly id: string
   readonly number: number
+  readonly replayed: boolean
 }
 
+export class CreationConflictError extends Schema.TaggedError<CreationConflictError>()(
+  'CreationConflictError',
+  {
+    code: Schema.Literals(['creation_conflict', 'creation_input_removed']),
+  },
+) {}
+
+const refuse = (input: TaskRefusedError['input'], message: string) =>
+  Effect.fail(new TaskRefusedError({ input, message }))
+
 /**
- * Creates a task in one transaction under the lock of its project: it takes
+ * Under the project lock a repeat returns the original task before checking
+ * the current definition or the states of its needs. A new creation takes
  * the next number of the project, keeps the active definition snapshot,
  * appends `task.created` and enters the start. A task with a need that is not
  * finished is blocked instead: it appends `task.blocked` and enters no stage.
@@ -64,9 +80,89 @@ export interface CreatedTask {
  * no task of the project or a cancelled one are refused, and nothing is
  * written.
  */
-export const createTask = ownerInput(NewTask, (input) =>
-  withNewTask(input.project, ({ tx, project, insert }) =>
+export const createTask = ownerInput(NewTask, (input) => {
+  const ref = input.creationRef
+  if (
+    ref !== undefined &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      ref,
+    )
+  )
+    return refuse('creationRef', 'expected a lowercase version 4 UUID')
+  const {
+    titleBytes,
+    bodyBytes,
+    labels,
+    labelBytes,
+    needs: maxNeeds,
+  } = defaults.newTask
+  for (const [field, limit] of [
+    ['title', titleBytes],
+    ['body', bodyBytes],
+  ] as const) {
+    if (Buffer.byteLength(input[field], 'utf8') > limit) {
+      return refuse(field, `the ${field} holds at most ${limit} bytes in UTF-8`)
+    }
+  }
+  if (input.labels.length > labels) {
+    return refuse('labels', `a task has at most ${labels} labels`)
+  }
+  if (
+    input.labels.some((label) => Buffer.byteLength(label, 'utf8') > labelBytes)
+  ) {
+    return refuse(
+      'labels',
+      `a label holds at most ${labelBytes} bytes in UTF-8`,
+    )
+  }
+  if ((input.needs?.length ?? 0) > maxNeeds) {
+    return refuse(
+      'needs',
+      `needs holds at most ${maxNeeds} references, including duplicates`,
+    )
+  }
+  return withNewTask(input.project, ({ tx, project, insert }) =>
     Effect.gen(function* () {
+      const [prior] =
+        ref === undefined
+          ? []
+          : yield* tx.query(
+              `select id, number, creation_digest from creation_references r
+                 join tasks on tasks.id = r.task
+                where r.project = $1 and r.creation_ref = $2`,
+              [project.id, ref],
+            )
+      if (prior?.creation_digest === null)
+        return yield* new CreationConflictError({
+          code: 'creation_input_removed',
+        })
+      const resolved = yield* resolveNeeds(tx, input.needs ?? [])
+      const needs = resolved.ids
+      let creation: { ref: string; digest: string } | undefined
+      if (ref !== undefined) {
+        const digest = sha256(
+          yield* canonical({
+            project: project.id,
+            title: input.title,
+            body: input.body,
+            labels: input.labels,
+            needs,
+            start: input.start ?? null,
+          }),
+        )
+        if (prior) {
+          if (prior.creation_digest !== digest)
+            return yield* new CreationConflictError({
+              code: 'creation_conflict',
+            })
+          return {
+            id: String(prior.id),
+            number: Number(prior.number),
+            replayed: true,
+          }
+        }
+        creation = { ref, digest }
+      }
       if (project.activeVersion === undefined) {
         return yield* new TaskRefusedError({
           input: 'project',
@@ -86,11 +182,7 @@ export const createTask = ownerInput(NewTask, (input) =>
           message: `${quoted(name)} is no start of the process, which starts at ${listed(start.failure.map(quoted), 'or')}`,
         })
       }
-      const { needs, waiting } = yield* lockNeeds(
-        tx,
-        project.id,
-        input.needs ?? [],
-      )
+      const waiting = yield* lockNeeds(tx, project.id, resolved)
       const context = yield* insert({
         title: input.title,
         inputs: { body: input.body, trust: trustOf[input.writer] },
@@ -98,17 +190,34 @@ export const createTask = ownerInput(NewTask, (input) =>
         needs,
         definitionVersion: snapshot.version,
       })
+      if (creation) {
+        yield* tx.query(
+          `insert into creation_references (project, creation_ref, task, creation_digest)
+           values ($1, $2, $3, $4)`,
+          [project.id, creation.ref, context.task.id, creation.digest],
+        )
+      }
+      const payload = {
+        title: input.title,
+        body: input.body,
+        labels: input.labels,
+        needs,
+        number: context.task.number,
+        definition: { version: snapshot.version, digest: snapshot.digest },
+        start: start.success.name,
+      }
+      if (
+        Buffer.byteLength(yield* canonical(payload), 'utf8') >
+        defaults.thread.payload
+      ) {
+        return yield* refuse(
+          'payload',
+          `the task.created payload holds at most ${defaults.thread.payload} bytes in its canonical form`,
+        )
+      }
       yield* context.append({
         type: 'task.created',
-        payload: {
-          title: input.title,
-          body: input.body,
-          labels: input.labels,
-          needs,
-          number: context.task.number,
-          definition: { version: snapshot.version, digest: snapshot.digest },
-          start: start.success.name,
-        },
+        payload,
         actor: input.actor,
         trust: trustOf[input.writer],
       })
@@ -127,7 +236,8 @@ export const createTask = ownerInput(NewTask, (input) =>
       return {
         id: context.task.id,
         number: context.task.number,
+        replayed: false,
       } satisfies CreatedTask
     }),
-  ),
-)
+  )
+})

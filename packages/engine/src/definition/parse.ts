@@ -8,7 +8,13 @@ import { problemsOf } from './issues.ts'
 import { laterFiles } from './later.ts'
 import { definitionLimits, limitPassed, stagesPassed } from './limits.ts'
 import { keysIn, type Position, positionsIn } from './position.ts'
-import { once, type Problem, pointer, segmentsOf } from './problem.ts'
+import {
+  appendProblems,
+  once,
+  type Problem,
+  pointer,
+  segmentsOf,
+} from './problem.ts'
 import { type Project, ProjectFile } from './project.ts'
 import { ResultSchema, type ResultSchemas } from './result.ts'
 import { type Signal, SignalFile } from './signal.ts'
@@ -18,6 +24,15 @@ import { type ParsedYaml, readYaml } from './yaml.ts'
 
 // The files of a definition: the path of each file in the folder, and its text.
 export type DefinitionFiles = Readonly<Record<string, string>>
+
+// A caller can supply a map directly, without the folder reader.
+export function withoutCases(files: DefinitionFiles): DefinitionFiles {
+  if (!Object.keys(files).some((path) => path.startsWith('tests/')))
+    return files
+  return Object.fromEntries(
+    Object.entries(files).filter(([path]) => !path.startsWith('tests/')),
+  )
+}
 
 export interface Definition {
   readonly project: Project
@@ -64,6 +79,8 @@ export interface ReadDefinition {
   // place, or the file under `schemas/` that it names, at `/`. Nothing when
   // the stage has no key `result`. A name that no file has stands at the key.
   readonly resultFrom: (stage: string) => ResultPlace | undefined
+  // Only for diagnostics. The file schema still refuses every `reads`.
+  readonly readsAt: (stage: string) => unknown
   // Whether the parser left the value at `path`, a JSON pointer, of `file`
   // unread, or a value above it, because of a fault. It is false for a
   // place that the file does not hold and for a file that is not there.
@@ -92,9 +109,13 @@ export type Partly<T> = T extends string | number | boolean | null | undefined
     ? ReadonlyArray<Partly<Item> | undefined>
     : { readonly [Key in keyof T]?: Partly<T[Key]> }
 
-export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
+export function parseDefinition(
+  input: DefinitionFiles,
+  source: 'input' | 'snapshot' = 'input',
+): ParsedDefinition {
+  const files = withoutCases(input)
   // A definition that passes a limit on its files is not read further.
-  const limits = limitsPassed(files)
+  const limits = limitsPassed(files, source)
   if (limits.length > 0) {
     return {
       definition: undefined,
@@ -106,6 +127,7 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
         skills: {},
         schemas: {},
         resultFrom: () => undefined,
+        readsAt: () => undefined,
         project: undefined,
         notRead: (file) => Object.hasOwn(files, file),
         positionOf: positionsIn(files),
@@ -123,10 +145,10 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   // pair, and a caller that hands the files in can give one.
   const unstorableFiles = new Set<string>()
   for (const [file, text] of Object.entries(files)) {
-    const held = unstorable(text)
-    if (held === undefined) continue
+    const problem = unstorableFile(file, text)
+    if (problem === undefined) continue
     unstorableFiles.add(file)
-    problems.push(unstorableFile(file, text, held))
+    problems.push(problem)
   }
 
   // The places that were not read, by file, as JSON pointers.
@@ -146,6 +168,9 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
   // The value of each YAML text as YAML read it, for where a result came
   // from.
   const values = new Map<string, unknown>()
+  // The schema discards every `reads`, so keep YAML faults separate. A
+  // discarded item leaves the selection unknown, not one producer shorter.
+  const discardedSelections = new Set<string>()
 
   // Reads one YAML text with the schema of its file type, key by key.
   // Every YAML text of a definition is read here. `forms` finds the faults
@@ -173,8 +198,15 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
       fileNotRead(file, passed.code)
       return undefined
     }
-    problems.push(...yaml.problems)
-    for (const path of yaml.unread) notReadAt(file, path)
+    appendProblems(problems, yaml.problems)
+    for (const path of yaml.unread) {
+      notReadAt(file, path)
+      if (file === 'project.yaml' && path.includes('reads')) {
+        discardedSelections.add(
+          pointer(path.slice(0, path.lastIndexOf('reads') + 1)),
+        )
+      }
+    }
     if (yaml.value === undefined) {
       fileNotRead(file, yaml.problems[0]?.code ?? 'yaml_syntax')
       return undefined
@@ -184,13 +216,14 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     const own = (forms?.(file, yaml.value) ?? []).filter(
       ({ path }) => !atOrBelow(path, skipped),
     )
-    problems.push(...own)
+    appendProblems(problems, own)
     const decoded = decodeKeyByKey(schema, yaml.value, schemas, skipped)
     for (const path of decoded.unread) notReadAt(file, path)
     // A fault that `forms` found is reported in its words, and not again in
     // those of the schema.
-    problems.push(
-      ...decoded.issues
+    appendProblems(
+      problems,
+      decoded.issues
         .flatMap((issue) => problemsOf(file, issue))
         .filter(
           (problem) =>
@@ -300,14 +333,20 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     return places !== undefined && atOrBelow(path, places)
   }
 
-  function resultFrom(stage: string): ResultPlace | undefined {
-    const path = [...segmentsOf(stage), 'result']
+  function writtenAt(path: ReadonlyArray<string>): unknown {
     let written: unknown = values.get('project.yaml')
     for (const key of path) {
       if (typeof written !== 'object' || written === null) return undefined
       if (!Object.hasOwn(written, key)) return undefined
       written = (written as { readonly [key: string]: unknown })[key]
     }
+    return written
+  }
+
+  function resultFrom(stage: string): ResultPlace | undefined {
+    const path = [...segmentsOf(stage), 'result']
+    const written = writtenAt(path)
+    if (written === undefined) return undefined
     return typeof written === 'string' && schemas.has(written)
       ? { file: `schemas/${written}.yaml`, path: '/' }
       : { file: 'project.yaml', path: pointer(path) }
@@ -322,6 +361,10 @@ export function parseDefinition(files: DefinitionFiles): ParsedDefinition {
     skills: Object.fromEntries(skills),
     schemas: Object.fromEntries(schemas),
     resultFrom,
+    readsAt: (stage) =>
+      discardedSelections.has(`${stage}/reads`)
+        ? undefined
+        : writtenAt([...segmentsOf(stage), 'reads']),
     notRead,
     positionOf,
     keysAt: keysIn(files, parsed),
@@ -371,12 +414,22 @@ function filesIn(
 
 // Every limit on the files that the map passes. Sizes count the bytes of the
 // text in UTF-8, as the file on disk holds it.
-function limitsPassed(files: DefinitionFiles): ReadonlyArray<Problem> {
+function limitsPassed(
+  files: DefinitionFiles,
+  source: 'input' | 'snapshot',
+): ReadonlyArray<Problem> {
   const problems: Array<Problem> = []
   const texts = Object.entries(files)
   if (texts.length > definitionLimits.files) problems.push(limitPassed('files'))
   let total = 0
   for (const [file, text] of texts) {
+    // Why: tasks keep their snapshots, including those accepted before the path limit.
+    if (
+      source === 'input' &&
+      Buffer.byteLength(file, 'utf8') > definitionLimits.pathBytes
+    ) {
+      problems.push(limitPassed('pathBytes', file))
+    }
     const bytes = Buffer.byteLength(text, 'utf8')
     total += bytes
     if (bytes > definitionLimits.fileBytes) {
@@ -459,11 +512,12 @@ function fileUnchecked(file: string, error: string): Problem {
 // The problem of a file whose text holds what nigel cannot store, at the
 // first zero character, or at the first half of a character pair in a text
 // without one.
-function unstorableFile(
+export function unstorableFile(
   file: string,
   text: string,
-  held: NonNullable<ReturnType<typeof unstorable>>,
-): Problem {
+): Problem | undefined {
+  const held = unstorable(text)
+  if (held === undefined) return undefined
   // Why `Cs`: with the flag `u` it matches half of a character pair and no
   // whole pair.
   const at =

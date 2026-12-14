@@ -11,6 +11,7 @@ import {
   Stream,
 } from 'effect'
 import type { AttemptRefusedError } from '../runs/errors.ts'
+import { writeOutput } from '../sandbox/fake.ts'
 import type {
   HarnessAdapter,
   HarnessEvent,
@@ -20,6 +21,7 @@ import type {
 import { HarnessError, HarnessStartError } from './types.ts'
 
 export interface SessionRecord {
+  readonly inventory?: SessionSpec['inventory']
   readonly delegation: boolean
   readonly env: Readonly<Record<string, string>>
   readonly config: string
@@ -43,9 +45,16 @@ export type Step =
       readonly type: 'idle'
       readonly background: ReadonlyArray<string>
       readonly after?: Duration.Input
+      readonly repeat?: boolean
     }
   | { readonly type: 'wait'; readonly duration: Duration.Input }
-  | { readonly type: 'hang' | 'stuck' }
+  | { readonly type: 'hang'; readonly background?: ReadonlyArray<string> }
+  | { readonly type: 'stuck' }
+  | {
+      readonly type: 'working'
+      readonly slot: number
+      readonly steps: readonly Step[]
+    }
   | (Extract<HarnessEvent, { type: 'permission' }> & {
       readonly allow: ReadonlyArray<Step>
       readonly deny: ReadonlyArray<Step>
@@ -55,6 +64,7 @@ export type Step =
   | { readonly type: 'compact'; readonly summary?: string }
   | ({ readonly type: 'stop' } & Omit<TurnEnd, 'type' | 'background'>)
   | { readonly type: 'say'; readonly text: string }
+  | { readonly type: 'write'; readonly path: string; readonly text: string }
   | { readonly type: 'call'; readonly name: string; readonly args: unknown }
   | (Omit<Extract<HarnessEvent, { type: 'tool_call' }>, 'status'> & {
       readonly startOnly?: boolean
@@ -82,6 +92,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
     readonly injectMidTurn?: boolean
+    readonly interrupt?: boolean
     readonly subAgents?: boolean
     readonly delivery?: (
       key: string,
@@ -95,6 +106,10 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       turn: number,
       message: string,
       session: SessionRecord,
+      menu: {
+        readonly working: readonly number[]
+        readonly engine: readonly string[]
+      },
     ) => ReadonlyArray<Step>
   }) {
     const clock = yield* Clock.Clock
@@ -155,9 +170,11 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       const messages: string[] = []
       const joined: string[] = []
       const keys: string[] = []
+      const selected = new Set(spec.inventory?.slots)
       const entry: { -readonly [K in keyof SessionRecord]: SessionRecord[K] } =
         {
           env: spec.env,
+          ...(spec.inventory && { inventory: spec.inventory }),
           delegation: spec.delegation,
           config: spec.sandbox.config,
           attempts,
@@ -187,12 +204,17 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
 
       let emitted = false
       let unprompted = false
+      let idle = true
       function emit(event: HarnessEvent) {
         if (event.type === 'turn_end' && unprompted)
           event = { ...event, unprompted: true }
+        Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
+        if (event.type === 'turn_end') {
+          if (idle) return
+          idle = true
+        }
         emitted = true
         Queue.offerUnsafe(events, event)
-        Queue.offerUnsafe(raw, encoder.encode(`${JSON.stringify(event)}\n`))
       }
 
       const wait = (duration: Duration.Input) =>
@@ -200,15 +222,23 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       let turn = 0
       let broken: Effect.Effect<never, HarnessError> | undefined
       let stuck = false
+      let survivors: ReadonlyArray<string> = []
+      let requestNumber = 0
       let permission:
         | { id: string; reply: Deferred.Deferred<'allow' | 'deny'> }
         | undefined
       const play = Effect.fn('fake.play')(
         function* (next: Work): Effect.fn.Return<TurnEnd, HarnessError> {
+          idle = false
           let steps: Step[]
           if ('steps' in next) steps = next.steps
           else {
-            steps = options.script(++turn, next.message, entry).toReversed()
+            steps = options
+              .script(++turn, next.message, entry, {
+                working: [...selected],
+                engine: spec.tools.tools.map((tool) => tool.name),
+              })
+              .toReversed()
             yield* acknowledge(next, 'next_turn')
           }
           while (true) {
@@ -225,7 +255,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
               case 'wait':
                 yield* wait(step.duration)
                 break
-              case 'idle':
+              case 'idle': {
                 if (step.after !== undefined) {
                   yield* Effect.forkIn(
                     Effect.andThen(
@@ -235,20 +265,31 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                     scope,
                   )
                 }
-                return {
+                const end: TurnEnd = {
                   type: 'turn_end',
                   reason: 'end',
                   background: step.background,
                 }
+                if (step.repeat) emit({ ...end, delivered: keys.length })
+                return end
+              }
               case 'hang':
-              case 'stuck':
-                stuck = step.type === 'stuck'
+                survivors = step.background ?? []
                 return yield* Effect.never
+              case 'stuck':
+                stuck = true
+                return yield* Effect.never
+              case 'working':
+                if (selected.has(step.slot))
+                  steps.push(...step.steps.toReversed())
+                break
               case 'permission': {
                 const { allow, deny, ...request } = step
                 const reply = yield* Deferred.make<'allow' | 'deny'>()
-                permission = { id: request.id, reply }
-                emit(request)
+                // A script can repeat a tool id after an interrupt.
+                const id = `${++requestNumber}:${request.id}`
+                permission = { id, reply }
+                emit({ ...request, id })
                 const decision = yield* Deferred.await(reply)
                 permission = undefined
                 steps.push(
@@ -277,6 +318,18 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 return { ...step, type: 'turn_end', background: [] }
               case 'say':
                 emit({ type: 'message', text: step.text })
+                break
+              case 'write':
+                yield* writeOutput(spec.sandbox, step.path, step.text).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new HarnessError({
+                        reason: 'protocol',
+                        message: cause.message,
+                        cause,
+                      }),
+                  ),
+                )
                 break
               case 'call':
                 // A call must not overtake events still in the adapter queue.
@@ -318,8 +371,9 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
                 type: 'turn_end',
                 reason: 'cancelled',
                 delivered: keys.length,
-                background: [],
+                background: survivors,
               })
+              survivors = []
             }
           }),
         ),
@@ -373,6 +427,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
         }),
       )
       return {
+        ...(spec.inventory && { inventory: spec.inventory }),
         events: Stream.flatMap(Stream.fromQueue(events), (event) =>
           event.type === 'drain'
             ? Stream.drain(
@@ -435,7 +490,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
       capabilities: {
         resume: false,
         injectMidTurn: options.injectMidTurn ?? false,
-        interrupt: true,
+        interrupt: options.interrupt ?? true,
         permissionRequests: true,
         usage: true,
         isolatedSettings: true,

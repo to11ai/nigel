@@ -2,8 +2,17 @@
 // It reads with the file module of Node.js: the file system module of Effect
 // is not stable.
 
-import type { Stats } from 'node:fs'
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { Buffer } from 'node:buffer'
+import { constants, type Stats } from 'node:fs'
+import {
+  lstat,
+  open,
+  opendir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+} from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Effect, Schema } from 'effect'
 import { definitionLimits, limitPassed } from './limits.ts'
@@ -76,8 +85,7 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
 
   const files: Record<string, string> = {}
   const problems: Array<Problem> = []
-  let count = 0
-  let total = 0
+  const countFile = fileCounter()
   // The folders and links that the walk has passed through.
   let passed = 0
 
@@ -101,17 +109,8 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
 
   const readOne = (path: string, real: string, stats: Stats) =>
     Effect.gen(function* () {
-      count += 1
-      if (count > definitionLimits.files) {
-        return yield* refuse(limitPassed('files'))
-      }
-      if (stats.size > definitionLimits.fileBytes) {
-        return yield* refuse(limitPassed('fileBytes', path))
-      }
-      total += stats.size
-      if (total > definitionLimits.totalBytes) {
-        return yield* refuse(limitPassed('totalBytes'))
-      }
+      const limit = countFile(path, stats.size)
+      if (limit) return yield* refuse(limit)
       files[path] = yield* io(real, () => readFile(real, 'utf8'))
     })
 
@@ -159,18 +158,142 @@ export const readDefinitionDir = Effect.fnUntraced(function* (
 
   for (const name of [...topFiles, ...topFolders].sort()) {
     const real = join(top, name)
-    const exists = yield* io(real, () =>
-      lstat(real).then(
-        () => true,
-        (error: unknown) => (isMissing(error) ? false : Promise.reject(error)),
-      ),
-    )
-    if (exists) yield* walk(name, real, new Set([top]))
+    if (yield* entryAt(real)) yield* walk(name, real, new Set([top]))
   }
 
   if (problems.length > 0) return yield* refused(problems)
   return files as DefinitionFiles
 })
+
+function entryAt(path: string) {
+  return io(path, () =>
+    lstat(path).catch((error: unknown) =>
+      isMissing(error) ? undefined : Promise.reject(error),
+    ),
+  )
+}
+
+function fileCounter() {
+  let count = 0
+  let total = 0
+  return (path: string, bytes: number) => {
+    if (++count > definitionLimits.files) return limitPassed('files')
+    if (Buffer.byteLength(path, 'utf8') > definitionLimits.pathBytes)
+      return limitPassed('pathBytes', path)
+    if (bytes > definitionLimits.fileBytes)
+      return limitPassed('fileBytes', path)
+    total += bytes
+    return total > definitionLimits.totalBytes
+      ? limitPassed('totalBytes')
+      : undefined
+  }
+}
+
+// Unlike the definition walk, this walk follows no links, even inside the
+// root. Count invalid entries too, before sorting or reporting them.
+export const readCaseFiles = Effect.fnUntraced(function* (dir: string) {
+  const top = yield* io(dir, () => realpath(dir))
+  const folder = join(top, 'tests')
+  const files: Record<string, string> = {}
+  const problems: Problem[] = []
+  const fault = (file: string, code: string, message: string) => {
+    problems.push({ file, path: '/', level: 'error', code, message })
+  }
+  const stats = yield* entryAt(folder)
+  if (!stats) {
+    fault('tests', 'empty_suite', `no cases found in ${folder}`)
+    return { files, problems }
+  }
+  if (!stats.isDirectory()) {
+    fault(
+      'tests',
+      'case_folder',
+      `${folder} must be a directory, not a link or file`,
+    )
+    return { files, problems }
+  }
+  const names = yield* io(folder, async () => {
+    const names: string[] = []
+    for await (const entry of await opendir(folder)) {
+      names.push(entry.name)
+      if (names.length > definitionLimits.files) break
+    }
+    return names.sort()
+  })
+  if (names.length === 0)
+    fault('tests', 'empty_suite', `no cases found in ${folder}`)
+  if (names.length > definitionLimits.files) {
+    fault('tests', 'limit', `case suite: ${limitPassed('files').message}`)
+    return { files, problems }
+  }
+  const countFile = fileCounter()
+  for (const name of names) {
+    const file = `tests/${name}`
+    const real = join(folder, name)
+    const entry = yield* entryAt(real)
+    if (!entry) {
+      fault(file, 'case_file', `the case changed while reading ${folder}`)
+      continue
+    }
+    if (!entry.isFile() || !name.endsWith('.yaml')) {
+      fault(file, 'case_file', `only regular .yaml files belong in ${folder}`)
+      continue
+    }
+    const limit = countFile(file, entry.size)
+    if (limit) {
+      problems.push({ ...limit, file, message: `case suite: ${limit.message}` })
+      break
+    }
+    const text = yield* io(real, () => readCase(real, entry, folder, stats))
+    if (text === undefined)
+      fault(file, 'case_file', `the case changed while reading ${folder}`)
+    else files[file] = text
+  }
+  return { files, problems }
+})
+
+// Read only the regular file counted by the walk, and at most the bytes
+// counted for it. A size change must not turn a prefix into a valid case.
+async function readCase(
+  path: string,
+  entry: Stats,
+  folder: string,
+  directory: Stats,
+) {
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error: unknown) => {
+    if (codeOf(error) === 'ELOOP' || isMissing(error)) return undefined
+    throw error
+  })
+  if (!handle) return undefined
+  try {
+    const opened = await handle.stat()
+    const parent = await lstat(folder)
+    if (
+      !opened.isFile() ||
+      opened.dev !== entry.dev ||
+      opened.ino !== entry.ino ||
+      opened.size !== entry.size ||
+      !parent.isDirectory() ||
+      parent.dev !== directory.dev ||
+      parent.ino !== directory.ino
+    )
+      return undefined
+    const bytes = Buffer.alloc(entry.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes.subarray(offset))
+      if (!bytesRead) return undefined
+      offset += bytesRead
+    }
+    if ((await handle.stat()).size !== entry.size) return undefined
+    return bytes.toString('utf8')
+  } finally {
+    await handle.close()
+  }
+}
 
 // Runs one call of the file module. What it throws becomes the error.
 function io<A>(

@@ -13,6 +13,12 @@ const folders = ['src']
 
 // For each file, one line for each statement in it that makes a digest.
 const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
+  'src/api/client.ts': [
+    'downloaded bytes: compared with the response digest in memory and never kept',
+  ],
+  'src/api/files.ts': [
+    'streamed bytes: compared with the attachment digest in memory and never kept',
+  ],
   'src/definition/run-spec.ts': [
     'each file of a skill, which run.spec records: a file of the definition snapshot, which no removal takes',
     'the instructions of an agent, which run.spec records: a file of the definition snapshot, which no removal takes',
@@ -20,16 +26,25 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/engine/artifacts.ts': [
     'the document of an artifact, stored without a salt: its reference is a content member of artifact.added, so the digest goes with a removal, which also deletes the content that no other event refers to',
   ],
+  'src/engine/create.ts': [
+    'normalized masked task input: removal of task.created clears the comparison digest but keeps the reference',
+  ],
   'src/engine/digest.ts': [
     'the digest of a gate, which gate.opened holds and which stays: it covers the salt of the gate, which the removal that empties the subject empties with it',
   ],
   'src/engine/spec.ts': [
     'the prompt of a run, stored with a salt: run.spec holds the digest outside its content, so it stays, and the salt is deleted with the prompt',
-    'the list of task files, stored with a salt: run.spec keeps its digest, and a removal of a file deletes the list and its salt',
+    'the catalogue and selected files share one salt per attempt: run.spec keeps the salted digest, and removal of any catalogue entry deletes both lists and the salt, even for metadata alone',
     'a long value of a variable, stored with a salt: its reference is content of run.spec, and the salt is deleted with the value',
   ],
   'src/runner/blobs.ts': [
     'the bytes of a task file: removal takes the digest from the event and queues deletion of the last copy under that digest',
+  ],
+  'src/runner/continuation.ts': [
+    'the bytes of a required file: compared with the attachment and never kept',
+  ],
+  'src/runner/restore.ts': [
+    'the bytes restored from storage: compared with the claim in memory and never kept',
   ],
   'src/runner/tools.ts': [
     'the definition of an engine tool, which run.tools records: it holds no task content and stays after removal',

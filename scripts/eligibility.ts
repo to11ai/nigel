@@ -1,0 +1,501 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { parseArgs } from 'node:util'
+import {
+  decide,
+  type Evidence,
+  type Reason,
+  requirements,
+  revisionFields,
+} from './merge-decision.ts'
+
+const query = `query($owner:String!, $name:String!, $number:Int!) {
+  repository(owner:$owner, name:$name) {
+    nameWithOwner defaultBranchRef { name } viewerPermission
+    pullRequest(number:$number) {
+      number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid
+      labels(first:100) { totalCount nodes { name } }
+      baseRef { target { oid } }
+      potentialMergeCommit { oid tree { oid } parents(first:2) { totalCount nodes { oid } } }
+      closingIssuesReferences(first:100) { totalCount nodes {
+        ...Dependencies parent { ...Dependencies parent { url } }
+      } }
+      headRef { target { oid ... on Commit { statusCheckRollup {
+        contexts(first:100) { totalCount nodes {
+          ... on CheckRun { id name status conclusion isRequired(pullRequestNumber:$number)
+            checkSuite { checkRuns(first:100, filterBy:{checkType:ALL}) {
+              totalCount nodes { id name conclusion url }
+            } }
+          }
+          ... on StatusContext { context state isRequired(pullRequestNumber:$number) }
+        } }
+      } } } }
+      reviewDecision reviewRequests(first:1) { totalCount }
+      dismissals: timelineItems(first:100,itemTypes:[REVIEW_DISMISSED_EVENT]) {
+        filteredCount nodes { ... on ReviewDismissedEvent { previousReviewState createdAt review { url } } }
+      }
+      reviews(first:100) { totalCount nodes { state url submittedAt author { __typename ... on User { id } ... on Bot { id } } commit { oid } } }
+      reviewThreads(first:100) { totalCount nodes { isResolved comments(first:1) { nodes { url } } } }
+    }
+  }
+}
+fragment Dependencies on Issue { url blockedBy(first:100) { totalCount nodes { url state } } }`
+
+type Connection<T> = { nodes: T[]; totalCount: number }
+type Commit = { oid: string }
+type Issue = {
+  url: string
+  blockedBy: Connection<{ state: string; url: string }>
+}
+type Check =
+  | {
+      id: string
+      checkSuite: {
+        checkRuns: Connection<{
+          id: string
+          name: string
+          conclusion: string | null
+          url: string
+        }>
+      } | null
+      isRequired: boolean
+      name: string
+      status: string
+      conclusion: string | null
+    }
+  | { isRequired: boolean; context: string; state: string }
+export type Page = {
+  errors?: unknown
+  data: {
+    repository: {
+      nameWithOwner: string
+      defaultBranchRef: { name: string }
+      viewerPermission: string
+      pullRequest: {
+        number: number
+        updatedAt: string
+        headRef: {
+          target:
+            | (Commit & {
+                statusCheckRollup: { contexts: Connection<Check> } | null
+              })
+            | null
+        } | null
+        baseRef: { target: Commit } | null
+        url: string
+        state: string
+        isDraft: boolean
+        labels: Connection<{ name: string }>
+        mergeStateStatus: string
+        baseRefName: string
+        baseRefOid: string
+        headRefOid: string
+        potentialMergeCommit:
+          | (Commit & { tree: Commit; parents: Connection<Commit> })
+          | null
+        closingIssuesReferences: Connection<
+          Issue & {
+            parent: (Issue & { parent: { url: string } | null }) | null
+          }
+        >
+        dismissals: {
+          filteredCount: number
+          nodes: {
+            previousReviewState: string
+            createdAt: string
+            review: { url: string } | null
+          }[]
+        }
+        reviews: Connection<{
+          state: string
+          url: string
+          submittedAt: string
+          author: { __typename: string; id?: string } | null
+          commit: Commit | null
+        }>
+        reviewThreads: Connection<{
+          isResolved: boolean
+          comments: { nodes: { url: string }[] }
+        }>
+        reviewRequests: { totalCount: number }
+        reviewDecision: string | null
+      }
+    }
+  }
+}
+
+export function observe(page: Page, number: number) {
+  if (!page.data?.repository?.pullRequest)
+    throw Error('Incomplete GitHub response')
+  const repo = page.data.repository
+  const pr = repo.pullRequest
+  const { url, potentialMergeCommit: merge } = pr
+  if (
+    pr.number !== number ||
+    !/^[\w.-]+\/[\w.-]+$/.test(repo.nameWithOwner) ||
+    url !== `https://github.com/${repo.nameWithOwner}/pull/${number}`
+  )
+    throw Error('Unexpected GitHub pull request')
+  const revision = {
+    url,
+    updatedAt: pr.updatedAt,
+    branch: pr.baseRefName,
+    base: pr.baseRefOid,
+    head: pr.headRefOid,
+    merge: merge?.oid ?? '',
+    tree: merge?.tree?.oid ?? '',
+  }
+  const work: Reason[] = []
+  const verification: Reason[] = []
+  const review: Reason[] = []
+  let reasons = work
+  function unknown(reason: string) {
+    reasons.push({ status: 'unknown', reason, url })
+  }
+  function block(reason: string, link = url) {
+    reasons.push({ status: 'blocked', reason, url: link })
+  }
+  function read<T>(name: string, connection: Connection<T> | undefined) {
+    const nodes = Array.isArray(connection?.nodes)
+      ? connection.nodes.filter(
+          (node) => node !== null && typeof node === 'object',
+        )
+      : []
+    if (
+      !Array.isArray(connection?.nodes) ||
+      nodes.length !== connection.nodes.length ||
+      nodes.length !== connection.totalCount
+    )
+      unknown(`Incomplete ${name}`)
+    return nodes
+  }
+  if (page.errors) unknown('Partial GitHub response')
+  const parents = read('merge parents', merge?.parents)
+  if (
+    parents.length !== 2 ||
+    parents[0]?.oid !== revision.base ||
+    parents[1]?.oid !== revision.head
+  )
+    unknown('Missing or stale merge parents')
+  if (pr.state !== 'OPEN') block('PR is not open')
+  if (pr.isDraft) block('Draft PR')
+  else if (pr.isDraft !== false) unknown('Missing draft state')
+  for (const label of read('labels', pr.labels)) {
+    if (typeof label.name !== 'string' || !label.name)
+      unknown('Missing label name')
+    else if (label.name.toLowerCase() === 'hold') block('PR on hold')
+  }
+  if (pr.baseRef?.target?.oid !== revision.base)
+    unknown('Missing or stale base branch tip')
+  if (pr.baseRefName !== repo.defaultBranchRef?.name)
+    block('Target is not the default base')
+  const issues = read('closing issues', pr.closingIssuesReferences)
+  if (!issues.length) unknown('No closing issue to check for blockers')
+  function dependencies(issue: Issue) {
+    if (!issue.url) unknown('Missing issue identity')
+    for (const dependency of read('dependencies', issue.blockedBy)) {
+      if (!dependency.url) unknown('Missing blocker identity')
+      if (dependency.state === 'OPEN')
+        block(`Open blocker of ${issue.url}`, dependency.url)
+      else if (dependency.state !== 'CLOSED')
+        unknown('Incomplete blocker state')
+    }
+  }
+  for (const issue of issues) {
+    dependencies(issue)
+    if (issue.parent) dependencies(issue.parent)
+    if (issue.parent !== null && issue.parent?.parent !== null)
+      unknown('Incomplete issue ancestry')
+  }
+  reasons = verification
+  let pending = false
+  const commit = pr.headRef?.target
+  if (!commit || commit.oid !== revision.head)
+    unknown('Checks do not identify the current head')
+  else {
+    const checks = read('checks', commit.statusCheckRollup?.contexts)
+    if (!checks.some((c) => 'name' in c && c.name === 'check' && c.isRequired))
+      unknown('Missing required check job')
+    for (const check of checks) {
+      const name = 'name' in check ? check.name : check.context
+      if (!name || typeof check.isRequired !== 'boolean')
+        unknown('Incomplete check identity or requirement')
+      if (!check.isRequired && name !== 'check') continue
+      // Why: the rollup can show only the retry even when the suite retains a failure.
+      if ('name' in check) {
+        const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
+        if (
+          !check.id ||
+          !runs.some(
+            (run) =>
+              run.id === check.id &&
+              run.name === name &&
+              run.conclusion === check.conclusion,
+          )
+        )
+          unknown(`Cannot verify current attempt for ${name}`)
+        for (const run of runs) {
+          if (!run.name || !run.id) unknown(`Incomplete attempt for ${name}`)
+          if (run.name !== name || run.id === check.id) continue
+          if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
+          else if (run.conclusion !== 'SUCCESS')
+            block(
+              `Required check ${name} also recorded ${run.conclusion}`,
+              run.url,
+            )
+        }
+      }
+      const state = 'name' in check ? check.conclusion : check.state
+      if (
+        !state ||
+        state === 'PENDING' ||
+        state === 'EXPECTED' ||
+        ('name' in check && check.status !== 'COMPLETED')
+      ) {
+        pending = true
+        unknown(`Incomplete check ${name}`)
+      } else if (state !== 'SUCCESS')
+        block(`Required check ${name}: ${state}`, `${url}/checks`)
+    }
+  }
+  if (pr.mergeStateStatus === 'BLOCKED' && pending)
+    unknown('GitHub reports BLOCKED while checks are pending')
+  else if (
+    ['BEHIND', 'BLOCKED', 'DIRTY', 'DRAFT'].includes(pr.mergeStateStatus)
+  )
+    block(`GitHub merge state: ${pr.mergeStateStatus}`)
+  else if (pr.mergeStateStatus === 'UNSTABLE')
+    unknown('GitHub reports UNSTABLE without identifying the cause')
+  else if (pr.mergeStateStatus !== 'CLEAN')
+    unknown('GitHub has not established a clean merge')
+  reasons = review
+  if (pr.reviewDecision === 'REVIEW_REQUIRED')
+    block('Requested review outstanding')
+  if (pr.reviewDecision === 'CHANGES_REQUESTED') block('Changes requested')
+  if (
+    !Number.isSafeInteger(pr.reviewRequests?.totalCount) ||
+    pr.reviewRequests.totalCount < 0
+  )
+    unknown('Missing review request count')
+  if (
+    pr.reviewDecision !== null &&
+    !['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(
+      pr.reviewDecision,
+    )
+  )
+    unknown('Missing review decision')
+  const reviews = read('reviews', pr.reviews)
+  const dismissals = read('dismissal history', {
+    totalCount: pr.dismissals?.filteredCount,
+    nodes: pr.dismissals?.nodes,
+  })
+  if (
+    dismissals.some(
+      (event) =>
+        !event.review?.url ||
+        !reviews.some(
+          (review) =>
+            review.state === 'DISMISSED' && review.url === event.review?.url,
+        ),
+    )
+  )
+    unknown('Unmatched review dismissal')
+  // Why: a missing review may be the objector's later approval.
+  const completeHistory =
+    !page.errors &&
+    reviews.length === pr.reviews?.totalCount &&
+    reviews.length === pr.reviews?.nodes?.length
+  for (const review of reviews) {
+    if (review.state === 'CHANGES_REQUESTED' || review.state === 'DISMISSED') {
+      let state = review.state
+      let since = review.submittedAt
+      if (state === 'DISMISSED') {
+        const matches = dismissals.filter(
+          (event) => event.review?.url === review.url,
+        )
+        const event = matches[0]
+        if (
+          matches.length !== 1 ||
+          !event ||
+          !['CHANGES_REQUESTED', 'APPROVED'].includes(
+            event.previousReviewState,
+          ) ||
+          !(Date.parse(event.createdAt) >= Date.parse(review.submittedAt))
+        ) {
+          unknown('Cannot verify dismissed review')
+          continue
+        }
+        state = event.previousReviewState
+        since = event.createdAt
+      }
+      const reapproved =
+        review.author?.id &&
+        ['User', 'Bot'].includes(review.author.__typename) &&
+        reviews.some(
+          (later) =>
+            later.state === 'APPROVED' &&
+            later.author?.__typename === review.author?.__typename &&
+            later.author?.id === review.author?.id &&
+            later.commit?.oid === revision.head &&
+            Date.parse(later.submittedAt) > Date.parse(since),
+        )
+      if (reapproved) continue
+      if (state === 'APPROVED')
+        unknown('Dismissed approval needs renewed review')
+      else if (completeHistory)
+        block('Reviewer objection needs withdrawal by its author', review.url)
+      else
+        reasons.push({
+          status: 'unknown',
+          reason: 'Incomplete history for reviewer objection',
+          url: review.url || url,
+        })
+    } else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
+      unknown('Incomplete review')
+  }
+  for (const thread of read('review threads', pr.reviewThreads)) {
+    const link = thread.comments?.nodes?.[0]?.url
+    if (thread.isResolved === false) block('Unresolved review thread', link)
+    else if (thread.isResolved !== true || !link)
+      unknown('Incomplete review thread')
+  }
+  const authority: 'denied' | 'unknown' = ['READ', 'TRIAGE'].includes(
+    repo.viewerPermission,
+  )
+    ? 'denied'
+    : 'unknown'
+  return {
+    revision,
+    reasons: [...work, ...verification, ...review],
+    groups: { work, verification, review },
+    authority,
+    reviewRequests: pr.reviewRequests?.totalCount,
+  }
+}
+
+function supplement(
+  file: string,
+  digest: string | undefined,
+): Evidence | undefined {
+  if (!digest) return
+  const bytes = readFileSync(file)
+  if (createHash('sha256').update(bytes).digest('hex') !== digest) return
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim()
+  const data = JSON.parse(text)
+  // Why: JSON.parse silently keeps only the last of two contradictory fields.
+  if (JSON.stringify(data) !== text) return
+  if (
+    Object.keys(data).length !== requirements.length + 1 ||
+    !requirements.every((key) =>
+      ['passed', 'failed', 'unknown'].includes(data[key]),
+    ) ||
+    Object.keys(data.revision).length !== revisionFields.length ||
+    !revisionFields.every((key) => typeof data.revision[key] === 'string')
+  )
+    return
+  return data
+}
+
+function line(text: string) {
+  console.log(text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' '))
+}
+
+export function github(number: number) {
+  return spawnSync(
+    'gh',
+    [
+      'api',
+      'graphql',
+      '-F',
+      'owner={owner}',
+      '-F',
+      'name={repo}',
+      '-F',
+      `number=${number}`,
+      '-f',
+      `query=${query}`,
+    ],
+    {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  )
+}
+
+if (import.meta.main) {
+  const json = process.argv.includes('--json')
+  let reason =
+    'Usage: pnpm eligibility <PR> [--replay] [--json] [--evidence <file> --trusted-sha256 <digest>]'
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        json: { type: 'boolean' },
+        replay: { type: 'boolean' },
+        evidence: { type: 'string' },
+        'trusted-sha256': { type: 'string' },
+      },
+    })
+    const number = Number(positionals[0])
+    if (positionals.length !== 1 || !Number.isSafeInteger(number) || number < 1)
+      throw Error('Invalid PR number')
+    reason = values.replay
+      ? 'Cannot read replay input'
+      : 'GitHub query failed. Check gh access and the PR number.'
+    const response = values.replay ? undefined : github(number)
+    if (response && (response.error || response.status !== 0))
+      throw Error(reason)
+    const raw = response ? response.stdout : readFileSync(0, 'utf8')
+    reason = 'Malformed or incomplete GitHub response for the requested PR'
+    const observation = observe(JSON.parse(raw), number)
+    let evidence: Evidence | undefined
+    if (values.evidence && !values.replay) {
+      try {
+        evidence = supplement(values.evidence, values['trusted-sha256'])
+      } catch {
+        evidence = undefined
+      }
+      if (!evidence)
+        observation.reasons.push({
+          status: 'unknown',
+          reason: 'Cannot verify supplemental evidence or trusted SHA-256',
+          url: observation.revision.url,
+        })
+    }
+    const result = decide(observation, evidence)
+    if (json)
+      console.log(
+        JSON.stringify({
+          ...result,
+          reviewRequests: observation.reviewRequests,
+        }),
+      )
+    else {
+      const { url, branch, base, head, merge, tree } = result.revision
+      line(`${result.status}: ${url}; merge authority: ${result.authority}`)
+      line(`PR updated ${result.revision.updatedAt}`)
+      if (observation.reviewRequests)
+        line(`Open review invitations: ${observation.reviewRequests}`)
+      line(`Base ${branch} ${base}; head ${head}`)
+      line(`Merge ${merge || 'unknown'}; tree ${tree || 'unknown'}`)
+      for (const { status, reason, url } of result.reasons)
+        line(`${status}: ${reason} | ${url}`)
+    }
+    if (result.status !== 'eligible') process.exitCode = 1
+  } catch {
+    const url =
+      'https://github.com/to11ai/nigel/blob/main/docs/agents/issue-tracker.md#merge-eligibility'
+    console.log(
+      json
+        ? JSON.stringify({
+            status: 'unknown',
+            authority: 'unknown',
+            reasons: [{ status: 'unknown', reason, url }],
+          })
+        : `unknown: ${reason} | ${url}`,
+    )
+    process.exitCode = 1
+  }
+}

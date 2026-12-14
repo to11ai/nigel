@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
-import type { Claim } from '../../src/runs/claim.ts'
+import { type Claim, claimRun } from '../../src/runs/claim.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
+import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -180,6 +181,7 @@ describe('the spec of a run', () => {
           const reply = yield* claimed
           assert.deepStrictEqual(reply.spec, {
             kind: 'action',
+            catalogue: [],
             files: [],
             command: 'npm test',
             repeatable: true,
@@ -241,6 +243,7 @@ describe('the spec of a run', () => {
           assert.include(prompt, '\n# Stage: plan\n\nWrite a short plan.\n')
           assert.deepStrictEqual(reply.spec, {
             kind: 'agent',
+            catalogue: [],
             files: [],
             agent: 'planner',
             delegation: false,
@@ -457,8 +460,18 @@ describe('a definition that passes its check', () => {
             id,
             payload.files.digest,
           )
-          assert.deepStrictEqual(JSON.parse(stored), expected)
           const attached = yield* eventsOfType(id, 'artifact.added')
+          assert.deepStrictEqual(JSON.parse(stored), {
+            files: expected,
+            catalogue: expected.map(({ path, size }, index) => ({
+              path,
+              size,
+              cursor: attached[index]?.cursor,
+              stage: 'check',
+              trust: kind === 'agent' ? 'agent' : 'external',
+              available: true,
+            })),
+          })
           assert.deepStrictEqual(
             payload.events.slice(kind === 'agent' ? 1 : 0),
             attached.map((e) => e.cursor),
@@ -531,11 +544,299 @@ describe('a definition that passes its check', () => {
 
 describe('run.spec', () => {
   it.effect(
-    'leaves working tool requests queued instead of claiming the baseline',
+    'qualifies the same agent across projects and snapshot versions in one queue',
     () =>
       withStore(() =>
         Effect.gen(function* () {
           const files = withProcess(yield* fixtureFiles, chain)
+          const queue = Effect.fnUntraced(function* (
+            name: string,
+            marker: string,
+          ) {
+            const { project, version } = yield* applyFiles({
+              ...named(files, name),
+              'agents/planner.md': `---\nharness: { type: fake }\nenvironment: docker-node\ncapabilities: { shell: false }\n---\nPlan ${marker}.`,
+            })
+            const { id } = yield* createTask(newTask(project))
+            const proof = {
+              project,
+              version,
+              agent: 'planner',
+              runner: 'one',
+              versions: ['1'],
+              qualification: marker.repeat(32),
+              harness: 'fake',
+              environment: 'docker-node',
+              provider: 'docker',
+              placement: 'inside',
+              prevented: [],
+              services: [],
+              baseline: { files: 'none', shell: false, web: 'none' },
+              demonstrated: [],
+            } as const
+            return { id, proof }
+          })
+          const tasks = [
+            yield* queue('alpha', 'a'),
+            yield* queue('alpha', 'b'),
+            yield* queue('beta', 'c'),
+          ]
+          const workingTools = tasks.map(({ proof }) => proof)
+          const runner = {
+            runner: 'one',
+            providers: ['docker'],
+            harnesses: { fake: ['1'] },
+          }
+          assert.isUndefined(
+            yield* claimRun(runner, {
+              workingTools: [...workingTools, ...workingTools],
+            }),
+          )
+          for (const _task of tasks)
+            assert.isDefined(yield* claimRun(runner, { workingTools }))
+          for (const { id, proof } of tasks) {
+            const [spec] = yield* eventsOfType(id, 'run.spec')
+            assert.deepNestedInclude(spec?.payload, {
+              'policy.qualification': proof.qualification,
+            })
+          }
+        }),
+      ),
+  )
+
+  it.effect(
+    'requires fresh proof for every restriction even after a qualified apply',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const sandbox = yield* fakeSandboxProvider({ name: 'docker' })
+          const evidence = {
+            harness: 'fake',
+            environment: 'docker-node',
+            provider: sandbox.name,
+            placement: 'inside',
+            prevented: ['file write', 'web search', 'web fetch', 'shell'],
+            services: [],
+            baseline: { files: 'none', shell: false, web: 'none' },
+            demonstrated: [['file read', 'file search', 'file listing']],
+          } as const
+          const files = withProcess(
+            yield* fixtureFiles,
+            `process:\n  start: plan\n  stages:\n    plan:\n      agent: planner\n      prompt: Plan.\n`,
+          )
+          const { project, version } = yield* applyFiles(
+            {
+              'project.yaml': files['project.yaml'] ?? '',
+              'environments/docker-node.yaml':
+                'sandbox: docker\nimage: node:24\n',
+              'agents/planner.md': `---\nharness: { type: fake }\nenvironment: docker-node\ncapabilities: { files: read, enforcement: required }\n---\nPlan.`,
+            },
+            { workingTools: new Map([['planner', evidence]]) },
+          )
+          const { id } = yield* createTask(newTask(project))
+          const proof = {
+            ...evidence,
+            agent: 'planner',
+            project,
+            version,
+            runner: 'one',
+            versions: ['1'],
+            qualification: 'c'.repeat(32),
+          }
+          const runner = {
+            runner: 'one',
+            providers: [sandbox.name],
+            harnesses: { fake: ['1'] },
+          }
+          for (const stale of [
+            { versions: ['2'] },
+            { runner: 'other' },
+            { version: version + 1 },
+            { prevented: [] },
+            { demonstrated: [] },
+          ]) {
+            assert.isUndefined(
+              yield* claimRun(runner, {
+                workingTools: [{ ...proof, ...stale }],
+              }),
+            )
+          }
+          const first = yield* claimRun(runner, {
+            workingTools: [proof],
+          })
+          assert.strictEqual(first?.attempt, 1)
+          const [spec] = yield* eventsOfType(id, 'run.spec')
+          assert.deepNestedInclude(spec?.payload, {
+            'policy.enforced': [
+              'file write',
+              'shell',
+              'web search',
+              'web fetch',
+            ],
+          })
+          const fits = Schema.is(eventTypes['run.spec'].payload)
+          const saved = spec?.payload
+          if (!fits(saved) || saved.kind !== 'agent')
+            assert.fail('expected an agent spec')
+          const { policy, delegation: _, ...legacy } = saved
+          assert.isTrue(fits(legacy))
+          assert.isFalse(
+            fits({
+              ...saved,
+              policy: { ...policy, operations: Array(8).fill('shell') },
+            }),
+          )
+          assert.isFalse(
+            fits({
+              ...saved,
+              policy: { ...policy, qualification: 'secret text' },
+            }),
+          )
+        }),
+      ),
+  )
+
+  for (const [policy, request, operations, service] of [
+    ['', 'baseline', ['shell'], 'web fetch'],
+    ['capabilities: {}', {}, [], 'shell'],
+    [
+      'capabilities: { files: read }',
+      { files: 'read' },
+      ['file read', 'file listing', 'file search'],
+      'web fetch',
+    ],
+  ] as const) {
+    it.effect(
+      `keeps both qualified attempts for ${policy || 'the baseline'}`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const fake = yield* fakeHarnessAdapter({
+              versions: ['1.0'],
+              script: () => [],
+            })
+            const { harnesses } = yield* HarnessAdapters.fromList([fake])
+            const { project, version } = yield* applyFiles({
+              ...withProcess(yield* fixtureFiles, chain),
+              'agents/planner.md': `---\nharness: { type: fake, auth: PRIVATE_KEY }\nenvironment: docker-node\n${policy}\n---\nPrivate instructions.`,
+            })
+            const { id } = yield* createTask(newTask(project))
+            const take = (
+              runner: string,
+              placement: 'inside' | 'split',
+              qualification: string,
+            ) => {
+              const proof = {
+                project,
+                version,
+                agent: 'planner',
+                runner,
+                placement,
+                qualification,
+                versions: ['1.0'],
+                harness: 'fake',
+                environment: 'docker-node',
+                provider: 'docker',
+                baseline: { files: 'none', shell: true, web: 'none' },
+                demonstrated: [
+                  ['shell'],
+                  ['file read', 'file listing', 'file search'],
+                ],
+                prevented: ['file write', 'web fetch'],
+                services:
+                  placement === 'inside'
+                    ? []
+                    : [
+                        {
+                          name: 'private tool content',
+                          operations: [service] as const,
+                        },
+                      ],
+              } as const
+              return claimRun(
+                { runner, providers: ['docker'], harnesses },
+                { workingTools: [proof] },
+              )
+            }
+            const one = 'a'.repeat(32)
+            const two = 'b'.repeat(32)
+            assert.isUndefined(yield* take('one', 'inside', `${one}a`))
+            const first = yield* take('one', 'inside', one)
+            assert.isDefined(first)
+            yield* giveBack({
+              run: first.run,
+              attempt: first.attempt,
+              activeMs: 0,
+            })
+            const second = yield* take('two', 'split', two)
+            assert.strictEqual(second?.run, first.run)
+            const specs = yield* eventsOfType(id, 'run.spec')
+            const defaults =
+              request === 'baseline'
+                ? {
+                    files: 'none',
+                    shell: true,
+                    web: 'none',
+                    delegation: 'auto',
+                    enforcement: 'report',
+                  }
+                : {
+                    files: 'none',
+                    shell: false,
+                    web: 'none',
+                    delegation: 'off',
+                    enforcement: 'report',
+                    ...request,
+                  }
+            const common = { request, defaults, operations }
+            assert.deepInclude(specs[0]?.payload, {
+              delegation: false,
+              policy: {
+                ...common,
+                qualification: one,
+                placement: 'inside',
+                enforced: ['file write', 'web fetch'],
+                serviceRoutes: [],
+              },
+            })
+            assert.deepInclude(specs[1]?.payload, {
+              delegation: false,
+              policy: {
+                ...common,
+                qualification: two,
+                placement: 'split',
+                enforced: service === 'shell' ? [] : ['file write'],
+                serviceRoutes:
+                  service === 'shell'
+                    ? [
+                        'file read',
+                        'file listing',
+                        'file search',
+                        'file write',
+                        'shell',
+                        'web search',
+                        'web fetch',
+                      ]
+                    : ['web fetch'],
+              },
+            })
+          }),
+        ),
+    )
+  }
+
+  it.effect(
+    'leaves working tool requests queued instead of claiming the baseline',
+    () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const files = withProcess(
+            yield* fixtureFiles,
+            chain.replace(
+              'agent: planner',
+              'agent: planner\n      files: [missing]',
+            ),
+          )
           for (const choice of [
             'files: read',
             'shell: false',

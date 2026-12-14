@@ -53,6 +53,7 @@ test('reports invalid capabilities and stage overrides at their keys', async () 
   shell: "false"
   web: read
   delegation: on
+  enforcement: strict
   profile: reviewer
 harness:`,
   )
@@ -62,6 +63,7 @@ harness:`,
     'shell',
     'web',
     'delegation',
+    'enforcement',
     'profile',
   ].entries()) {
     expect(problems).toContainEqual(
@@ -109,6 +111,23 @@ test('required delegation needs a qualified harness of the agent’s type', asyn
 })
 
 describe('the files that a stage declares', () => {
+  test('checks selectors at the path, allowing only component and recursive stars', async () => {
+    const { problems } = await changeOnly(
+      await changed(
+        'project.yaml',
+        'agent: planner',
+        `agent: planner
+            files: ['**/*.wav', 'a*b*c', { path: 'out/**', optional: true }, '../a', 'a**', '***', { path: '/x', optional: true }, 'a?', '[ab]', '!no', '\${HOME}']`,
+      ),
+    )
+    expect(problems.map(({ code, path }) => [code, path])).toEqual(
+      ['3', '4', '5', '6/path', '7', '8', '9', '10'].map((index) => [
+        'file_selector',
+        `${plan}/files/${index}`,
+      ]),
+    )
+  })
+
   test('checks each path at its key and names every declaration of a repeated path once', async () => {
     const full = 'é'.repeat(250)
     const paths = [

@@ -3,6 +3,8 @@ import { defineConfig } from 'vitest/config'
 // Why one list: every new test file runs in exactly one project, even when
 // it belongs to a new folder.
 const pure = [
+  'test/api/body.test.ts',
+  'test/api/health.test.ts',
   'test/{definition,guards,harness,sandbox}/**/*.test.ts',
   'test/effect.test.ts',
   'test/engine/{digest,input}.test.ts',
@@ -13,6 +15,8 @@ const pure = [
 
 export default defineConfig({
   test: {
+    allowOnly: false,
+    tags: [{ name: 'tied-time' }],
     projects: [
       { extends: true, test: { name: 'pure', include: pure } },
       {

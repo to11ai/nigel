@@ -1,0 +1,52 @@
+task: { title: Reject expired links }
+stages:
+  triage:
+    - kind: bug
+      base: abcdef0123456789abcdef0123456789abcdef01
+      reproduction: Opening a link at its expiry returns 200 instead of 410.
+      small: false
+      security: true
+  plan:
+    - steps: [Check expiry before serving]
+      files: [links.ts]
+      tests: [Expired link]
+      risks: [Clock skew]
+    - steps: [Check expiry before serving, Reject equality]
+      files: [links.ts, links.test.ts]
+      tests: [Before expiry, At expiry, After expiry]
+      risks: [Clock skew]
+  plan_review:
+    - findings: [{ severity: medium, detail: Add an equality test. }]
+    - findings: [{ severity: low, detail: Name the fixture by expiry time. }]
+  implement:
+    - head: bcdef0123456789abcdef0123456789abcdef012
+    - timeout
+  check:
+    - exit_code: 1
+      result:
+        classification: regression
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+        reports: { head: { tail: Expected 410 at expiry } }
+gates:
+  plan_approval: [reject, approve]
+expect:
+  path:
+    [
+      triage,
+      planning,
+      plan,
+      plan_review,
+      plan_approval,
+      plan,
+      plan_review,
+      plan_approval,
+      build,
+      implement,
+      check,
+      implement,
+    ]
+  state: needs_decision
+  stage: implement
+  reason: run_failed:timeout
