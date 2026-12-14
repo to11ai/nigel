@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { Dirent } from 'node:fs'
 import {
   mkdir,
   mkdtemp,
@@ -55,6 +56,7 @@ async function both(code: number, args = ['test', dir]) {
   const out: string[] = []
   const err: string[] = []
   const io = {
+    dataDir: () => dir,
     stdout: (s: string) => out.push(s),
     stderr: (s: string) => err.push(s),
   }
@@ -67,6 +69,194 @@ async function both(code: number, args = ['test', dir]) {
   expect(err).toEqual(errors)
   return { text, errors, json: JSON.parse(out.join('')) }
 }
+
+test('validate reports the project and gates without reading cases', async () => {
+  await writeFile(join(dir, 'tests/a.yaml'), 'broken: [')
+  const { text, json } = await both(0, ['validate', dir, '-v'])
+  expect(text).toContain('editorial')
+  expect(text).toContain('2 stages, 0 agents, 0 actions, 2 gates')
+  expect(text).toContain('review, skipped')
+  expect(json).toMatchObject({
+    ok: true,
+    project: 'editorial',
+    problems: [],
+    counts: {
+      errors: 0,
+      warnings: 0,
+      unchecked: 0,
+      stages: 2,
+      agents: 0,
+      actions: 0,
+      gates: 2,
+    },
+    stages: ['review', 'skipped'],
+  })
+})
+
+test('validate groups findings only at a terminal and keeps strict severities', async () => {
+  await mkdir(join(dir, 'environments'))
+  await writeFile(
+    join(dir, 'environments/paper.yaml'),
+    'sandbox: notebook\nimage: node:24',
+  )
+  await writeFile(
+    join(dir, 'project.yaml'),
+    `schema: v1
+name: editorial
+process:
+  start: write
+  stages:
+    write:
+      run: write
+      environment: paper
+`,
+  )
+  const args = ['validate', dir]
+  const normal = await both(0, args)
+  const strict = await both(1, [...args, '--strict'])
+  expect(strict.json.problems).toEqual(normal.json.problems)
+  expect(strict.json.counts).toMatchObject({
+    errors: 0,
+    warnings: 2,
+    unchecked: 1,
+  })
+  expect(strict.json.problems).toContainEqual(
+    expect.objectContaining({
+      level: 'unchecked',
+      code: 'command_unchecked',
+      file: 'project.yaml',
+      path: '/process/stages/write/run',
+      line: 7,
+      column: 7,
+    }),
+  )
+  expect(normal.text).toMatch(
+    /warning: project.yaml:.*Write repeatable: true.*not_run_again/,
+  )
+  expect(normal.text).toMatch(
+    /unchecked: project.yaml:.*command_unchecked, line 7, column 7/,
+  )
+  expect((await invoke(args, { tty: true, ci: true, columns: 18 })).text).toBe(
+    normal.text,
+  )
+  const terminal = await invoke(args, {
+    tty: true,
+    noColor: true,
+    columns: 120,
+  })
+  expect(terminal.text.match(/project.yaml/g)).toHaveLength(1)
+  expect(terminal.text).toContain('environments/paper.yaml')
+  expect(terminal.text).toContain('  │ unchecked: /process/stages/write/run')
+})
+
+test('validate identifies a failed secret listing without blaming the definition', async () => {
+  const dataDir = () => join(dir, 'data')
+  await symlink('data', dataDir())
+  const result = await invoke(['validate', dir], { dataDir })
+  expect(result).toMatchObject({ code: 1, text: '' })
+  expect(result.error).toContain('Cannot list stored secret names')
+  expect(result.error).not.toContain('Cannot read definition')
+  const json = await invoke(['validate', dir, '--json'], { dataDir })
+  expect(json).toMatchObject({ code: 1, error: '' })
+  expect(JSON.parse(json.text).error).toContain(
+    'Check access to the data folder',
+  )
+  expect(JSON.stringify([result, json])).not.toContain(dataDir())
+
+  const missing = await invoke(['validate', join(dir, 'missing')], { dataDir })
+  expect(missing).toMatchObject({ code: 1, text: '' })
+  expect(missing.error).toContain('Cannot read definition')
+  expect(missing.error).not.toContain('stored secret names')
+})
+
+test('validate checks only stored names and strict rejects a warning alone', async () => {
+  await mkdir(join(dir, 'environments'))
+  await writeFile(join(dir, 'environments/paper.yaml'), 'sandbox: notebook')
+  await mkdir(join(dir, 'secrets'))
+  await mkdir(join(dir, 'agents'))
+  await writeFile(join(dir, 'secrets/PRESENT'), 'private-value')
+  await symlink('PRESENT', join(dir, 'secrets/ABSENT'))
+  const isFile = Dirent.prototype.isFile
+  vi.spyOn(Dirent.prototype, 'isFile').mockImplementation(function (
+    this: Dirent,
+  ) {
+    return this.name === 'ABSENT' || isFile.call(this)
+  })
+  await writeFile(
+    join(dir, 'agents/editor.md'),
+    `---
+harness: { type: notebook, auth: PRESENT }
+environment: paper
+secrets: [ABSENT]
+---
+Edit.
+`,
+  )
+  const normal = await both(0, ['validate', dir, '--verbose'])
+  expect(normal.text).toContain('Harnesses: notebook')
+  expect(JSON.stringify(normal)).not.toContain('private-value')
+  expect(normal.json.problems).toEqual([
+    expect.objectContaining({
+      code: 'secret_not_stored',
+      level: 'warning',
+      message: expect.stringContaining('ABSENT'),
+    }),
+  ])
+  const strict = await both(1, ['validate', dir, '--strict'])
+  expect(strict.json.problems).toEqual(normal.json.problems)
+  const args = ['validate', dir, '--strict', '--json']
+  const omitted = await invoke(args)
+  expect(omitted.code).toBe(0)
+  expect(JSON.parse(omitted.text).problems).toEqual([])
+  const empty = await invoke(args, { dataDir: () => join(dir, 'empty') })
+  expect(empty.code).toBe(1)
+  expect(JSON.parse(empty.text).problems).toEqual([
+    expect.objectContaining({
+      code: 'secret_not_stored',
+      path: '/harness/auth',
+    }),
+    expect.objectContaining({ code: 'secret_not_stored', path: '/secrets/0' }),
+  ])
+})
+
+test('strict rejects an unchecked command alone and reports repeatability', async () => {
+  await mkdir(join(dir, 'environments'))
+  await writeFile(join(dir, 'environments/paper.yaml'), 'sandbox: notebook')
+  await writeFile(
+    join(dir, 'project.yaml'),
+    `schema: v1
+name: editorial
+process:
+  start: write
+  stages:
+    write: {run: write, environment: paper, repeatable: true}
+`,
+  )
+  const normal = await both(0, ['validate', dir, '-v'])
+  expect(normal.text).toContain('write: repeatable')
+  expect(normal.json.actions).toEqual([{ name: 'write', repeatable: true }])
+  const strict = await both(1, ['validate', dir, '--strict'])
+  expect(strict.json.counts).toMatchObject({
+    errors: 0,
+    warnings: 0,
+    unchecked: 1,
+  })
+  expect(strict.json.problems).toEqual(normal.json.problems)
+})
+
+test('validate uses the selected directory or its enclosing repository as link root', async () => {
+  const child = join(dir, 'child')
+  await mkdir(child)
+  expect((await both(1, ['validate', child])).text).toContain('project_missing')
+  await symlink('../project.yaml', join(child, 'project.yaml'))
+  const refused = await both(1, ['validate', child])
+  expect(refused.json.problems[0].code).toBe('link_outside')
+  expect(refused.json.counts.errors).toBe(1)
+  await mkdir(join(dir, '.git'))
+  expect((await both(0, ['validate', child, '--strict'])).json.project).toBe(
+    'editorial',
+  )
+})
 
 test('an unanswered gate passes without a deployment', async () => {
   expect(valid(example)).toBe(true)
@@ -275,7 +465,8 @@ test('bare root, help and version discover only installed commands offline', asy
   const root = await invoke([])
   expect(root.code).toBe(0)
   expect(root.text).toContain('nigel test')
-  expect(root.text).not.toMatch(/task|validate/)
+  expect(root.text).toContain('task')
+  expect(root.text).toContain('validate')
   expect(await invoke(['--help'])).toEqual(root)
   const version = await invoke(['test', '-V'])
   expect(version.code).toBe(0)
@@ -322,6 +513,8 @@ test.each([
   [['--no-color', '--no-color'], 'Repeated'],
   [['test', '--json=true'], 'Unknown'],
   [['test', '-v'], 'Unknown'],
+  [['validate', '-v', '--verbose'], 'Repeated'],
+  [['validate', '--strct'], '--strict'],
 ] as const)(
   'usage gives local syntax and example for %j',
   async (args, reason) => {
@@ -340,6 +533,36 @@ test.each([
     })
   },
 )
+
+test('the executable can show help without a home directory', () => {
+  const executable = fileURLToPath(
+    new URL('../../bin/nigel.mjs', import.meta.url),
+  )
+  const preload = `import os from 'node:os'
+    import { syncBuiltinESMExports } from 'node:module'
+    os.homedir = () => { throw new Error('no home') }
+    syncBuiltinESMExports()`
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      `data:text/javascript,${encodeURIComponent(preload)}`,
+      executable,
+      'validate',
+      '--help',
+    ],
+    {
+      env: { PATH: process.env.PATH },
+      encoding: 'utf8',
+      timeout: 15000,
+    },
+  )
+  expect(result).toMatchObject({
+    status: 0,
+    stderr: '',
+    stdout: expect.stringContaining('Usage: nigel validate'),
+  })
+}, 20000)
 
 test('the executable ignores broken configuration and never inherits a parent definition', async () => {
   const executable = fileURLToPath(
@@ -366,9 +589,15 @@ test('the executable ignores broken configuration and never inherits a parent de
   expect(root.status).toBe(0)
   expect(
     JSON.parse(root.stdout).commands.map((c: { name: string }) => c.name),
-  ).toEqual(['test'])
+  ).toEqual(['validate', 'test', 'task'])
   expect(run('test').status).toBe(1)
+  expect(run('validate').status).toBe(1)
   await symlink(dir, join(cwd, '.nigel'))
+  expect(run('validate', '--json')).toMatchObject({
+    status: 0,
+    stdout: expect.stringContaining('editorial'),
+    stderr: '',
+  })
   const local = run('test', '--json')
   expect(local.status, local.stdout).toBe(0)
   expect(JSON.parse(local.stdout).passed).toBe(1)

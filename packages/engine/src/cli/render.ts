@@ -35,7 +35,7 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     return result
   }
 
-  return { error, success, command, heading, quote }
+  return { error, success, attention: paint(33, '!'), command, heading, quote }
 }
 
 export function renderHelp(
@@ -50,7 +50,7 @@ export function renderHelp(
     ...help.commands.map((c) => `  ${style.command(c.name)}  ${c.description}`),
     ...help.arguments.map(
       (a) =>
-        `  ${a.name}  ${a.type} (default: ${a.default} in the current directory)`,
+        `  ${a.name}  ${a.type} ${a.required ? '(required)' : `(default: ${a.default} in the current directory)`}`,
     ),
     '',
     style.heading('Options (each at most once, before --; all off by default)'),
@@ -82,12 +82,13 @@ export function summary(text: string): string {
   return plain(text).replace(/[\n\t\u2028\u2029]/gu, ' ')
 }
 
-export function renderProblem(p: Problem): string {
+export function renderProblem(p: Problem, grouped = false): string {
+  const file = grouped ? '' : `${p.file ?? ''}:`
   const where =
     p.line === undefined ? '' : `, line ${p.line}, column ${p.column}`
   const hint = p.hint ? ` ${p.hint}` : ''
   return summary(
-    `${p.level}: ${p.file ?? ''}:${p.path}: ${p.message}${hint} [${p.code}${where}]`,
+    `${p.level}: ${file}${p.path}: ${p.message}${hint} [${p.code}${where}]`,
   )
 }
 

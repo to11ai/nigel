@@ -291,7 +291,7 @@ function operatorEvidence(directory: string, name: string) {
 }
 
 async function check(base: string, head: string, directory?: string) {
-  const { files, evaluateSkills } = await measure(base, head)
+  const { files, evaluateSkills } = (await measure(base, head)).report
   requireBaseScript(base, import.meta.filename, 'scripts/evaluations.ts')
   if (!files.length) throw new Error('Expected a nonempty change')
   if (!evaluateSkills)

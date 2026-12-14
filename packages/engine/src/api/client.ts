@@ -350,9 +350,13 @@ export function apiClient(port: number, token: string) {
       Effect.mapError(invalidReply),
     )
   })
-  const wait = Effect.fnUntraced(function* (task: string, timeout?: number) {
+  const wait = Effect.fnUntraced(function* (
+    reference: string,
+    timeout?: number,
+  ) {
     const deadline = performance.now() + (timeout ?? Infinity)
     let remaining = timeout ?? Infinity
+    let task = reference
     for (;;) {
       const ms = Math.min(remaining, defaults.live.waitMs)
       const value = yield* read(
@@ -362,8 +366,14 @@ export function apiClient(port: number, token: string) {
         undefined,
         ms,
       )
-      if ((value.state === 'waiting') !== !!value.waitsFor)
+      if (
+        (value.state === 'waiting') !== !!value.waitsFor ||
+        (task.includes('#')
+          ? !isId('tsk', value.head.task)
+          : value.head.task !== task)
+      )
         return yield* invalidReply()
+      task = value.head.task
       remaining = Math.ceil(deadline - performance.now())
       if (
         remaining <= 0 ||

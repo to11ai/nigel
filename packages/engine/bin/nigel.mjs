@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
 // The database library installs signal handlers that call process.exit.
 // Only the CLI owns termination here: let the suite close and report first.
 const stop = new AbortController()
@@ -14,6 +17,8 @@ for (const signal of signals) {
 const { runCli } = await import('../src/cli/run.ts')
 const { CI, NO_COLOR, TERM, LC_ALL, LC_CTYPE, LANG } = process.env
 process.exitCode = await runCli(process.argv.slice(2), {
+  env: process.env,
+  dataDir: () => process.env.NIGEL_DATA || join(homedir(), '.nigel'),
   stdout: console.log,
   stderr: console.error,
   tty: Boolean(process.stdout.isTTY),
