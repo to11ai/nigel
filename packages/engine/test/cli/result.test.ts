@@ -45,7 +45,7 @@ it.effect(
         const cli = yield* commands()
         const run = yield* queuedRun(task)
         const value = {
-          plan: `Start\n? Approve?\u202e\x1b\\u001b${'x'.repeat(400)} End`,
+          plan: `Start\n? Approve?\u061c\u202e\x1b\\u001b${'x'.repeat(400)} End`,
         }
         yield* succeed(task, value)
         yield* moveTask({ task, stage: 'plan', writer: 'person', actor: alice })
@@ -62,7 +62,7 @@ it.effect(
           run,
           'run.ended',
           event.cursor,
-          '  │   "plan": "Start\\n? Approve?��\\\\u001b',
+          '  │   "plan": "Start\\n? Approve?���\\\\u001b',
           `${'x'.repeat(400)} End`,
         ])
           assert.include(read.text, part)
@@ -79,6 +79,7 @@ it.effect(
           'plan',
           '--json',
         )
+        assert.notInclude(json.text, '\u061c')
         assert.notInclude(json.text, '\u202e')
         assert.deepEqual(JSON.parse(json.text), {
           stage: 'plan',
