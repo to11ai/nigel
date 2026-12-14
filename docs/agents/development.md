@@ -38,9 +38,11 @@ For every split, independently refresh the paginated `dependencies/blocked_by` r
 
 Every PR requires a passing semantic review by someone independent of the implementer before it can land. A person must review unless the PR is routine, stays within an approved ticket and runs in a maintainer-led development queue. In that case an independent agent can perform the review without a person repeating it.
 
-Compare the actual diff and evidence with each approved requirement. A score or structural check alone cannot establish conformance. Record the reviewer, review start time, conclusion, full base and head commit ids and an immutable snapshot of the diff, approved requirements, required human decisions with their times and supporting evidence reviewed.
+Compare the actual diff and evidence with each approved requirement. Verify that evidence of conformance matches the reviewed diff and exact base and head commits. Label historical controls separately and use them only for comparison. A score or structural check alone cannot establish conformance.
 
-Before landing, verify that the review began after all required human decisions. Compare the recorded inputs with the current base and head commit ids, diff, approved requirements, human decisions and latest supporting evidence. Repeat the review if it began too early or any input changed. A missing, failed, inconclusive or stale review blocks landing until a fresh review confirms conformance.
+Record the reviewer, start time and conclusion. Keep an immutable snapshot of the inputs: full base and head commit ids, diff, approved requirements, required human decisions with their times and supporting evidence.
+
+Before landing, verify that the independent pass still stands, the review began after all required human decisions and every recorded input matches its current source. If any check fails or cannot be verified, block landing until a fresh review passes. A withdrawn pass never counts, even with unchanged inputs.
 
 If required evidence is missing, mark the review inconclusive and block landing. Investigate the gap and repeat the review once the evidence is available.
 
