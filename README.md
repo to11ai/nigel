@@ -96,6 +96,7 @@ The files of this example are in [Definitions and skills](docs/design/definition
 | **0.4 Speed and scale** | Runs start fast, and more than one of everything works |
 | **0.5 Measure** | Teams that tune their agents |
 | **0.6 Console** | Everyone who watches the work |
+| [**0.7 Multiplayer**](docs/roadmap.md#07-multiplayer) | People who operate several factories together, with different rights in each |
 
 The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what each milestone adds. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release.
 
