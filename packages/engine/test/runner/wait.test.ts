@@ -4168,7 +4168,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
-        const { sessions, beats } = yield* delayedAsk([
+        const { sessions, beats, nextBeat } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 2000 },
           { type: 'say', text: 'Build finished.' },
@@ -4176,7 +4176,13 @@ it.effect(
           { type: 'idle', background: ['check'], after: 2000 },
           submit,
         ])
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        // Let the second heartbeat observe the first idle interval.
+        yield* nextBeat
+        yield* TestClock.adjust(500)
+        yield* nextBeat
+        // Stop at submission so database latency adds no active time.
+        yield* TestClock.adjust(5500)
+        const done = yield* untilTask(id, (t) => t.state === 'finished', 'hold')
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.strictEqual(beats[1]?.attempts[0]?.activeMs, 1500)
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 3500)
