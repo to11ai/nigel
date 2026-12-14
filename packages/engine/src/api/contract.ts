@@ -99,6 +99,21 @@ const answer = {
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
 }
 const keep = { keepPossibleSecrets: 'keep_possible_secrets' } as const
+const recovery = {
+  comment: Schema.optionalKey(text),
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}
+export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
+export const Raise = Schema.Struct({
+  ...recovery,
+  // Why accept all numbers here: a nonfinite client value travels as JSON null
+  // and gets the same field refusal as any other invalid limit.
+  durationMs: Schema.Number,
+}).pipe(Schema.encodeKeys({ ...keep, durationMs: 'duration_ms' }))
+export const Recovered = Schema.Struct({
+  ...Steering.fields,
+  run: Schema.optionalKey(Schema.NonEmptyString),
+})
 export const Decision = Schema.Struct({
   ...answer,
   decision: Schema.Literals(['approved', 'rejected']),

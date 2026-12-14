@@ -11,6 +11,8 @@ import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { decideGate, signalGate } from '../engine/answer.ts'
 import { readGate } from '../engine/gates.ts'
 import { currentResult, inspectTask } from '../engine/inspection.ts'
+import { cancelTask, raiseBudget } from '../engine/move.ts'
+import { retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { Admission } from '../runs/admission.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
@@ -31,6 +33,9 @@ import {
   Health,
   Opening,
   PageQuery,
+  Raise,
+  Recovered,
+  Recovery,
   Signal,
   SteeringText,
   TaskDetail,
@@ -626,6 +631,94 @@ export function apiRoutes(
             ),
           ),
         )
+      },
+    )
+  }
+  for (const [action, schema] of [
+    ['retry', Recovery],
+    ['cancel', Recovery],
+    ['raise', Raise],
+  ] as const) {
+    app.post(
+      `/tasks/:id/${action}`,
+      controlBody(limits.other),
+      noQuery,
+      async (c) => {
+        const invalid = (field?: string) =>
+          c.json(
+            failure('invalid_input', 'Invalid recovery input.', field),
+            422,
+          )
+        const decoded = Schema.decodeUnknownResult(schema)(c.var.body, {
+          onExcessProperty: 'error',
+        })
+        if (Result.isFailure(decoded))
+          return invalid(invalidField(decoded.failure.issue))
+        if (!writes)
+          return c.json(failure('unavailable', 'Writes unavailable.'), 503)
+        const request = decoded.success
+        const commit = trackCommit(database)
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const task = yield* findTask(commit.database, c.req.param('id'))
+            const { content, masking } = yield* writes.content.check(
+              request.comment === undefined ? {} : { comment: request.comment },
+              request.keepPossibleSecrets,
+            )
+            const input = {
+              task,
+              actor: { ...writes.user, kind: 'user' as const },
+              writer: 'person' as const,
+              comment: content.comment,
+            }
+            const evidence =
+              'durationMs' in request
+                ? yield* raiseBudget({
+                    ...input,
+                    durationMs: request.durationMs,
+                  })
+                : action === 'retry'
+                  ? yield* retryTask(input)
+                  : yield* cancelTask(input)
+            return c.json(
+              Recovered.make({ ...evidence, ...(masking && { masking }) }),
+            )
+          }).pipe(
+            Effect.provideService(Database, commit.database),
+            Effect.provideService(TransactionClock, writes.clock),
+            Effect.provideService(Admission, writes.admission),
+            Effect.result,
+          ),
+          { signal: c.req.raw.signal },
+        )
+        if (Result.isSuccess(result)) return result.success
+        const error = result.failure
+        switch (error._tag) {
+          case 'NotFoundError':
+            return c.json(failure('not_found', 'Task not found.'), 404)
+          case 'ContentError':
+            if (error.code === 'invalid_input') return invalid('comment')
+            return c.json(
+              failure(error.code, error.message, error.field),
+              error.status,
+            )
+          case 'TaskRefusedError':
+            return error.input === 'state'
+              ? c.json(
+                  failure(
+                    'invalid_state',
+                    'Task state does not allow this change.',
+                  ),
+                  409,
+                )
+              : invalid(
+                  error.input === 'duration' ? 'duration_ms' : error.input,
+                )
+          case 'NoAnswerError':
+            return commit.noAnswer()
+          default:
+            return c.json(failure('internal', 'Internal API error.'), 500)
+        }
       },
     )
   }

@@ -449,9 +449,69 @@ it.effect('distinguishes a closed listener from an invalid reply', () =>
   Effect.gen(function* () {
     const port = yield* Effect.scoped(listenForApi(token, unused))
     assert.equal(
+      (yield* Effect.flip(apiClient(port, token).cancel('task')))._tag,
+      'ConnectionError',
+    )
+    assert.equal(
       (yield* Effect.flip(apiClient(port, token).health))._tag,
       'ConnectionError',
     )
+  }),
+)
+
+it.effect(
+  'a stalled recovery write closes once with an uncertain outcome',
+  () =>
+    Effect.gen(function* () {
+      for (const partial of [false, true]) {
+        const started = Promise.withResolvers<void>()
+        const closed = Promise.withResolvers<void>()
+        let requests = 0
+        const client = yield* responder((res) => {
+          requests++
+          res.once('close', () => closed.resolve())
+          if (partial) {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.write('{', () => started.resolve())
+          } else started.resolve()
+        })
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(client.cancel('task')),
+        )
+        yield* Effect.promise(() => started.promise)
+        yield* TestClock.adjust(5000)
+        assert.equal((yield* Fiber.join(fiber))._tag, 'OutcomeUnknownError')
+        yield* Effect.promise(() => closed.promise)
+        assert.equal(requests, 1)
+      }
+    }),
+)
+
+it.effect('never repeats a recovery write after a lost or unusable reply', () =>
+  Effect.gen(function* () {
+    let requests = 0
+    const client = yield* responder((res) => {
+      requests++
+      if (requests === 1) return res.destroy()
+      res.writeHead(requests === 2 ? 503 : 200, {
+        'Content-Type': 'application/json',
+      })
+      res.end(
+        requests === 2
+          ? JSON.stringify({
+              error: { code: 'outcome_unknown', message: 'Commit uncertain.' },
+            })
+          : '{}',
+      )
+    })
+    for (const write of [
+      client.retry('task'),
+      client.cancel('task'),
+      client.raise('task', { durationMs: 123 }),
+    ]) {
+      assert.equal((yield* Effect.flip(write))._tag, 'OutcomeUnknownError')
+    }
+    assert.equal(requests, 3)
   }),
 )
 

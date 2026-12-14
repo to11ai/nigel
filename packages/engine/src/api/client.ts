@@ -23,6 +23,9 @@ import {
   Opening,
   Page,
   type PageQuery,
+  Raise,
+  Recovered,
+  Recovery,
   Signal,
   Steering,
   SteeringText,
@@ -286,6 +289,27 @@ export function apiClient(port: number, token: string) {
     if (!started) return yield* invalidReply()
     return result
   })
+  const recover = (
+    id: string,
+    action: 'raise' | 'retry' | 'cancel',
+    input: unknown,
+  ) =>
+    write(
+      `${taskPath(id)}/${action}`,
+      Recovered,
+      defaults.health.replyBytes,
+      input,
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: defaults.health.timeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new OutcomeUnknownError({
+              message: 'Recovery timed out. The change may have committed.',
+            }),
+          ),
+      }),
+    )
   const question = (
     task: string,
     number: number,
@@ -402,6 +426,12 @@ export function apiClient(port: number, token: string) {
     return body
   })
   return {
+    raise: (id: string, input: typeof Raise.Type) =>
+      recover(id, 'raise', Schema.encodeSync(Raise)(input)),
+    retry: (id: string, input: typeof Recovery.Type = {}) =>
+      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
+    cancel: (id: string, input: typeof Recovery.Type = {}) =>
+      recover(id, 'cancel', Schema.encodeSync(Recovery)(input)),
     answer: (task: string, number: number, input: typeof SteeringText.Type) =>
       question(task, number, 'answer', Schema.encodeSync(SteeringText)(input)),
     skip: (task: string, number: number) => question(task, number, 'skip'),
