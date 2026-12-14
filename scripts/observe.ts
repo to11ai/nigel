@@ -29,14 +29,18 @@ function snapshot() {
   const response = process.argv.includes('--replay')
     ? undefined
     : github(number, 30_000)
-  if (response && (response.error || response.status !== 0))
-    return unavailable('failed', 'GitHub read failed or timed out')
+  const failed = unavailable('failed', 'GitHub read failed or timed out')
+  if (response?.error || response?.signal) return failed
+  const nonzero = response && response.status !== 0
   try {
     const page: Page = JSON.parse(
       response ? response.stdout : readFileSync(0, 'utf8'),
     )
     const repo = page.data?.repository
     const pr = repo?.pullRequest
+    // Why: gh exits nonzero for GraphQL errors even with usable partial data.
+    if (nonzero && (!pr || !Array.isArray(page.errors) || !page.errors.length))
+      return failed
     if (!pr || repo.nameWithOwner !== repository || pr.number !== number)
       return unavailable('missing', 'No matching PR in the GitHub response')
     const current = observe(page, number)
@@ -50,6 +54,14 @@ function snapshot() {
         : { ...current.revision, merge: '', tree: '' }
     if (!revision.base || !revision.head || !revision.branch)
       return unavailable('missing', 'Missing revision identity')
+    if (revision.branch !== 'main')
+      return {
+        ...unavailable(
+          'unsupported',
+          'Only PRs into main have a trusted baseline',
+        ),
+        revision,
+      }
     if (
       !manual &&
       (!expected.base?.sha ||
@@ -68,7 +80,7 @@ function snapshot() {
           (Array.isArray(pr.labels?.nodes) &&
             pr.labels.nodes.length === pr.labels.totalCount &&
             names(expected.labels) !== names(pr.labels.nodes)))) ||
-      (revision.branch === 'main' && revision.base !== env.TRUSTED_SHA) ||
+      revision.base !== env.TRUSTED_SHA ||
       moved ||
       current.matchingParents === false
     )
@@ -76,14 +88,6 @@ function snapshot() {
         ...unavailable(
           'stale',
           'Event, checkout, branch tips or merge parents differ from the PR. Refresh on main.',
-        ),
-        revision,
-      }
-    if (revision.branch !== 'main')
-      return {
-        ...unavailable(
-          'unsupported',
-          'Only PRs into main have a trusted baseline',
         ),
         revision,
       }
@@ -100,12 +104,17 @@ function snapshot() {
       reasons: result.reasons.map(({ reason }) => reason),
     }
   } catch {
+    if (nonzero) return failed
     return unavailable('incomplete', 'Cannot read the GitHub response')
   }
 }
 
 function safe(text: string) {
   if (typeof text !== 'string') return ''
+  if (text.length > 180 && text.startsWith('Required check ')) {
+    const outcome = text.match(/(: | also recorded )[A-Z_]+$/)?.[0]
+    if (outcome) text = `${text.slice(0, 179 - outcome.length)}…${outcome}`
+  }
   return text.slice(0, 180).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`<>]/gu, ' ')
 }
 

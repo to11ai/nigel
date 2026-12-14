@@ -161,6 +161,7 @@ function report(
   input: unknown,
   pr: Partial<typeof eventPR> | null = {},
   trusted = revision.base,
+  ghPath = '',
 ) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = mkdtempSync('.amp/in/orb-backup/report-')
@@ -176,7 +177,7 @@ function report(
         input: JSON.stringify(input),
         encoding: 'utf8',
         env: {
-          PATH: '',
+          PATH: ghPath,
           GITHUB_REPOSITORY: 'acme/api',
           TRUSTED_SHA: trusted,
           GITHUB_EVENT_NAME: pr ? 'pull_request_target' : 'workflow_dispatch',
@@ -289,7 +290,12 @@ test('a partial parent page hides the tree but preserves independent blockers', 
   assert.equal(held.result.status, 'blocked')
   assert.equal(held.result.revision.tree, '')
   assert.match(held.summary, /PR on hold/)
-  assert.equal(report(page(), { labels }).result.revision.tree, revision.tree)
+  const complete = report(page({ labels: connection(...labels) }), { labels })
+  assert.equal(complete.result.observation, 'observed')
+  assert.equal(complete.result.revision.tree, revision.tree)
+  const stale = report(page(), { labels })
+  assert.equal(stale.result.observation, 'stale')
+  assert.equal(stale.result.revision.tree, revision.tree)
 })
 
 test('partial pages, missing revisions, unsupported targets and query failures stay distinct', () => {
@@ -317,6 +323,38 @@ test('partial pages, missing revisions, unsupported targets and query failures s
   assert.equal(report(page(), { number: 0 }).result.observation, 'missing')
 })
 
+test('a nonzero gh exit preserves a hold only with an explicit partial response', () => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = resolve(mkdtempSync('.amp/in/orb-backup/partial-'))
+  try {
+    const labels = [{ name: 'hold' }]
+    const data = page({ labels: connection(...labels) })
+    function failed(input: unknown) {
+      writeFileSync(
+        `${dir}/gh`,
+        `#!/bin/sh\nprintf '%s' '${JSON.stringify(input)}'\nexit 1\n`,
+        { mode: 0o755 },
+      )
+      return report(undefined, { labels }, revision.base, dir)
+    }
+    const partial = failed({ ...data, errors: [{ message: 'private' }] })
+    assert.equal(partial.result.observation, 'incomplete')
+    assert.equal(partial.result.status, 'blocked')
+    assert.match(partial.summary, /PR on hold/)
+    assert.doesNotMatch(partial.summary, /private/)
+    assert.equal(failed(data).result.observation, 'failed')
+    assert.equal(failed({ errors: [{}] }).result.observation, 'failed')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a retargeted PR cannot be refreshed into a supported target', () => {
+  const { result, summary } = report(page({ baseRefName: 'release' }))
+  assert.equal(result.observation, 'unsupported')
+  assert.doesNotMatch(summary, /refresh/i)
+})
+
 test('the summary and single output bound hostile check names and exclude private text', () => {
   const contexts = connection(
     ...Array.from({ length: 100 }, (_, i) => ({
@@ -332,6 +370,7 @@ test('the summary and single output bound hostile check names and exclude privat
   assert.ok(result.omitted > 0)
   for (const text of [summary, JSON.stringify(result)]) {
     assert.ok(text.length < 6000)
+    assert.match(text, /Required check 0.*: FAILURE/)
     assert.doesNotMatch(text, /<img>|\u202e|private/)
   }
   assert.equal(summary.match(/```/g)?.length, 2)
