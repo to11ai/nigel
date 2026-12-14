@@ -92,7 +92,7 @@ export async function submitQuestion(
   const { signal } = io
   const action = text === undefined && !bodyFile ? 'skip' : 'answer'
   const target = `question ${question} on ${summary(id)}`
-  const failure = (error: ReturnType<typeof questionFault>) => {
+  const failure = (error: ReturnType<typeof questionFault>, status = 1) => {
     if (json) io.stdout(jsonLine({ id, question, error }))
     else {
       const lines = [
@@ -122,13 +122,19 @@ export async function submitQuestion(
       lines.push(`  [${error.code}]`)
       io.stderr(lines.join('\n'))
     }
-    return signal?.aborted ? (signal.reason === 'SIGTERM' ? 143 : 130) : 1
+    return status
   }
-  const interrupted = {
-    code: 'interrupted',
-    message: 'Interrupted before sending the change.',
-  }
-  if (signal?.aborted) return failure(interrupted)
+  const interrupted = (submitting: boolean) =>
+    failure(
+      submitting
+        ? uncertain
+        : {
+            code: 'interrupted',
+            message: 'Interrupted before sending the change.',
+          },
+      signal?.reason === 'SIGTERM' ? 143 : 130,
+    )
+  if (signal?.aborted) return interrupted(false)
   if (bodyFile) {
     try {
       const bytes =
@@ -142,15 +148,13 @@ export async function submitQuestion(
       text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
         bytes,
       )
-    } catch {
-      return failure(
-        signal?.aborted
-          ? interrupted
-          : {
-              code: 'failed',
-              message: 'Cannot read answer. Check the path and UTF-8 encoding.',
-            },
-      )
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError')
+        return interrupted(false)
+      return failure({
+        code: 'failed',
+        message: 'Cannot read answer. Check the path and UTF-8 encoding.',
+      })
     }
     if (!text.trim()) return usage('Expected a nonblank answer.')
   }
@@ -168,13 +172,12 @@ export async function submitQuestion(
     { signal: io.signal },
   )
   if (Exit.isFailure(result)) {
+    if (Cause.hasInterruptsOnly(result.cause)) return interrupted(submitting)
     return failure(
       Option.getOrElse(Cause.findErrorOption(result.cause), () =>
         submitting
           ? uncertain
-          : signal?.aborted
-            ? interrupted
-            : { code: 'failed', message: 'Cannot prepare submission.' },
+          : { code: 'failed', message: 'Cannot prepare submission.' },
       ),
     )
   }

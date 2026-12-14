@@ -578,6 +578,8 @@ Use `NIGEL_TOKEN` when set. Otherwise read `token` in `NIGEL_DATA` (default `~/.
 
 JSON adds the requested `id` and `question` to the [write receipt or error](http-api.md). Report masking on the answer or the saved comment. A late answer exits with 1 even when saved as a comment: the question had already closed. Give its state, who closed it when known and the comment's cursor and destination. A late skip or an ended task saves no comment. If the write may have committed, report `outcome_unknown` and ask the person to inspect the task. Never repeat the write.
 
+An interruption uses the [signal exit code](#help-and-arguments-in-01-alpha). Report `interrupted` before submission and `outcome_unknown` while awaiting confirmation. A signal during reporting does not change an established result: a refusal or a lost reply still exits with 1.
+
 ### Offline validation in 0.1-alpha
 
 `nigel validate` uses the same [directory and link root](definitions.md#tests-of-a-definition) as `nigel test`. It checks the definition without reading cases or contacting a server. For the [stored secret check](definitions.md#definition-files) it lists regular file names in `secrets/` under `NIGEL_DATA` (default `~/.nigel`). It never opens the files. A missing directory supplies no names. A link in place of the directory or a file does not count.

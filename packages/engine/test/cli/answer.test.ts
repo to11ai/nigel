@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { expect, test } from 'vitest'
+import { runCli } from '../../src/cli/run.ts'
 import { invoke, local } from './task.ts'
 
 const id = 'tsk_01m904g9m0fparxt416r4hcvvb'
@@ -217,6 +218,73 @@ test('a lost reply identifies the uncertain question without replaying the write
   })
   expect(writes).toBe(1)
 })
+
+test.each([
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+] as const)(
+  'distinguishes %s before and after dispatch',
+  async (reason, status) => {
+    const stop = new AbortController()
+    let writes = 0
+    await using api = await local(async (req) => {
+      await text(req)
+      writes++
+      stop.abort(reason)
+    })
+    const env = { NIGEL_URL: api.url, NIGEL_TOKEN: 'example' }
+    const args =
+      reason === 'SIGINT' ? ['answer', id, '3', 'yes'] : ['skip', id, '3']
+    const before = await invoke([...args, '--json'], {
+      env,
+      signal: AbortSignal.abort(reason),
+    })
+    expect(before.code).toBe(status)
+    expect(JSON.parse(before.stdout.join('')).error.code).toBe('interrupted')
+    expect(writes).toBe(0)
+    const after = await invoke([...args, '--json'], {
+      env,
+      signal: stop.signal,
+    })
+    expect(after.code).toBe(status)
+    expect(JSON.parse(after.stdout.join(''))).toMatchObject({
+      id,
+      question: 3,
+      error: {
+        code: 'outcome_unknown',
+        message: expect.stringMatching(/inspect/i),
+      },
+    })
+    expect(writes).toBe(1)
+  },
+)
+
+test.each(['task_ended', 'outcome_unknown'])(
+  'a signal during reporting cannot override %s',
+  async (code) => {
+    const stop = new AbortController()
+    await using api = await local((req, res) => {
+      req.resume()
+      res.writeHead(code === 'task_ended' ? 409 : 503, {
+        'content-type': 'application/json',
+      })
+      res.end(JSON.stringify({ error: { code, message: 'No confirmation.' } }))
+    })
+    const status = await runCli(['task', 'skip', id, '3', '--json'], {
+      env: { NIGEL_URL: api.url, NIGEL_TOKEN: 'example' },
+      signal: stop.signal,
+      stdout: (line) => {
+        expect(JSON.parse(line).error.code).toBe(code)
+        stop.abort('SIGINT')
+      },
+      stderr: (line) => {
+        throw Error(line)
+      },
+    })
+    expect(stop.signal.aborted).toBe(true)
+    expect(status).toBe(1)
+  },
+)
 
 test('rejects missing, misplaced or incompatible inputs before contacting the server', async () => {
   for (const args of [
