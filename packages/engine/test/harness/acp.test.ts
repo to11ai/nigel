@@ -1428,6 +1428,37 @@ it.live('completed discovery cannot hide an observed server refusal', () =>
   }),
 )
 
+it.live.each(['protocol', 'not_started'])(
+  'discovery preserves %s even when tools connect after the stream closes',
+  (reason) =>
+    Effect.gen(function* () {
+      const open = yield* listenForTools()
+      const attempt = yield* open(tools.call)
+      const client = yield* connect(attempt.address, attempt.token)
+      const session = yield* scriptedSession('minimal', attempt)
+      assert.isDefined(session.ready)
+      const waiting = yield* Effect.forkScoped(Effect.flip(session.ready), {
+        startImmediately: true,
+      })
+      if (reason === 'protocol') yield* session.update({ ...idle, state: 42 })
+      else {
+        yield* session.exit
+        yield* session.finish
+      }
+      assert.strictEqual((yield* Fiber.join(waiting)).reason, reason)
+      assert.deepStrictEqual(
+        yield* beforeLoss(
+          session,
+          reason === 'protocol' ? 'protocol' : 'harness_gone',
+        ),
+        [],
+      )
+      yield* Effect.promise(() => client.listTools())
+      yield* attempt.connected
+      assert.strictEqual((yield* Effect.flip(session.ready)).reason, reason)
+    }),
+)
+
 it.live('a refusal while waiting for discovery fails readiness', () =>
   Effect.gen(function* () {
     const session = yield* scriptedSession('late-server')

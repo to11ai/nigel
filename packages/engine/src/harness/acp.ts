@@ -253,16 +253,12 @@ export const startAcpSession = Effect.fnUntraced(function* (
   const permissions = acpPermissions(spec.tools.tools, enqueue)
   const sessionError = (cause: unknown) => {
     const lost =
-      !fault &&
-      cause instanceof HarnessStartError &&
-      cause.reason === 'not_started'
+      cause instanceof HarnessStartError && cause.reason === 'not_started'
     return new HarnessError({
       reason: lost ? 'harness_gone' : 'protocol',
-      message:
-        fault?.message ??
-        (lost
-          ? 'The ACP wrapper disconnected.'
-          : 'Invalid ACP stream or response.'),
+      message: lost
+        ? 'The ACP wrapper disconnected.'
+        : (fault?.message ?? 'Invalid ACP stream or response.'),
       cause,
     })
   }
@@ -312,12 +308,11 @@ export const startAcpSession = Effect.fnUntraced(function* (
     })
     .connect(wire)
   const disposed = failure('not_started', 'The ACP session was closed.')
-  let streamError: HarnessError | undefined
   void connection.closed.then(() => {
     const cause = connection.signal.reason
     root = undefined
     permissions.close()
-    if (cause !== disposed) streamError = sessionError(cause)
+    if (cause !== disposed) fault ??= rejected(cause)
     Queue.endUnsafe(events)
   })
   yield* Effect.addFinalizer(() =>
@@ -504,7 +499,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       ),
       Stream.concat(
         Stream.suspend(() =>
-          streamError ? Stream.fail(streamError) : Stream.empty,
+          fault ? Stream.fail(sessionError(fault)) : Stream.empty,
         ),
       ),
     ),
