@@ -68,7 +68,7 @@ Each published ticket is then started as its own task. A task for an issue that 
 
 **An issue** is the spec for one pull request. Its task starts at `triage`, the default.
 
-The [runnable definition](../.nigel/project.yaml) covers steps 1 to 6. A bug requires reproduction evidence. The review condition reads the severity of each finding, and the approval binds the whole `plan` result, not the review. A placeholder at `standards_review` always needs a decision. **Why.** Finishing after measurement would release dependent tasks before review or merge.
+The [runnable definition](../.nigel/project.yaml) covers steps 1 to 6 and the two mandatory reviews in step 7. A bug requires reproduction evidence. The plan review condition reads the severity of each finding, and the approval binds the whole `plan` result, not the review. After [both reviews](design/review-verdict.md#factory-review-inputs-01-alpha), a placeholder at `review_verdict` always needs a decision. **Why.** Finishing there would release dependent tasks before all required reviews and merge.
 
 Each run except the placeholder gets a fresh clone of public `main`. Triage installs the locked dependencies without install scripts and reports the base commit. Later runs refuse a base outside the history of `main`. Planning and plan review check out that base. The builder starts its branch there or resumes the pushed task branch. The definition links the repository's `implement` and `tdd` skills so that applying it snapshots both.
 
