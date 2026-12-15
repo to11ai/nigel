@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { linkSync, renameSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const send = (/** @type {object} */ frame) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`)
 
-writeFileSync('pid', String(process.pid))
+// Why: a reader between creation and write would probe pid zero.
+writeFileSync('pid.tmp', String(process.pid))
+renameSync('pid.tmp', 'pid')
 for await (const line of createInterface({ input: process.stdin })) {
   const { method, params, id } = JSON.parse(line)
   if (method === 'initialize') {
@@ -37,7 +39,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         update: { sessionUpdate: 'state_update', state: 'idle' },
       },
     })
-    writeFileSync('pending', String(process.pid))
+    linkSync('pid', 'pending')
     setInterval(() => {}, 1000)
   }
 }
