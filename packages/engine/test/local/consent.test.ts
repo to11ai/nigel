@@ -14,6 +14,7 @@ import type { CliIo } from '../../src/cli/run.ts'
 import { withLocalStart } from '../../src/local/consent.ts'
 
 const quiet: CliIo = { stdout: () => {}, stderr: () => {} }
+const local = { username: 'alice', uid: 1001, machine: 'first' }
 
 it('refuses root before prompting or touching a folder', async () => {
   using _uid = vi.spyOn(process, 'getuid').mockReturnValue(0)
@@ -25,7 +26,6 @@ it('refuses root before prompting or touching a folder', async () => {
 it('requires fresh consent for another account, machine or unknown context', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-up-'))
   const data = join(home.path, 'data')
-  const local = { username: 'alice', uid: 1001, machine: 'first' }
   const run = (context: typeof local | undefined, ...args: string[]) =>
     withLocalStart(
       parseUp(['up', '--data', data, ...args]),
@@ -55,6 +55,7 @@ it('keeps consent through a later failure but never transfers it to a copy', asy
   const data = join(home.path, 'data')
   const copy = join(home.path, 'copy')
   const up = parseUp(['up', '--data', data])
+  const context = async () => local
   await mkdir(join(data, '.nigel-prepared'), { recursive: true })
   const yes = { ...quiet, tty: true, readLine: async () => 'yes' }
   for (const io of [
@@ -63,31 +64,47 @@ it('keeps consent through a later failure but never transfers it to a copy', asy
     { ...yes, ci: true },
     { ...quiet, tty: true },
   ])
-    await expect(withLocalStart(up, io, async () => {})).rejects.toThrow(
-      '--trusted-local',
-    )
+    await expect(
+      withLocalStart(up, io, async () => {}, context),
+    ).rejects.toThrow('--trusted-local')
   await expect(
     withLocalStart(
       parseUp(['--json', 'up', '--data', data]),
       yes,
       async () => {},
+      context,
     ),
   ).rejects.toThrow('--trusted-local')
   expect(await readdir(data)).toEqual(['.nigel-prepared'])
   await expect(
-    withLocalStart(up, yes, async () => {
-      throw new Error('later failure')
-    }),
+    withLocalStart(
+      up,
+      yes,
+      async () => {
+        throw new Error('later failure')
+      },
+      context,
+    ),
   ).rejects.toThrow('later failure')
-  await withLocalStart(up, quiet, async (_, folder) => {
-    expect(folder.state).toBe('interrupted')
-    await expect(withLocalStart(up, quiet, async () => {})).rejects.toThrow(
-      'starting',
-    )
-  })
+  await withLocalStart(
+    up,
+    quiet,
+    async (_, folder) => {
+      expect(folder.state).toBe('interrupted')
+      await expect(
+        withLocalStart(up, quiet, async () => {}, context),
+      ).rejects.toThrow('starting')
+    },
+    context,
+  )
   await cp(data, copy, { recursive: true })
   await expect(
-    withLocalStart(parseUp(['up', '--data', copy]), quiet, async () => {}),
+    withLocalStart(
+      parseUp(['up', '--data', copy]),
+      quiet,
+      async () => {},
+      context,
+    ),
   ).rejects.toThrow('--trusted-local')
 })
 
