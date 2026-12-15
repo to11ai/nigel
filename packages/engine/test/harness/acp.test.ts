@@ -445,6 +445,100 @@ const steeringPeer = Effect.gen(function* () {
   return session
 })
 
+it.effect.each(['close', 'disconnect'])(
+  'a saved answer survives %s without admitting new keys',
+  (end) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(steeringPeer)
+      const send = session.send('one', 'a')
+      const pending = yield* Effect.forkScoped(send)
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({ id, result: { messageId: 'one' } })
+      assert.strictEqual(yield* Fiber.join(pending), 'next_turn')
+      const other = session.send('two', 'b')
+      if (end === 'close') {
+        yield* Scope.close(scope, Exit.void)
+        assert.strictEqual(yield* other, 'not_delivered')
+      } else {
+        yield* session.finish
+        yield* beforeLoss(session)
+        assert.strictEqual((yield* Effect.flip(other)).reason, 'harness_gone')
+      }
+      assert.strictEqual(yield* send, 'next_turn')
+      assert.strictEqual(yield* Queue.size(session.submissions), 0)
+    }),
+)
+
+it.effect.each([-32800, -32603])(
+  'a rejection (%i) cannot retract the only root insertion',
+  (code) =>
+    Effect.gen(function* () {
+      const session = yield* steeringPeer
+      const first = yield* Effect.forkScoped(session.send('one', 'a'))
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({
+        id,
+        error: { code, message: 'no', data: { lifecycle: 'refused' } },
+      })
+      assert.strictEqual(
+        (yield* Effect.flip(Fiber.join(first))).reason,
+        'protocol',
+      )
+      yield* beforeLoss(session, 'protocol')
+    }),
+)
+
+it.effect(
+  'rejecting a concurrent send preserves an earlier echo for its own receipt',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* steeringPeer
+      const first = yield* Effect.forkScoped(session.send('one', 'a'))
+      const a = yield* Queue.take(session.submissions)
+      const second = yield* Effect.forkScoped(session.send('two', 'b'))
+      const b = yield* Queue.take(session.submissions)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({
+        id: b.id,
+        error: { code: -32800, message: 'cancelled' },
+      })
+      assert.strictEqual(yield* Fiber.join(second), 'not_delivered')
+      yield* session.sendFrame({ id: a.id, result: { messageId: 'one' } })
+      assert.strictEqual(yield* Fiber.join(first), 'next_turn')
+    }),
+)
+
+it.live('saved refusals count against the ACP conversation limit', () =>
+  Effect.gen(function* () {
+    const session = yield* steeringPeer
+    yield* Effect.forkScoped(Stream.runDrain(session.raw))
+    for (let i = 0; i < 64; i++) {
+      const key = String(i).padStart(255, 'x')
+      const pending = yield* Effect.forkScoped(session.send('one', key))
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.sendFrame({
+        id,
+        error: { code: -32800, message: 'cancelled' },
+      })
+      assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+    }
+    // The retained summary leaves 16 KiB. The keys alone use 16,320 bytes.
+    const part = 'x'.repeat(1024 * 1024)
+    const block = {
+      sessionUpdate: 'compaction_summary_chunk',
+      compactionId: 'summary',
+    }
+    for (let i = 0; i < 31; i++)
+      yield* session.update({ ...block, content: text(part) })
+    yield* session.update({ ...block, content: text(part.slice(16384)) })
+    yield* session.finish
+    assert.isEmpty(yield* beforeLoss(session, 'protocol'))
+  }),
+)
+
 it.effect('a single insertion cannot confirm two outstanding keys', () =>
   Effect.gen(function* () {
     const session = yield* steeringPeer

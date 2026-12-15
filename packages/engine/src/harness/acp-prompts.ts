@@ -87,8 +87,6 @@ export function acpPrompts(
   }
 
   function send(message: string, key: string) {
-    const previous = answers.get(key)
-    if (previous) return Deferred.await(previous)
     const answer: Answer = Deferred.makeUnsafe()
     answers.set(key, answer)
     const submission = { answer, turn, before: delivered }
@@ -108,6 +106,8 @@ export function acpPrompts(
         if (!pending.has(submission)) return
         if (!refused(error)) return protocol(error)
         expected--
+        // Why: the wrapper cannot reject an inserted prompt. An echo may
+        // belong to another send, but a surplus contradicts the rejection.
         if (messages.size > expected) return protocol(error)
         pending.delete(submission)
         Deferred.doneUnsafe(answer, Effect.succeed('not_delivered'))
@@ -124,5 +124,11 @@ export function acpPrompts(
       )
     pending.clear()
   }
-  return { send, update, close, delivered: () => delivered }
+  return {
+    send,
+    update,
+    close,
+    saved: (key: string) => answers.get(key),
+    delivered: () => delivered,
+  }
 }

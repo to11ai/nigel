@@ -11,6 +11,7 @@ import {
 } from '@agentclientprotocol/sdk/experimental/v2'
 import {
   type Cause,
+  Deferred,
   Effect,
   Exit,
   Fiber,
@@ -432,12 +433,15 @@ export const startAcpSession = Effect.fnUntraced(function* (
   })
   const closed = Effect.promise(() => connection.closed)
   const send = Effect.fnUntraced(function* (message: string, key: string) {
+    const saved = prompts.saved(key)
+    if (saved) return yield* Deferred.await(saved)
     if (fault) return yield* sessionError(fault)
     if (connection.signal.reason === disposed) return 'not_delivered' as const
     if (exited) return yield* sessionError(gone)
     const discovered = discovery.pollUnsafe()
     if (!discovered || !Exit.isSuccess(discovered))
       return 'not_delivered' as const
+    if (!reserve(64 + Buffer.byteLength(key))) return yield* sessionError(fault)
     return yield* prompts.send(message, key)
   })
   const unsupported = () =>
