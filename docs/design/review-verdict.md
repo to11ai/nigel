@@ -2,6 +2,8 @@
 
 Local contributors and the software factory run `node scripts/review-verdict.ts < evidence.json` from the trusted base. The command prints one JSON result and writes the same result to `NIGEL_RESULT_FILE` when the [action runner](tasks-and-process.md#the-process) sets it. Exit 0 means the command delivered a verdict. Only `verdict: pass` clears review. **Why.** A failed action inside `build` starts another round, even when a person must decide.
 
+The [offline attestation contract](attestation.md) describes how a confirmed round references these reviews without including private reports.
+
 ## The caller selects the reviews
 
 The input has two objects, `current` and `reports`. The caller supplies `current` independently of the reviewers:
@@ -10,6 +12,16 @@ The input has two objects, `current` and `reports`. The caller supplies `current
 - `requirements` lists the distinct ids of those requirements and cannot be empty. Optional `deferrals` lists authorized exceptions, each with a requirement `id`, `authority` and `owner`, at most once per requirement.
 - `securityRequired` is a boolean. `reports` always needs `standards_review` and `requirements_review`. It needs `security` only when this flag is true. Otherwise the command never reads that report, since a skipped stage can retain an earlier result.
 - `specialists` is the distinct list from [measurement](implementation.md#measuring-a-pushed-change-01), including an empty list when none apply. Never infer it from the reports received. Both commands refuse a missing list, duplicates or unknown names. Each selected specialist owes the same version 1 report as Standards. A report outside the selection cannot affect the decision.
+
+## Verification inputs
+
+From the trusted base checkout run `node scripts/verification-inputs.ts BASE HEAD` with two full local GitHub commit ids. Fetch the head without checking it out. The command checks its own bytes against the base and compares the two trees directly. **Why.** A review needs to see every difference from the trusted rules, even when the branch forked before a rule changed. [Measurement](implementation.md#measuring-a-pushed-change-01) separately selects reviews for the pushed change.
+
+The [inventory](../../scripts/verification-inputs.ts) covers repository automation, scripts including the observer, review instructions and rules, evaluations, engine tests and entry points, and check configuration. It matches paths from both trees and includes files or links occupying a parent of any matched input or explicitly listed location. It does not follow links or discover dependencies by running code. Extend it when adding a new place for verification rules.
+
+Exit 0 gives JSON with `status: complete`, `base`, `head` and `changes` in path order. Each path has `old` and `new` Git modes and object ids (`oid`), with `null` for absence. A move between covered names gives a deletion and an addition. Treat paths as untrusted data. A difference calls for inspection. An empty list grants no approval.
+
+Missing commits or inventoried objects, a different observer, invalid UTF-8 paths, paths longer than 4,096 UTF-16 units, unsupported modes on inventoried paths or a Git read over 4 MiB or 10 seconds give `status: unknown` and exit 1 without partial results. The command reads local object metadata and the base observer only.
 
 ## Specialist selection
 
@@ -23,13 +35,29 @@ The trusted base selects the union of reviews for all changed paths, including d
 | `ci_security_review` | GitHub workflows or reusable actions | Permissions and handling of inputs in automation |
 | `integrity_review` | Those CI paths, skill evaluation inputs, `.nigel/`, `scripts/` or `docs/agents/` | Whether the change weakens verification or its evidence. Judge proposed rules under the approved rules. |
 
-`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/` and `evaluations/`. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
+`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/`, `scripts/review-prompts/` and `evaluations/`. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
 
 After `no_plan`, the `evaluate` action repeats measurement in a fresh workspace. It checks [routing and behaviour](../evaluation-selection.md#check-the-build) for the whole change when selected. Otherwise it records a reason for skipping. The result must match the measured base, head and selection. A missing, incomplete or failed evaluation stops the build for a decision. **Why.** The builder cannot supply independent observations or authorize another trial.
 
+## Preview the local reviews offline
+
+In the [trusted measurement checkout](implementation.md#measuring-a-pushed-change-01), run `node scripts/local-review.ts --preview BASE HEAD` with full commit ids. It needs no brief or login. The [selectors](../../scripts/measure.ts) measure both sides of moves and group matching paths by the first applicable rule per reviewer. Security uses the [base sensitivity rules](../../scripts/measure.json). The JSON lists the files, mandatory and selected reviewers, skipped reviewers with reasons and whether skill evaluation applies. A match selects a review of the **whole patch**. A binary file or invalid path in `excluded` stops the whole review. Preview describes selection only. Dispatch still checks the full patch for size, zero bytes and invalid UTF-8.
+
+`promptVersion` in the preview and each session is the approved base commit. Resolve each path in `templates` at that commit, even when the merge base differs. The local command checks its scripts against the base and reads the [shared rule](../../scripts/review-prompts/shared.md) and all selected templates from its Git objects before starting any session. Missing or blank rules stop the review. Each reviewer gets the shared rule, one template and a separate JSON record with the build identity, private evidence, applicable coverage inputs and patch. Never publish a populated brief.
+
+The templates are [Standards](../../scripts/review-prompts/standards_review.md), [Requirements](../../scripts/review-prompts/requirements_review.md), [Security](../../scripts/review-prompts/security.md), [Adversarial](../../scripts/review-prompts/adversarial_review.md), [UX](../../scripts/review-prompts/ux_review.md), [Comments](../../scripts/review-prompts/comment_review.md), [CI security](../../scripts/review-prompts/ci_security_review.md) and [Integrity](../../scripts/review-prompts/integrity_review.md). Editing a template selects Integrity and the [shared evaluation cases](../evaluation-selection.md#check-the-build) `handoffs` and `redirect-v1`. The proposed text appears only in the patch.
+
+## A lease change through two rounds
+
+1. Suppose the only edit is in [leases.ts](../../packages/engine/src/runs/leases.ts). The [offline fixture](../../scripts/local-review.test.ts) expects Standards and Requirements, Adversarial for `src/runs/`, Comments for TypeScript and Security for the sensitive runs directory. No path selects UX, CI security, Integrity or skill evaluation. For an Astra builder the [current model choice](#one-local-review) gives Comments Sonnet and the other four Opus.
+2. The approved criterion says a late report from attempt A cannot finish its replacement B. Supply the relevant unchanged [end path](../../packages/engine/src/runs/end.ts) and [attempt check](../../packages/engine/src/runs/fence.ts) as evidence. Adversarial can trace a deadline scan that sees A, a retry that claims B before the scan takes the task lock and a delayed report from A. Check both the scan's locked reread and the report's `withAttempt`. Missing context leaves the question open.
+3. If the scan ends B using A's deadline, cite the changed decision and this ordering. A high finding with route `correct` sends the builder back to check the current lease under lock and test that B survives. Record the [answer](#each-finding-keeps-its-own-answer), advance the round, measure the new head and review the whole change again. The first round's clean reports cannot clear the new head.
+
+Claude can also [search both pinned trees](#claude-source-access) for unchanged callers of `withAttempt` beyond the supplied evidence. Astra source exploration, dual-family review for high-risk changes and factory use of these prompts are planned. The [factory](../roadmap.md#01-nigel-builds-nigel) still stops at its review placeholder.
+
 ## One local review
 
-From the [trusted measurement checkout](implementation.md#measuring-a-pushed-change-01), run `node scripts/local-review.ts < request.json`. Supply `current` as above, one selected `source`, and `evidence`: nonblank text with that reviewer's instructions, approved criteria and supporting context only. Never include credentials, builder commentary or another review. The command repeats measurement, checks the security flag and ordered specialist list, and sends the patch from the measured merge base to the recorded head. Binary changes, invalid UTF-8 and patches over 16 MiB leave the review incomplete rather than sending a partial change.
+From the [trusted measurement checkout](implementation.md#measuring-a-pushed-change-01), run `node scripts/local-review.ts < request.json`. Supply `current` as above, one selected `source`, and `evidence`: nonblank text with that reviewer's approved criteria and supporting context only. Never include credentials, builder commentary or another review. The command repeats measurement, checks the security flag and ordered specialist list, and sends the patch from the measured merge base to the recorded head. Binary changes, invalid UTF-8 and patches over 16 MiB leave the review incomplete rather than sending a partial change.
 
 Set `builder` to `astra` for Claude Opus 5.5 (Sonnet 5.5 for `comment_review`) or `claude` for GPT-6.3 Astra. For `unknown`, supply an explicit `reviewer` of `astra` or `claude`. A choice cannot override a known builder.
 

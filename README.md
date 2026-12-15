@@ -26,6 +26,7 @@ nigel is built for such a team. The engine enforces the process that the team de
 
 ## What nigel must be best at
 
+- **Deterministic by default.** When a rule can decide from recorded facts, nigel spends no model tokens on that decision. Reserve models for work that needs interpretation, judgement or generation. In the [example process](#a-process-as-an-example), a command runs the tests, the engine decides whether to retry and an agent works out how to fix a failure.
 - **Proof.** The engine enforces the order of the work. Every step from one stage to the next is recorded with what it read, so anyone can check why a task is where it is.
 - **Approvals that hold.** Rules that people would check by hand are gates. A named person in a role approves exact content, and the record says who approved and what. From 0.2 a gate can name an agent in the place of a role, and the record is the same.
 - **Containment.** An agent reaches no long-lived credential and no network that was not allowed (see [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach)).
@@ -97,6 +98,8 @@ The files of this example are in [Definitions and skills](docs/design/definition
 | **0.5 Measure** | Teams that tune their agents |
 | **0.6 Console** | Everyone who watches the work |
 | [**0.7 Multiplayer**](docs/roadmap.md#07-multiplayer) | People who operate several factories together, with different rights in each |
+| [**0.8 Factory assistant**](docs/roadmap.md#08-factory-assistant) | People who want to ask about work and steer it through conversation |
+| [**0.9 Autonomous management**](docs/roadmap.md#09-autonomous-management) | Teams that delegate ongoing responsibilities within explicit limits |
 
 The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what each milestone adds. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release.
 

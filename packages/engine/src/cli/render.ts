@@ -70,7 +70,11 @@ export function renderHelp(
         `  ${a.name}  ${a.type} ${a.required ? '(required)' : a.default === null ? '(optional)' : `(default: ${a.default} in the current directory)`}`,
     ),
     '',
-    style.heading('Options (each at most once, before --; all off by default)'),
+    style.heading(
+      help.options.some((o) => o.repeatable)
+        ? 'Options (once unless marked repeatable, before --)'
+        : 'Options (each at most once, before --; all off by default)',
+    ),
     ...help.options.map(
       (o) => `  ${[...o.aliases, o.name].join(', ')}  ${o.description}`,
     ),

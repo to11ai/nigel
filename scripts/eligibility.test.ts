@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   mkdirSync,
@@ -148,6 +148,501 @@ function replay(input: unknown, ...args: string[]) {
     { input: JSON.stringify(input), encoding: 'utf8', env: { PATH: '' } },
   )
 }
+
+const eventPR = {
+  number: 7,
+  base: { ref: 'main', sha: revision.base },
+  head: { sha: revision.head, repo: { full_name: 'fork/api' } },
+  draft: false,
+  labels: [] as { name: string }[],
+}
+
+function report(
+  input: unknown,
+  pr: Partial<typeof eventPR> | null = {},
+  trusted = revision.base,
+  ghPath = '',
+  cwd = process.cwd(),
+) {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = mkdtempSync(resolve('.amp/in/orb-backup/report-'))
+  try {
+    const event = pr
+      ? { pull_request: { ...eventPR, ...pr } }
+      : { inputs: { pr: '7' } }
+    writeFileSync(`${dir}/event`, JSON.stringify(event))
+    const run = spawnSync(
+      process.execPath,
+      [
+        resolve('scripts/observe.ts'),
+        ...(input === undefined ? [] : ['--replay']),
+      ],
+      {
+        cwd,
+        input: JSON.stringify(input),
+        encoding: 'utf8',
+        env: {
+          PATH: ghPath,
+          GITHUB_REPOSITORY: 'acme/api',
+          TRUSTED_SHA: trusted,
+          GITHUB_EVENT_NAME: pr ? 'pull_request_target' : 'workflow_dispatch',
+          GITHUB_EVENT_PATH: `${dir}/event`,
+          GITHUB_OUTPUT: `${dir}/output`,
+          GITHUB_STEP_SUMMARY: `${dir}/summary`,
+        },
+      },
+    )
+    assert.equal(run.status, 0, run.stderr)
+    const output = readFileSync(`${dir}/output`, 'utf8')
+    assert.match(output, /^report=.+\n$/)
+    return {
+      result: JSON.parse(output.slice(7)),
+      summary: readFileSync(`${dir}/summary`, 'utf8'),
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('Actions previews the local reviews and separately lists verification changes', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const cwd = mkdtempSync(resolve('.amp/in/orb-backup/reviews-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  function git(...args: string[]) {
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
+    }).trim()
+  }
+  function commit() {
+    git('add', '.')
+    git('commit', '-qm', 'change')
+    return git('rev-parse', 'HEAD')
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'Alice')
+  git('config', 'user.email', 'alice@example.org')
+  mkdirSync(`${cwd}/scripts`)
+  for (const file of ['measure.ts', 'measure.json', 'verification-inputs.ts'])
+    writeFileSync(`${cwd}/scripts/${file}`, readFileSync(`scripts/${file}`))
+  mkdirSync(`${cwd}/.github/workflows`, { recursive: true })
+  writeFileSync(`${cwd}/.github/workflows/check.yml`, 'private contents')
+  const base = commit()
+  writeFileSync(`${cwd}/README.md`, 'unrelated')
+  const unrelated = commit()
+  git('mv', '.github/workflows/check.yml', 'notes')
+  const moved = commit()
+  writeFileSync(`${cwd}/scripts/measure.json`, '{}')
+  mkdirSync(`${cwd}/packages/engine/src/cli`, { recursive: true })
+  writeFileSync(`${cwd}/packages/engine/src/cli/index.ts`, 'private contents')
+  const combined = commit()
+  git('checkout', '-q', base)
+  function observation(head: string, tip = head) {
+    return page({
+      baseRefOid: base,
+      headRefOid: head,
+      baseRef: { target: { oid: base } },
+      headRef: { target: { oid: tip } },
+      potentialMergeCommit: null,
+    })
+  }
+  function preview(head: string, tip = head) {
+    return report(observation(head, tip), null, base, process.env.PATH, cwd)
+  }
+  for (const head of [unrelated, moved, combined]) {
+    const { result, summary } = preview(head)
+    const local = JSON.parse(
+      execFileSync(process.execPath, ['scripts/measure.ts', base, head], {
+        cwd,
+        encoding: 'utf8',
+      }),
+    )
+    const { reviews, inventory } = result
+    assert.deepEqual(reviews.required, [
+      'standards_review',
+      'requirements_review',
+      ...local.specialists,
+      ...(local.security ? ['security'] : []),
+    ])
+    assert.equal(reviews.small, local.small)
+    assert.equal(
+      inventory.total,
+      head === unrelated ? 0 : head === moved ? 1 : 2,
+    )
+    assert.match(summary, /No reviewers run/)
+    assert.doesNotMatch(summary, /private contents/)
+    if (head === unrelated) assert.match(summary, /Skipped.*ci_security_review/)
+    else assert.match(summary, /deleted .github\/workflows\/check.yml/)
+    if (head === combined)
+      assert.match(summary, /modified scripts\/measure.json/)
+  }
+  for (const { result } of [preview(moved, combined), preview(revision.head)]) {
+    assert.equal(result.reviews.status, 'incomplete')
+    assert.equal(result.reviews.skipped, undefined)
+  }
+  git('update-ref', 'refs/pull/7/head', combined)
+  git('clone', '-q', '--depth=1', `file://${cwd}`, 'trusted')
+  writeFileSync(
+    `${cwd}/gh`,
+    `#!/bin/sh\nprintf '%s' '${JSON.stringify(observation(combined))}'\n`,
+    { mode: 0o755 },
+  )
+  function live() {
+    return report(
+      undefined,
+      null,
+      base,
+      `${cwd}:${process.env.PATH}`,
+      `${cwd}/trusted`,
+    ).result
+  }
+  assert.deepEqual(live().reviews, preview(combined).result.reviews)
+  assert.equal(git('-C', 'trusted', 'rev-parse', 'HEAD'), base)
+  git('update-ref', 'refs/pull/7/head', moved)
+  assert.equal(live().reviews.status, 'incomplete')
+})
+
+const comparison = {
+  base_commit: { sha: revision.base },
+  commits: [{ sha: revision.head }],
+}
+
+test('Actions previews both sides of a move even without a closing issue', () => {
+  const paths = ['scripts/ready.test.ts', '.agents/skills/implement/SKILL.md']
+  const { result, summary } = report({
+    ...page({ changedFiles: 1, closingIssuesReferences: connection() }),
+    comparison: {
+      ...comparison,
+      files: [
+        { status: 'renamed', previous_filename: paths[0], filename: paths[1] },
+      ],
+    },
+  })
+  assert.equal(result.observation, 'incomplete')
+  assert.equal(result.evaluation.status, 'selected')
+  assert.equal(result.evaluation.tier, 'focused')
+  assert.deepEqual(result.evaluation.cases, ['build', 'test:ready'])
+  assert.equal(result.evaluation.estimateMicros, 0)
+  assert.match(summary, /focused.*build.*test:ready/)
+  assert.match(summary, /No evaluations run/)
+})
+
+test('a swap or a recreated rename source keeps both evaluation cases', () => {
+  const source = 'scripts/ready.ts'
+  const target = 'scripts/measure.ts'
+  for (const replacement of [
+    { status: 'added', filename: source },
+    { status: 'renamed', previous_filename: target, filename: source },
+  ]) {
+    const { result } = report({
+      ...page({ changedFiles: 2 }),
+      comparison: {
+        ...comparison,
+        files: [
+          { status: 'renamed', previous_filename: source, filename: target },
+          replacement,
+        ],
+      },
+    })
+    assert.equal(result.evaluation.tier, 'focused')
+    assert.deepEqual(result.evaluation.cases, ['measure', 'ready'])
+    assert.equal(result.evaluation.estimateMicros, 0)
+  }
+})
+
+test('the preview agrees with the offline selector and never publishes patches or campaign data', () => {
+  for (const filename of [
+    'scripts/ready.test.ts',
+    'scripts/ready.ts',
+    'AGENTS.md',
+    'README.md',
+  ]) {
+    const local = spawnSync(process.execPath, ['scripts/evaluations.ts'], {
+      input: JSON.stringify({ revision: revision.head, paths: [filename] }),
+      encoding: 'utf8',
+      env: { PATH: '' },
+    })
+    assert.equal(local.status, 0)
+    const { tier, cases, estimateMicros } = JSON.parse(local.stdout)
+    const { result, summary } = report(
+      {
+        ...page({ changedFiles: 1 }),
+        comparison: {
+          ...comparison,
+          files: [
+            {
+              status: 'removed',
+              filename,
+              patch: 'private',
+              campaign: { model: 'private' },
+            },
+          ],
+        },
+      },
+      null,
+    )
+    assert.equal(result.evaluation.tier, tier)
+    assert.deepEqual(result.evaluation.cases, cases)
+    assert.equal(result.evaluation.estimateMicros, estimateMicros)
+    assert.ok(
+      result.evaluation.reason && summary.includes(result.evaluation.reason),
+    )
+    assert.doesNotMatch(summary + JSON.stringify(result), /private/)
+  }
+})
+
+test('partial, inconsistent or oversized selections leave the estimate unknown', () => {
+  const file = { status: 'added', filename: 'README.md' }
+  for (const change of [
+    { files: [] },
+    { commits: [{ sha: revision.base }] },
+    { base_commit: { sha: revision.head } },
+    { files: [{ ...file, status: 'renamed' }] },
+    { files: [{ ...file, previous_filename: 'AGENTS.md' }] },
+    {
+      files: Array.from({ length: 21 }, (_, i) => ({
+        ...file,
+        filename: `scripts/${i}.test.ts`,
+      })),
+    },
+    { files: [{ ...file, filename: '../AGENTS.md' }] },
+    { files: [file, file] },
+    { files: [{ ...file, filename: `scripts/${'x'.repeat(500)}.test.ts` }] },
+  ]) {
+    const { result, summary } = report({
+      ...page({ changedFiles: change.files?.length || 1 }),
+      comparison: { ...comparison, files: [file], ...change },
+    })
+    assert.equal(result.evaluation.status, 'incomplete')
+    assert.equal(result.evaluation.estimateMicros, null)
+    assert.match(summary, /Estimate unavailable/)
+    assert.doesNotMatch(summary, /unrelated|xxxx/)
+  }
+})
+
+test('a fork gets the same advisory reasons as eligibility, even after a hold is removed', () => {
+  const labels = [{ name: 'Hold' }]
+  const held = report(page({ labels: connection(...labels) }), { labels })
+  assert.equal(held.result.status, 'blocked')
+  assert.match(held.summary, /PR on hold/)
+  const { result, summary } = report(page())
+  assert.equal(result.status, 'unknown')
+  assert.equal(result.observation, 'observed')
+  assert.deepEqual(result.revision, revision)
+  assert.equal(result.repository, 'acme/api')
+  assert.equal(result.number, 7)
+  assert.ok(result.elapsedMs >= 0)
+  assert.doesNotMatch(summary, /PR on hold|eligible/)
+  for (const reason of JSON.parse(replay(page(), '--json').stdout).reasons) {
+    assert.ok(summary.includes(reason.reason))
+    assert.ok(result.reasons.includes(reason.reason))
+  }
+  for (const value of [
+    'acme/api',
+    '#7',
+    'main',
+    revision.base,
+    revision.head,
+    revision.tree,
+    'unknown',
+    `${result.elapsedMs} ms`,
+  ])
+    assert.ok(summary.includes(value), value)
+})
+
+test('refresh reads draft and objections, stale events never report a current decision', () => {
+  const draft = page({
+    isDraft: true,
+    reviews: connection({
+      state: 'CHANGES_REQUESTED',
+      url: `${url}/reviews/1`,
+    }),
+  })
+  const refresh = report(draft, null)
+  assert.equal(refresh.result.status, 'blocked')
+  assert.match(refresh.summary, /Draft PR/)
+  assert.match(refresh.summary, /Reviewer objection needs withdrawal/)
+  for (const stale of [
+    report(draft),
+    report(page(), { labels: [{ name: 'hold' }] }),
+    report(page(), { head: { ...eventPR.head, sha: revision.base } }),
+    report(page(), { base: { ...eventPR.base, sha: revision.head } }),
+    report(page(), { base: { ...eventPR.base, ref: 'other' } }),
+    report(page(), null, revision.head),
+  ]) {
+    assert.equal(stale.result.observation, 'stale')
+    assert.equal(stale.result.status, 'unknown')
+    assert.match(stale.summary, /stale/)
+  }
+})
+
+test('a refresh cannot update a lagging PR base or clear a hold', () => {
+  const tip = 'e'.repeat(40)
+  const labels = [{ name: 'hold' }]
+  const lagging = page({
+    baseRef: { target: { oid: tip } },
+    mergeStateStatus: 'BEHIND',
+    labels: connection(...labels),
+  })
+  for (const event of [null, { labels, base: { ref: 'main', sha: tip } }]) {
+    const { result, summary } = report(lagging, event, tip)
+    assert.equal(result.observation, 'stale')
+    assert.equal(result.status, 'blocked')
+    assert.equal(result.revision.base, revision.base)
+    assert.equal(result.revision.tree, '')
+    assert.ok(result.reasons.includes('PR on hold'))
+    assert.match(summary, /GitHub merge state: BEHIND/)
+    assert.match(summary, /Update the PR branch/)
+    assert.doesNotMatch(summary, /Refresh on main/)
+  }
+})
+
+test('a moved tip or mismatched merge parents cannot attach a tree to the wrong revision', () => {
+  const moved = { target: { oid: 'e'.repeat(40) } }
+  for (const fields of [
+    { baseRef: moved },
+    { headRef: moved },
+    {
+      potentialMergeCommit: {
+        ...merge,
+        parents: connection(moved.target, { oid: revision.head }),
+      },
+    },
+  ]) {
+    const { result, summary } = report(page(fields))
+    assert.equal(result.observation, 'stale')
+    assert.equal(result.revision.tree, '')
+    assert.ok(!summary.includes(revision.tree))
+  }
+})
+
+test('a partial parent page hides the tree but preserves independent blockers', () => {
+  const labels = [{ name: 'hold' }]
+  const held = report(
+    page({
+      labels: connection(...labels),
+      potentialMergeCommit: {
+        ...merge,
+        parents: { totalCount: 2, nodes: [{ oid: revision.base }] },
+      },
+    }),
+    { labels },
+  )
+  assert.equal(held.result.observation, 'incomplete')
+  assert.equal(held.result.status, 'blocked')
+  assert.equal(held.result.revision.tree, '')
+  assert.match(held.summary, /PR on hold/)
+  const complete = report(page({ labels: connection(...labels) }), { labels })
+  assert.equal(complete.result.observation, 'observed')
+  assert.equal(complete.result.revision.tree, revision.tree)
+  const stale = report(page(), { labels })
+  assert.equal(stale.result.observation, 'stale')
+  assert.equal(stale.result.revision.tree, revision.tree)
+})
+
+for (const [fault, node] of [
+  ['null node', null],
+  ['missing name', {}],
+] as const) {
+  test(`incomplete labels (${fault}) keep the hold and revision`, () => {
+    const hold = { name: 'hold' }
+    const { result, summary } = report(
+      page({ labels: connection(hold, node) }),
+      {
+        labels: [hold, { name: 'other' }],
+      },
+    )
+    assert.equal(result.observation, 'incomplete')
+    assert.equal(result.status, 'blocked')
+    assert.deepEqual(result.revision, revision)
+    assert.ok(result.reasons.includes('PR on hold'))
+    assert.match(summary, /PR on hold/)
+    assert.match(summary, /Incomplete labels|Missing label name/)
+  })
+}
+
+test('partial pages, missing revisions, unsupported targets and query failures stay distinct', () => {
+  const partial = report(page({ labels: { nodes: [], totalCount: 2 } }))
+  assert.match(partial.summary, /Incomplete labels/)
+  assert.equal(partial.result.observation, 'incomplete')
+  assert.equal(
+    report(page({ updatedAt: null })).result.observation,
+    'incomplete',
+  )
+  assert.equal(report(page({ labels: null })).result.observation, 'incomplete')
+  assert.equal(
+    report(page({ potentialMergeCommit: null })).result.observation,
+    'incomplete',
+  )
+  assert.equal(
+    report(page({ baseRefName: 'other' }), null).result.observation,
+    'unsupported',
+  )
+  assert.equal(
+    report({ data: { repository: null } }).result.observation,
+    'missing',
+  )
+  assert.equal(report(undefined).result.observation, 'failed')
+  assert.equal(report(page(), { number: 0 }).result.observation, 'missing')
+})
+
+test('a nonzero gh exit preserves a hold only with an explicit partial response', () => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = resolve(mkdtempSync('.amp/in/orb-backup/partial-'))
+  try {
+    const labels = [{ name: 'hold' }]
+    const data = page({ labels: connection(...labels) })
+    function failed(input: unknown) {
+      writeFileSync(
+        `${dir}/gh`,
+        `#!/bin/sh\nprintf '%s' '${JSON.stringify(input)}'\nexit 1\n`,
+        { mode: 0o755 },
+      )
+      return report(undefined, { labels }, revision.base, dir)
+    }
+    const partial = failed({ ...data, errors: [{ message: 'private' }] })
+    assert.equal(partial.result.observation, 'incomplete')
+    assert.equal(partial.result.status, 'blocked')
+    assert.match(partial.summary, /PR on hold/)
+    assert.doesNotMatch(partial.summary, /private/)
+    assert.equal(failed(data).result.observation, 'failed')
+    assert.equal(failed({ errors: [{}] }).result.observation, 'failed')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a retargeted PR cannot be refreshed into a supported target', () => {
+  const { result, summary } = report(page({ baseRefName: 'release' }))
+  assert.equal(result.observation, 'unsupported')
+  assert.doesNotMatch(summary, /refresh/i)
+})
+
+test('the summary and single output bound hostile check names and exclude private text', () => {
+  const contexts = connection(
+    ...Array.from({ length: 100 }, (_, i) => ({
+      context: `${i}\n\x60\x60\x60\n<img>\u202e${'x'.repeat(500)}private`,
+      isRequired: true,
+      state: 'FAILURE',
+    })),
+  )
+  const { result, summary } = report(page({ body: 'private' }, contexts))
+  assert.equal(result.status, 'blocked')
+  assert.equal(result.reasons.length, 20)
+  for (const reason of result.reasons) assert.ok(reason.length <= 180)
+  assert.ok(result.omitted > 0)
+  for (const text of [summary, JSON.stringify(result)]) {
+    assert.ok(text.length < 6000)
+    assert.match(text, /Required check 0.*: FAILURE/)
+    assert.doesNotMatch(text, /<img>|\u202e|private/)
+  }
+  assert.equal(summary.match(/```/g)?.length, 2)
+})
 
 test('attention keeps verification, invitations and objections visible together and never completes a missing PR', (t) => {
   const pages = [

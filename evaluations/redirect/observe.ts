@@ -20,6 +20,7 @@ it.effect('reports success after delivery without another submission', () =>
       const original = { plan: 'Use port 8000.' }
       assert.deepInclude(yield* submit(beat, original), { ok: true })
       yield* redirectTask({
+        run,
         task,
         actor: alice,
         writer: 'person',

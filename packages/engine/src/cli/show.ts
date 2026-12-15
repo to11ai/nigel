@@ -11,7 +11,7 @@ import type { CliIo } from './run.ts'
 type Task = typeof TaskDetail.Type
 type Style = ReturnType<typeof renderer>
 
-function explanation(reason: string) {
+export function explanation(reason: string) {
   if (reason.startsWith('run_failed:'))
     return `Run ended without a result: ${reason.slice(11).replaceAll('_', ' ')}.`
   switch (reason) {
@@ -42,10 +42,10 @@ function explanation(reason: string) {
   }
 }
 
-function actions(task: Task) {
+export function actions(task: Task) {
   const next: string[] = []
   if (task.questions.length) next.push(`Owner: nigel task answer ${task.id}`)
-  for (const { role, gate, removed, kind } of task.gates) {
+  for (const { role, gate, removed, kind, digest } of task.gates) {
     if (removed)
       next.push(
         `Owner: the subject was removed. Cancellation is the only option: nigel task cancel ${task.id}`,
@@ -53,7 +53,7 @@ function actions(task: Task) {
     else if (/^[a-zA-Z_][a-zA-Z_0-9-]*$/u.test(gate)) {
       if (kind === 'signal')
         next.push(
-          `${role}: report the external signal with nigel task signal ${task.id} ${gate} --digest <digest> --payload-file <path>`,
+          `${role}: report the external signal with nigel task signal ${task.id} ${gate} --digest ${/^[0-9a-f]{64}$/u.test(digest) ? digest : '<digest>'} --payload-file <path>`,
         )
       else next.push(`${role}: nigel task approval show ${task.id} ${gate}`)
     }
@@ -71,7 +71,8 @@ function actions(task: Task) {
         next.push(
           'Owner: check the outside system before retrying. The action may already have taken effect.',
         )
-      next.push(`Owner: nigel task retry ${id}`)
+      if (task.failure && /^[a-zA-Z0-9_.:]+$/u.test(task.failure))
+        next.push(`Owner: nigel task retry ${id} --failure ${task.failure}`)
     } else next.push('Cancellation is the only option.')
     next.push(`Owner: nigel task cancel ${id}`)
   }
@@ -107,6 +108,11 @@ function duration(ms: number) {
     : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
+export function budgetDuration(ms: number) {
+  // Why keep milliseconds: a single millisecond can separate two valid limits.
+  return ms % 1000 === 0 ? duration(ms) : `${ms}ms`
+}
+
 function usage(
   active: number,
   tokens: Task['used']['tokens'],
@@ -137,6 +143,12 @@ function usage(
   return lines
 }
 
+export function renderAction(action: string, out: Style) {
+  const line = summary(action)
+  const start = line.indexOf('nigel task ')
+  return `  ${start < 0 ? line : line.slice(0, start) + out.command(line.slice(start))}`
+}
+
 function resultSummary(r: Task['results'][number]) {
   const entry = `${r.stage}, entry ${r.visit}`
   if (r.type !== 'run.ended' || !r.verdict) return entry
@@ -162,20 +174,23 @@ function renderResult(r: typeof CurrentResult.Type, out: Style) {
   ].join('\n')
 }
 
-function renderTask(
+export function taskSummary(
   task: Task,
-  next: string[],
-  body: string | null | undefined,
   out: Style,
+  verbose = false,
+  next = actions(task),
 ) {
-  const verbose = body !== undefined
-  const { id, projectName, number, state, stage, questions, run, files } = task
+  const { projectName, number, state, stage, questions } = task
   const lines = [
     `> ${out.heading(summary(`${projectName}#${number}`))}  ${state}  ${summary(stage ?? '(no stage)')}`,
     `  ${summary(task.title) || '(removed)'}`,
   ]
   if (task.reason)
     lines.push('', `${out.attention} ${summary(explanation(task.reason))}`)
+  if (task.reason === 'budget_time' && task.timeLimitMs !== null)
+    lines.push(
+      `  ${budgetDuration(task.used.activeMs)} used, ${budgetDuration(task.timeLimitMs)} limit`,
+    )
   if (task.queuedRun?.waitsForPlace)
     lines.push('', `> Waiting for runner capacity.`)
   for (const g of task.gates) {
@@ -223,14 +238,20 @@ function renderTask(
             : out.quote(q.text),
       )
   }
-  for (const action of next) {
-    const line = summary(action)
-    const start = line.indexOf('nigel task ')
-    lines.push(
-      `  ${start < 0 ? line : line.slice(0, start) + out.command(line.slice(start))}`,
-    )
-  }
+  for (const action of next) lines.push(renderAction(action, out))
   if (task.reason) lines.push(`  [${summary(task.reason)}]`)
+  return lines
+}
+
+function renderTask(
+  task: Task,
+  next: string[],
+  body: string | null | undefined,
+  out: Style,
+) {
+  const { id, run, files, state, stage } = task
+  const verbose = body !== undefined
+  const lines = taskSummary(task, out, verbose, next)
   lines.push('', out.heading('Task'), `  Definition: ${task.definitionVersion}`)
   if (task.labels.length)
     lines.push(`  Labels: ${summary(task.labels.join(', '))}`)
@@ -279,7 +300,8 @@ function renderTask(
     out.heading('Usage (ended attempts)'),
     ...usage(used.activeMs, used.tokens, used.costUsd, verbose, out),
   )
-  if (timeLimitMs !== null) lines.push(`  Time limit: ${duration(timeLimitMs)}`)
+  if (timeLimitMs !== null)
+    lines.push(`  Time limit: ${budgetDuration(timeLimitMs)}`)
   if (used.partial || used.unknown)
     lines.push(
       `  Incomplete: ${used.complete} complete, ${used.partial} partial, ${used.unknown} unknown`,

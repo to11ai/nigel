@@ -7,6 +7,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import {
+  conditionReads,
   currentResult,
   inspectTask,
   observeTask,
@@ -186,11 +187,16 @@ describe('a zero character in text that enters the engine', () => {
                 actor: nameless,
               }),
             ],
-            ['redirect', 'text', redirectTask({ task, text: zero, ...who })],
+            [
+              'redirect',
+              'text',
+              redirectTask({ run: 'run', task, text: zero, ...who }),
+            ],
             [
               'redirect',
               'actor',
               redirectTask({
+                run: 'run',
                 task,
                 text: 'Use port 8080.',
                 ...who,
@@ -241,8 +247,17 @@ describe('a zero character in text that enters the engine', () => {
             ],
             ['arm', 'comment', armActions({ task, comment: zero, ...who })],
             ['arm', 'actor', armActions({ task, ...who, actor: nameless })],
-            ['retry', 'comment', retryTask({ task, comment: zero, ...who })],
-            ['retry', 'actor', retryTask({ task, ...who, actor: nameless })],
+            ['retry', 'failure', retryTask({ task, failure: zero, ...who })],
+            [
+              'retry',
+              'comment',
+              retryTask({ task, failure: '1', comment: zero, ...who }),
+            ],
+            [
+              'retry',
+              'actor',
+              retryTask({ task, failure: '1', ...who, actor: nameless }),
+            ],
             ['by hand', 'comment', handInResult({ ...byHand, comment: zero })],
             ['by hand', 'actor', handInResult({ ...byHand, actor: nameless })],
             [
@@ -558,6 +573,16 @@ describe('a zero character in text that enters the engine', () => {
             )
           }
           const noRun = [
+            [
+              'redirect',
+              redirectTask({
+                task,
+                run: zero,
+                text: 'Stop.',
+                writer: 'person',
+                actor: alice,
+              }),
+            ],
             ['inspection delay', inspectionDelay(of)],
             ['inspect', inspectExecution({ ...of, evidence: 'unknown' })],
             [
@@ -674,9 +699,12 @@ describe('a zero character in text that enters the engine', () => {
             answerQuestion({ task: zero, question: 1, text: '8080.', ...who }),
           ],
           ['skip', skipQuestion({ task: zero, question: 1, ...who })],
-          ['redirect', redirectTask({ task: zero, text: 'Stop.', ...who })],
+          [
+            'redirect',
+            redirectTask({ run: 'run', task: zero, text: 'Stop.', ...who }),
+          ],
           ['arm', armActions({ task: zero, ...who })],
-          ['retry', retryTask({ task: zero, ...who })],
+          ['retry', retryTask({ task: zero, failure: '1', ...who })],
           [
             'by hand',
             handInResult({
@@ -1089,6 +1117,24 @@ describe('a zero character in text that enters the engine', () => {
             { what: 'task', id: zero },
           ],
           ['event: cursor', readEvent(none, task, zero), 'CursorError', {}],
+          [
+            'condition: task',
+            conditionReads(nothing, zero, 'cursor'),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'condition: cursor',
+            conditionReads(nothing, task, zero),
+            'CursorError',
+            {},
+          ],
+          [
+            'page: through',
+            readPage(nothing, task, { through: zero }),
+            'CursorError',
+            {},
+          ],
           [
             'resolve short task',
             findTask(none, `${zero}#1`),

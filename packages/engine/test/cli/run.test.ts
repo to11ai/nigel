@@ -720,6 +720,40 @@ test.each([false, true])(
   },
 )
 
+test('verify explains saved heads offline and rejects malformed evidence before connecting', async () => {
+  const args = ['task', 'verify']
+  const env = { NIGEL_URL: 'invalid' }
+  const help = await invoke([...args, '--help', '--json'], { env })
+  expect(help.code).toBe(0)
+  expect(JSON.parse(help.text).options).toContainEqual(
+    expect.objectContaining({
+      name: '--head',
+      repeatable: false,
+      default: null,
+    }),
+  )
+  const hash = 'a'.repeat(64)
+  for (const value of [
+    '',
+    hash,
+    `:${hash}`,
+    'a:b:',
+    `a:b:${hash.slice(1)}`,
+    `a:b:${hash}a`,
+    `a:b:z${hash.slice(1)}`,
+  ]) {
+    const command = [...args, 'api#42', '--head', value]
+    const text = await invoke(command, { env })
+    expect(text.code).toBe(2)
+    expect(text.error).toContain('Usage: nigel task verify')
+    expect(text.text).toBe('')
+    const json = await invoke([...command, '--json'], { env })
+    expect(json.code).toBe(2)
+    expect(JSON.parse(json.text).error.code).toBe('usage')
+    expect(json.error).toBe('')
+  }
+})
+
 test('an incomplete suite quotes the reason without printing a stack trace', async () => {
   const error =
     'Case review cleanup timed out\u001b\n    at cleanup (suite.ts:1:2)'
