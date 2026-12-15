@@ -94,6 +94,11 @@ async function secure(
     allowed.add(markers[state])
     allowed.add('settings.json')
     allowed.add('secrets')
+    if (state === 'initialized') {
+      allowed.add('workspaces')
+      allowed.add('transcripts')
+      allowed.add('blobs')
+    }
     if (state !== 'prepared')
       for (const name of [
         'db.json',
@@ -138,23 +143,30 @@ async function secure(
       changes.push({ path, mode, ino: info.ino, dev: info.dev })
     return directory
   }
-  async function database(path: string, root: boolean) {
+  async function inspectTree(path: string, databaseRoot: boolean) {
     const entries = await readdir(path)
-    if (root && !entries.includes('PG_VERSION'))
+    if (databaseRoot && !entries.includes('PG_VERSION'))
       throw new Error('Incomplete database: missing PG_VERSION')
     for (const name of entries) {
       const child = join(path, name)
       if (await inspect(child, name === 'PG_VERSION' ? 'file' : 'either'))
-        await database(child, false)
+        await inspectTree(child, false)
     }
   }
   await inspect(dir, 'directory')
   for (const name of names) {
     const path = join(dir, name)
-    if (name === 'pg' || name.startsWith('.pg-init-')) {
+    if (name === 'workspaces') {
+      // A previous attempt may still own the contents, including links.
       await inspect(path, 'directory')
-      await database(path, name === 'pg')
-    } else if (name === 'secrets') {
+    } else if (
+      name === 'pg' ||
+      name.startsWith('.pg-init-') ||
+      name === 'blobs'
+    ) {
+      await inspect(path, 'directory')
+      await inspectTree(path, name === 'pg')
+    } else if (name === 'secrets' || name === 'transcripts') {
       await inspect(path, 'directory')
       for (const key of await readdir(path))
         await inspect(join(path, key), 'file')
