@@ -45,6 +45,8 @@ import {
   Raise,
   Recovered,
   Recovery,
+  Redirect,
+  Retry,
   Signal,
   SteeringText,
   TaskDetail,
@@ -457,10 +459,18 @@ export function apiRoutes(
   const withText =
     (action: 'comment' | 'answer' | 'redirect') =>
     async (c: Context<Control>) => {
-      const decoded = Schema.decodeUnknownResult(SteeringText)(c.var.body, {
-        onExcessProperty: 'error',
-      })
-      if (Result.isFailure(decoded))
+      const strict = { onExcessProperty: 'error' } as const
+      const decoded =
+        action === 'redirect'
+          ? Result.map(
+              Schema.decodeUnknownResult(Redirect)(c.var.body, strict),
+              (input) => ({ action, ...input }),
+            )
+          : Result.map(
+              Schema.decodeUnknownResult(SteeringText)(c.var.body, strict),
+              (input) => ({ action, ...input }),
+            )
+      if (decoded._tag === 'Failure')
         return c.json(
           failure(
             'invalid_input',
@@ -469,7 +479,7 @@ export function apiRoutes(
           ),
           422,
         )
-      return steer(c, database, writes, { action, ...decoded.success })
+      return steer(c, database, writes, decoded.success)
     }
   app.post(
     '/tasks/:id/comments',
@@ -759,7 +769,7 @@ export function apiRoutes(
     )
   }
   for (const [action, schema] of [
-    ['retry', Recovery],
+    ['retry', Retry],
     ['cancel', Recovery],
     ['raise', Raise],
   ] as const) {
@@ -801,11 +811,14 @@ export function apiRoutes(
                     ...input,
                     durationMs: request.durationMs,
                   })
-                : action === 'retry'
-                  ? yield* retryTask(input)
+                : 'failure' in request
+                  ? yield* retryTask({ ...input, failure: request.failure })
                   : yield* cancelTask(input)
             return c.json(
-              Recovered.make({ ...evidence, ...(masking && { masking }) }),
+              Schema.encodeSync(Recovered)({
+                ...evidence,
+                ...(masking && { masking }),
+              }),
             )
           }).pipe(
             Effect.provideService(Database, commit.database),
@@ -827,6 +840,14 @@ export function apiRoutes(
               error.status,
             )
           case 'TaskRefusedError':
+            if (action === 'retry' && error.input === 'state')
+              return c.json(
+                failure(
+                  'stale_retry',
+                  'Inspect the task again. This failure no longer awaits retry.',
+                ),
+                409,
+              )
             return error.input === 'state'
               ? c.json(
                   failure(

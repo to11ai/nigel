@@ -1,8 +1,9 @@
-import { Cause, Effect, Exit, Option, Schema } from 'effect'
+import { Cause, Effect, Exit, Option, Schema, Stream } from 'effect'
 import type { ActivityPage, ConditionReads } from '../api/contract.ts'
 import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
 import { isObject, isRemovalMark } from '../store/structure.ts'
+import { activity } from '../store/thread.ts'
 import { configuredClient, readFault } from './client.ts'
 import type { parse } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
@@ -57,6 +58,15 @@ function renderEvent(
     case 'run.ended':
       activity = `Run ${p.state}.`
       break
+    case 'run.released':
+      activity = `Runner gave back run ${event.run}.`
+      break
+    case 'question.skipped':
+      activity = `Question ${p.number} skipped${p.reason === 'redirect' ? ' by redirect' : ''}.`
+      break
+    case 'redirect.requested':
+      activity = 'Redirect requested:'
+      break
     case 'question.asked':
       activity = `Question ${p.number}:`
       break
@@ -68,7 +78,11 @@ function renderEvent(
       break
   }
   const lines = [[header, summary(activity)].filter(Boolean).join(' ')]
-  if (typeof p.reason === 'string') lines.push(quote(p.reason))
+  if (
+    typeof p.reason === 'string' &&
+    !(type === 'question.skipped' && p.reason === 'redirect')
+  )
+    lines.push(quote(p.reason))
   if (type === 'artifact.added') {
     if (typeof p.title === 'string') lines.push(quote(p.title))
     if (typeof p.url === 'string') lines.push(quote(p.url))
@@ -120,6 +134,12 @@ function renderEvent(
   return lines.join('\n')
 }
 
+function argument(value: string) {
+  return /^[a-zA-Z0-9_.:#/-]+$/.test(value)
+    ? value
+    : `'${summary(value).replaceAll("'", "'\\''")}'`
+}
+
 export async function tailTask(
   reference: string,
   { flags, lines, after }: ReturnType<typeof parse>,
@@ -130,64 +150,163 @@ export async function tailTask(
   const json = flags.has('--json')
   const verbose = flags.has('--verbose')
   const view = json || verbose ? 'all' : 'activity'
+  const follow = flags.has('--follow')
+  let id = reference
+  let checkpoint = after
+  let state: string | undefined
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
-      let id = reference
       let through: string | undefined
+      let questions = 0
+      let gates = 0
+      let reason: string | null = null
       if (!json) {
         const task = yield* snapshot(client, reference)
         id = task.id
+        state = task.state
+        reason = task.reason
+        questions = task.questions.length
+        gates = task.gates.length
         through = task.streamCursor
         io.stdout(taskSummary(task, out).join('\n'))
       }
+      const print = Effect.fnUntraced(function* (
+        event: Evidence,
+        actions?: readonly string[],
+      ) {
+        if (json) io.stdout(jsonLine(event))
+        else if (verbose || activity.includes(`${event.type}:${event.v}`)) {
+          const retained = event.v === 1 && !isRemovalMark(event.payload)
+          const reads =
+            retained && event.type === 'condition.evaluated'
+              ? yield* client.conditionReads(id, event.cursor)
+              : []
+          // Why look up the run: an agent result can also contain ok and exit_code.
+          if (!actions && retained && event.type === 'run.ended')
+            actions = (yield* client.activity(id, {
+              view: 'all',
+              recent: 1,
+              through: event.cursor,
+            })).actions
+          const text = renderEvent(
+            event,
+            out,
+            verbose,
+            flags.has('--raw'),
+            actions?.includes(event.run ?? '') ?? false,
+            reads,
+          )
+          if (text !== undefined) io.stdout(text)
+        }
+        checkpoint = event.cursor
+      }, Effect.mapError(readFault))
       let recent = lines
       for (;;) {
         const page = yield* client
           .activity(id, { view, recent, after, through })
           .pipe(Effect.mapError(readFault))
-        for (const event of page.events) {
-          id = event.task
-          const reads =
-            !json &&
-            event.type === 'condition.evaluated' &&
-            event.v === 1 &&
-            !isRemovalMark(event.payload)
-              ? yield* client
-                  .conditionReads(id, event.cursor)
-                  .pipe(Effect.mapError(readFault))
-              : []
-          const text = json
-            ? jsonLine(event)
-            : renderEvent(
-                event,
-                out,
-                verbose,
-                flags.has('--raw'),
-                page.actions.includes(event.run ?? ''),
-                reads,
-              )
-          if (text !== undefined) io.stdout(text)
-        }
-        if (!page.hasMore) return
+        id = page.task
+        for (const event of page.events) yield* print(event, page.actions)
         through = page.through
+        if (!page.hasMore) break
         recent = undefined
         after = page.nextCursor ?? undefined
       }
+      if (!follow) return
+      checkpoint = through
+      const connection = (connected: boolean) => {
+        if (!json)
+          io.stderr(
+            connected
+              ? '> Reconnected.'
+              : `${err.attention} Connection lost. Reconnecting...`,
+          )
+      }
+      yield* client.followEvidence(id, through, connection).pipe(
+        Stream.mapError(readFault),
+        Stream.runForEach((event) => {
+          if (!json && event.v === 1) {
+            switch (event.type) {
+              case 'task.needs_decision':
+                state = 'needs_decision'
+                reason =
+                  isObject(event.payload) &&
+                  typeof event.payload.reason === 'string'
+                    ? event.payload.reason
+                    : null
+                break
+              case 'background.armed':
+                if (state === 'needs_decision' && reason === 'engine_fault')
+                  state = 'blocked'
+                break
+              case 'budget.raised':
+                if (state === 'needs_decision' && reason === 'budget_time')
+                  state = 'open'
+                break
+              case 'task.finished':
+              case 'task.cancelled':
+              case 'task.blocked':
+                state = event.type.slice(5)
+                break
+              case 'question.asked':
+                questions++
+                state = 'waiting'
+                break
+              case 'question.answered':
+              case 'question.skipped':
+                questions--
+                if (!questions && !gates && state === 'waiting') state = 'open'
+                break
+              case 'gate.opened':
+                gates++
+                state = 'waiting'
+                break
+              case 'gate.closed':
+                gates--
+                break
+              case 'task.moved':
+                questions = 0
+                gates = 0
+                state = 'open'
+                break
+              case 'gate.answered':
+              case 'gate.expired':
+                gates--
+                state = 'open'
+                break
+              case 'task.retried':
+              case 'task.unblocked':
+              case 'stage.entered':
+                state = 'open'
+                break
+            }
+          }
+          return print(event)
+        }),
+      )
     }),
     { signal: io.signal },
   )
   if (Exit.isSuccess(result)) return 0
-  if (Cause.hasInterruptsOnly(result.cause))
-    return io.signal?.reason === 'SIGTERM' ? 143 : 130
+  const stopped = Cause.hasInterruptsOnly(result.cause)
   const error = Option.getOrElse(Cause.findErrorOption(result.cause), () => ({
     code: 'failed',
     message: 'Cannot read task activity. Check the server.',
   }))
-  io.stderr(
-    json
-      ? jsonLine({ error })
-      : `${err.error} ${error.message} [${error.code}]`,
-  )
-  return 1
+  if (!stopped)
+    io.stderr(
+      json
+        ? jsonLine({ error })
+        : `${err.error} ${follow ? 'Watch failed. ' : ''}${error.message} [${error.code}]`,
+    )
+  if (follow && !json) {
+    if (stopped)
+      io.stderr(
+        `> Stopped watching.${state ? ` Last known state: ${state}.` : ''}`,
+      )
+    const resume = `nigel task tail ${argument(id)} -f${checkpoint ? ` --after ${argument(checkpoint)}` : ''}${verbose ? ' --verbose' : ''}`
+    io.stderr(`  Resume: ${err.command(resume)}`)
+  }
+  return stopped ? (io.signal?.reason === 'SIGTERM' ? 143 : 130) : 1
 }

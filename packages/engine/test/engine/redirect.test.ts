@@ -81,7 +81,7 @@ const running = Effect.gen(function* () {
 const redirected = Effect.gen(function* () {
   const { task, attempt } = yield* running
   yield* submit(attempt, { plan: 'Add GET /health.' })
-  yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+  yield* redirectTask({ task, run: attempt.run, text: 'Use port 8080.', ...by })
   return { task, attempt }
 })
 
@@ -110,7 +110,12 @@ describe('a redirect', () => {
               reason: 'warm_period',
             })
             if (paused) yield* pause
-            yield* redirectTask({ task, text: 'Use HTTPS.', ...by })
+            yield* redirectTask({
+              task,
+              run: attempt.run,
+              text: 'Use HTTPS.',
+              ...by,
+            })
             if (!paused) {
               yield* heartbeat({ attempts: [{ ...attempt, activeMs: 0 }] })
               yield* pause
@@ -153,7 +158,12 @@ describe('a redirect', () => {
             (e) => e.type === 'question.answered',
           )
           yield* removePayload(task, String(answer?.cursor), 'A secret.', alice)
-          yield* redirectTask({ task, text: 'Use HTTPS.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use HTTPS.',
+            ...by,
+          })
           const read = Effect.gen(function* () {
             const reply = yield* call(attempt, 'get_task', {})
             if (!('task' in reply)) return assert.fail('expected the task')
@@ -205,7 +215,12 @@ describe('a redirect', () => {
             ],
           })
           yield* answerQuestion({ task, question: 1, text: '8080.', ...by })
-          yield* redirectTask({ task, text: 'Use HTTPS.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use HTTPS.',
+            ...by,
+          })
           const events = yield* threadOf(task)
           assert.deepStrictEqual(
             events
@@ -257,7 +272,12 @@ describe('a redirect', () => {
       withStore(({ owner }) =>
         Effect.gen(function* () {
           const { task, attempt } = yield* running
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use port 8080.',
+            ...by,
+          })
           const requested = (yield* threadOf(task)).at(-1)
           assert.deepInclude(requested, {
             type: 'redirect.requested',
@@ -277,6 +297,7 @@ describe('a redirect', () => {
           ])
           // A writer below `person` stands between marks, its name as well.
           yield* redirectTask({
+            run: attempt.run,
             task,
             text: 'Stop.',
             writer: 'unknown',
@@ -296,20 +317,27 @@ describe('a redirect', () => {
     () =>
       withStore(({ owner }) =>
         Effect.gen(function* () {
-          const { task } = yield* running
+          const { task, attempt } = yield* running
           const before = yield* countOf(owner, task)
           const limit = defaults.redirect.textBytes
           // Why a character of two bytes: the limit counts bytes.
           const long = 'é'.repeat(limit / 2 + 1)
           for (const text of ['', ' \n\t', long]) {
             assert.deepInclude(
-              yield* Effect.flip(redirectTask({ task, text, ...by })),
+              yield* Effect.flip(
+                redirectTask({ task, run: attempt.run, text, ...by }),
+              ),
               { _tag: 'TaskRefusedError', input: 'text' },
               JSON.stringify(text.slice(0, 10)),
             )
           }
           assert.deepStrictEqual(yield* countOf(owner, task), before)
-          yield* redirectTask({ task, text: 'é'.repeat(limit / 2), ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'é'.repeat(limit / 2),
+            ...by,
+          })
         }),
       ),
   )
@@ -333,7 +361,12 @@ describe('a redirect', () => {
             const before = yield* countOf(owner, task)
             assert.deepInclude(
               yield* Effect.flip(
-                redirectTask({ task, text: 'Use port 8080.', ...by }),
+                redirectTask({
+                  task,
+                  run: 'old',
+                  text: 'Use port 8080.',
+                  ...by,
+                }),
               ),
               { _tag: 'RedirectRefusedError', why: 'no_live_run' },
               task,
@@ -353,7 +386,12 @@ describe('a result while a redirect has not reached the agent', () => {
         Effect.gen(function* () {
           const { task, attempt } = yield* running
           const { run } = attempt
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use port 8080.',
+            ...by,
+          })
           const before = yield* countOf(owner, task)
           // Handed and not yet confirmed.
           yield* heartbeat({ attempts: [{ run, attempt: 1, activeMs: 0 }] })
@@ -391,7 +429,12 @@ describe('a result while a redirect has not reached the agent', () => {
       withStore(() =>
         Effect.gen(function* () {
           const { task, attempt } = yield* running
-          yield* redirectTask({ task, text: 'The key is 1234.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'The key is 1234.',
+            ...by,
+          })
           const requested = (yield* threadOf(task)).at(-1)
           yield* removePayload(
             task,
@@ -415,7 +458,12 @@ describe('a redirect whose attempt ended before the runner carried it out', () =
       withStore(({ owner }) =>
         Effect.gen(function* () {
           const { task, attempt } = yield* running
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use port 8080.',
+            ...by,
+          })
           const requested = (yield* threadOf(task)).at(-1)
           yield* passing(defaults.lease.leaseMs + defaults.lease.checkMs)
           const second = yield* claimOf(task)
@@ -478,7 +526,12 @@ describe('a run while its redirect has not reached the agent', () => {
         Effect.gen(function* () {
           const { task, attempt } = yield* running
           const { run } = attempt
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use port 8080.',
+            ...by,
+          })
           const before = yield* countOf(owner, task)
           // Arguments that do not fit are refused for the redirect alone.
           for (const args of [
@@ -525,7 +578,12 @@ describe('a redirect of a run that kept a result', () => {
           const first = { plan: 'Add GET /health.' }
           yield* submit(attempt, first)
           assert.deepStrictEqual((yield* foldedRun(task, run))?.result, first)
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use port 8080.',
+            ...by,
+          })
           assert.deepInclude((yield* threadOf(task)).at(-1), {
             type: 'redirect.requested',
             payload: { text: 'Use port 8080.', result_dropped: true },
@@ -561,7 +619,12 @@ describe('a redirect of a run that kept a result', () => {
           for (let i = 1; i <= limit; i += 1) {
             yield* submit(attempt, { plan: `Plan ${i}.` })
           }
-          yield* redirectTask({ task, text: 'Use port 8080.', ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: 'Use port 8080.',
+            ...by,
+          })
           yield* confirmed(attempt.run)
           assert.deepStrictEqual(
             yield* submit(attempt, { plan: 'Use 8080.' }),
@@ -657,14 +720,19 @@ describe('a reported end that crosses a redirect', () => {
         let current: { readonly run: string; readonly attempt: number } =
           attempt
         for (let i = 1; i <= defaults.lease.giveBacks; i += 1) {
-          yield* redirectTask({ task, text: `Try ${i}.`, ...by })
+          yield* redirectTask({
+            task,
+            run: attempt.run,
+            text: `Try ${i}.`,
+            ...by,
+          })
           assert.deepStrictEqual(
             yield* report(current, { state: 'succeeded' }),
             { queued: true },
           )
           current = yield* claimOf(task)
         }
-        yield* redirectTask({ task, text: 'Stop.', ...by })
+        yield* redirectTask({ task, run: attempt.run, text: 'Stop.', ...by })
         assert.deepStrictEqual(yield* report(current, { state: 'succeeded' }), {
           queued: false,
         })

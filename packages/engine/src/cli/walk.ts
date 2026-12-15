@@ -1,13 +1,9 @@
-import { on, once } from 'node:events'
-import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { on } from 'node:events'
 import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { Effect, Exit } from 'effect'
-import { startProcess } from '../sandbox/process-guard.mjs'
-import { defaults } from '../store/defaults.ts'
 import { submitQuestion } from './answer.ts'
+import { editBody } from './body.ts'
 import { configuredClient, reportReadFailure } from './client.ts'
 import { type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
@@ -16,7 +12,7 @@ import { actions, explanation, renderAction, snapshot } from './show.ts'
 type Style = ReturnType<typeof renderer>
 
 // Why not readline: it submits a final fragment on EOF without Enter.
-async function* completeLines(input: Readable, signal?: AbortSignal) {
+export async function* completeLines(input: Readable, signal?: AbortSignal) {
   const decoder = new StringDecoder('utf8')
   let pending = ''
   try {
@@ -30,65 +26,6 @@ async function* completeLines(input: Readable, signal?: AbortSignal) {
     }
   } finally {
     input.pause()
-  }
-}
-
-async function edit({ env = {}, signal }: CliIo) {
-  const editor = env.VISUAL || env.EDITOR
-  if (!editor) return { error: 'Set VISUAL or EDITOR to an executable.' }
-  await using dir = await mkdtempDisposable(join(tmpdir(), 'nigel-'))
-  const path = join(dir.path, 'answer.txt')
-  await writeFile(path, '', { mode: 0o600 })
-  signal?.throwIfAborted()
-  const variables: Record<string, string> = {}
-  for (const key of [
-    'PATH',
-    'HOME',
-    'TERM',
-    'LANG',
-    'LC_ALL',
-    'LC_CTYPE',
-    'USER',
-    'DISPLAY',
-    'WAYLAND_DISPLAY',
-    'XDG_RUNTIME_DIR',
-    'XDG_CONFIG_HOME',
-  ]) {
-    if (env[key] !== undefined) variables[key] = env[key]
-  }
-  const child = startProcess([editor, path], variables, { stdio: 'inherit' })
-  let escalation: NodeJS.Timeout | undefined
-  const stop = () => {
-    // Why give the editor time: it may need to restore the terminal before exiting.
-    if (child.kill('SIGTERM'))
-      escalation = setTimeout(
-        () => child.kill('SIGKILL'),
-        defaults.local.killDelayMs,
-      )
-  }
-  signal?.addEventListener('abort', stop)
-  try {
-    const [code, killedBy] = await once(child, 'close')
-    // The terminal can interrupt the editor before the CLI sees the signal.
-    if (killedBy === 'SIGINT' || code === 130) return 130
-    if (killedBy === 'SIGTERM' || code === 143) return 143
-    if (code !== 0)
-      return {
-        error: killedBy
-          ? `Editor stopped by ${killedBy}.`
-          : `Editor exited with status ${code}.`,
-      }
-    signal?.throwIfAborted()
-    try {
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        await readFile(path, { signal }),
-      )
-    } catch {
-      return { error: 'Cannot read the draft as UTF-8.' }
-    }
-  } finally {
-    clearTimeout(escalation)
-    signal?.removeEventListener('abort', stop)
   }
 }
 
@@ -173,14 +110,14 @@ export async function walkQuestions(
         let text = line.value === '/skip' ? undefined : line.value
         if (text === '/edit') {
           input.pause()
-          const draft = await edit(io).catch(() => ({
-            error: 'Cannot open the editor or its temporary file.',
+          const draft = await editBody(io, 'answer').catch(() => ({
+            message: 'Cannot open the editor or its temporary file.',
           }))
           if (typeof draft === 'number') return stopped(id, false, draft)
           if (signal?.aborted) return stopped(id)
           input.resume()
           if (typeof draft !== 'string') {
-            io.stderr(`${err.attention} ${draft.error} No answer sent.`)
+            io.stderr(`${err.attention} ${draft.message} No answer sent.`)
             continue
           }
           text = draft

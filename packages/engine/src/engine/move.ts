@@ -347,7 +347,14 @@ export const raiseBudget = ownerInput(TaskRaise, (input) =>
         yield* save({ state: 'open', reason: null })
         yield* walk(context)
       }
-      return yield* changeEvidence(context, cursor)
+      return {
+        ...(yield* changeEvidence(context, cursor)),
+        budget: {
+          oldMs: old ?? null,
+          newMs: input.durationMs,
+          activeMs: state.activeMs,
+        },
+      }
     }),
   ),
 )

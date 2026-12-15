@@ -88,6 +88,26 @@ const wait = {
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
 }
+const headOption = {
+  ...flag(
+    '--head',
+    'Also check a saved <cursor>:<hash> (64 hexadecimal digits)',
+  ),
+  type: 'cursor:hash',
+  default: null,
+}
+const verify = {
+  name: 'verify',
+  description:
+    'Check the retained thread for consistency, not the truth of its claims.',
+  arguments: [taskId],
+  options: [...globalOptions, headOption],
+  examples: [
+    'nigel task verify api#42',
+    `nigel task verify api#42 --head e3.12345678:${'ab'.repeat(32)}`,
+  ],
+  commands: [],
+}
 const list = {
   name: 'list',
   description: `List the ${defaults.inspection.recentTasks} newest tasks across projects, newest first`,
@@ -129,6 +149,57 @@ const answer = {
   ],
   commands: [],
 }
+const postComment = {
+  name: 'comment',
+  description:
+    'Post without confirmation. At a terminal, omit text to type a comment or use /edit.',
+  arguments: [
+    taskId,
+    { name: 'text', type: 'literal comment', required: false, default: null },
+  ],
+  options: [...globalOptions, bodyFileOption],
+  examples: [
+    'nigel task comment api#42 "Check the logs"',
+    'nigel task comment api#42 --body-file -',
+  ],
+  commands: [],
+}
+const redirect = {
+  name: 'redirect',
+  description:
+    'Interrupt the inspected agent run and skip its open questions. Omit text at a terminal to type or use /edit. Declining exits with 1.',
+  arguments: [
+    taskId,
+    { name: 'text', type: 'instruction', required: false, default: null },
+  ],
+  options: [
+    ...globalOptions,
+    bodyFileOption,
+    {
+      ...flag(
+        '--run',
+        'Require <run-id> from task show --json (default: current run)',
+      ),
+      type: 'run id',
+      default: null,
+    },
+    flag(
+      '--yes',
+      'Confirm only the redirect (required with --body-file -, in CI, in JSON or without a terminal)',
+      '-y',
+    ),
+    flag(
+      '--follow',
+      'Watch after confirmation, without --json. Ctrl+C stops watching (exit 130)',
+      '-f',
+    ),
+  ],
+  examples: [
+    'nigel task redirect api#42 "Use HTTPS"',
+    'nigel task redirect api#42 --body-file - --yes -f',
+  ],
+  commands: [],
+}
 const skip = {
   name: 'skip',
   description: 'Close one question without an answer',
@@ -156,7 +227,7 @@ const recentCount = 20
 const tail = {
   name: 'tail',
   description:
-    'Read recent task activity and exit. Choose one of --lines, --after or --from-start.',
+    'Read recent task activity. Choose one of --lines, --after or --from-start.',
   arguments: [taskId],
   options: [
     ...globalOptions.map((o) =>
@@ -179,13 +250,22 @@ const tail = {
       default: null,
     },
     flag('--from-start', 'Read all retained history'),
+    flag(
+      '--follow',
+      'Watch until drained. Ctrl+C stops watching (exit 130)',
+      '-f',
+    ),
     flag('--verbose', 'Include command output and internal events', '-v'),
     flag(
       '--raw',
       'Print stored text directly on redirected stdout only, without --json',
     ),
   ],
-  examples: ['nigel task tail api#42', 'nigel task tail api#42 -n 5 --json'],
+  examples: [
+    'nigel task tail api#42',
+    'nigel task tail api#42 -n 5 --json',
+    'nigel task tail api#42 -n 0 -f',
+  ],
   commands: [],
 }
 const files = {
@@ -306,10 +386,61 @@ const approvalCommands = {
 const commentOption = {
   ...flag(
     '--comment',
-    'Save <text> with the cancellation. Use --comment -- <text> for a leading dash.',
+    'Save <text> with the change. Use --comment -- <text> for a leading dash.',
   ),
   type: 'text',
   default: null,
+}
+const retry = {
+  name: 'retry',
+  description:
+    'Retry one inspected failure. Check the outside system first if the outcome is unknown.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    {
+      ...flag(
+        '--failure',
+        'Require this failure cursor (default: inspect the current failure)',
+      ),
+      type: 'cursor',
+      default: null,
+    },
+    commentOption,
+    flag(
+      '--yes',
+      'Confirm a possible duplicate effect without prompting',
+      '-y',
+    ),
+    flag('--follow', 'Watch after retrying (incompatible with --json)', '-f'),
+  ],
+  examples: [
+    'nigel task retry api#42',
+    'nigel task retry api#42 --failure e7.12345678 --comment "Checked" -f',
+  ],
+  commands: [],
+}
+const raise = {
+  name: 'raise',
+  description: 'Set the total active time limit above the time already used',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    {
+      ...flag('--duration', 'Required total active time (ms, s, m, h or d)'),
+      type: 'duration',
+      required: true,
+      default: null,
+    },
+    commentOption,
+    flag(
+      '--follow',
+      'Watch after confirmation (without --json). Ctrl+C stops watching (exit 130)',
+      '-f',
+    ),
+  ],
+  examples: ['nigel task raise api#42 --duration 2h'],
+  commands: [],
 }
 const cancel = {
   name: 'cancel',
@@ -331,13 +462,74 @@ const cancel = {
   ],
   commands: [],
 }
+const createValues = [
+  { ...projectOption, description: 'Select a project by <id or name>' },
+  { ...flag('--title', 'Set the task title'), type: 'text', default: null },
+  {
+    ...flag('--body', 'Set the description instead of --body-file'),
+    type: 'text',
+    default: null,
+  },
+  {
+    ...bodyFileOption,
+    description:
+      'Read <path> instead of text. Standard input (-) requires --project and --title.',
+  },
+  {
+    ...flag('--label', 'Add a label (repeatable)'),
+    type: 'text',
+    repeatable: true,
+    default: null,
+  },
+  {
+    ...flag(
+      '--needs',
+      'Wait for a task (repeatable). Use stable task ids for recovery across renames.',
+    ),
+    type: 'task id or project#number',
+    repeatable: true,
+    default: null,
+  },
+  {
+    ...flag('--start', 'Start at this stage instead of the project default'),
+    type: 'stage',
+    default: null,
+  },
+  {
+    ...flag(
+      '--creation-ref',
+      'Recover with the original project id and lowercase UUID v4 (default: generate one)',
+    ),
+    type: 'uuid',
+    default: null,
+  },
+]
+const create = {
+  name: 'create',
+  description:
+    'Create a task. Supply --project and --title or fill in missing values at a terminal.',
+  arguments: [],
+  options: [
+    ...globalOptions,
+    ...createValues,
+    flag('--follow', 'Watch after creation (without --json)', '-f'),
+  ],
+  examples: [
+    'nigel task create --project api --title "Plan"',
+    'nigel task create --project api --title -- "- Plan"',
+    'nigel task create',
+  ],
+  commands: [],
+}
 const task = {
   name: 'task',
-  description: 'Check progress, respond to questions or cancel a task',
+  description:
+    'Create a task, check progress, respond to questions or cancel a task',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
   commands: [
+    create,
     list,
     show,
     result,
@@ -346,8 +538,13 @@ const task = {
     download,
     tail,
     wait,
+    verify,
     answer,
     skip,
+    postComment,
+    redirect,
+    retry,
+    raise,
     cancel,
   ],
 }
@@ -379,9 +576,19 @@ export function parse(argv: string[], tty = false) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let head: { cursor: string; hash: string } | undefined
+  let duration: number | undefined
   let bodyFile: string | undefined
+  let run: string | undefined
   let comment: string | undefined
+  let failure: string | undefined
   let project: string | undefined
+  let title: string | undefined
+  let body: string | undefined
+  let start: string | undefined
+  let creationRef: string | undefined
+  const labels: string[] = []
+  const needs: string[] = []
   let lines: number | undefined
   let after: string | undefined
   let cursor: string | undefined
@@ -412,6 +619,50 @@ export function parse(argv: string[], tty = false) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
+      if (current === create && createValues.some((o) => o.name === arg)) {
+        if (argv[i + 1] === '--') {
+          literal = true
+          i++
+        }
+        const value = argv[i + 1]
+        if (
+          value === undefined ||
+          (!literal && value.startsWith('-') && value !== '-') ||
+          (arg !== '--body' && !value.trim()) ||
+          value.includes('\0')
+        ) {
+          error ??= `Expected a value after ${arg}.`
+          continue
+        }
+        i++
+        switch (arg) {
+          case '--project':
+            project = value
+            break
+          case '--title':
+            title = value
+            break
+          case '--body':
+            body = value
+            break
+          case '--body-file':
+            bodyFile = value
+            break
+          case '--start':
+            start = value
+            break
+          case '--label':
+            labels.push(value)
+            break
+          case '--needs':
+            needs.push(value)
+            break
+          case '--creation-ref':
+            creationRef = value
+            break
+        }
+        continue
+      }
       if (
         current === tail &&
         (arg === '--lines' || arg === '-n' || arg === '--after')
@@ -443,9 +694,18 @@ export function parse(argv: string[], tty = false) {
           else if (arg === '--digest') digest = value
           else output = value
         }
+      } else if (current === redirect && arg === '--run') {
+        run = argv[i + 1]
+        if (!run || !isId('run', run))
+          error ??= 'Expected a run id after --run.'
+        else i++
       } else if (arg === bodyFileOption.name) {
-        if (current !== answer) {
-          error ??= 'Use --body-file after task answer.'
+        if (
+          current !== answer &&
+          current !== postComment &&
+          current !== redirect
+        ) {
+          error ??= 'Use --body-file after task answer, comment or redirect.'
           continue
         }
         const path = argv[i + 1]
@@ -465,9 +725,38 @@ export function parse(argv: string[], tty = false) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (arg === headOption.name) {
+        if (current !== verify) {
+          error ??= 'Use --head after task verify.'
+          continue
+        }
+        const saved = argv[i + 1] ?? ''
+        const separator = saved.lastIndexOf(':')
+        const hash = saved.slice(separator + 1)
+        if (separator < 1 || !/^[0-9a-fA-F]{64}$/u.test(hash))
+          error ??=
+            'Expected <cursor>:<hash> with 64 hexadecimal digits after --head.'
+        else {
+          head = { cursor: saved.slice(0, separator), hash: hash.toLowerCase() }
+          i++
+        }
+      } else if (current === retry && arg === '--failure') {
+        failure = argv[i + 1]
+        if (
+          !failure?.trim() ||
+          failure.startsWith('-') ||
+          failure.includes('\0')
+        )
+          error ??= 'Expected a cursor after --failure.'
+        else i++
+      } else if (arg === '--duration' && current === raise) {
+        duration = parseDuration(argv[i + 1] ?? '')
+        if (duration === undefined)
+          error ??= 'Expected a duration such as 30s after --duration.'
+        else i++
       } else if (arg === commentOption.name) {
-        if (current !== cancel) {
-          error ??= 'Use --comment after task cancel.'
+        if (current !== cancel && current !== retry && current !== raise) {
+          error ??= 'Use --comment after task cancel, task retry or task raise.'
           continue
         }
         if (argv[i + 1] === '--') {
@@ -514,18 +803,62 @@ export function parse(argv: string[], tty = false) {
   const [value, second, text] = args
   const walk = current === answer && second === undefined && !bodyFile
   const numbered = (current === answer && !walk) || current === skip
+  const message = current === postComment || current === redirect
   const singleTask =
     current === wait ||
+    current === verify ||
     current === tail ||
     current === show ||
     current === files ||
     current === download ||
+    message ||
     current === cancel ||
     current === approvalShow ||
+    current === raise ||
+    current === retry ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
+  if (current === create) {
+    if (literal && args.length)
+      error ??= 'Put all options before -- and only the final value after it.'
+    if (flags.has('--follow') && flags.has('--json'))
+      error ??= 'Cannot use --follow with --json.'
+    if (bodyFile && body !== undefined)
+      error ??= 'Choose --body or --body-file.'
+    if (execute && bodyFile === '-' && (!project || !title))
+      error ??=
+        'Provide --project and --title with --body-file - or use a file path for guided creation.'
+    if (start && !stageNamePattern.test(start))
+      error ??= 'Expected a stage name.'
+    if (
+      needs.some(
+        (need) =>
+          !isId('tsk', need) &&
+          !/^[a-z0-9][a-z0-9-]*#[1-9][0-9]{0,9}$/u.test(need),
+      )
+    )
+      error ??= 'Expected a task id or project#number after --needs.'
+    if (
+      creationRef &&
+      (!project ||
+        !isId('prj', project) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+          creationRef,
+        ))
+    )
+      error ??=
+        'Use --creation-ref with a lowercase UUID v4 and --project <id>.'
+  }
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
+    if (current === raise && execute && duration === undefined)
+      error ??= 'Provide the new total with --duration.'
+    if (
+      (current === retry || current === raise) &&
+      flags.has('--follow') &&
+      flags.has('--json')
+    )
+      error ??= 'Cannot use --follow with --json.'
     if (current === tail) {
       if (
         ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
@@ -571,6 +904,10 @@ export function parse(argv: string[], tty = false) {
       (second === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(second))
     )
       error ??= 'Expected a positive question number.'
+    if (message && second !== undefined && (bodyFile || !second.trim()))
+      error ??= 'Provide either nonblank text or --body-file <path>.'
+    if (current === redirect && flags.has('--json') && flags.has('--follow'))
+      error ??= 'Cannot follow a redirect with --json.'
     if (
       current === answer &&
       !walk &&
@@ -586,10 +923,13 @@ export function parse(argv: string[], tty = false) {
       : current.arguments.map((a) =>
           a.required
             ? `<${a.name}>`
-            : current === download
-              ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
-              : `[<${a.name}>]`,
+            : message
+              ? '[<text> | --body-file <path>]'
+              : current === download
+                ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
+                : `[<${a.name}>]`,
         )),
+    ...(current === raise ? ['--duration <duration>'] : []),
     '[options]',
   ].join(' ')
   const help = {
@@ -600,7 +940,33 @@ export function parse(argv: string[], tty = false) {
     arguments: current.arguments,
     options,
     requiredTogether: [],
+    ...(current === create && {
+      requiredOutsideInteractive: ['--project', '--title'],
+      requires: {
+        '--creation-ref': '--project <id>',
+        '--body-file -': ['--project', '--title'],
+      },
+      incompatible: [
+        ['--body', '--body-file'],
+        ['--follow', '--json'],
+      ],
+    }),
     ...(current === download && download.constraints),
+    ...((current === retry || current === raise) && {
+      incompatible: [['--follow', '--json']],
+    }),
+    ...(current === postComment && {
+      incompatible: [['text', bodyFileOption.name]],
+    }),
+    ...(current === redirect && {
+      incompatible: [
+        ['text', bodyFileOption.name],
+        ['--json', '--follow'],
+      ],
+      requiredWithoutPrompt: ['--yes'],
+      requiredWithStdin: ['--yes'],
+      exactlyOneOfWithoutPrompt: ['text', bodyFileOption.name],
+    }),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
       exactlyOneOfWhen: 'number',
@@ -623,24 +989,35 @@ export function parse(argv: string[], tty = false) {
         ? (value ?? directory[0]?.default)
         : undefined,
     walk: walk ? value : undefined,
+    creation:
+      current === create
+        ? { project, title, body, bodyFile, start, labels, needs, creationRef }
+        : undefined,
     after,
     lines:
-      current === tail && after === undefined && !flags.has('--from-start')
+      (current === tail || current === create) &&
+      after === undefined &&
+      !flags.has('--from-start')
         ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
+    head,
     path: current === download ? second : undefined,
     cursor,
     approval: current === approvalShow ? second : approval,
     digest,
     output,
     stage: current === resultShow ? second : undefined,
-    comment,
+    comment: message ? second : comment,
+    run,
+    bodyFile,
+    failure,
     submission:
       numbered && value !== undefined
         ? { id: value, question: Number(second), text, bodyFile }
         : undefined,
     project,
+    duration,
     timeout,
   }
 }

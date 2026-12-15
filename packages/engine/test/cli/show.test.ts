@@ -406,8 +406,15 @@ test('a failed run needs an owner decision, not a failed inspection', async () =
     run: null,
     state: 'needs_decision',
     reason: 'run_failed:outcome_unknown',
+    failure: 'e7.12345678',
   })
   expect(code).toBe(0)
+  expect(text).toContain(`task retry ${id} --failure e7.12345678`)
+  const json = await show(
+    { state: 'needs_decision', reason: 'engine_fault', failure: 'decision' },
+    ['--json'],
+  )
+  expect(JSON.parse(json.text).failure).toBe('decision')
   expect(text).toContain('without a result')
   expect(text).toContain('outside system')
   expect(text).toContain('run_failed:outcome_unknown')

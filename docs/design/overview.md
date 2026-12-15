@@ -37,6 +37,7 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 ## Ground rules
 
 - **Language:** TypeScript, written with Effect ([why](../adr/0001-effect-as-the-programming-model.md)). It runs on Node.js, at the version that [Layout](implementation.md#layout) names.
+- **[Deterministic by default](../../README.md#what-nigel-must-be-best-at).** The same process, recorded state and inputs give the same coordination decision. Waiting, replaying a thread and enforcing permissions and budgets require no model calls. When a step needs a model's judgement, the engine applies the declared rules to its typed result.
 - **The engine never runs its own agent loop.** The control plane enforces the process and records what happens. The runner starts a harness with a goal, tools and a budget. The harness drives the agent loop.
 - **Split placement is the default for qualified harnesses on isolating providers (from 0.2).** The harness runs in its own sandbox without a workspace. The runner checks each file or command request against the run's permissions and carries out allowed calls in the work sandbox. In other configurations the harness runs inside the work sandbox by default. The agent file can override the default with a [supported placement](runs-and-sandboxes.md#what-an-agent-can-reach).
 - **Every signal passes triage before it becomes a task.**

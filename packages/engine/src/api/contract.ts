@@ -8,10 +8,20 @@ import { TaskState } from '../store/task.ts'
 
 export const Health = Schema.Struct({ ok: Schema.Literal(true) })
 
-export const SteeringText = Schema.Struct({
+const steeringFields = {
   text: Schema.String,
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
-}).pipe(Schema.encodeKeys({ keepPossibleSecrets: 'keep_possible_secrets' }))
+}
+const steeringKeys = {
+  keepPossibleSecrets: 'keep_possible_secrets',
+} as const
+export const SteeringText = Schema.Struct(steeringFields).pipe(
+  Schema.encodeKeys(steeringKeys),
+)
+export const Redirect = Schema.Struct({
+  ...steeringFields,
+  run: Schema.NonEmptyString,
+}).pipe(Schema.encodeKeys(steeringKeys))
 
 const masking = Schema.optionalKey(
   Schema.Struct({ replacements: Schema.Int.check(Schema.isGreaterThan(0)) }),
@@ -131,6 +141,10 @@ const recovery = {
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
 }
 export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
+export const Retry = Schema.Struct({
+  ...recovery,
+  failure: Text.check(Schema.isNonEmpty()),
+}).pipe(Schema.encodeKeys(keep))
 export const Raise = Schema.Struct({
   ...recovery,
   // Why accept all numbers here: a nonfinite client value travels as JSON null
@@ -140,6 +154,19 @@ export const Raise = Schema.Struct({
 export const Recovered = Schema.Struct({
   ...Steering.fields,
   run: Schema.optionalKey(Schema.NonEmptyString),
+  budget: Schema.optionalKey(
+    Schema.Struct({
+      oldMs: Schema.NullOr(Schema.Int),
+      newMs: Schema.Int,
+      activeMs: Schema.Int,
+    }).pipe(
+      Schema.encodeKeys({
+        oldMs: 'old_ms',
+        newMs: 'new_ms',
+        activeMs: 'active_ms',
+      }),
+    ),
+  ),
 })
 export const Decision = Schema.Struct({
   ...answer,
@@ -245,6 +272,7 @@ export const TaskDetail = Schema.Struct({
   labels: Schema.Array(text),
   state: TaskState,
   reason: Schema.NullOr(text),
+  failure: Schema.optionalKey(Schema.NonEmptyString),
   stage: Schema.NullOr(text),
   visits: Schema.Record(text, integer),
   needs: Schema.Array(
@@ -379,10 +407,12 @@ export const Page = Schema.Struct({
 
 // Validate the envelope without projecting away fields added by a newer writer.
 const envelope = Schema.toEncoded(Evidence)
+export const EventEnvelope = Schema.declare<typeof envelope.Type>(
+  Schema.is(envelope),
+)
 export const ActivityPage = Schema.Struct({
-  events: Schema.Array(
-    Schema.declare<typeof envelope.Type>(Schema.is(envelope)),
-  ),
+  task: Schema.NonEmptyString,
+  events: Schema.Array(EventEnvelope),
   actions: Schema.Array(Schema.String),
   through: Schema.NonEmptyString,
   nextCursor: Schema.NullOr(Schema.String),

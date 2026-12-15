@@ -51,6 +51,17 @@ export function readFault(error: ApiError | ConnectionError | ProtocolError) {
         message: 'Incompatible reply. Check the server address and version.',
       }
     case 'ApiError':
+      if (
+        error.status === 400 &&
+        error.error.code === 'invalid_cursor' &&
+        error.error.field === 'head'
+      )
+        return {
+          code: 'invalid_cursor',
+          field: 'head',
+          message:
+            'Invalid cursor. Check that the saved head belongs to this task.',
+        }
       if (error.status === 404 && error.error.code === 'result_not_found')
         return {
           code: 'result_not_found',
