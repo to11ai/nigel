@@ -111,6 +111,29 @@ ${i ? `      needs: s${i - 1}\n` : ''}`,
     expect(took).toBeLessThan(bound)
   }, 60_000)
 
+  test('each handoff can name the first approval but not the last', async () => {
+    const stages = `    planning:
+      approval: { who: owner, files: [cut] }
+${Array.from({ length: limit - 2 }, (_, i) =>
+  stage(
+    `s${i}`,
+    `      needs: ${i ? `s${i - 1}` : 'planning'}
+      files: [{ approved_by: planning }, { approved_by: last }]
+`,
+  ),
+).join('')}    last:
+      needs: s${limit - 3}
+      approval: { who: owner, files: [cut] }
+`
+    const { problems, took } = await validated('planning', stages)
+    const faults = problems.filter(({ code }) => code === 'file_selector')
+    expect(faults).toHaveLength(limit - 2)
+    expect(
+      faults.every(({ path }) => path.endsWith('/files/1/approved_by')),
+    ).toBe(true)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('a file declared many times gives one problem per stage', async () => {
     const stages = Array.from({ length: limit }, (_, i) =>
       stage(

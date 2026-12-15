@@ -168,10 +168,21 @@ const selectorLimit = Schema.isMaxLength(definitionLimits.fileSelectors, {
 // The inputs and outputs of a stage that runs.
 const stageFiles = {
   files: Schema.optionalKey(
-    Schema.Array(fileSelector).check(selectorLimit).annotate({
-      description:
-        'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
-    }),
+    Schema.Array(
+      Schema.Union([
+        fileSelector,
+        Schema.Struct({
+          approved_by: Text.annotate({
+            description: 'The approval gate whose exact files to copy.',
+          }),
+        }),
+      ]),
+    )
+      .check(selectorLimit)
+      .annotate({
+        description:
+          'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
+      }),
   ),
   artifacts: listOf(Artifact).pipe(
     Schema.annotateEncoded({
