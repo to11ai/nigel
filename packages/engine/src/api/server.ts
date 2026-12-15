@@ -66,6 +66,8 @@ import { steer } from './steering.ts'
 import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
+  readonly port?: number
+  readonly ready?: () => boolean
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
   readonly writes?: WriteOptions
@@ -88,7 +90,8 @@ export const listenForApi = Effect.fnUntraced(function* (
   const listener = createServer()
   yield* Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => once(listener.listen(0, '127.0.0.1'), 'listening'),
+      try: () =>
+        once(listener.listen(options?.port ?? 0, '127.0.0.1'), 'listening'),
       catch: (cause) =>
         new ApiListenerError({
           message: 'Cannot start the local API.',
@@ -234,7 +237,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs, writes }: ApiOptions = {},
+  { full, blobs, writes, ready }: ApiOptions = {},
   live = liveReads(database),
 ) {
   const app = new Hono<Control>()
@@ -261,6 +264,8 @@ export function apiRoutes(
         401,
       )
     }
+    if (ready && !ready() && c.req.method !== 'GET' && c.req.method !== 'HEAD')
+      return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
     await next()
   })
   app.notFound((c) => c.json(failure('not_found', 'Route not found.'), 404))
