@@ -172,12 +172,11 @@ export function observe(page: Page, number: number) {
   }
   if (page.errors) unknown('Partial GitHub response')
   const parents = read('merge parents', merge?.parents)
-  if (
-    parents.length !== 2 ||
-    parents[0]?.oid !== revision.base ||
-    parents[1]?.oid !== revision.head
-  )
-    unknown('Missing or stale merge parents')
+  const matchingParents =
+    parents.length === 2 &&
+    parents[0]?.oid === revision.base &&
+    parents[1]?.oid === revision.head
+  if (!matchingParents) unknown('Missing or stale merge parents')
   if (pr.state !== 'OPEN') block('PR is not open')
   if (pr.isDraft) block('Draft PR')
   else if (pr.isDraft !== false) unknown('Missing draft state')
@@ -367,6 +366,12 @@ export function observe(page: Page, number: number) {
     : 'unknown'
   return {
     revision,
+    matchingParents:
+      parents.length === 2 &&
+      merge?.parents?.totalCount === 2 &&
+      parents.every((parent) => parent.oid)
+        ? matchingParents
+        : undefined,
     reasons: [...work, ...verification, ...review],
     groups: { work, verification, review },
     authority,
@@ -401,7 +406,7 @@ function line(text: string) {
   console.log(text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' '))
 }
 
-export function github(number: number) {
+export function github(number: number, timeout?: number) {
   return spawnSync(
     'gh',
     [
@@ -419,6 +424,7 @@ export function github(number: number) {
     {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      timeout,
       maxBuffer: 16 * 1024 * 1024,
     },
   )
