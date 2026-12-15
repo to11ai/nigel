@@ -70,6 +70,20 @@ function covered(
   return missing.size === 0
 }
 
+export const specialistSources = [
+  'adversarial_review',
+  'ux_review',
+  'comment_review',
+  'ci_security_review',
+  'integrity_review',
+]
+
+export function requiredReviews(specialists: string[], security: boolean) {
+  const sources = ['standards_review', 'requirements_review', ...specialists]
+  if (security) sources.push('security')
+  return sources
+}
+
 export function selected(current: Record<string, unknown>) {
   const { entry, round, head, base, approval, securityRequired, specialists } =
     current
@@ -83,27 +97,10 @@ export function selected(current: Record<string, unknown>) {
     typeof securityRequired !== 'boolean' ||
     !Array.isArray(specialists) ||
     new Set(specialists).size !== specialists.length ||
-    !specialists.every((source) =>
-      [
-        'adversarial_review',
-        'ux_review',
-        'comment_review',
-        'ci_security_review',
-        'integrity_review',
-      ].includes(source),
-    )
+    !specialists.every((source) => specialistSources.includes(source))
   )
     return
-  return reviewSources(specialists, securityRequired)
-}
-
-export function reviewSources(
-  specialists: string[],
-  securityRequired: boolean,
-) {
-  const sources = ['standards_review', 'requirements_review', ...specialists]
-  if (securityRequired) sources.push('security')
-  return sources
+  return requiredReviews(specialists, securityRequired)
 }
 
 export function review(input: unknown) {

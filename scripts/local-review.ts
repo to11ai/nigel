@@ -8,8 +8,8 @@ import { baseText, measure, patch, requireBaseScript } from './measure.ts'
 import {
   checkReport,
   object,
+  requiredReviews,
   review,
-  reviewSources,
   runReview,
   selected,
   text,
@@ -383,7 +383,7 @@ async function plan(base: string, head: string) {
     if (pathHex) return [{ path, pathHex, reason: 'Invalid UTF-8 path' }]
     return additions === null ? [{ path, reason: 'Binary change' }] : []
   })
-  const sources = reviewSources(specialists, security)
+  const sources = requiredReviews(specialists, security)
   const paths = Object.fromEntries(
     ['shared', ...sources].map((name) => [
       name,
@@ -525,7 +525,7 @@ async function preview(base: string, head: string) {
     templates: paths,
     files,
     selected: sources,
-    mandatory: reviewSources([], false),
+    mandatory: requiredReviews([], false),
     matches: groups,
     skipped,
     evaluateSkills,

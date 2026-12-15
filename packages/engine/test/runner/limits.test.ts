@@ -90,6 +90,7 @@ it.effect('a failed redirect checks the remaining budget after cleanup', () =>
       })
       yield* untilTask(id, () => !!sessions[0]?.messages.length)
       yield* redirectTask({
+        run,
         task: id,
         writer: 'person',
         actor: alice,
@@ -130,6 +131,7 @@ it.effect.each(['receipt', 'interrupt'])(
         })
         yield* untilTask(id, () => sessions[0]?.joined.length === 1)
         yield* redirectTask({
+          run,
           task: id,
           writer: 'person',
           actor: alice,
@@ -165,6 +167,7 @@ it.effect('a limit during a stuck redirect prevents a give-back', () =>
       ])
       yield* untilTask(id, (t) => !!t.runs[run]?.result)
       yield* redirectTask({
+        run,
         task: id,
         writer: 'person',
         actor: alice,
@@ -1007,11 +1010,12 @@ it.effect.each([false, true])(
 it.effect('silence cuts short a redirect interrupt before its deadline', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, end } = yield* plan('10m')
+      const { id, run, end } = yield* plan('10m')
       const { sessions } = yield* runWithFakes([{ type: 'stuck' }])
       yield* untilTask(id, () => !!sessions[0]?.messages.length)
       yield* TestClock.adjust(295_000)
       yield* redirectTask({
+        run,
         task: id,
         actor: alice,
         writer: 'person',

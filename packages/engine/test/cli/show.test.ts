@@ -1,9 +1,11 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { Schema } from 'effect'
+import { Effect, Schema } from 'effect'
 import { expect, test } from 'vitest'
 import { TaskDetail } from '../../src/api/contract.ts'
 import { type CliIo, runCli } from '../../src/cli/run.ts'
+import { gateDigest } from '../../src/engine/digest.ts'
+import { invoke, local } from './task.ts'
 
 const id = 'tsk_01m904g9m0fparxt416r4hcvvb'
 const hash = 'a'.repeat(64)
@@ -114,6 +116,108 @@ async function show(
   })
   return { code, text: stdout.join('\n'), stderr, paths }
 }
+
+test('reviews the complete quoted opening and only its bound versions', async () => {
+  const file = { ...task.files[0], path: 'old/report', cursor: 'e9.12345678' }
+  const subject = {
+    plan: `Start\n? Approve?\u202e${'x'.repeat(400)} End`,
+    checks: [false, 0],
+    files: [file],
+  }
+  const opening = {
+    task: id,
+    gate: 'review',
+    entry: 3,
+    kind: 'approval',
+    role: 'owner',
+    deadline: '2026-01-01T00:00:00.000Z',
+    subject,
+    salt: 'b'.repeat(32),
+  }
+  const digest = Effect.runSync(gateDigest(opening))
+  const gate = {
+    ...opening,
+    digest,
+    subject: { stage: 'plan', field: 'proposal' },
+    removed: false,
+    fileCount: 1,
+  }
+  const requests: string[] = []
+  await using server = await local((req, res) => {
+    requests.push(`${req.method} ${req.url}`)
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify(
+        req.url?.endsWith('/gates/review')
+          ? { ...opening, digest }
+          : Schema.encodeSync(TaskDetail)({ ...task, gates: [gate] }),
+      ),
+    )
+  })
+  const env = { NIGEL_URL: server.url, NIGEL_TOKEN: 'example' }
+  const args = ['approval', 'show', 'api#42', 'review']
+  const read = await invoke(args, { env, tty: true, columns: 24 })
+  expect(read.code, read.stderr.join()).toBe(0)
+  expect(requests).toEqual([
+    'GET /tasks/api%2342',
+    `GET /tasks/${id}/gates/review`,
+  ])
+  const text = read.stdout.join('\n')
+  expect(text).toContain(`\n  │ ${'x'.repeat(20)}\n  │ `)
+  expect(text).toContain(`\x1b[2mDigest: ${digest}\x1b[0m`)
+  const download = `nigel task download ${id} --approval review --digest ${digest} -o evidence`
+  for (const part of [
+    'api#42',
+    'review, entry 3',
+    'plan.proposal',
+    '? Approve?',
+    `${'x'.repeat(400)} End`,
+    'checks',
+    'false',
+    'old/report',
+    'check',
+    '4200',
+    file.cursor,
+    hash,
+    'covers these exact versions',
+    download,
+  ])
+    expect(text.replaceAll('\n  │ ', '')).toContain(part)
+  expect(text).not.toMatch(/\u202e|^\? Approve|report-1/mu)
+  const wide = await invoke([...args, '--no-color'], {
+    env,
+    tty: true,
+    columns: 600,
+    ascii: true,
+  })
+  expect(wide.stdout.join('\n')).toContain('  | Start\n  | ? Approve?�')
+  expect(wide.stdout.join('\n')).not.toContain('\x1b')
+  const json = await invoke([...args, '--json'], { env })
+  expect(json).toMatchObject({ code: 0, stderr: [] })
+  expect(JSON.parse(json.stdout.join('\n'))).toMatchObject({
+    ...opening,
+    digest,
+    download,
+    reference: 'api#42',
+    subjectReference: gate.subject,
+  })
+  gate.entry++
+  const stale = await invoke(args, { env })
+  expect(stale).toMatchObject({ code: 1, stdout: [] })
+  expect(stale.stderr.join()).toContain('[digest_mismatch]')
+})
+
+test('requires a gate name before connecting for approval review', async () => {
+  const args = ['approval', 'show', 'api#42']
+  for (const extra of [[], ['bad/gate'], ['review', '--yes']]) {
+    const result = await invoke([...args, ...extra, '--json'])
+    expect(result.code).toBe(2)
+    expect(JSON.parse(result.stdout.join())).toMatchObject({
+      error: { code: 'usage' },
+      usage: 'nigel task approval show <id> <gate> [options]',
+    })
+  }
+})
 
 test('lists every current file with version evidence only in verbose text or JSON', async () => {
   const list = (...args: string[]) => show({}, args, {}, undefined, 'files')
@@ -302,8 +406,15 @@ test('a failed run needs an owner decision, not a failed inspection', async () =
     run: null,
     state: 'needs_decision',
     reason: 'run_failed:outcome_unknown',
+    failure: 'e7.12345678',
   })
   expect(code).toBe(0)
+  expect(text).toContain(`task retry ${id} --failure e7.12345678`)
+  const json = await show(
+    { state: 'needs_decision', reason: 'engine_fault', failure: 'decision' },
+    ['--json'],
+  )
+  expect(JSON.parse(json.text).failure).toBe('decision')
   expect(text).toContain('without a result')
   expect(text).toContain('outside system')
   expect(text).toContain('run_failed:outcome_unknown')

@@ -1,0 +1,24 @@
+schema: v1
+name: publication
+process:
+  start: editing
+  stages:
+    editing:
+      loop:
+        stages:
+          draft:
+            agent: writer
+            prompt: Ask who to greet and publish greeting.txt for review.
+            result:
+              type: object
+              properties: { greeting: { type: string } }
+              required: [greeting]
+          review:
+            needs: draft
+            approval: { who: approver, timeout: 1h }
+    published:
+      needs: editing
+      signal:
+        on: { connector: publisher, event: published }
+        timeout: 1h
+      passes: result.payload.published
