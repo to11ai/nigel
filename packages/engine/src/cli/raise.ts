@@ -128,7 +128,13 @@ export async function raiseTask(
         `  Masked values: ${reply.masking.replacements.toLocaleString('en-US')}`,
       )
     if (flags.has('--follow'))
-      return tailTask(reply.head.task, parsed, io, out, err, reply.cursor)
+      return tailTask(
+        reply.head.task,
+        { ...parsed, after: reply.cursor },
+        io,
+        out,
+        err,
+      )
   }
   return 0
 }

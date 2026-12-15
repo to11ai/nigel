@@ -133,14 +133,13 @@ export async function tailTask(
   io: CliIo,
   out: Style,
   err: Style,
-  confirmedCursor?: string,
 ) {
   const json = flags.has('--json')
   const verbose = flags.has('--verbose')
   const view = json || verbose ? 'all' : 'activity'
   const follow = flags.has('--follow')
   let id = reference
-  let checkpoint = after ?? confirmedCursor
+  let checkpoint = after
   let state: string | undefined
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {

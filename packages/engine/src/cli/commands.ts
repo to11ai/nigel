@@ -129,6 +129,21 @@ const answer = {
   ],
   commands: [],
 }
+const postComment = {
+  name: 'comment',
+  description:
+    'Post without confirmation. At a terminal, omit text to type a comment or use /edit.',
+  arguments: [
+    taskId,
+    { name: 'text', type: 'literal comment', required: false, default: null },
+  ],
+  options: [...globalOptions, bodyFileOption],
+  examples: [
+    'nigel task comment api#42 "Check the logs"',
+    'nigel task comment api#42 --body-file -',
+  ],
+  commands: [],
+}
 const skip = {
   name: 'skip',
   description: 'Close one question without an answer',
@@ -300,6 +315,35 @@ const commentOption = {
   type: 'text',
   default: null,
 }
+const retry = {
+  name: 'retry',
+  description:
+    'Retry one inspected failure. Check the outside system first if the outcome is unknown.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    {
+      ...flag(
+        '--failure',
+        'Require this failure cursor (default: inspect the current failure)',
+      ),
+      type: 'cursor',
+      default: null,
+    },
+    commentOption,
+    flag(
+      '--yes',
+      'Confirm a possible duplicate effect without prompting',
+      '-y',
+    ),
+    flag('--follow', 'Watch after retrying (incompatible with --json)', '-f'),
+  ],
+  examples: [
+    'nigel task retry api#42',
+    'nigel task retry api#42 --failure e7.12345678 --comment "Checked" -f',
+  ],
+  commands: [],
+}
 const raise = {
   name: 'raise',
   description: 'Set the total active time limit above the time already used',
@@ -358,6 +402,8 @@ const task = {
     wait,
     answer,
     skip,
+    postComment,
+    retry,
     raise,
     cancel,
   ],
@@ -393,6 +439,7 @@ export function parse(argv: string[], tty = false) {
   let duration: number | undefined
   let bodyFile: string | undefined
   let comment: string | undefined
+  let failure: string | undefined
   let project: string | undefined
   let lines: number | undefined
   let after: string | undefined
@@ -456,8 +503,8 @@ export function parse(argv: string[], tty = false) {
           else output = value
         }
       } else if (arg === bodyFileOption.name) {
-        if (current !== answer) {
-          error ??= 'Use --body-file after task answer.'
+        if (current !== answer && current !== postComment) {
+          error ??= 'Use --body-file after task answer or task comment.'
           continue
         }
         const path = argv[i + 1]
@@ -477,14 +524,23 @@ export function parse(argv: string[], tty = false) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (current === retry && arg === '--failure') {
+        failure = argv[i + 1]
+        if (
+          !failure?.trim() ||
+          failure.startsWith('-') ||
+          failure.includes('\0')
+        )
+          error ??= 'Expected a cursor after --failure.'
+        else i++
       } else if (arg === '--duration' && current === raise) {
         duration = parseDuration(argv[i + 1] ?? '')
         if (duration === undefined)
           error ??= 'Expected a duration such as 30s after --duration.'
         else i++
       } else if (arg === commentOption.name) {
-        if (current !== cancel && current !== raise) {
-          error ??= 'Use --comment after task cancel or task raise.'
+        if (current !== cancel && current !== retry && current !== raise) {
+          error ??= 'Use --comment after task cancel, task retry or task raise.'
           continue
         }
         if (argv[i + 1] === '--') {
@@ -537,15 +593,21 @@ export function parse(argv: string[], tty = false) {
     current === show ||
     current === files ||
     current === download ||
-    current === raise ||
+    current === postComment ||
     current === cancel ||
+    current === raise ||
+    current === retry ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
     if (current === raise && execute && duration === undefined)
       error ??= 'Provide the new total with --duration.'
-    if (current === raise && flags.has('--follow') && flags.has('--json'))
+    if (
+      (current === retry || current === raise) &&
+      flags.has('--follow') &&
+      flags.has('--json')
+    )
       error ??= 'Cannot use --follow with --json.'
     if (current === tail) {
       if (
@@ -590,6 +652,12 @@ export function parse(argv: string[], tty = false) {
     )
       error ??= 'Expected a positive question number.'
     if (
+      current === postComment &&
+      second !== undefined &&
+      (bodyFile || !second.trim())
+    )
+      error ??= 'Provide either nonblank text or --body-file <path>.'
+    if (
       current === answer &&
       !walk &&
       (text === undefined ? execute && !bodyFile : bodyFile || !text.trim())
@@ -604,9 +672,11 @@ export function parse(argv: string[], tty = false) {
       : current.arguments.map((a) =>
           a.required
             ? `<${a.name}>`
-            : current === download
-              ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
-              : `[<${a.name}>]`,
+            : current === postComment
+              ? '[<text> | --body-file <path>]'
+              : current === download
+                ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
+                : `[<${a.name}>]`,
         )),
     ...(current === raise ? ['--duration <duration>'] : []),
     '[options]',
@@ -619,8 +689,13 @@ export function parse(argv: string[], tty = false) {
     arguments: current.arguments,
     options,
     requiredTogether: [],
-    ...(current === raise && { incompatible: [['--follow', '--json']] }),
     ...(current === download && download.constraints),
+    ...((current === retry || current === raise) && {
+      incompatible: [['--follow', '--json']],
+    }),
+    ...(current === postComment && {
+      incompatible: [['text', bodyFileOption.name]],
+    }),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
       exactlyOneOfWhen: 'number',
@@ -645,9 +720,7 @@ export function parse(argv: string[], tty = false) {
     walk: walk ? value : undefined,
     after,
     lines:
-      (current === tail || current === raise) &&
-      after === undefined &&
-      !flags.has('--from-start')
+      current === tail && after === undefined && !flags.has('--from-start')
         ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
@@ -657,7 +730,9 @@ export function parse(argv: string[], tty = false) {
     digest,
     output,
     stage: current === resultShow ? second : undefined,
-    comment,
+    comment: current === postComment ? second : comment,
+    bodyFile,
+    failure,
     submission:
       numbered && value !== undefined
         ? { id: value, question: Number(second), text, bodyFile }

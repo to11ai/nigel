@@ -33,6 +33,7 @@ import {
   Raise,
   Recovered,
   Recovery,
+  Retry,
   Signal,
   Steering,
   SteeringText,
@@ -632,8 +633,8 @@ export function apiClient(port: number, token: string) {
   return {
     raise: (id: string, input: typeof Raise.Type, onDispatch?: () => void) =>
       recover(id, 'raise', Schema.encodeSync(Raise)(input), onDispatch),
-    retry: (id: string, input: typeof Recovery.Type = {}) =>
-      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
+    retry: (id: string, input: typeof Retry.Type, onDispatch?: () => void) =>
+      recover(id, 'retry', Schema.encodeSync(Retry)(input), onDispatch),
     cancel: (
       id: string,
       input: typeof Recovery.Type = {},
@@ -661,12 +662,17 @@ export function apiClient(port: number, token: string) {
         defaults.health.replyBytes,
         Schema.encodeSync(SteeringText)(input),
       ),
-    comment: (task: string, input: typeof SteeringText.Type) =>
+    comment: (
+      task: string,
+      input: typeof SteeringText.Type,
+      onDispatch?: () => void,
+    ) =>
       write(
         `${taskPath(task)}/comments`,
         Comment,
         defaults.health.replyBytes,
         Schema.encodeSync(SteeringText)(input),
+        onDispatch,
       ),
     apply: (input: typeof Apply.Type, onDispatch?: () => void) =>
       write(

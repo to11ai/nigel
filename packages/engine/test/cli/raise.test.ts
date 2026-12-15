@@ -61,7 +61,9 @@ it.effect(
           1000,
         )
         yield* TestClock.adjust(1)
-        yield* api.retry(task)
+        const { failure } = yield* api.task(task)
+        assert.isDefined(failure)
+        yield* api.retry(task, { failure })
         const before = yield* api.task(task)
         assert.equal(before.reason, 'budget_time')
         const show = yield* run('show', task)
