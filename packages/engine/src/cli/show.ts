@@ -71,7 +71,8 @@ export function actions(task: Task) {
         next.push(
           'Owner: check the outside system before retrying. The action may already have taken effect.',
         )
-      next.push(`Owner: nigel task retry ${id}`)
+      if (task.failure && /^[a-zA-Z0-9_.:]+$/u.test(task.failure))
+        next.push(`Owner: nigel task retry ${id} --failure ${task.failure}`)
     } else next.push('Cancellation is the only option.')
     next.push(`Owner: nigel task cancel ${id}`)
   }
