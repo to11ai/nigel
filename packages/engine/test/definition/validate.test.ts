@@ -111,6 +111,48 @@ test('required delegation needs a qualified harness of the agent’s type', asyn
 })
 
 describe('the files that a stage declares', () => {
+  test('approved_by names an approval with files, even inside a loop', async () => {
+    const files = await changed(
+      'project.yaml',
+      'agent: builder',
+      `agent: builder
+            files: [{ approved_by: plan_approval }, { approved_by: plan }, { approved_by: unknown }]`,
+    )
+    const errors = async () =>
+      (await changeOnly(files)).problems.map((p) => [
+        p.code,
+        p.path.split('/').slice(-2).join('/'),
+      ])
+    expect(await errors()).toEqual(
+      [0, 1, 2].map((i) => ['file_selector', `${i}/approved_by`]),
+    )
+    files['project.yaml'] = String(files['project.yaml']).replace(
+      'timeout: 72h',
+      'timeout: 72h, files: [cut]',
+    )
+    expect(await errors()).toEqual(
+      [1, 2].map((i) => ['file_selector', `${i}/approved_by`]),
+    )
+  })
+
+  test('an approval requires a nonempty list of valid selectors when files is present', async () => {
+    const approval = async (files: string) =>
+      changeOnly(
+        await changed(
+          'project.yaml',
+          'timeout: 72h',
+          `timeout: 72h, files: ${files}`,
+        ),
+      )
+    const path = `${plan}_approval/approval/files`
+    expect(found((await approval("['out/**', '../bad']")).problems)).toEqual([
+      `error file_selector project.yaml ${path}/1`,
+    ])
+    expect((await approval('[]')).problems.map((p) => p.path)).toEqual([
+      `${path}/0`,
+    ])
+  })
+
   test('checks selectors at the path, allowing only component and recursive stars', async () => {
     const { problems } = await changeOnly(
       await changed(

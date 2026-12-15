@@ -177,16 +177,29 @@
                     "properties": {
                       "path": {
                         "type": "string",
-                        "description": "A task path or pattern to copy, such as clips/*.mp4."
+                        "description": "A task path or pattern, such as clips/*.mp4."
                       },
                       "optional": {
                         "type": "boolean",
-                        "description": "Allow no match. Every matching file must still be copied."
+                        "description": "Allow no match. Every matching file is still selected."
                       }
                     },
                     "required": [
                       "path",
                       "optional"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "approved_by": {
+                        "type": "string",
+                        "description": "The approval gate whose exact files to copy."
+                      }
+                    },
+                    "required": [
+                      "approved_by"
                     ],
                     "additionalProperties": false
                   }
@@ -309,16 +322,29 @@
                     "properties": {
                       "path": {
                         "type": "string",
-                        "description": "A task path or pattern to copy, such as clips/*.mp4."
+                        "description": "A task path or pattern, such as clips/*.mp4."
                       },
                       "optional": {
                         "type": "boolean",
-                        "description": "Allow no match. Every matching file must still be copied."
+                        "description": "Allow no match. Every matching file is still selected."
                       }
                     },
                     "required": [
                       "path",
                       "optional"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "approved_by": {
+                        "type": "string",
+                        "description": "The approval gate whose exact files to copy."
+                      }
+                    },
+                    "required": [
+                      "approved_by"
                     ],
                     "additionalProperties": false
                   }
@@ -390,10 +416,68 @@
                   "pattern": "^([1-9][0-9]*)(ms|s|m|h|d)$",
                   "description": "How long the gate waits, a duration such as 72h. Without it the gate waits 7d."
                 },
+                "files": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "description": "A task path or pattern, such as clips/*.mp4."
+                            },
+                            "optional": {
+                              "type": "boolean",
+                              "description": "Allow no match. Every matching file is still selected."
+                            }
+                          },
+                          "required": [
+                            "path",
+                            "optional"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  ],
+                  "minItems": 1,
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "A task path or pattern, such as clips/*.mp4."
+                          },
+                          "optional": {
+                            "type": "boolean",
+                            "description": "Allow no match. Every matching file is still selected."
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "optional"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "maxItems": 200,
+                  "description": "Task paths or patterns to approve. Bind at least one matching version when the gate opens."
+                },
                 "subject": {
                   "type": "string",
                   "pattern": "^task\\.results\\.([A-Za-z][A-Za-z0-9_]*)(?:\\.([A-Za-z_][A-Za-z0-9_]*))?$",
-                  "description": "The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without it the approval is about the result of the one stage that it needs."
+                  "description": "The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without subject or files the approval is about the result of the one stage that it needs."
                 }
               },
               "required": [
