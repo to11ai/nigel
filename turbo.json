@@ -14,6 +14,8 @@
         ".agents/skills/to-spec/**",
         "docs/design/attestation.example.json",
         "evaluations/redirect/**",
+        "evaluations/review/costs.json",
+        "evaluations/review/score.ts",
         "packages/engine/bin/**",
         "packages/engine/src/**",
         "scripts/**",
